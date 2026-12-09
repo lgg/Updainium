@@ -22,7 +22,7 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe') {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
@@ -37,7 +37,11 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
         $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))' 2>&1
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $old }
-    if ($shouldFail) { Assert ($code -ne 0) "Expected $operation to fail"; return }
+    if ($shouldFail) {
+        Assert ($code -ne 0) "Expected $operation to fail"
+        if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure: $output" }
+        return
+    }
     Assert ($code -eq 0) "Operation $operation failed: $output"
     return ($output | Out-String | ConvertFrom-Json)
 }
@@ -117,12 +121,14 @@ try {
     $webState = Run-Operation install $webtorrent 'v0.24.0' $webDirectory $false '' ''
     Assert ($webState.executable -eq (Join-Path $webDirectory 'WebTorrent.exe')) 'Repository name did not identify primary EXE'
     $ambiguous = New-Zip 'ambiguous.zip' @{ 'WebTorrent.exe' = 'main'; 'resources/WebTorrent.exe' = 'other' }
-    Run-Operation install $ambiguous 'v0.25.0' (Join-Path $root 'Ambiguous') $true '' ''
+    Run-Operation install $ambiguous 'v0.25.0' (Join-Path $root 'Ambiguous') $true '' '' 'No unique EXE found'
     $helpers = New-Zip 'helpers.zip' @{ 'crashpad_handler.exe' = 'helper' }
-    Run-Operation install $helpers 'v0.25.0' (Join-Path $root 'Helpers') $true '' ''
+    Run-Operation install $helpers 'v0.25.0' (Join-Path $root 'Helpers') $true '' '' 'No unique EXE found'
+    Assert ((Run-Operation status '' '' $webDirectory).version -eq 'v0.24.0') 'Rejected archives changed the installed app'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
     Remove-Item Env:UPDAINIUM_PORTABLE_INPUT -ErrorAction SilentlyContinue
     Remove-Item Env:UPDAINIUM_PORTABLE_SCRIPT -ErrorAction SilentlyContinue
 }
+exit 0
