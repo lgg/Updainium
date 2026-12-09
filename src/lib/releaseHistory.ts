@@ -71,7 +71,7 @@ export function compatibleHistoryAssets(source: TrackedSource, release: Release,
 export async function fetchHistoryPage(source: TrackedSource, platform: Platform, page: number,
   fetchPage: (urls: string[]) => Promise<ProviderPage>): Promise<HistoryPage> {
   if (!Number.isInteger(page) || page < 1 || page > 1000) throw new Error("Invalid release-history page.");
-  const {provider,reference} = resolveProvider(source.url);
+  const {provider,reference} = resolveProvider(source.url,source.privateProvider);
   if (!provider.releasePageApiUrls) throw new Error("This provider does not implement release history.");
   const pageSize = 20;
   const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));

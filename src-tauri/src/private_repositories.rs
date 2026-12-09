@@ -78,7 +78,7 @@ impl Scope{
         use serde_json::Value;
         let tag=release["tag_name"].as_str().unwrap_or("").to_owned();
         if self.provider==Provider::Gitlab{
-            if let Some(links)=release["assets"]["links"].as_array_mut(){
+            if let Some(links)=release.get_mut("assets").and_then(|v|v.get_mut("links")).and_then(serde_json::Value::as_array_mut){
                 links.retain_mut(|link|{
                     let direct=link["direct_asset_url"].as_str().and_then(|v|https(v).ok());
                     let path=link["direct_asset_path"].as_str().map(str::to_owned).or_else(||{
@@ -103,7 +103,7 @@ impl Scope{
                     true
                 });
             }
-        }else if let Some(assets)=release["assets"].as_array_mut(){
+        }else if let Some(assets)=release.get_mut("assets").and_then(serde_json::Value::as_array_mut){
             assets.retain_mut(|asset|{
                 let endpoint=match self.provider{
                     Provider::Github=>asset["id"].as_u64().map(|id|format!("{}{}/releases/assets/{id}",self.api.origin().ascii_serialization(),self.prefix)),

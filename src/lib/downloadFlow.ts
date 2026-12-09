@@ -2,6 +2,7 @@ import type { TrackedSource } from "./catalog.ts";
 import { t } from "./i18n.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
+import {privateAccess} from "./privateRepositories.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -237,6 +238,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           maxRetries: MAX_RETRIES,
           sourceId: working.id,
           previousPath: previousDownloadPath ?? null,
+          ...(working.privateProvider?{privateAccess:privateAccess(working)}:{}),
         });
 
         dependencies.onProgress?.({

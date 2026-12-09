@@ -145,7 +145,7 @@ export async function fetchReleaseNotesForVersion(
   dependencies: Pick<ReleaseCheckDependencies, "fetchReleaseMetadata">,
 ): Promise<string | undefined> {
   if (!version?.trim()) return undefined;
-  const { provider, reference } = resolveProvider(source.url);
+  const { provider, reference } = resolveProvider(source.url,source.privateProvider);
   if (!provider.releaseByTagApiUrls) return undefined;
   try {
     const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version));
@@ -168,7 +168,7 @@ export async function checkSourceFlow(
 ): Promise<ReleaseCheckResult> {
   const now = dependencies.now ?? (() => new Date().toISOString());
   try {
-    const { provider, reference } = resolveProvider(source.url);
+    const { provider, reference } = resolveProvider(source.url,source.privateProvider);
     let iconUrl = source.iconUrl;
     if (!iconUrl && dependencies.fetchRepositoryIcon) {
       try {

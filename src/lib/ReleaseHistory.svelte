@@ -8,6 +8,7 @@
   import { resolveProvider } from "./providers/registry";
   import { fetchHistoryPage, historicalSource, type HistoryPage, type ProviderPage } from "./releaseHistory";
   import { t } from "./i18n";
+  import {metadataRequest} from "./privateRepositories";
 
   let { source, platform, disabled, onInstall }: {
     source: TrackedSource; platform: Platform; disabled: boolean;
@@ -22,9 +23,9 @@
   let generation = 0;
   let disposed = false;
   const supported = $derived.by(() => {
-    try { return Boolean(resolveProvider(source.url).provider.releasePageApiUrls); } catch { return false; }
+    try { return Boolean(resolveProvider(source.url,source.privateProvider).provider.releasePageApiUrls); } catch { return false; }
   });
-  const identity = $derived(JSON.stringify([source.id,source.url,source.portableDirectory,source.assetExtension,source.assetArchitecture,source.assetPattern,source.assetPatternMode]));
+  const identity = $derived(JSON.stringify([source.id,source.url,source.privateProvider,source.portableDirectory,source.assetExtension,source.assetArchitecture,source.assetPattern,source.assetPatternMode]));
   onDestroy(() => { disposed = true; generation++; });
 
   async function load(requestedPage: number) {
@@ -33,7 +34,7 @@
     const original = identity;
     busy = true; error = "";
     try {
-      const response = await fetchHistoryPage(source,platform,requestedPage,apiUrls => invoke<ProviderPage>("fetch_provider_page",{apiUrls}));
+      const response = await fetchHistoryPage(source,platform,requestedPage,apiUrls => {const request=metadataRequest(source,apiUrls,true);return invoke<ProviderPage>(request.command,request.args);});
       if (disposed || generation !== request || original !== identity) return;
       result = response; page = requestedPage;
       selected = Object.fromEntries(response.entries.filter(entry => entry.assets.length)

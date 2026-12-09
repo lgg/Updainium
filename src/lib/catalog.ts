@@ -3,6 +3,7 @@ import { validVersionIdentity, validSkippedVersions, type InstalledNormalization
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
 import {validPackageIdentity,packageUrl,type PackageIdentity} from "./packageIdentity.ts";
+import {validPrivateProvider,type PrivateProvider} from "./privateRepositories.ts";
 
 export type ExternalStatus = {
   installedVersion?: string;
@@ -21,6 +22,7 @@ export type TrackedSource = {
   portableDirectory?: string;
   managedPortable?: boolean;
   package?: PackageIdentity;
+  privateProvider?: PrivateProvider;
   portableExecutable?: string;
   releaseCheckSucceeded?: boolean;
   externalStatus?: ExternalStatus;
@@ -159,6 +161,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     typeof source.repo === "string" &&
     typeof source.url === "string" &&
     (source.package===undefined ? !source.url.toLowerCase().startsWith("updainium-package:") : validPackageIdentity(source.package)&&packageUrl(source.package)===source.url&&!source.portableDirectory&&!source.managedPortable&&!source.appIdentifier) &&
+    (source.privateProvider===undefined || (!source.package&&validPrivateProvider(source.privateProvider))) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&
     (source.managedPortable===undefined || typeof source.managedPortable==="boolean") &&

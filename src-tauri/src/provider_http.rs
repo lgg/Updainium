@@ -254,7 +254,7 @@ pub async fn fetch_private_provider_page(provider:crate::private_repositories::P
     for url in urls{
         match fetch_one(&mut state,&client,url,Some(&token),false,Some(provider)).await{
             Ok(mut page)=>{
-                if page.payload.to_string().contains(&token){return Err("Provider response contained sensitive credential material.".into());}
+                if page.payload.to_string().contains(token.as_str()){return Err("Provider response contained sensitive credential material.".into());}
                 scope.prepare_payload(&mut page.payload);
                 return Ok(page)
             },Err(Failure::NotFound)=>continue,Err(error)=>return Err(error.message())

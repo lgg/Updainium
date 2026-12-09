@@ -33,7 +33,7 @@ export function isProvider(value: unknown): value is Provider {
   );
 }
 
-export function resolveProvider(input: string | URL): {
+export function resolveProvider(input: string | URL, privateProvider?: "github"|"gitlab"|"gitea"): {
   provider: Provider;
   reference: SourceReference;
 } {
@@ -47,7 +47,10 @@ export function resolveProvider(input: string | URL): {
     throw new Error(t("validation.httpsUrl"));
   }
   const provider =
-    providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1];
+    privateProvider ? builtInProviders.find(candidate=>candidate.id===privateProvider)! :
+      (providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1]);
+  if(privateProvider==="github"&&(url.hostname!=="github.com"||url.port))throw new Error("Private GitHub repositories must use github.com.");
+  if(privateProvider&&privateProvider!=="github"&&["github.com","api.github.com"].includes(url.hostname))throw new Error("Select GitHub for github.com.");
   const reference = provider.reference(url);
   if (reference.repositoryPath.split("/").length < 2) {
     throw new Error(t("validation.publicRepository"));

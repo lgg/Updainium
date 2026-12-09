@@ -990,5 +990,17 @@
       "current": "No update reported by the manager",
       "unknown": "Update status unknown"
     }
+  },
+  "privateRepository": {
+    "mode": "Repository access",
+    "public": "Public / automatic provider",
+    "hint": "Use a narrowly scoped read-only token for this exact repository. Credentials stay in the system credential store; authenticated requests never fall back to anonymous access.",
+    "unknown": "Credential status unknown",
+    "configured": "Repository credentials configured",
+    "missing": "Repository credentials not configured",
+    "token": "Repository access token",
+    "save": "Verify and save token",
+    "clear": "Remove local token",
+    "refresh": "Check credential status"
   }
 }
