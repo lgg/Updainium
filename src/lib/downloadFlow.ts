@@ -150,6 +150,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean }): Promise<DownloadResult> {
+    if(source.package)return {source,ok:false,error:"Use the native package manager adapter."};
     if (source.managedPortable&&!source.portableDirectory) return {source,ok:false,error:"Choose a local managed portable folder before installing."};
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {

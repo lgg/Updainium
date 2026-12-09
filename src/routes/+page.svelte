@@ -35,7 +35,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
-  import { pendingExternalInstall, historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome } from "#lib/operationHistory";
+  import { pendingExternalInstall, historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome, type HistoryEntry } from "#lib/operationHistory";
   import { assessCachedIntegrity } from "#lib/cachedIntegrity";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
@@ -132,9 +132,16 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
   const openInstaller = (path: string, sha256: string) => invoke<void>("open_cached_installer", { path, sha256 });
+  let unsavedHistory=$state<HistoryEntry[]>([]);
+  function currentOperationHistory(){return [...normalizeHistory(getSettings().operationHistory),...unsavedHistory];}
   async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
-    try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
-    catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
+    const entry=historyEntry(source,kind,outcome,from,to,error);
+    unsavedHistory=[...unsavedHistory,entry];
+    const pending=[...unsavedHistory];
+    try{
+      await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory).filter(old=>!pending.some(next=>next.id===old.id)),...pending].slice(-historyLimit)}));
+      const saved=new Set(pending.map(item=>item.id));unsavedHistory=unsavedHistory.filter(item=>!saved.has(item.id));
+    }catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
   }
   async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult) {
     const outcome:OperationOutcome=result.ok ? kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
@@ -144,10 +151,11 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     await recordOperation(source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
   }
   async function reconcileDetected(source:TrackedSource,detected:string) {
-    const before=normalizeHistory(getSettings().operationHistory);
-    if(reconcileHistory(before,source.id,detected)===before)return;
-    try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected)}));}
-    catch{showSnackbar(t("operations.historyError"),6000,"error");}
+    const before=currentOperationHistory();
+    const after=reconcileHistory(before,source.id,detected);
+    if(after===before)return;
+    const pending=after.at(-1)!;
+    await recordOperation(source,pending.operation,"verified",pending.from,pending.to);
   }
   const downloadManager = createDownloadManager({
     installedVersion:installedVersionForComparison,
@@ -1914,7 +1922,7 @@ const downloadStatusLabel = $derived(
     return Boolean(installedVersionForComparison(source));
   }
 
-  function unresolvedInstaller() { return pendingExternalInstall(normalizeHistory(getSettings().operationHistory)); }
+  function unresolvedInstaller() { return pendingExternalInstall(currentOperationHistory()); }
   async function reconcileExternalInstaller(source:TrackedSource) {
     const pending=unresolvedInstaller();
     if(!pending || pending.sourceId!==source.id || anyOperationInFlight())return;
@@ -1927,7 +1935,7 @@ const downloadStatusLabel = $derived(
     await recordOperation(source,pending.operation,"reconciliation-required",pending.from,pending.to);
   }
   function operationInFlight(source: TrackedSource): boolean {
-    return Boolean(pendingExternalInstall(normalizeHistory(getSettings().operationHistory),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {

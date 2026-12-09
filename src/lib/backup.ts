@@ -2,7 +2,7 @@ import { t } from "./i18n.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 import {isValidAssetPattern,normalizeAssetPatternMode} from "./assets.ts";
-import {normalizeAppearance,portablePluginPreferences,type AppearanceBackup} from "./backupPreferences.ts";
+import {normalizeAppearance,portablePluginPreferences,remapBackupPreferences,type AppearanceBackup} from "./backupPreferences.ts";
 
 import {validPackageIdentity,packageUrl,type PackageIdentity} from "./packageIdentity.ts";
 
@@ -203,9 +203,22 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
   }
   const result = [...current];
   for (const source of restored) {
-    if (result.some((existing) => existing.url === source.url)) continue;
+    if (result.some((existing) => canonicalBackupUrl(existing.url) === canonicalBackupUrl(source.url))) continue;
     if (result.some((existing) => existing.id === source.id)) source.id = crypto.randomUUID();
     result.push(source);
   }
   return result;
+}
+
+function canonicalBackupUrl(raw:string):string{
+  try{const u=new URL(raw);return (u.hostname==="github.com"?u.href.toLowerCase():u.href).replace(/\/$/,"");}catch{return raw;}
+}
+export function restorePortablePreferences(backup:Backup,restored:unknown[]):Record<string,unknown>|undefined{
+  if(!backup.settings.plugins)return undefined;
+  const mapping=new Map<string,string>();
+  for(const source of backup.sources){
+    const target=restored.find(item=>record(item)&&typeof item.id==="string"&&typeof item.url==="string"&&canonicalBackupUrl(item.url)===canonicalBackupUrl(source.url));
+    if(record(target)&&typeof target.id==="string")mapping.set(source.id,target.id);
+  }
+  return remapBackupPreferences(backup.settings.plugins,mapping);
 }

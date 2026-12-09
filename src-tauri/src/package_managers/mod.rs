@@ -26,7 +26,7 @@ pub struct InstalledPackage{pub identity:PackageIdentity,pub version:String}
 pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub contract_version:u32}
 pub struct Adapter{pub id:&'static str,pub name:&'static str,pub os:&'static str,pub executables:&'static [&'static str],pub inventory:Option<fn(&Path)->Result<Vec<InstalledPackage>,String>>}
 fn adapters()->Vec<Adapter>{vec![winget::ADAPTER,winget::STORE,scoop::ADAPTER,chocolatey::ADAPTER,brew::ADAPTER,flatpak::ADAPTER,snap::ADAPTER,apt::ADAPTER,dnf::ADAPTER,pacman::ADAPTER,aur::ADAPTER,macports::ADAPTER]}
-fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+:/@".contains(&b))&&!s.contains("..")}
+fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+:/@".contains(&b))&&!s.contains("..")&&!s.contains("://")}
 pub fn valid_identity(p:&PackageIdentity)->bool{
     adapters().iter().any(|a|a.id==p.manager)&&atom(&p.source)&&atom(&p.id)&&matches!(p.scope.as_str(),"user"|"system"|"unknown")
 }

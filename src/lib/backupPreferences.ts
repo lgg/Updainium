@@ -40,8 +40,8 @@ export function portablePluginPreferences(raw:unknown,ids:string[]):Record<strin
   const out:Record<string,unknown>={};
   for(const key of ["favorites","pinned"]){const list=raw[key];if(Array.isArray(list))out[key]=[...new Set(list.filter((id):id is string=>typeof id==="string"&&ids.includes(id)))];}
   if(raw.libraryOrganization!==undefined)out.libraryOrganization=normalizeOrganization(raw.libraryOrganization,ids);
-  if(record(raw.sort)&&["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(String(raw.sort.by))&&["asc","desc"].includes(String(raw.sort.direction)))out.sort={by:raw.sort.by,direction:raw.sort.direction};
-  if(typeof raw.applicationView==="string"&&["grid","list"].includes(raw.applicationView))out.applicationView=raw.applicationView;
+  if(record(raw.sort)&&["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(String(raw.sort.sortBy))&&["asc","desc"].includes(String(raw.sort.sortDirection)))out.sort={sortBy:raw.sort.sortBy,sortDirection:raw.sort.sortDirection};
+  if(typeof raw.applicationView==="string"&&["all","ignored"].includes(raw.applicationView))out.applicationView=raw.applicationView;
   if(record(raw.libraryFilters)){
     const filters=raw.libraryFilters;
     out.libraryFilters=Object.fromEntries(Object.entries(filters).filter(([k,v])=>["name","author","appId","source","category","tag"].includes(k)?plain(v):["updated","notInstalled","intel","discontinued","failures","favorites","recent"].includes(k)&&typeof v==="boolean"));
@@ -57,4 +57,16 @@ export function portablePluginPreferences(raw:unknown,ids:string[]):Record<strin
     out.updateChecks={interval:"disabled",notifications:false,prefetch:false,apps};
   }
   return out;
+}
+
+/** Map imported per-app preferences to the actual catalog identity, not to an arbitrary colliding ID. */
+export function remapBackupPreferences(raw:Record<string,unknown>,mapping:ReadonlyMap<string,string>):Record<string,unknown>{
+  const output={...raw};
+  for(const field of ["favorites","pinned"]){
+    const value=raw[field];if(Array.isArray(value))output[field]=[...new Set(value.flatMap(id=>typeof id==="string"&&mapping.has(id)?[mapping.get(id)!]:[]))];
+  }
+  const remap=(value:unknown)=>record(value)?Object.fromEntries(Object.entries(value).flatMap(([id,entry])=>mapping.has(id)?[[mapping.get(id)!,entry]]:[])):{};
+  if(record(raw.libraryOrganization))output.libraryOrganization={...raw.libraryOrganization,assignments:remap(raw.libraryOrganization.assignments),tags:remap(raw.libraryOrganization.tags)};
+  if(record(raw.updateChecks))output.updateChecks={...raw.updateChecks,apps:remap(raw.updateChecks.apps)};
+  return output;
 }

@@ -5,7 +5,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
+  import {pendingExternalInstall,normalizeHistory} from "#lib/operationHistory";
+  import { parseBackup, parseGistId, restoreSources, restorePortablePreferences, type Backup } from "#lib/backup";
   import {applyAppearanceBackup} from "#lib/backupAppearance";
   import {configureSync,disableSync,getSyncConfig,gistSyncState,localBackupContent,setManualBackupBusy,tickGistSync} from "#lib/gistSync.svelte";
   import { registerCommand } from "#lib/commands";
@@ -324,7 +325,7 @@ import { locale, locales, t } from "#lib/i18n";
     if (saved) showSnackbar(t("settingsPage.jsonBackupSaved"));
   }
 
-  function previewImport(content: string, preferences = true): void {
+  function previewImport(content: string): void {
     pendingBackup = parseBackup(content);
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = false;
@@ -340,6 +341,7 @@ import { locale, locales, t } from "#lib/i18n";
   async function applyImport(): Promise<void> {
     if (!pendingBackup) return;
     const backup = pendingBackup;
+    if(pendingExternalInstall(normalizeHistory(getSettings().operationHistory)))throw new Error("Reconcile the unfinished external installer before restoring a backup.");
     const recovering = !isSettingsFileValid();
     if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
@@ -347,6 +349,7 @@ import { locale, locales, t } from "#lib/i18n";
     const previousBackground = getSettings().backgroundEnabled;
     const current = importMode === "merge" ? getSettings().sources : [];
     const nextSources = restoreSources(backup, current, importMode);
+    const restoredPreferences=restorePortablePreferences(backup,nextSources);
     let undoAppearance:(()=>Promise<void>)|undefined;
     try {
       if(applyAppearance && backup.settings.appearance)undoAppearance=await applyAppearanceBackup(backup.settings.appearance);
@@ -360,7 +363,7 @@ import { locale, locales, t } from "#lib/i18n";
         backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
         startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
         portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
-        plugins: applyPreferences && backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
+        plugins: applyPreferences && restoredPreferences ? { ...current.plugins, ...restoredPreferences } : current.plugins,
       });
       if (recovering) {
         const recovery = await restoreInvalidSettings(apply(oldSettings));
@@ -526,7 +529,7 @@ import { locale, locales, t } from "#lib/i18n";
     const attempt = githubAttempt;
     connectionStatus = t("settingsPage.downloadingSharedGist");
     const content = await invoke<string>("github_read_backup", { id: parseGistId(sharedGist) });
-    if (attempt === githubAttempt) previewImport(content, false);
+    if (attempt === githubAttempt) previewImport(content);
   }
 
   onMount(async () => {
@@ -949,7 +952,7 @@ import { locale, locales, t } from "#lib/i18n";
                 {#if syncConfig?.error}<p class="warning" role="status">{syncConfig.error}</p>{/if}
                 {#if syncConfig?.lastSync}<p>{t("settingsPage.syncLast",{date:new Date(syncConfig.lastSync).toLocaleString()})}</p>{/if}
                 <label class="field">{t("settingsPage.syncInterval")}<select bind:value={syncInterval} disabled={busy||gistSyncState.busy}>{#each [60,360,1440,10080] as minutes}<option value={minutes}>{minutes/60} h</option>{/each}</select></label>
-                {#if confirmSync}<p class="warning">{t("settingsPage.syncConfirm",{visibility:mainBackup.public?"public":"secret"})}</p><button disabled={busy||gistSyncState.busy} onclick={()=>runGithub(async()=>{await configureSync(login,selectedGist,syncInterval,mainBackup.public);confirmSync=false;})}>{t("settingsPage.syncEnable")}</button><button onclick={()=>confirmSync=false}>{t("settingsPage.cancel")}</button>{:else}<button disabled={busy||gistSyncState.busy} onclick={()=>confirmSync=true}>{t("settingsPage.syncConfigure")}</button>{/if}
+                {#if confirmSync}<p class="warning">{t("settingsPage.syncConfirm",{visibility:mainBackup.public?"public":"secret"})}</p><button disabled={busy||gistSyncState.busy} onclick={()=>runGithub(async()=>{if(!mainBackup)throw new Error("Select the main Gist first.");await configureSync(login,selectedGist,syncInterval,mainBackup.public);confirmSync=false;})}>{t("settingsPage.syncEnable")}</button><button onclick={()=>confirmSync=false}>{t("settingsPage.cancel")}</button>{:else}<button disabled={busy||gistSyncState.busy} onclick={()=>confirmSync=true}>{t("settingsPage.syncConfigure")}</button>{/if}
                 {#if syncConfig?.enabled}<button disabled={busy} onclick={()=>void disableSync().catch(error=>showSnackbar(messageOf(error),6000,"error"))}>{t("settingsPage.syncDisable")}</button><button disabled={busy||gistSyncState.busy||syncConfig.status==="conflict"} onclick={()=>void tickGistSync(true).catch(error=>showSnackbar(messageOf(error),6000,"error"))}>{t("settingsPage.syncNow")}</button>{/if}
               {:else}
                 <p>{t("settingsPage.selectGistToUpdate")}</p>

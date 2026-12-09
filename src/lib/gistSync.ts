@@ -36,6 +36,7 @@ export async function runSync(config:SyncConfig,dependencies:{now:()=>number;loc
   const next={...config,lastAttempt:now};
   const conflict=(error:string):SyncConfig=>({...next,status:"conflict",error});
   const ensureCurrent=()=>{if(!dependencies.current())throw new Error("Synchronization cancelled.");};
+  let attemptedWrite=false;
   try{
     ensureCurrent();
     const local=await dependencies.local(); const localHash=await fingerprintBackup(local);
@@ -45,11 +46,12 @@ export async function runSync(config:SyncConfig,dependencies:{now:()=>number;loc
     if(action==="conflict")return conflict("Remote or account changed. Review the backup before resuming.");
     if(action==="upload"){
       // A newer local edit is left for the next cycle, never overwritten by a remote restore.
+      attemptedWrite=true;
       try{await dependencies.write(local,remote.revision);}catch{return conflict("Upload outcome uncertain or remote changed. Review revision history before resuming.");}
       ensureCurrent();const verified=await dependencies.read();
       if(verified.login.toLowerCase()!==config.login.toLowerCase()||verified.public!==config.public||await fingerprintBackup(verified.content)!==localHash)return conflict("Remote backup differs after upload. Review revision history.");
       return {...next,revision:verified.revision,fingerprint:localHash,lastSync:now,failures:0,status:"ready",error:undefined};
     }
     return {...next,revision:remote.revision,fingerprint:remoteHash,lastSync:now,failures:0,status:"ready",error:undefined};
-  }catch{return {...next,failures:Math.min(config.failures+1,12),status:"error",error:"Synchronization could not finish. Check account, connection or backup format."};}
+  }catch{if(attemptedWrite)return conflict("Upload could not be verified. Review revision history before resuming.");return {...next,failures:Math.min(config.failures+1,12),status:"error",error:"Synchronization could not finish. Check account, connection or backup format."};}
 }

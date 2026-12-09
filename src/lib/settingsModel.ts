@@ -38,6 +38,8 @@ export function parseSettings(input: unknown): Settings {
   const sources = input.sources.map(normalizeSavedSource);
   if (!sources.every(isValidTrackedSource)) throw new Error(t("settings.invalid"));
   if (new Set(sources.map((source) => source.id)).size !== sources.length) throw new Error(t("settings.invalid"));
+  const packages=sources.filter(source=>source.package).map(source=>source.url);
+  if(new Set(packages).size!==packages.length)throw new Error(t("settings.invalid"));
   const mainBackups: Record<string, string> = {};
   if (record(input.mainBackups)) {
     for (const [login, id] of Object.entries(input.mainBackups)) {
