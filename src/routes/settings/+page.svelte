@@ -167,6 +167,7 @@ import { locale, locales, t } from "#lib/i18n";
   let pendingBackup = $state<Backup | null>(null);
   let importMode = $state<"merge" | "replace">("merge");
   let applyPreferences = $state(true);
+  let applySchedule=$state(false);
   let login = $state("");
   let accessToken = $state("");
   let apiToken = $state("");
@@ -338,6 +339,7 @@ import { locale, locales, t } from "#lib/i18n";
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
     applyAppearance = false;
+    applySchedule = false;
     void tick().then(() => document.getElementById("preview-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
@@ -358,7 +360,7 @@ import { locale, locales, t } from "#lib/i18n";
         ...current,
         sources,
         portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
-        plugins: applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode) : current.plugins,
+        plugins: applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode,applySchedule) : current.plugins,
       };
     };
     const appearance=applyAppearance?backup.settings.appearance:undefined;
@@ -372,6 +374,7 @@ import { locale, locales, t } from "#lib/i18n";
     }
     const nextSources = getSettings().sources;
     portableRetention = getSettings().portableRollbackRetention ?? 1;
+    updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     pendingBackup = null;
     showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
   }
@@ -894,6 +897,7 @@ import { locale, locales, t } from "#lib/i18n";
           {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
           <p>{t("settingsPage.backupPrefs")}</p>
+          {#if pendingBackup.settings.plugins?.updateChecks}<label class="check-field"><input type="checkbox" bind:checked={applySchedule} disabled={busy||!applyPreferences}/>{t("settingsPage.restoreSchedule")}</label><p>{t("settingsPage.scheduleWarning")}</p>{/if}
           {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy}/>{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearanceWarning")}</p>{/if}
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">

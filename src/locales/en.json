@@ -558,7 +558,9 @@
     "cancelled": "Cancelled.",
     "exportAppearance": "Include local appearance, safe theme CSS, locale and key bindings in manual backups",
     "restoreAppearance": "Restore appearance, theme files, locale and key bindings",
-    "appearanceWarning": "Only enable for a backup you trust. Existing matching theme files and key bindings will be replaced; unrelated themes stay installed. Executable scripts, remote CSS and unsafe paths are rejected."
+    "appearanceWarning": "Only enable for a backup you trust. Existing matching theme files and key bindings will be replaced; unrelated themes stay installed. Executable scripts, remote CSS and unsafe paths are rejected.",
+    "restoreSchedule": "Restore update-check intervals",
+    "scheduleWarning": "Off by default. This can enable periodic update checks on this device. Notification, pre-download and package-manager permissions remain local."
   },
   "status": {
     "upToDate": "Everything is up to date",

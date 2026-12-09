@@ -1,10 +1,11 @@
 import { t } from "./i18n.ts";
 import {normalizeAppearance,type PortableAppearance} from "./appearanceModel.ts";
 import { normalizeOrganization } from "./libraryOrganization.ts";
-import { packageIdentity, validPackageSource, type PackageIdentity } from "./packageIdentity.ts";
+import { packageIdentity, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import {updateCheckIntervals} from "./updateSchedule.ts";
 
 export const backupFileName = "updainium-settings.json";
 export const maxBackupBytes = 5 * 1024 * 1024;
@@ -86,10 +87,19 @@ function safePreferences(input: unknown, ids: string[]): Record<string, unknown>
       (input.sort.sortDirection === "asc" || input.sort.sortDirection === "desc")) {
     output.sort = { sortBy: input.sort.sortBy, sortDirection: input.sort.sortDirection };
   }
+  if(record(input.updateChecks)){
+    const checks:Record<string,unknown>={};
+    if(updateCheckIntervals.includes(input.updateChecks.interval as typeof updateCheckIntervals[number]))checks.interval=input.updateChecks.interval;
+    if(record(input.updateChecks.apps)){
+      const apps=Object.fromEntries(Object.entries(input.updateChecks.apps).filter(([id,value])=>known.has(id)&&record(value)&&updateCheckIntervals.includes(value.interval as typeof updateCheckIntervals[number])).map(([id,value])=>[id,{interval:(value as Record<string,unknown>).interval}]));
+      if(Object.keys(apps).length)checks.apps=apps;
+    }
+    if(Object.keys(checks).length)output.updateChecks=checks;
+  }
   return output;
 }
 
-function sourceKey(url: string): string {
+export function sourceKey(url: string): string {
   const parsed = new URL(url);
   const key = parsed.href.replace(/\/$/, "");
   return parsed.hostname === "github.com" ? key.toLowerCase() : key;
@@ -194,11 +204,18 @@ export function parseBackup(text: string): Backup {
 }
 
 export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Backup {
+  if(!Array.isArray(config.sources))throw new Error(t("backup.invalidCatalogExport"));
+  const fields=["id","repo","url","privateProvider","packageIdentity","appIdentifier","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
+  const sources=config.sources.map(source=>{
+    if(!record(source))throw new Error(t("backup.invalidApp"));
+    if(source.packageIdentity!==undefined&&!validPackageSource(source))throw new Error(t("backup.invalidApp"));
+    return Object.fromEntries(fields.filter(key=>Object.hasOwn(source,key)).map(key=>[key,source[key]]));
+  });
   return parseBackup(JSON.stringify({ format: "updainium-backup", version: 2,
     exportedAt: new Date().toISOString(),
     settings: { backgroundEnabled: false, startOnLogin: false,
-      portableRollbackRetention: config.portableRollbackRetention, plugins: config.plugins,appearance:config.appearance },
-    sources: config.sources }));
+      portableRollbackRetention: config.portableRollbackRetention, plugins: safePreferences(config.plugins,sources.map(source=>String(source.id))),appearance:config.appearance },
+    sources }));
 }
 
 export function removeSourceFromCatalog(
@@ -234,15 +251,15 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     used.add(id);
     const localOnly = local && !source.packageIdentity ? Object.fromEntries(
       ["portableDirectory","portableExecutable","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
-        .filter(key => Object.hasOwn(local,key)).map(key => [key,local[key]])
-    ) : {};
+        .filter(key => Object.hasOwn(local,key)&&(local.portableDirectory||!source.appIdentifier||local.appIdentifier===source.appIdentifier)).map(key => [key,local[key]])
+    ) : local&&source.packageIdentity&&validNativeOptions(local.nativeOptions,source.packageIdentity)?{nativeOptions:local.nativeOptions}:{};
     result.push({ ...source, ...localOnly, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   return result;
 }
 
 /** Map portable library preferences to the IDs of the actual restored catalog. */
-export function restoreLibraryPreferences(backup: Backup, sources: { id: string; url: string }[], current: Record<string, unknown>, mode: "merge" | "replace"): Record<string, unknown> {
+export function restoreLibraryPreferences(backup: Backup, sources: { id: string; url: string }[], current: Record<string, unknown>, mode: "merge" | "replace",restoreSchedule=false): Record<string, unknown> {
   const ids = sources.map(source => source.id);
   const byUrl = new Map(sources.map(source => [sourceKey(source.url), source.id]));
   const remap = new Map(backup.sources.map(source => [source.id, byUrl.get(sourceKey(source.url))]));
@@ -271,5 +288,19 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
     result.libraryOrganization = normalizeOrganization({ categories, assignments: Object.fromEntries(assignments), tags: Object.fromEntries(tags) }, ids);
   }
   for (const key of ["sort", "applicationView"]) if (Object.hasOwn(incoming,key)) result[key] = incoming[key];
+  if(restoreSchedule&&record(incoming.updateChecks)){
+    const old=record(current.updateChecks)?current.updateChecks:{};
+    const checks={...old};
+    if(Object.hasOwn(incoming.updateChecks,"interval"))checks.interval=incoming.updateChecks.interval;
+    if(record(incoming.updateChecks.apps)){
+      const apps=record(old.apps)?{...old.apps}:{};
+      for(const [id,value] of Object.entries(incoming.updateChecks.apps)){
+        const target=remap.get(id);if(!target||!record(value))continue;
+        apps[target]={...(record(apps[target])?apps[target]:{}),interval:value.interval};
+      }
+      checks.apps=apps;
+    }
+    result.updateChecks=checks;
+  }
   return result;
 }

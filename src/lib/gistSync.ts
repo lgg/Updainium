@@ -1,4 +1,4 @@
-import { parseBackup, type Backup } from "./backup.ts";
+import { parseBackup, sourceKey, type Backup } from "./backup.ts";
 
 export const syncIntervals = ["hourly","daily","weekly"] as const;
 export type SyncInterval = typeof syncIntervals[number];
@@ -31,7 +31,21 @@ function sorted(value:unknown):unknown{
   return value;
 }
 export function canonicalBackup(backup:Backup):string{
-  return JSON.stringify(sorted({settings:backup.settings,sources:backup.sources}));
+  const ids=new Map(backup.sources.map(source=>[source.id,sourceKey(source.url)]));
+  const remapList=(value:unknown)=>Array.isArray(value)?[...new Set(value.flatMap(id=>typeof id==="string"&&ids.has(id)?[ids.get(id)!]:[]))].sort():value;
+  const remapRecord=(value:unknown)=>value&&typeof value==="object"&&!Array.isArray(value)?Object.fromEntries(Object.entries(value).flatMap(([id,entry])=>ids.has(id)?[[ids.get(id)!,entry]]:[])):value;
+  const plugins={...backup.settings.plugins};
+  for(const key of ["favorites","pinned"])if(Object.hasOwn(plugins,key))plugins[key]=remapList(plugins[key]);
+  if(plugins.libraryOrganization&&typeof plugins.libraryOrganization==="object"){
+    const org=plugins.libraryOrganization as Record<string,unknown>;
+    plugins.libraryOrganization={...org,assignments:remapRecord(org.assignments),tags:remapRecord(org.tags)};
+  }
+  if(plugins.updateChecks&&typeof plugins.updateChecks==="object"){
+    const checks=plugins.updateChecks as Record<string,unknown>;
+    plugins.updateChecks={...checks,...(Object.hasOwn(checks,"apps")?{apps:remapRecord(checks.apps)}:{})};
+  }
+  const sources=backup.sources.map(({id,...source})=>({...source,url:ids.get(id)!})).sort((a,b)=>a.url<b.url?-1:a.url>b.url?1:0);
+  return JSON.stringify(sorted({settings:{...backup.settings,plugins},sources}));
 }
 export async function backupHash(text:string):Promise<string>{
   const data=new TextEncoder().encode(canonicalBackup(parseBackup(text)));

@@ -29,3 +29,9 @@ test("hash ignores timestamps and local permissions but changes with portable ca
   assert.notEqual(await backupHash(a),await backupHash(JSON.stringify({...backup,sources:[]})));
   assert.ok(!a.includes("secret"));
 });
+
+test("portable hash is independent of device-local app IDs and ordering",async()=>{
+const sources=[{id:"a",repo:"a/b",url:"https://github.com/a/b"},{id:"b",repo:"a/c",url:"https://github.com/a/c"}];
+const first=createBackup({sources,backgroundEnabled:false,plugins:{favorites:["a"],libraryOrganization:{categories:["Tools"],assignments:{a:["Tools"]},tags:{b:["work"]}},updateChecks:{apps:{a:{interval:"daily"}}}}});
+const second=createBackup({sources:[{...sources[1],id:"local-b"},{...sources[0],id:"local-a"}],backgroundEnabled:false,plugins:{favorites:["local-a"],libraryOrganization:{categories:["Tools"],assignments:{"local-a":["Tools"]},tags:{"local-b":["work"]}},updateChecks:{apps:{"local-a":{interval:"daily"}}}}});
+assert.equal(await backupHash(JSON.stringify(first)),await backupHash(JSON.stringify(second)));});

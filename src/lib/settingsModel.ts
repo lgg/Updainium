@@ -54,7 +54,7 @@ export function parseSettings(input: unknown): Settings {
     backgroundEnabled: input.backgroundEnabled === true,
     startOnLogin: input.startOnLogin === true,
     mainBackups,
-    plugins: record(input.plugins) ? {...input.plugins,nativeManagers:enabledManagerIds(input.plugins.nativeManagers)} : {},
+    plugins: record(input.plugins) ? {...input.plugins,...(Object.hasOwn(input.plugins,"nativeManagers")?{nativeManagers:enabledManagerIds(input.plugins.nativeManagers)}:{})} : {},
   };
 }
 

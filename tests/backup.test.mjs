@@ -167,3 +167,10 @@ test("rejects prototype and control-character identities in imported backups", (
     assert.throws(()=>parseBackup(JSON.stringify({...fixture(),sources:[{...fixture().sources[0],id}]})));
   }
 });
+
+test("backup projects portable schedule choices but activation is separately opt-in",()=>{
+const input=createBackup({sources:fixture().sources,backgroundEnabled:false,plugins:{nativeManagers:["apt"],updateChecks:{interval:"daily",prefetch:true,notifications:true,apps:{"app-1":{interval:"weekly",notify:true,prefetch:true}},attempts:{"app-1":1}}}});
+assert.deepEqual(input.settings.plugins,{updateChecks:{interval:"daily",apps:{"app-1":{interval:"weekly"}}}});
+const local=[{id:"local",url:input.sources[0].url}],preferences={updateChecks:{interval:"disabled",prefetch:false,apps:{local:{notify:false}}}};
+assert.deepEqual(restoreLibraryPreferences(input,local,preferences,"replace"),preferences);
+assert.deepEqual(restoreLibraryPreferences(input,local,preferences,"replace",true).updateChecks,{interval:"daily",prefetch:false,apps:{local:{notify:false,interval:"weekly"}}});});
