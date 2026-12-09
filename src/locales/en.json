@@ -975,6 +975,7 @@
     "refresh": "Refresh observed version",
     "removeTracking": "Remove tracking (keep package)",
     "search": "Search package IDs",
+    "searchAll": "Search all enabled package sources",
     "nativeUpdate": "Review native update",
     "nativeUninstall": "Review native uninstall",
     "nativeInstall": "Review native install",

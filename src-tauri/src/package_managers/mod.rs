@@ -42,10 +42,34 @@ fn active_adapter(manager:&str,enabled:&[String])->Result<(Adapter,std::path::Pa
 }
 pub fn search(manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
     let term=term.trim().to_ascii_lowercase();
-    if term.len()<2||term.len()>128||term.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
+    if term.len()<2||term.len()>128||term.starts_with('-')||term.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
     let (a,exe)=active_adapter(manager,enabled)?;
     let search=a.search.ok_or("Search is not available for this adapter.")?;
-    search(&exe,&term)
+    let mut rows=search(&exe,&term)?;
+    if rows.len()>500{return Err("Too many search results; narrow the query.".into());}
+    if rows.iter().any(|row|row.identity.manager!=manager||!valid_identity(&row.identity)){return Err("Adapter returned an invalid package identity.".into());}
+    rows.sort_by(|a,b|(&a.identity.source,&a.identity.scope,&a.identity.id).cmp(&(&b.identity.source,&b.identity.scope,&b.identity.id)));
+    if rows.windows(2).any(|p|p[0].identity==p[1].identity&&p[0].version!=p[1].version){return Err("Search returned conflicting package versions.".into());}
+    rows.dedup_by(|a,b|a.identity==b.identity);
+    Ok(rows)
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct SearchResult{pub manager:String,pub items:Vec<InstalledPackage>,pub error:Option<String>}
+pub fn search_many(managers:&[String],enabled:&[String],term:&str)->Result<Vec<SearchResult>,String>{
+    if managers.is_empty()||managers.len()>12{return Err("Select between one and twelve package sources.".into());}
+    let mut seen=std::collections::HashSet::new();
+    if managers.iter().any(|id|!seen.insert(id)||!enabled.contains(id)){return Err("Search sources must be unique and enabled on this device.".into());}
+    Ok(managers.iter().map(|manager|match search(manager,enabled,term){
+        Ok(items)=>SearchResult{manager:manager.clone(),items,error:None},
+        Err(error)=>SearchResult{manager:manager.clone(),items:vec![],error:Some(error)}
+    }).collect())
+}
+#[tauri::command]
+pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<String>,query:String)->Result<Vec<SearchResult>,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    let enabled=enabled_from_settings(&dir)?;
+    tauri::async_runtime::spawn_blocking(move||search_many(&managers,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
 }
 #[tauri::command]
 pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->Result<Vec<String>,String>{
@@ -110,6 +134,12 @@ mod tests{
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}
     #[test]fn disabled_inventory_does_not_execute(){assert!(inventory("apt",&[]).unwrap_err().contains("Enable"));}
+    #[test]fn multi_search_rejects_disabled_or_duplicate_sources(){
+        assert!(search_many(&["apt".into()],&[],"foo").is_err());
+        assert!(search_many(&["apt".into(),"apt".into()],&["apt".into()],"foo").is_err());
+        let rows=search_many(&["apt".into(),"brew".into()],&["apt".into(),"brew".into()],"--help").unwrap();
+        assert_eq!(rows.len(),2);assert!(rows.iter().all(|r|r.items.is_empty()&&r.error.is_some()));
+    }
 }
 
 pub use operations::PackageOperations;

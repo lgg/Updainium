@@ -4,7 +4,7 @@ use std::time::Instant;
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub command:Vec<String>,pub token:String}
-struct StoredPlan{plan:Plan,created:Instant}
+struct StoredPlan{plan:Plan,created:Instant,executable:std::path::PathBuf}
 #[derive(Default)]
 pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>}
 #[derive(Serialize)]
@@ -38,9 +38,11 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),St
 pub(super) fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
     let (a,exe)=active_adapter(&identity.manager,enabled)?;
     if let Some(observe)=a.observe{return observe(&exe,identity);}
-    Ok(inventory(&identity.manager,enabled)?.into_iter().find(|row|row.identity==*identity).map(|row|row.version))
+    inventory(&identity.manager,enabled)?.into_iter().find(|row|row.identity==*identity).map(|row|Some(row.version))
+        .ok_or_else(||"Package identity was not found in the partial inventory; installed state is unknown.".into())
 }
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
+    if !valid_identity(&identity){return Err("Invalid package identity.".into());}
     checked_source(dir,&identity,&action)?;
     let command=operation_args(&identity,&action)?;
     let enabled=enabled_from_settings(dir)?;
@@ -63,8 +65,10 @@ pub async fn package_manager_plan(app:tauri::AppHandle,identity:PackageIdentity,
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<PackageOperations>();
         let _guard=state.operation.try_lock().map_err(|_|"Another native package operation is active.")?;
+        let enabled=enabled_from_settings(&dir)?;
+        let (_,executable)=active_adapter(&identity.manager,&enabled)?;
         let plan=plan_for(&dir,identity,action)?;
-        *state.plan.lock().map_err(|_|"Cannot store package plan.")?=Some(StoredPlan{plan:plan.clone(),created:Instant::now()});
+        *state.plan.lock().map_err(|_|"Cannot store package plan.")?=Some(StoredPlan{plan:plan.clone(),created:Instant::now(),executable});
         Ok(plan)
     }).await.map_err(|_|"Could not prepare package operation.")?
 }
@@ -74,8 +78,12 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<PackageOperations>();
         let _guard=state.operation.try_lock().map_err(|_|"Another native package operation is active.")?;
-        let stored=state.plan.lock().map_err(|_|"Cannot read package plan.")?.take().ok_or("No pending native plan.")?;
-        if stored.plan.token!=token||stored.created.elapsed()>Duration::from_secs(120){return Err("The native operation plan has expired or changed.".into());}
+        let stored={
+            let mut slot=state.plan.lock().map_err(|_|"Cannot read package plan.")?;
+            let pending=slot.as_ref().ok_or("No pending native plan.")?;
+            if pending.plan.token!=token||pending.created.elapsed()>Duration::from_secs(120){return Err("The native operation plan has expired or changed.".into());}
+            slot.take().ok_or("No pending native plan.")?
+        };
         let p=stored.plan;
         checked_source(&dir,&p.identity,&p.action)?;
         let enabled=enabled_from_settings(&dir)?;
@@ -83,6 +91,13 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         if from!=p.from{return Err("Installed version changed. Review a new plan.".into());}
         let (a,exe)=active_adapter(&p.identity.manager,&enabled)?;
         let args=operation_args(&p.identity,&p.action)?;
+        if exe!=stored.executable||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
+        if p.action=="install"{
+            let search=a.search.ok_or("Installation requires exact remote lookup.")?;
+            if !search(&exe,&p.identity.id.to_ascii_lowercase())?.iter().any(|row|row.identity==p.identity){
+                return Err("Exact package is no longer available from the selected source.".into());
+            }
+        }
         // Failures after starting a mutating process are ambiguous until its installed state can be checked.
         let success=runner::mutate(&exe,&args);
         let after=observed(&p.identity,&enabled);

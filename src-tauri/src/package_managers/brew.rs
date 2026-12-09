@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:None,observe:None,mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:Some(search),observe:None,mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{parse(&query(exe,&["info","--json=v2","--installed"])? )}
 fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
     let root:serde_json::Value=serde_json::from_str(text).map_err(|_|"Invalid Homebrew inventory JSON.")?;
@@ -19,3 +19,55 @@ fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
     Ok(result)
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn formula_and_cask(){let a=parse(r#"{"formulae":[{"full_name":"foo","tap":"homebrew/core","linked_keg":"1","installed":[{"version":"1"}]}],"casks":[{"token":"bar","tap":"homebrew/cask","installed":"2"}]}"#).unwrap();assert_eq!(a.len(),2);assert_ne!(a[0].identity.source,a[1].identity.source);}}
+
+fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
+    if !term.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)||!term.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b)){
+        return Err("Homebrew search requires a literal package-name fragment.".into());
+    }
+    let pattern=format!("/{}/",term.replace('.',r"\.").replace('+',r"\+"));
+    let mut result=vec![];
+    for kind in ["formula","cask"]{
+        let flag=format!("--{kind}");
+        let names=parse_search_names(&query(exe,&["search",&flag,&pattern])?)?;
+        if names.is_empty(){continue;}
+        let mut args=args(&["info","--json=v2",&flag]);args.extend(names);
+        result.extend(parse_available(&runner::run(exe,&args,Duration::from_secs(60))?,kind,term)?);
+    }
+    Ok(result)
+}
+fn parse_search_names(output:&str)->Result<Vec<String>,String>{
+    let mut names=std::collections::BTreeSet::new();
+    for name in output.split_whitespace(){
+        if name=="✔"{continue;}
+        if !atom(name)||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-/@".contains(&b)){
+            return Err("Unexpected Homebrew search output.".into());
+        }
+        names.insert(name.to_owned());
+        if names.len()>50{return Err("Too many Homebrew matches. Narrow the search.".into());}
+    }
+    Ok(names.into_iter().collect())
+}
+fn parse_available(text:&str,kind:&str,term:&str)->Result<Vec<InstalledPackage>,String>{
+    let root:serde_json::Value=serde_json::from_str(text).map_err(|_|"Invalid Homebrew metadata JSON.")?;
+    let key=if kind=="formula"{"formulae"}else{"casks"};
+    let mut result=vec![];
+    for value in root[key].as_array().ok_or("Missing Homebrew package metadata.")?{
+        let id=if kind=="formula"{value["full_name"].as_str()}else{value["full_token"].as_str().or_else(||value["token"].as_str())};
+        let version=if kind=="formula"{value["versions"]["stable"].as_str()}else{value["version"].as_str()};
+        let (Some(id),Some(tap),Some(version))=(id,value["tap"].as_str(),version) else{continue};
+        if !id.to_ascii_lowercase().contains(term){continue;}
+        if let Some(row)=package("brew",&format!("{kind}:{tap}"),"unknown",id,version){result.push(row);}
+    }
+    Ok(result)
+}
+#[cfg(test)]
+mod search_tests{
+    use super::*;
+    #[test]fn exact_tap_and_kind(){
+        let text=r#"{"formulae":[{"full_name":"foo","tap":"homebrew/core","versions":{"stable":"2.0"}},{"full_name":"acme/tools/foo","tap":"acme/tools","versions":{"stable":"3.0"}}]}"#;
+        let result=parse_available(text,"formula","foo").unwrap();
+        assert_eq!(result.len(),2);assert_eq!(result[1].identity.source,"formula:acme/tools");
+        assert!(parse_search_names("--help").is_err());
+        assert_eq!(parse_search_names("foo\nacme/tools/foo\n").unwrap().len(),2);
+    }
+}
