@@ -96,8 +96,12 @@ pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     let raw=ctx.command(exe,&["--user","show","--no-pager","--property=Id,Names,LoadState,UnitFileState,FragmentPath,DropInPaths,ActiveState,TriggeredBy,RequiredBy,PartOf,BoundBy,ConsistsOf","--",id])?;
     let p=properties(&raw)?;
     let v=|key:&str|p.get(key).copied().unwrap_or("");
+    let file_rows=ctx.command(exe,&["--user","list-unit-files","--no-legend","--no-pager","--full","--",id])?;
+    let mut matching=file_rows.lines().filter_map(|line|{let mut fields=line.split_whitespace();let name=fields.next()?;let state=fields.next()?;if name==id{Some(state)}else{None}});
+    let configured=matching.next().ok_or("Exact unit-file state is unavailable.")?;
+    if matching.next().is_some(){return Err("Ambiguous unit-file state.".into());}
     for required in ["Id","Names","LoadState","UnitFileState","FragmentPath","DropInPaths","ActiveState","TriggeredBy","RequiredBy","PartOf","BoundBy","ConsistsOf"]{if !p.contains_key(required){return Err("Incomplete native service evidence.".into());}}
-    if v("Id")!=id||v("Names")!=id||v("LoadState")!="loaded"||!matches!(v("UnitFileState"),"enabled"|"disabled")||["DropInPaths","TriggeredBy","RequiredBy","PartOf","BoundBy","ConsistsOf"].iter().any(|key|!v(key).is_empty()){return Err("Service aliases, activation dependencies, drop-ins or protected states need native review.".into());}
+    if v("Id")!=id||v("Names")!=id||v("LoadState")!="loaded"||!matches!(configured,"enabled"|"disabled")||["DropInPaths","TriggeredBy","RequiredBy","PartOf","BoundBy","ConsistsOf"].iter().any(|key|!v(key).is_empty()){return Err("Service aliases, activation dependencies, drop-ins or protected states need native review.".into());}
     let root=user_config()?;let path=root.join(id);
     if Path::new(v("FragmentPath"))!=path||!user_file(&path)||std::fs::canonicalize(&path).ok().as_deref()!=Some(path.as_path()){return Err("Service is not an exact user-owned local unit definition.".into());}
     let mut text=String::new();
@@ -105,10 +109,10 @@ pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     crate::open_regular_file(&path)?.take(128*1024+1).read_to_string(&mut text).map_err(|_|"Cannot read user unit.")?;
     if text.len()>128*1024{return Err("User unit exceeds size limit.".into());}
     let target=install_target(&text)?;
-    exact_links(&root,&path,id,&target,v("UnitFileState")=="enabled",ctx)?;
-    let mut row=readonly("systemd-user",id,id,"user","service",&target,v("UnitFileState"),v("ActiveState"),"");
+    exact_links(&root,&path,id,&target,configured=="enabled",ctx)?;
+    let mut row=readonly("systemd-user",id,id,"user","service",&target,configured,v("ActiveState"),"");
     row.can_toggle=true;row.limitation=None;
-    row.revision=Some(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,v("UnitFileState"),v("FragmentPath"),&target,&text)).map_err(|_|"Cannot encode unit evidence.")?)));
+    row.revision=Some(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,configured,v("FragmentPath"),&target,&text)).map_err(|_|"Cannot encode unit evidence.")?)));
     Ok(row)
 }
 pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{

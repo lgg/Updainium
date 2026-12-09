@@ -1,7 +1,7 @@
 {
   "name": "updainium",
-  "version": "1.9.0",
-  "description": "Track desktop releases and manage Windows portable applications",
+  "version": "2.0.0",
+  "description": "Track desktop releases and manage supported native and portable applications",
   "type": "module",
   "imports": {
     "#lib": "./src/lib/index.js",

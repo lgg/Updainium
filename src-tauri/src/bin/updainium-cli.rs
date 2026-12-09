@@ -118,7 +118,7 @@ fn main() -> ExitCode {
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
             "scheme":"updainium","readOnly":["list","updates","status","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings","native-track","native-install","native-update","native-uninstall"],
-            "portable":cfg!(windows),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
+            "portable":cfg!(any(windows,target_os="linux")),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
                 Ok(data) => println!("{data}"),

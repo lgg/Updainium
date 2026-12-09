@@ -5,7 +5,7 @@
 
 # Updainium — lgg fork
 
-Version **1.9.0** adds optional native package manager tracking, unified search, authenticated release sources and portable preference backups with opt-in Gist synchronization. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
+The 2.0.0 development branch combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. The candidate is not yet a published or verified release.
 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
@@ -124,7 +124,7 @@ Yes. Updainium can track public GitHub repositories, check their releases, and i
 <details>
 <summary>Does Updainium support AppImage updates?</summary>
 
-Yes. You can configure your preferred release asset extensions, including `.AppImage`, so Updainium can select the appropriate Linux download when one is available. It downloads the new AppImage and opens it; replacing the old file is up to you.
+Yes. Ordinary AppImage tracking downloads and opens the selected asset. The new managed Linux AppImage mode additionally stages type-2 packages in a dedicated local directory, selects the active version atomically and supports retained versions, launch and rollback. See [managed AppImages](docs/appimage-management.md) for restrictions and verification requirements.
 
 </details>
 
@@ -262,13 +262,17 @@ Release checks and downloads require network access. Your catalog, settings, and
 [codespaces-shield]: https://github.com/codespaces/badge.svg
 
 
+## Startup and application storage
+
+Use the Startup view for explicitly requested adapter inventories. Linux XDG entries and eligible reviewed user systemd services support enable/disable; unsupported sources and system services remain read-only. The Storage view measures managed application and retained package sizes, checks local file integrity and previews safe, selected cache cleanup. See [startup adapters](docs/startup-adapters.md), [storage management](docs/storage-management.md) and [2.0.0 verification](docs/verification-2.0.0.md).
+
 ## Managed Windows portable ZIP applications
 
 In Add/Edit app, choose **Portable (ZIP, managed folder)**, then pick an empty app-specific folder or use the default portable root (configurable in Settings). Select a Windows ZIP with an asset pattern if the release contains multiple archives. For example, use `^WebTorrent-v.*-win\.zip$` with the WebTorrent Desktop repository; enter `WebTorrent.exe` if needed. If multiple executables exist, automatic detection prefers a unique repository-named executable and otherwise lists candidate paths rather than guessing between them. The executable path is relative to the extracted folder (a single enclosing directory is flattened).
 
 The manager stores installed versions and file hashes in a local manifest, stages each update on the same volume, retains the last intact previous version, and preserves files that were added or modified by the user. If a new package conflicts with modified data, installation stops rather than overwriting it. Close the application before installation, update, rollback or uninstall. Uninstall preserves user files and the previous version; removing a catalog entry does not delete its installation. Non-empty unmanaged folders and reparse points are rejected. Only local Windows drive paths and ZIP archives are supported; portable ZIP does not guarantee that the upstream application stores its settings locally. The feature uses Windows PowerShell 5.1 and .NET ZIP support. Ordinary installers retain their existing behavior.
 
-Portable source paths are included in exported catalog backups; the global default root stays local to the device. Existing unmanaged portable installations cannot be adopted automatically: choose a new empty folder. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
+Machine-specific portable source paths and the global default root stay local to the device and are not restored from portable backups. Existing unmanaged portable installations cannot be adopted automatically: choose a new empty folder. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
 
 Portable ZIP management requires Windows PowerShell 5.1 and .NET Framework 4.7.2 or later. A managed directory can be reattached by adding the same repository and selecting the same folder. Source URL and directory ownership are checked, and interrupted swaps are recovered before the next operation. If the main executable is missing, the current package can be reinstalled. Portable installation cannot be paused or cancelled once the transactional file operation begins. Automatically selected ZIPs must be unambiguous; use a filename pattern for unusual releases. Bulk updates require a published checksum or already verified asset, and the downloaded archive is checked again from the same open stream before extraction.
 
