@@ -101,15 +101,15 @@ fn main() -> ExitCode {
     let args: Result<Vec<_>,_> = std::env::args_os().skip(1).map(|a|a.into_string()).collect();
     let Ok(args) = args else { eprintln!("Arguments must be valid Unicode."); return ExitCode::from(2); };
     if args==["managers"]||args==["managers","--json"]{
-        match external_store::config_dir().and_then(|dir|updainium_lib::package_managers::enabled_from_settings(&dir)){
-            Ok(enabled)=>{println!("{}",serde_json::json!({"apiVersion":1,"managers":updainium_lib::package_managers::discover(&enabled)}));return ExitCode::SUCCESS;}
+        match external_store::config_dir().and_then(|dir|{let enabled=updainium_lib::package_managers::enabled_from_settings(&dir)?;updainium_lib::package_managers::discover_at(&dir,&enabled)}){
+            Ok(managers)=>{println!("{}",serde_json::json!({"apiVersion":1,"managers":managers}));return ExitCode::SUCCESS;}
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }
     }
     if args.first().is_some_and(|verb|verb=="manager-version"){
         let manager=match args.as_slice(){[_,manager]=>manager,[_,manager,flag] if flag=="--json"=>manager,_=>{eprintln!("Invalid manager version query.");return ExitCode::from(2);}};
         use updainium_lib::package_managers as pm;
-        match external_store::config_dir().and_then(|dir|pm::enabled_from_settings(&dir)).and_then(|enabled|pm::manager_version(manager,&enabled)){
+        match external_store::config_dir().and_then(|dir|{let enabled=pm::enabled_from_settings(&dir)?;pm::manager_version_at(&dir,manager,&enabled)}){
             Ok(version)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"manager":manager,"version":version}));return ExitCode::SUCCESS;}
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }
@@ -119,7 +119,7 @@ fn main() -> ExitCode {
         let [_,manager,source,scope,id]=fields else{eprintln!("Invalid package update query. See --help.");return ExitCode::from(2);};
         use updainium_lib::package_managers as pm;
         let identity=pm::PackageIdentity{manager:manager.clone(),source:source.clone(),scope:scope.clone(),id:id.clone()};
-        match external_store::config_dir().and_then(|dir|pm::enabled_from_settings(&dir)).and_then(|enabled|pm::check_update(&identity,&enabled)){
+        match external_store::config_dir().and_then(|dir|{let enabled=pm::enabled_from_settings(&dir)?;pm::check_update_at(&dir,&identity,&enabled)}){
             Ok(result)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"update":result}));return ExitCode::SUCCESS;}
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }
@@ -132,7 +132,7 @@ fn main() -> ExitCode {
         };
         let managers:Vec<_>=managers.split(',').map(str::to_owned).collect();
         use updainium_lib::package_managers as pm;
-        match external_store::config_dir().and_then(|dir|pm::enabled_from_settings(&dir)).and_then(|enabled|pm::search_many(&managers,&enabled,term)){
+        match external_store::config_dir().and_then(|dir|{let enabled=pm::enabled_from_settings(&dir)?;pm::search_many_at(&dir,&managers,&enabled,term)}){
             Ok(results)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"results":results}));return ExitCode::SUCCESS;}
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }
@@ -147,7 +147,7 @@ fn main() -> ExitCode {
         };
         let Some((manager,term))=data else{eprintln!("Invalid package query. See --help.");return ExitCode::from(2);};
         use updainium_lib::package_managers as pm;
-        match external_store::config_dir().and_then(|dir|pm::enabled_from_settings(&dir)).and_then(|enabled|match term{Some(term)=>pm::search(manager,&enabled,term),None=>pm::inventory(manager,&enabled)}){
+        match external_store::config_dir().and_then(|dir|{let enabled=pm::enabled_from_settings(&dir)?;match term{Some(term)=>pm::search_at(&dir,manager,&enabled,term),None=>pm::inventory_at(&dir,manager,&enabled)}}){
             Ok(items)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"packages":items}));return ExitCode::SUCCESS;}
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }

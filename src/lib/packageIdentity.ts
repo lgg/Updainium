@@ -1,13 +1,14 @@
 export const managerIds=["winget","msstore","scoop","chocolatey","brew","flatpak","snap","apt","dnf","pacman","aur","macports"] as const;
-export type ManagerId=typeof managerIds[number];
+export type ManagerId=typeof managerIds[number]|`ext-${string}`;
+export function validManagerId(value:unknown):value is ManagerId{return typeof value==="string"&&((managerIds as readonly string[]).includes(value)||/^ext-[a-z][a-z0-9-]{0,47}$/.test(value));}
 export type PackageIdentity={manager:ManagerId;source:string;scope:"user"|"system"|"unknown";id:string};
 export type InstalledPackage={identity:PackageIdentity;version:string};
-export type ManagerInfo={id:ManagerId;name:string;available:boolean;enabled:boolean;inventory:boolean;search:boolean;updateCheck:boolean;contractVersion:number};
+export type ManagerInfo={id:ManagerId;name:string;available:boolean;enabled:boolean;inventory:boolean;search:boolean;updateCheck:boolean;contractVersion:number;external?:boolean};
 const atom=(s:unknown):s is string=>typeof s==="string"&&/^[a-z0-9][a-z0-9._+:/@-]{0,255}$/i.test(s)&&!s.includes("..")&&!s.includes("://");
 export function validPackageIdentity(value:unknown):value is PackageIdentity{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const p=value as Record<string,unknown>;
-  return Object.keys(p).length===4&&managerIds.includes(p.manager as ManagerId)&&atom(p.id)&&atom(p.source)&&typeof p.scope==="string"&&["user","system","unknown"].includes(p.scope);
+  return Object.keys(p).length===4&&validManagerId(p.manager)&&atom(p.id)&&atom(p.source)&&typeof p.scope==="string"&&["user","system","unknown"].includes(p.scope);
 }
 export function packageUrl(p:PackageIdentity):string{
   if(!validPackageIdentity(p))throw new Error("Invalid package identity.");

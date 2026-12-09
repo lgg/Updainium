@@ -1,5 +1,6 @@
 pub(crate) mod runner;
 pub mod operations;
+pub mod extension;
 mod winget;
 mod scoop;
 mod chocolatey;
@@ -24,7 +25,7 @@ pub struct PackageIdentity{pub manager:String,pub source:String,pub scope:String
 pub struct InstalledPackage{pub identity:PackageIdentity,pub version:String}
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub search:bool,pub update_check:bool,pub contract_version:u32}
+pub struct ManagerInfo{pub id:String,pub name:String,pub available:bool,pub enabled:bool,pub inventory:bool,pub search:bool,pub update_check:bool,pub contract_version:u32,pub external:bool}
 type InventoryFn=fn(&Path)->Result<Vec<InstalledPackage>,String>;
 type SearchFn=fn(&Path,&str)->Result<Vec<InstalledPackage>,String>;
 type ObserveFn=fn(&Path,&PackageIdentity)->Result<Option<String>,String>;
@@ -44,31 +45,46 @@ fn active_adapter(manager:&str,enabled:&[String])->Result<(Adapter,std::path::Pa
     let exe=runner::find(a.executables).ok_or("Package manager executable is unavailable.")?;
     Ok((a,exe))
 }
-pub fn search(manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
+fn validate_term(term:&str)->Result<String,String>{
     if runner::cancelled(){return Err("Package query cancelled.".into());}
     let term=term.trim().to_ascii_lowercase();
     if term.len()<2||term.len()>128||term.starts_with('-')||term.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
-    let (a,exe)=active_adapter(manager,enabled)?;
-    let search=a.search.ok_or("Search is not available for this adapter.")?;
-    let mut rows=search(&exe,&term)?;
-    if rows.len()>500{return Err("Too many search results; narrow the query.".into());}
-    if rows.iter().any(|row|row.identity.manager!=manager||!valid_identity(&row.identity)){return Err("Adapter returned an invalid package identity.".into());}
+    Ok(term)
+}
+fn normalize_rows(mut rows:Vec<InstalledPackage>,manager:&str,limit:usize)->Result<Vec<InstalledPackage>,String>{
+    if rows.len()>limit{return Err("Package results exceed the limit; narrow the query.".into());}
+    if rows.iter().any(|row|row.identity.manager!=manager||!valid_identity(&row.identity)||row.version.is_empty()||row.version.len()>256||row.version.chars().any(char::is_control)){return Err("Adapter returned an invalid package identity or version.".into());}
     rows.sort_by(|a,b|(&a.identity.source,&a.identity.scope,&a.identity.id).cmp(&(&b.identity.source,&b.identity.scope,&b.identity.id)));
     if rows.windows(2).any(|p|p[0].identity==p[1].identity&&p[0].version!=p[1].version){return Err("Search returned conflicting package versions.".into());}
     rows.dedup_by(|a,b|a.identity==b.identity);
     Ok(rows)
 }
+pub fn search(manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
+    let term=validate_term(term)?;
+    let (a,exe)=active_adapter(manager,enabled)?;
+    let search=a.search.ok_or("Search is not available for this adapter.")?;
+    normalize_rows(search(&exe,&term)?,manager,500)
+}
+pub fn search_at(dir:&Path,manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
+    if extension::valid_id(manager){extension::search(dir,enabled,manager,term)}else{search(manager,enabled,term)}
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct SearchResult{pub manager:String,pub items:Vec<InstalledPackage>,pub error:Option<String>}
-pub fn search_many(managers:&[String],enabled:&[String],term:&str)->Result<Vec<SearchResult>,String>{
-    if managers.is_empty()||managers.len()>12{return Err("Select between one and twelve package sources.".into());}
+fn search_many_with(managers:&[String],enabled:&[String],query:impl Fn(&str)->Result<Vec<InstalledPackage>,String>)->Result<Vec<SearchResult>,String>{
+    if managers.is_empty()||managers.len()>28{return Err("Select between one and twenty-eight package sources.".into());}
     let mut seen=std::collections::HashSet::new();
     if managers.iter().any(|id|!seen.insert(id)||!enabled.contains(id)){return Err("Search sources must be unique and enabled on this device.".into());}
-    Ok(managers.iter().map(|manager|match search(manager,enabled,term){
+    Ok(managers.iter().map(|manager|match query(manager){
         Ok(items)=>SearchResult{manager:manager.clone(),items,error:None},
         Err(error)=>SearchResult{manager:manager.clone(),items:vec![],error:Some(error)}
     }).collect())
+}
+pub fn search_many(managers:&[String],enabled:&[String],term:&str)->Result<Vec<SearchResult>,String>{
+    search_many_with(managers,enabled,|manager|search(manager,enabled,term))
+}
+pub fn search_many_at(dir:&Path,managers:&[String],enabled:&[String],term:&str)->Result<Vec<SearchResult>,String>{
+    search_many_with(managers,enabled,|manager|search_at(dir,manager,enabled,term))
 }
 #[tauri::command]
 pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<String>,query:String,request_id:Option<String>)->Result<Vec<SearchResult>,String>{
@@ -77,8 +93,8 @@ pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<Strin
     let ticket=match request_id{Some(id)=>Some(app.state::<SearchState>().begin(id)?),None=>None};
     tauri::async_runtime::spawn_blocking(move||{
         if let Some(ticket)=ticket{
-            runner::with_cancel(ticket.flag.clone(),||search_many(&managers,&enabled,&query))
-        }else{search_many(&managers,&enabled,&query)}
+            runner::with_cancel(ticket.flag.clone(),||search_many_at(&dir,&managers,&enabled,&query))
+        }else{search_many_at(&dir,&managers,&enabled,&query)}
     }).await.map_err(|_|"Package search task failed.")?
 }
 use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
@@ -112,11 +128,14 @@ pub fn check_update(identity:&PackageIdentity,enabled:&[String])->Result<UpdateC
     let check=a.update_check.ok_or("Reliable update detection is unavailable for this adapter.")?;
     check(&exe,identity)
 }
+pub fn check_update_at(dir:&Path,identity:&PackageIdentity,enabled:&[String])->Result<UpdateCheck,String>{
+    if extension::valid_id(&identity.manager){extension::check_update(dir,enabled,identity)}else{check_update(identity,enabled)}
+}
 #[tauri::command]
 pub async fn package_manager_check_update(app:tauri::AppHandle,identity:PackageIdentity)->Result<UpdateCheck,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    tauri::async_runtime::spawn_blocking(move||check_update(&identity,&enabled)).await.map_err(|_|"Package update query failed.")?
+    tauri::async_runtime::spawn_blocking(move||check_update_at(&dir,&identity,&enabled)).await.map_err(|_|"Package update query failed.")?
 }
 #[tauri::command]
 pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->Result<Vec<String>,String>{
@@ -124,6 +143,7 @@ pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->R
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     if operations::read_pending(&dir)?.is_some(){return Ok(vec![]);}
     let enabled=enabled_from_settings(&dir)?;
+    if extension::valid_id(&identity.manager){return extension::actions(&dir,&enabled,&identity);}
     let Ok((a,_))=active_adapter(&identity.manager,&enabled) else{return Ok(vec![])};
     let mut actions=vec![];
     if a.update_check.is_some(){actions.push("check-update".to_owned());}
@@ -134,7 +154,7 @@ pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->R
 }
 fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+:/@".contains(&b))&&!s.contains("..")&&!s.contains("://")}
 pub fn valid_identity(p:&PackageIdentity)->bool{
-    adapters().iter().any(|a|a.id==p.manager)&&atom(&p.source)&&atom(&p.id)&&matches!(p.scope.as_str(),"user"|"system"|"unknown")
+    (adapters().iter().any(|a|a.id==p.manager)||extension::valid_id(&p.manager))&&atom(&p.source)&&atom(&p.id)&&matches!(p.scope.as_str(),"user"|"system"|"unknown")
 }
 pub fn package(manager:&str,source:&str,scope:&str,id:&str,version:&str)->Option<InstalledPackage>{
     let identity=PackageIdentity{manager:manager.into(),source:source.into(),scope:scope.into(),id:id.into()};
@@ -149,24 +169,34 @@ pub fn enabled_from_settings(dir:&Path)->Result<Vec<String>,String>{
     Ok(root["plugins"]["packageManagers"]["enabled"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned)).collect())
 }
 pub fn discover(enabled:&[String])->Vec<ManagerInfo>{
-    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.search.is_some(),update_check:a.update_check.is_some(),contract_version:CONTRACT_VERSION}).collect()
+    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id.into(),name:a.name.into(),available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.search.is_some(),update_check:a.update_check.is_some(),contract_version:CONTRACT_VERSION,external:false}).collect()
+}
+pub fn discover_at(dir:&Path,enabled:&[String])->Result<Vec<ManagerInfo>,String>{
+    let mut managers=discover(enabled);managers.extend(extension::discover(dir,enabled)?);Ok(managers)
 }
 pub fn inventory(manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,String>{
     let (adapter,exe)=active_adapter(manager,enabled)?;
     let list=adapter.inventory.ok_or("Reliable inventory is not implemented for this manager.")?;
-    let mut result=list(&exe)?;
-    if result.len()>20_000{return Err("Package inventory exceeds the limit.".into());}
-    result.sort_by(|a,b|(&a.identity.source,&a.identity.scope,&a.identity.id).cmp(&(&b.identity.source,&b.identity.scope,&b.identity.id)));
-    // Conflicting records must not be reduced to an arbitrary version.
-    if result.windows(2).any(|p|p[0].identity==p[1].identity&&p[0].version!=p[1].version){return Err("Package inventory has conflicting identities.".into());}
-    result.dedup_by(|a,b|a.identity==b.identity);
-    Ok(result)
+    normalize_rows(list(&exe)?,manager,20_000)
+}
+pub fn inventory_at(dir:&Path,manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,String>{
+    if extension::valid_id(manager){extension::inventory(dir,enabled,manager)}else{inventory(manager,enabled)}
+}
+pub fn observed_at(dir:&Path,p:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
+    if !valid_identity(p){return Err("Invalid package identity.".into());}
+    if extension::valid_id(&p.manager){
+        return extension::inventory(dir,enabled,&p.manager)?.into_iter().find(|row|row.identity==*p).map(|row|Some(row.version)).ok_or("Installed state is unknown in the external inventory.".into());
+    }
+    operations::observed(p,enabled)
 }
 pub fn manager_version(manager:&str,enabled:&[String])->Result<String,String>{
     let (_,exe)=active_adapter(manager,enabled)?;
     let argument=if matches!(manager,"snap"|"macports"){"version"}else{"--version"};
     let output=runner::run(&exe,&args(&[argument]),Duration::from_secs(15))?;
     parse_manager_version(&output)
+}
+pub fn manager_version_at(dir:&Path,manager:&str,enabled:&[String])->Result<String,String>{
+    if extension::valid_id(manager){extension::version(dir,enabled,manager)}else{manager_version(manager,enabled)}
 }
 fn parse_manager_version(output:&str)->Result<String,String>{
     // Return only a bounded version token, not environment paths or arbitrary diagnostics.
@@ -184,25 +214,25 @@ fn parse_manager_version(output:&str)->Result<String,String>{
 pub async fn package_manager_version(app:tauri::AppHandle,manager:String)->Result<String,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    tauri::async_runtime::spawn_blocking(move||manager_version(&manager,&enabled)).await.map_err(|_|"Manager version query failed.")?
+    tauri::async_runtime::spawn_blocking(move||manager_version_at(&dir,&manager,&enabled)).await.map_err(|_|"Manager version query failed.")?
 }
 #[tauri::command]
 pub fn package_manager_discover(app:tauri::AppHandle)->Result<Vec<ManagerInfo>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
-    Ok(discover(&enabled_from_settings(&dir)?))
+    discover_at(&dir,&enabled_from_settings(&dir)?)
 }
 #[tauri::command]
 pub async fn package_manager_inventory(app:tauri::AppHandle,manager:String)->Result<Vec<InstalledPackage>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    tauri::async_runtime::spawn_blocking(move||inventory(&manager,&enabled)).await.map_err(|_|"Package inventory task failed.")?
+    tauri::async_runtime::spawn_blocking(move||inventory_at(&dir,&manager,&enabled)).await.map_err(|_|"Package inventory task failed.")?
 }
 #[tauri::command]
 pub async fn package_manager_installed(app:tauri::AppHandle,identity:PackageIdentity)->Result<Option<String>,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    tauri::async_runtime::spawn_blocking(move||operations::observed(&identity,&enabled)).await.map_err(|_|"Package observation failed.")?
+    tauri::async_runtime::spawn_blocking(move||observed_at(&dir,&identity,&enabled)).await.map_err(|_|"Package observation failed.")?
 }
 #[cfg(test)]
 mod tests{
@@ -236,5 +266,5 @@ pub use operations::PackageOperations;
 pub async fn package_manager_search(app:tauri::AppHandle,manager:String,query:String)->Result<Vec<InstalledPackage>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    tauri::async_runtime::spawn_blocking(move||search(&manager,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
+    tauri::async_runtime::spawn_blocking(move||search_at(&dir,&manager,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
 }

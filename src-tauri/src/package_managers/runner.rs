@@ -61,11 +61,23 @@ pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
     Ok(out)
 }
 pub fn run_status(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32])->Result<(i32,String),String>{
+    run_status_inner(exe,args,timeout,accepted,false)
+}
+pub fn run_isolated(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
+    run_status_inner(exe,args,timeout,&[0],true).map(|(_,out)|out)
+}
+fn run_status_inner(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32],isolated:bool)->Result<(i32,String),String>{
     if cancelled(){return Err("Package query cancelled.".into());}
     let tmp=TempDir::new()?;
     let out=tmp.path().join("stdout");
     let err=tmp.path().join("stderr");
     let mut command=command_for(exe)?;
+    if isolated{
+        command.env_clear();
+        for key in ["PATH","HOME","USERPROFILE","SystemRoot","WINDIR","APPDATA","LOCALAPPDATA","TMP","TEMP","TMPDIR","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_RUNTIME_DIR"]{
+            if let Some(value)=env::var_os(key){command.env(key,value);}
+        }
+    }
     command.args(args).stdin(Stdio::null())
         .stdout(fs::File::create(&out).map_err(|_|"Cannot capture package output.")?)
         .stderr(fs::File::create(&err).map_err(|_|"Cannot capture package output.")?)

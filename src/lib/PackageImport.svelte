@@ -1,6 +1,7 @@
 <script lang="ts">
   import {invoke} from "@tauri-apps/api/core";
   import {onDestroy} from "svelte";
+  import {open} from "@tauri-apps/plugin-dialog";
   import {getSetting,setSetting} from "./settings.svelte";
   import {t} from "./i18n";
   import {packageUrl,selectedPackages,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
@@ -8,6 +9,24 @@
   import type {TrackedSource} from "./catalog";
   let {existing,catalog=[],onImport,disabled=false}:{existing:string[];catalog?:TrackedSource[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
   let managers=$state<ManagerInfo[]>([]);
+  type AdapterReview={manifest:{id:string;name:string;platform:string;executable:string;inventory:boolean;search:boolean;updateCheck:boolean;contractVersion:number};fingerprint:string};
+  let adapterPath=$state("");
+  let adapterReview=$state<AdapterReview|null>(null);
+  let trustConfirmed=$state(false);
+  async function reviewAdapter(){
+    const path=await open({multiple:false,directory:false,filters:[{name:"Adapter manifest",extensions:["json"]}]});
+    if(typeof path!=="string"||disposed)return;
+    adapterReview=null;trustConfirmed=false;adapterPath=path;
+    adapterReview=await invoke<AdapterReview>("package_adapter_preview",{manifestPath:path});
+  }
+  async function approveAdapter(){
+    if(!adapterReview||!trustConfirmed)return;
+    await invoke("package_adapter_register",{manifestPath:adapterPath,fingerprint:adapterReview.fingerprint});
+    adapterReview=null;trustConfirmed=false;adapterPath="";await discover();
+  }
+  async function removeAdapter(id:ManagerId){
+    await invoke("package_adapter_remove",{id});items=[];selected=new Set();manager=undefined;await discover();
+  }
   let versions=$state<Record<string,string>>({});
   let items=$state<InstalledPackage[]>([]);
   let manager=$state<ManagerId|"all"|undefined>();
@@ -95,11 +114,25 @@
   <h2>{t("packageManagers.title")}</h2>
   <p>{t("packageManagers.intro")}</p>
   <button type="button" disabled={busy||disabled} onclick={()=>run(discover)}>{t("packageManagers.discover")}</button>
+  <details>
+    <summary>{t("packageManagers.externalAdapters")}</summary>
+    <p>{t("packageManagers.externalWarning")}</p>
+    <button type="button" disabled={busy||disabled} onclick={()=>run(reviewAdapter)}>{t("packageManagers.reviewAdapter")}</button>
+    {#if adapterReview}
+      <p>{adapterReview.manifest.name} · {adapterReview.manifest.id} · {adapterReview.manifest.platform}</p>
+      <p>{adapterReview.manifest.executable}</p>
+      <p>SHA-256: <code style="overflow-wrap:anywhere">{adapterReview.fingerprint}</code></p>
+      <label><input type="checkbox" bind:checked={trustConfirmed} disabled={busy||disabled}/> {t("packageManagers.trustAdapter")}</label>
+      <button type="button" disabled={busy||disabled||!trustConfirmed} onclick={()=>run(approveAdapter)}>{t("packageManagers.approveAdapter")}</button>
+      <button type="button" disabled={busy||disabled} onclick={()=>{adapterReview=null;trustConfirmed=false;adapterPath="";}}>{t("packageManagers.cancelSearch")}</button>
+    {/if}
+  </details>
   {#each managers as m (m.id)}
     <div class="manager">
       <strong>{m.name}</strong> <span>{m.available?t("packageManagers.available"):t("packageManagers.unavailable")}</span>
       <label><input type="checkbox" checked={m.enabled} disabled={busy||disabled||(!m.enabled&&(!m.available||(!m.inventory&&!m.search)))||m.contractVersion!==1} onchange={e=>{const checked=e.currentTarget.checked;void run(()=>toggle(m.id,checked));}} /> {t("packageManagers.enable")}</label>
       {#if m.enabled&&m.available}<button type="button" disabled={busy||disabled} onclick={()=>run(()=>version(m.id))}>{versions[m.id]??t("packageManagers.managerVersion")}</button>{/if}
+      {#if m.external&&!m.enabled}<button type="button" disabled={busy||disabled} onclick={()=>run(()=>removeAdapter(m.id))}>{t("packageManagers.removeAdapter")}</button>{/if}
       {#if m.inventory}<button type="button" disabled={busy||disabled||!m.available||!m.enabled||m.contractVersion!==1} onclick={()=>run(()=>inventory(m.id))}>{t("packageManagers.inventory")}</button>{:else}<small>{t("packageManagers.noInventory")}</small>{/if}
     </div>
   {/each}
