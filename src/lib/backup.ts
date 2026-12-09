@@ -104,8 +104,9 @@ export function parseBackup(text: string): Backup {
     ids.add(source.id);
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
-    if(validPackageIdentity(pkg)){result.package=pkg;return result;}
+    if(validPackageIdentity(pkg)){result.package=pkg;}
     for (const key of ["appIdentifier", "assetExtension", "assetPattern"] as const) {
+      if(result.package)continue;
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
         result[key] = source[key];

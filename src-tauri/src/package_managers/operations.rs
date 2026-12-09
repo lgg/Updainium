@@ -34,6 +34,8 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),St
     Ok(())
 }
 fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
+    if !enabled.iter().any(|id|id==&identity.manager){return Err("Package manager is disabled on this device.".into());}
+    if identity.manager=="flatpak"&&std::env::consts::OS=="linux"{let exe=runner::find(&["flatpak"]).ok_or("Flatpak unavailable.")?;return flatpak::observed(&exe,identity);}
     Ok(inventory(&identity.manager,enabled)?.into_iter().find(|row|row.identity==*identity).map(|row|row.version))
 }
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{

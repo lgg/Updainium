@@ -47,3 +47,26 @@ pub fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>
     Ok(args(&result))
 }
 #[cfg(test)]mod mutation_tests{use super::*;#[test]fn no_data_deletion_or_system_scope(){let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","--user","--noninteractive","app/org.foo.App/x86_64/stable"]));assert!(mutation_args(&PackageIdentity{scope:"system".into(),..p},"update").is_err());}}
+
+pub fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
+    if !exact_ref(p){return Err("Invalid exact Flatpak identity.".into());}
+    let flag=format!("--{}",p.scope);
+    let output=query(exe,&["list","--app",&flag,"--columns=ref:f,origin:f,version:f"])?;
+    parse_observed(&output,p)
+}
+fn parse_observed(output:&str,p:&PackageIdentity)->Result<Option<String>,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split('\t').collect();
+        if fields.len()!=3{return Err("Unexpected Flatpak inventory format.".into());}
+        let raw=fields[0].trim();
+        let id=if raw.starts_with("app/"){raw.to_owned()}else{format!("app/{raw}")};
+        if id!=p.id{continue;}
+        if fields[1].trim()!=p.source{return Err("The same application ref is installed from another remote. Source switching is blocked.".into());}
+        let version=fields[2].trim();
+        if version.is_empty()||matched.is_some(){return Err("Flatpak installation state is ambiguous.".into());}
+        matched=Some(version.to_owned());
+    }
+    Ok(matched)
+}
+#[cfg(test)]mod observed_tests{use super::*;#[test]fn no_cross_remote_migration(){let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;assert_eq!(parse_observed("org.foo.App/x86_64/stable\tflathub\t1",&p).unwrap(),Some("1".into()));assert!(parse_observed("org.foo.App/x86_64/stable\tother\t1",&p).is_err());assert!(parse_observed("org.foo.App/x86_64/stable\tflathub\t",&p).is_err());assert_eq!(parse_observed("",&p).unwrap(),None);}}

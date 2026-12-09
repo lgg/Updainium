@@ -966,6 +966,7 @@ const downloadStatusLabel = $derived(
   }
 
   function appNameFor(source: TrackedSource): string {
+    if(source.package)return source.package.id;
     return source.repo.split("/").at(-1) ?? source.repo;
   }
 
@@ -1953,7 +1954,7 @@ const downloadStatusLabel = $derived(
     await recordOperation(source,pending.operation,"reconciliation-required",pending.from,pending.to);
   }
   function operationInFlight(source: TrackedSource): boolean {
-    return Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return nativeBusy || Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
@@ -2256,7 +2257,7 @@ const downloadStatusLabel = $derived(
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
     if ((source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
     if (!(await requestConfirm(t("operations.confirmInstall",{name:appNameFor(source),version:source.version,asset:source.assetName})))) return;
-    if(unresolvedInstaller() || anyOperationInFlight())return;
+    if(unresolvedInstaller() || anyOperationInFlight() || !sources.some(item=>item.id===source.id&&item.assetUrl===source.assetUrl&&item.downloadPath===source.downloadPath&&item.sha256===source.sha256&&!isReleaseBlocked(item)))return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }

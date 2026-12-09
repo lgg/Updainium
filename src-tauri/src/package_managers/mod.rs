@@ -1,5 +1,5 @@
 mod runner;
-mod operations;
+pub mod operations;
 mod winget;
 mod scoop;
 mod chocolatey;
@@ -84,7 +84,7 @@ mod tests{
     #[test]fn disabled_inventory_does_not_execute(){assert!(inventory("apt",&[]).unwrap_err().contains("Enable"));}
 }
 
-pub use operations::{package_manager_plan,package_manager_apply,PackageOperations};
+pub use operations::PackageOperations;
 #[tauri::command]
 pub async fn package_manager_search(app:tauri::AppHandle,manager:String,query:String)->Result<Vec<InstalledPackage>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;

@@ -32,8 +32,8 @@ export async function configureSync(login:string,id:string,intervalMinutes:numbe
 export async function disableSync():Promise<void>{
   generation++;
   const config=getSyncConfig();
-  if(config)await setSetting("plugins.gistSync",{...config,enabled:false});
-  if(gistSyncState.busy)await invoke("github_cancel_request");
+  try{if(gistSyncState.busy)await invoke("github_cancel_request");}
+  finally{if(config)await setSetting("plugins.gistSync",{...config,enabled:false});}
 }
 export async function tickGistSync(manual=false):Promise<void>{
   await loadSettings();
