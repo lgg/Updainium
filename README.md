@@ -5,7 +5,7 @@
 
 # Updainium — lgg fork
 
-Version **1.8.0** adds release history, exact release selection, native ZIP support, configurable portable rollback and opt-in update automation. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
+Version **1.9.0** adds optional native package manager tracking, unified search, authenticated release sources and portable preference backups with opt-in Gist synchronization. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
@@ -18,9 +18,9 @@ The original project and its documentation remain available at [upstream](https:
 
 **Updainium is a free, open-source desktop application updater for Windows, macOS, and Linux.** It watches the release pages of the apps you track, tells you when a new version is available, picks the installer that matches your OS and architecture, verifies the published SHA-256 checksum when the source provides one, and opens the installer — only after you approve it.
 
-Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings the same source-based update model to the desktop. It talks to the developer's release page directly: no middleman repository, no account, no telemetry, and no silent updates.
+Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings the same source-based update model to the desktop. Direct release tracking needs no account for public sources; private repositories and optional Gist backups require your own credentials. No telemetry or automatic installation.
 
-**Updainium is not a package manager.** It does not replace apt, dnf, pacman, winget, or Homebrew. It is for apps that **aren't in your distro's repositories** — AppImages, standalone EXEs, DMGs, and other release assets published directly by developers on GitHub, GitLab, Gitea, Forgejo, or Codeberg.
+**Updainium is not a package manager.** It does not replace apt, dnf, pacman, winget, or Homebrew. It tracks direct releases (AppImages, standalone EXEs, DMGs and other assets) and can delegate supported operations to your existing package managers.
 
 ## Start in three steps
 
@@ -34,7 +34,7 @@ Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings
 
 ## Features
 
-New in v1.8.0: repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md) and [verification guide](docs/verification-1.8.0.md) for limits and platform-specific checks.
+The library includes repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md), [native managers](docs/native-managers.md) and [verification guide](docs/verification-1.9.0.md) for supported operations and platform-specific checks.
 
 Top features:
 
@@ -80,7 +80,7 @@ We promise:
 
 ## Limitations
 
-- Updainium is **not a package manager** and does not compete with apt, dnf, pacman, winget, or Homebrew. It only tracks release assets from Git hosting platforms (GitHub, GitLab, Gitea, Forgejo, Codeberg).
+- Updainium is **not a package manager** and does not compete with apt, dnf, pacman, winget, or Homebrew. Native integrations are opt-in, use installed tools and differ by manager and scope; see the [capability matrix](docs/native-managers.md).
 - For some sources that lack standardized APIs, Updainium gathers data using web scraping. This means tracking can occasionally break if the source website changes its design. In these specific edge cases, more reliable methods may temporarily be unavailable. See [LEGAL.md](LEGAL.md): users are responsible for evaluating the software they choose to download and run.
 - macOS builds are not yet notarized, so macOS may show a security warning. Approve the app in **System Settings → Privacy & Security → Open Anyway**.
 - On some Linux setups, WebKitGTK's DMABUF renderer is disabled by default to avoid rendering artifacts.

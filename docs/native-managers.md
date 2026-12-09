@@ -1,0 +1,26 @@
+# Native package managers
+
+Native integration is optional per device and off by default. Updainium does not install package managers, run arbitrary shell commands or automatically elevate privileges. Discovery checks the local executable and platform; enable a manager in Settings to use it in the GUI. Select explicit sources in the unified search. Import tracks exact identities without changing installed software.
+
+## Capability matrix (implementation, not a platform test report)
+
+| Manager | Discovery / inventory / search | Confirmed native operations implemented |
+| --- | --- | --- |
+| WinGet | Version, scoped installed/update inventory, search | Install, exact-version upgrade, uninstall; user/machine scope; installer architecture and interaction; optional initial version |
+| Microsoft Store | Version, scoped inventory, search | Read-only |
+| Scoop | Version and installed inventory; structured search/update for supported PowerShell shim | User-scope update excluding Scoop itself |
+| Chocolatey | Version, inventory, updates, search | Exact-version update of existing packages excluding Chocolatey itself |
+| Homebrew | Version, formula/cask inventory, updates, search | Update qualified formula/cask |
+| MacPorts | Version, inventory, updates, search | Update qualified installed port |
+| Flatpak | Version, user/system inventory, updates, search | User-scope install/update/uninstall of exact app reference |
+| Snap | Version, inventory, updates, search, observed tracking channel | Install (optional channel), refresh, remove; no confinement override |
+| APT | Version, architecture-qualified inventory, updates, search | Exact-version upgrade with no package removals |
+| DNF | Version, RPM inventory, updates, search | Read-only |
+| Pacman | Version, inventory, updates, search | Read-only; no partial-system upgrade |
+| AUR helper | Version, update/search queries where supported | Read-only; unknown ownership is not imported |
+
+Operations use the installed native manager and its own dependency, permission and repository policies. A successful process exit does not prove installation: check exact inventory before execution and reconcile after. Ambiguous or partial results block unsafe actions. Some localized or older manager output formats may not be recognized. The capability matrix is intentionally not a promise of successful execution for every version or OS.
+
+Version pins and skipped versions are Updainium's local offer-selection rules, not native package-manager locks. Native options are local device preferences and are excluded from backups. Initial WinGet version and Snap channel are not silently applied to updates. Source switching is tracking-only: independently verify both installed versions, review the exact identity, and confirm the same app; no reinstall, file migration, or user data copy is performed. Duplicate names are suggestions, never proof of identity.
+
+Adapters live in separate compiled Rust modules under package_managers/adapters. The central registry declares the versioned query contract; execution accepts only validated typed identities, capabilities and argument vectors. External arbitrary executable adapters are not supported. See [external integration](external-integration.md) and [verification](verification-1.9.0.md).

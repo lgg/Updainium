@@ -1,6 +1,6 @@
 # Features
 
-Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `1.6.3` (GPL-3.0-only).
+Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `1.9.0` (GPL-3.0-only).
 
 ## Release tracking
 
@@ -52,9 +52,9 @@ Provider definitions live in `src/lib/providers/` and are registered in `src/lib
 
 ### Installation policy
 
-- **No silent installs.** Updainium opens the downloaded installer; it never runs an unattended/unattended installation.
+- **No automatic installation.** Direct downloads open the reviewed installer; opt-in native operations use structured manager arguments after explicit confirmation and verify the resulting inventory.
 - **Graceful update flow** — if the tracked app is running, Updainium can close it before the download and reopen it after the update.
-- **Updating Updainium itself stays manual** (it is not self-updating).
+- **Self-update:** supported Windows portable builds can stage a verified replacement after confirmation. Other distributions use manual installers.
 - **Reopen downloaded installers** without re-downloading them.
 
 ## Uninstall
@@ -160,3 +160,7 @@ Scheduled checks, notifications and verified pre-download are disabled by defaul
 On recognized Windows portable distributions, stable self-update assets must match the running build repository, platform, exact release and published SHA-256. A staged external helper waits for the GUI and tray process to exit and replaces distribution files with the GUI last. The journal allows recovery on next launch; app-data and unrelated files are not changed. Unsupported or unverified distributions retain the explicit manual download-only route. See [verification](verification-1.8.0.md).
 
 Cached installers are rehashed at the native open boundary, including the reopen action. A published SHA-256 takes precedence; when no published digest exists, the locally recorded download hash detects later corruption but does not authenticate the publisher. A mismatch prevents opening and requires another download. Resume validates full Content-Range bounds and strong ETag or valid Last-Modified metadata. External update watchers wait for the intended version rather than treating an older installed version as completion.
+
+## Native package managers and private releases
+
+See [native manager capabilities](native-managers.md) for the exact operations supported by each adapter, local permissions, import and migration constraints. Private release providers use explicit repository identity, host-scoped credentials in the OS credential store, and authenticated asset downloads. See [providers](providers.md) for access and redirect limitations. [Backups](backups.md) cover portable settings and optional Gist synchronization.

@@ -195,6 +195,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}"
+      - name: Package native CLI companion (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          bash scripts/package-unix-cli.sh "$CLI_TARGET"
       - name: Verify Linux glibc baseline
         if: runner.os == 'Linux'
         run: |

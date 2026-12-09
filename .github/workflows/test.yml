@@ -80,6 +80,9 @@ jobs:
           npm ci
           npm run tauri -- build --bundles ${{ matrix.bundles }}
 
+      - name: Verify native CLI JSON contract
+        run: node scripts/verify-cli.mjs
+
       # --- Evidence: launch the built app and capture the screen -----------
 
       - name: Launch and screenshot (Linux)
