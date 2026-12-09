@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUpload } from "#lib/gistSync.svelte";
+  import { syncIntervals, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
@@ -177,6 +179,13 @@ import { locale, locales, t } from "#lib/i18n";
   let selectedRevision = $state("");
   let gistVisibility = $state<"secret" | "public">("secret");
   let sharedGist = $state("");
+  let syncInterval=$state<SyncInterval>("daily");
+  let atomicGit=$state(false);
+  const syncConfig=$derived(getSyncConfig());
+  const matchingSync=$derived(syncConfig?.login===login.toLowerCase()&&syncConfig?.gistId===selectedGist.toLowerCase());
+  async function checkAtomicGit(){atomicGit=await invoke<boolean>("github_atomic_backup_available");}
+  async function changeSync(){if(matchingSync)await disableSync();else await configureSync(login,selectedGist,syncInterval);}
+  async function changeSyncInterval(value:SyncInterval){syncInterval=value;if(matchingSync)await configureSync(login,selectedGist,value);}
 
   beforeNavigate((navigation) => {
     if (busy) navigation.cancel();
@@ -423,6 +432,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function disconnect(): Promise<void> {
+    await disableSync();
     await invoke("github_disconnect");
     clearCachedGists(login);
     login = "";
@@ -479,6 +489,7 @@ import { locale, locales, t } from "#lib/i18n";
     const content = await backupContent();
     if (attempt !== githubAttempt) return;
     const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null });
+    await acknowledgeManualUpload(login,gist.id,content);
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
     selectMainBackup(gist.id);
@@ -489,7 +500,7 @@ import { locale, locales, t } from "#lib/i18n";
   async function downloadGist(): Promise<void> {
     const attempt = githubAttempt;
     connectionStatus = t("settingsPage.downloadingBackup");
-    const content = await invoke<string>("github_read_backup", { id: parseGistId(selectedGist), revision: selectedRevision || null });
+    const content = await invoke<string>("github_read_backup", { id: parseGistId(selectedGist), revision: selectedRevision || null, authenticated: true });
     if (attempt === githubAttempt) previewImport(content);
   }
 
@@ -502,6 +513,8 @@ import { locale, locales, t } from "#lib/i18n";
 
   onMount(async () => {
     await loadSettings();
+    syncInterval=getSyncConfig()?.interval??"daily";
+    void checkAtomicGit().catch(cause=>showSnackbar(messageOf(cause),6000,"error"));
     void refreshInstallerCache();
     backgroundEnabled = getSettings().backgroundEnabled;
     portableRoot = getSettings().portableRoot ?? "";
@@ -914,15 +927,25 @@ import { locale, locales, t } from "#lib/i18n";
               {#if mainBackup}
                 <p><strong>{t("settingsPage.mainBackupUpdated", { visibility: mainBackup.public ? t("settingsPage.public") : t("settingsPage.secret") })}</strong><br />{t("settingsPage.lastUpdated", { date: new Date(mainBackup.updated_at).toLocaleString() })}</p>
                 <p>{t("settingsPage.updatesReuseGist")}</p>
+                {#if !atomicGit}<p class="warning">{t("gistSync.gitRequired")}</p><button class="secondary" disabled={busy} onclick={()=>run(checkAtomicGit)}>{t("gistSync.checkGit")}</button>{/if}
               {:else}
                 <p>{t("settingsPage.selectGistToUpdate")}</p>
               {/if}
               <div class="actions">
-                <button disabled={!ready || busy || !mainBackup} onclick={() => runGithub(prepareUpdate)}>{t("settingsPage.updateBackup")}</button>
+                <button disabled={!ready || busy || !mainBackup || !atomicGit || syncBusy()} onclick={() => runGithub(prepareUpdate)}>{t("settingsPage.updateBackup")}</button>
                 <button class="secondary" disabled={!ready || busy || !mainBackup} onclick={() => runGithub(prepareRestore)}>{t("settingsPage.restoreBackup")}</button>
                 <button class="secondary" disabled={busy || !mainBackup} onclick={() => runGithub(() => openGist(selectedGist))}>{t("settingsPage.openGist")}</button>
                 <button class="secondary" disabled={busy} onclick={() => runGithub(loadGists)}>{t("settingsPage.refresh")}</button>
               </div>
+              {#if mainBackup}
+                <div class="upload-confirm">
+                  <strong>{t("gistSync.title")}</strong><p>{t("gistSync.description")}</p>
+                  {#if syncConfig && !matchingSync}<p>{t("gistSync.otherGist")}</p><button class="secondary" disabled={busy} onclick={()=>run(disableSync)}>{t("gistSync.disable")}</button>{/if}
+                  <label class="field">{t("gistSync.interval")}<select value={matchingSync?syncConfig?.interval:syncInterval} disabled={busy} onchange={event=>run(()=>changeSyncInterval(event.currentTarget.value as SyncInterval))}>{#each syncIntervals as interval}<option value={interval}>{t("gistSync."+interval)}</option>{/each}</select></label>
+                  <div class="actions"><button disabled={busy||(!matchingSync&&!atomicGit)||!!(syncConfig&&!matchingSync)} onclick={()=>run(changeSync)}>{t(matchingSync?"gistSync.disable":"gistSync.enable")}</button>{#if matchingSync}<button class="secondary" disabled={busy||syncBusy()} onclick={()=>run(()=>runSync(true))}>{t("gistSync.checkNow")}</button>{/if}</div>
+                  {#if matchingSync && syncConfig}<p role="status">{t("gistSync."+(syncBusy()?"checking":syncConfig.status??"idle"))}</p>{#if syncConfig.lastSync}<p>{t("gistSync.lastSync",{date:new Date(syncConfig.lastSync).toLocaleString()})}</p>{/if}{#if syncConfig.error}<p role="alert">{syncConfig.error}</p>{/if}{/if}
+                </div>
+              {/if}
               {#if confirmUpload && mainBackup}
                 <div class="upload-confirm">
                   <p>{t("settingsPage.latestBackupUpdated", { date: new Date(mainBackup.updated_at).toLocaleString() })}</p>

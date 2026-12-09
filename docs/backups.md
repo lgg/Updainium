@@ -74,3 +74,7 @@ or import leaves the catalog untouched; malformed JSON shows an error; cancellin
 restarting the app keeps your account connected;
 both public and secret creation respect the chosen visibility; shared gist imports
 work while disconnected; and disconnect requires signing in again.
+
+## Optional automatic Gist backups
+
+Enable automatic backup only after selecting an owned Gist and detecting Git. The schedule runs while Updainium is running (including its optional tray mode) and is disabled by default. It records a local account/Gist-specific baseline of the validated portable content. Identical content is a no-op; local-only changes use an exact remote Git revision lease. On the first divergent check, incoming changes, or simultaneous edits, the schedule pauses. Use the existing manual Restore backup preview or Update backup confirmation to resolve the conflict, then Check now. No remote catalog is imported automatically. Disabling or disconnecting cancels scheduled requests. A cancelled push may already have reached GitHub: check remote state before retrying. Local sync settings, baseline and credentials are excluded from exports. Network errors back off until the next permitted check.

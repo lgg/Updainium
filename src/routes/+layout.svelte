@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { getSyncConfig, startSyncScheduler } from "#lib/gistSync.svelte";
+  import { syncIdentity } from "#lib/gistSync";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { listen } from "@tauri-apps/api/event";
@@ -37,6 +39,10 @@
 
   let { children }: { children: Snippet } = $props();
   let copied = $state(false);
+  let syncReady=$state(false);
+  const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
+  onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
+  $effect(()=>{if(syncReady&&syncKey)return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
 
   async function copyErrorMessage(): Promise<void> {
     try {

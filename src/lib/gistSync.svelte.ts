@@ -1,0 +1,114 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createBackup } from "./backup.ts";
+import { getSettings,isSettingsFileValid,loadSettings,setSetting,updateSettings } from "./settings.svelte";
+import { backupHash,normalizeSyncConfig,syncDecision,syncDue,syncIdentity,type SyncConfig,type SyncInterval } from "./gistSync.ts";
+
+const key="plugins.gistSync";
+let busy=$state(false);
+let generation=0;
+let running:Promise<void>|undefined;
+let manual=false;
+export function getSyncConfig(){return normalizeSyncConfig(getSettings().plugins.gistSync);}
+export function syncBusy(){return busy;}
+function current(identity:string,attempt:number){const config=getSyncConfig();return attempt===generation&&config&&syncIdentity(config)===identity;}
+function localBackup(){
+  if(!isSettingsFileValid())throw new Error("Local catalog is invalid.");
+  const settings=getSettings();
+  return JSON.stringify(createBackup({sources:settings.sources,backgroundEnabled:settings.backgroundEnabled,portableRollbackRetention:settings.portableRollbackRetention,plugins:settings.plugins}),null,2);
+}
+async function patch(identity:string,attempt:number,changes:Partial<SyncConfig>){
+  if(!current(identity,attempt))return;
+  await updateSettings(settings=>{
+    const config=normalizeSyncConfig(settings.plugins.gistSync);
+    if(!config||attempt!==generation||syncIdentity(config)!==identity)return settings;
+    return {...settings,plugins:{...settings.plugins,gistSync:{...config,...changes}}};
+  });
+}
+export async function stopSync(){
+  generation++;
+  if(running)await invoke("github_cancel_sync");
+  if(running)await running;
+}
+export async function disableSync(){
+  manual=true;
+  try{await stopSync();}finally{try{await setSetting(key,null);}finally{manual=false;}}
+}
+export async function configureSync(login:string,gistId:string,interval:SyncInterval){
+  const candidate=normalizeSyncConfig({login,gistId,interval,status:"idle"});
+  if(!candidate)throw new Error("Select an account and Gist before enabling synchronization.");
+  if(!await invoke<boolean>("github_atomic_backup_available"))throw new Error("Install Git separately before enabling automatic Gist backups.");
+  manual=true;
+  try{
+    await stopSync();
+    const old=getSyncConfig();
+    const same=old?.login===candidate.login&&old?.gistId===candidate.gistId;
+    await setSetting(key,same?{...old,interval}:candidate);
+  }finally{manual=false;}
+}
+export async function runSync(force=false):Promise<void>{
+  if(running)return running;
+  if(manual)return;
+  const config=getSyncConfig();
+  if(!config||(!force&&!syncDue(config,Date.now())))return;
+  const identity=syncIdentity(config),attempt=++generation;
+  busy=true;
+  const work=async()=>{
+    try{
+      await loadSettings();
+      if(!current(identity,attempt))return;
+      const account=await invoke<{login:string}|null>("github_status");
+      if(!current(identity,attempt))return;
+      if(account?.login.toLowerCase()!==config.login)throw new Error("Sign in to the selected GitHub account.");
+      const snapshot=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
+      if(!current(identity,attempt))return;
+      const content=localBackup();
+      const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(snapshot.content)]);
+      if(!current(identity,attempt))return;
+      const decision=syncDecision(localHash,remoteHash,config.baselineHash);
+      const checked=Date.now();
+      if(decision==="synced"){
+        await patch(identity,attempt,{baselineHash:localHash,baselineRevision:snapshot.revision,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined});
+      }else if(decision==="upload"){
+        if(await backupHash(localBackup())!==localHash||!current(identity,attempt))return;
+        await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision:snapshot.revision});
+        if(!current(identity,attempt))return;
+        const confirmed=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
+        if(!current(identity,attempt))return;
+        if(await backupHash(confirmed.content)!==localHash){
+          await patch(identity,attempt,{status:"conflict",lastChecked:checked,error:undefined});
+          return;
+        }
+        await patch(identity,attempt,{baselineHash:localHash,baselineRevision:confirmed.revision,lastChecked:checked,lastSync:Date.now(),status:"synced",failures:0,error:undefined});
+      }else{
+        await patch(identity,attempt,{status:decision,lastChecked:checked,failures:0,error:undefined});
+      }
+    }catch(cause){
+      if(current(identity,attempt)){
+        const error=cause instanceof Error?cause.message:String(cause);
+        await patch(identity,attempt,{status:"error",lastChecked:Date.now(),failures:Math.min(10,(config.failures??0)+1),error:error.slice(0,256)});
+      }
+    }
+  };
+  running=work();
+  try{await running;}finally{running=undefined;busy=false;}
+}
+
+export async function acknowledgeManualUpload(login:string,gistId:string,content:string){
+  const config=getSyncConfig();
+  if(!config||config.login!==login.toLowerCase()||config.gistId!==gistId.toLowerCase())return;
+  manual=true;
+  try{
+    await stopSync();
+    const identity=syncIdentity(config),attempt=++generation;
+    const remote=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:gistId,accountLogin:login});
+    const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(remote.content)]);
+    if(localHash===remoteHash)await patch(identity,attempt,{baselineHash:localHash,baselineRevision:remote.revision,lastChecked:Date.now(),lastSync:Date.now(),status:"synced",failures:0,error:undefined});
+    else await patch(identity,attempt,{status:"conflict",lastChecked:Date.now()});
+  }finally{manual=false;}
+}
+export function startSyncScheduler(onError:(error:unknown)=>void){
+  const tick=()=>{void runSync().catch(onError);};
+  tick();
+  const timer=setInterval(tick,60000);
+  return ()=>{clearInterval(timer);void stopSync().catch(onError);};
+}
