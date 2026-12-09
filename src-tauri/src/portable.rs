@@ -234,6 +234,7 @@ pub async fn portable_install(
     version: String, sha256: String, executable: Option<String>, retention: Option<u8>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit=crate::package_managers::operations::direct_mutation_permit(&app)?;
         use tauri::Manager;
         ensure_not_current_directory(&directory)?;
         let cache = std::fs::canonicalize(app.path().app_cache_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -326,8 +327,9 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
 }
 
 #[tauri::command]
-pub async fn portable_rollback(directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>) -> Result<PortableState, String> {
+pub async fn portable_rollback(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit=crate::package_managers::operations::direct_mutation_permit(&app)?;
         ensure_not_current_directory(&directory)?;
         run(serde_json::json!({
             "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "snapshotId": snapshot_id, "retention": validate_retention(retention)?
@@ -336,8 +338,9 @@ pub async fn portable_rollback(directory: String, source_id: String, source_url:
 }
 
 #[tauri::command]
-pub async fn portable_uninstall(directory: String, source_id: String, source_url: String, retention: Option<u8>) -> Result<PortableState, String> {
+pub async fn portable_uninstall(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, retention: Option<u8>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit=crate::package_managers::operations::direct_mutation_permit(&app)?;
         ensure_not_current_directory(&directory)?;
         run(serde_json::json!({
             "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "retention": validate_retention(retention)?

@@ -383,7 +383,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let nativeUpdateChecks=$state<Record<string,NativeUpdate>>({});
   let nativeUpdateBusy=$state<string|null>(null);
   async function checkNativeUpdate(source:TrackedSource){
-    if(!source.package||nativeUpdateBusy||anyOperationInFlight()||updateAllInProgress||installedChecks.has(source.id))return;
+    if(!source.package||nativeUpdateBusy||activeOperationInFlight()||updateAllInProgress||installedChecks.has(source.id))return;
     const identity=source.package;nativeUpdateBusy=source.id;
     delete nativeUpdateChecks[source.id];
     try{
@@ -728,7 +728,7 @@ const downloadStatusLabel = $derived(
   }
   async function acknowledgeNative(){
     const pending=nativePending;
-    if(!pending||nativeBusy||anyOperationInFlight()||updateAllInProgress)return;
+    if(!pending||nativeBusy||activeOperationInFlight()||updateAllInProgress)return;
     nativeBusy=true;
     try{
       if(!(await requestConfirm(t("packageManagers.acknowledgeConfirm",{id:pending.identity.id,manager:pending.identity.manager}))))return;
@@ -1729,11 +1729,14 @@ const downloadStatusLabel = $derived(
   async function refreshAll(): Promise<void> {
     if(scheduledCheckRunning || anyOperationInFlight())return;
     scheduledCheckRunning=true;
-    try{await checkInBatches(sources,refreshSource);}finally{scheduledCheckRunning=false;}
+    try{
+      await checkInBatches(sources.filter(source=>!source.package),refreshSource);
+      for(const source of sources.filter(source=>source.package)){if(pageDisposed||activeOperationInFlight())break;await refreshSource(source);}
+    }finally{scheduledCheckRunning=false;}
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
-    setTrayUpdateStatus(getEligibleUpdates(sources, installedVersions).length);
-    const incomplete = sources.some((source) => source.releaseCheckSucceeded === false || installedCheckErrors.includes(source.id));
+    setTrayUpdateStatus(sources.filter(hasUpdate).length);
+    const incomplete = sources.some(source=>source.package ? installedVersions[source.id]===undefined || (installedVersions[source.id]!==null&&(!nativeUpdateChecks[source.id]||nativeUpdateChecks[source.id].state==="unknown")) : source.releaseCheckSucceeded===false||installedCheckErrors.includes(source.id));
     showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
 
@@ -1856,7 +1859,10 @@ const downloadStatusLabel = $derived(
   }
 
   async function refreshSource(source: TrackedSource): Promise<void> {
-    await Promise.all([checkSource(source.id), checkInstalled(source)]);
+    if(source.package){
+      await checkInstalled(source);
+      if(installedVersions[source.id]&&installedSourceIsCurrent(source))await checkNativeUpdate(source);
+    }else await Promise.all([checkSource(source.id), checkInstalled(source)]);
     scheduleStatusSave();
   }
 
@@ -2079,10 +2085,12 @@ const downloadStatusLabel = $derived(
     await recordOperation(source,pending.operation,"reconciliation-required",pending.from,pending.to);
   }
   function operationInFlight(source: TrackedSource): boolean {
-    return nativeBusy || nativeUpdateBusy!==null || Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return nativeRecoveryBlocked() || nativeBusy || nativeUpdateBusy!==null || Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
-  function anyOperationInFlight(): boolean {
+  function nativeRecoveryBlocked():boolean{return nativePending!==null||nativeJournalError!=="";}
+  function anyOperationInFlight(): boolean{return nativeRecoveryBlocked()||activeOperationInFlight();}
+  function activeOperationInFlight(): boolean {
     return nativeBusy || nativeUpdateBusy!==null || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
@@ -2999,7 +3007,7 @@ const downloadStatusLabel = $derived(
     {#if nativePending||nativeJournalError}
       <section role="alert" class="native-recovery">
         <p>{nativeJournalError||t("packageManagers.pending",{id:nativePending?.identity.id??"",manager:nativePending?.identity.manager??""})}</p>
-        {#if nativePending&&!nativeJournalError}<button type="button" disabled={nativeBusy||anyOperationInFlight()||updateAllInProgress} onclick={()=>acknowledgeNative()}>{t("packageManagers.acknowledge")}</button>{/if}
+        {#if nativePending&&!nativeJournalError}<button type="button" disabled={nativeBusy||activeOperationInFlight()||updateAllInProgress} onclick={()=>acknowledgeNative()}>{t("packageManagers.acknowledge")}</button>{/if}
         {#if nativeJournalError}<button type="button" disabled={nativeBusy} onclick={()=>refreshNativePending()}>{t("packageManagers.retryJournal")}</button>{/if}
       </section>
     {/if}
@@ -3293,7 +3301,7 @@ const downloadStatusLabel = $derived(
               {#if nativeActions.includes("uninstall")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"uninstall")}>{t("packageManagers.nativeUninstall")}</button>{/if}
             {:else if nativeActions.includes("install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())||nativePolicyBlocked(selectedSource,nativeUpdateChecks[selectedSource.id]?.candidateVersion,true)} onclick={()=>nativePackageAction(selectedSource!,"install")}>{t("packageManagers.nativeInstall")}</button>{/if}
           {:else}<p>{t("packageManagers.inventoryOnly")}</p>{/if}
-          <button type="button" disabled={installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>refreshSource(selectedSource!)}>{t("packageManagers.refresh")}</button>
+          <button type="button" disabled={installedChecks.has(selectedSource.id)||activeOperationInFlight()} onclick={()=>refreshSource(selectedSource!)}>{t("packageManagers.refresh")}</button>
           <button type="button" disabled={anyOperationInFlight()} onclick={()=>removeSource(selectedSource!)}>{t("packageManagers.removeTracking")}</button>
         </section>
       {:else if selectedSource}

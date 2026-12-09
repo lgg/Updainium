@@ -6,7 +6,26 @@ use std::{time::Instant,fs,io::{Read,Write}};
 pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub candidate:Option<String>,pub program:String,pub command:Vec<String>,pub token:String}
 struct StoredPlan{plan:Plan,created:Instant,executable:std::path::PathBuf,commit:Option<String>}
 #[derive(Default)]
-pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>}
+pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>,exclusive:std::sync::Arc<std::sync::atomic::AtomicBool>}
+
+pub(crate) struct MutationPermit(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Drop for MutationPermit{
+    fn drop(&mut self){self.0.store(false,std::sync::atomic::Ordering::Release);}
+}
+fn acquire_exclusive(flag:&std::sync::Arc<std::sync::atomic::AtomicBool>)->Result<MutationPermit,String>{
+    use std::sync::atomic::Ordering;
+    flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"Another installation or removal is active.")?;
+    Ok(MutationPermit(flag.clone()))
+}
+fn mutation_permit(app:&tauri::AppHandle)->Result<MutationPermit,String>{
+    acquire_exclusive(&app.state::<PackageOperations>().exclusive)
+}
+pub(crate) fn direct_mutation_permit(app:&tauri::AppHandle)->Result<MutationPermit,String>{
+    let permit=mutation_permit(app)?;
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    if read_pending(&dir)?.is_some(){return Err("Reconcile the unfinished native package operation first.".into());}
+    Ok(permit)
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ResultState{pub outcome:&'static str,pub installed_version:Option<String>,pub message:&'static str}
@@ -65,7 +84,8 @@ pub fn package_manager_pending(app:tauri::AppHandle)->Result<Option<PendingNativ
 }
 #[tauri::command]
 pub fn package_manager_acknowledge(app:tauri::AppHandle,token:String)->Result<(),String>{
-    let state=app.state::<PackageOperations>();
+    let _permit=mutation_permit(&app)?;
+        let state=app.state::<PackageOperations>();
     let _guard=state.operation.try_lock().map_err(|_|"A native package operation is still active.")?;
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     // The UI obtains explicit confirmation that the external process has stopped.
@@ -264,6 +284,7 @@ static PLAN_SEQUENCE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::
 pub async fn package_manager_plan(app:tauri::AppHandle,identity:PackageIdentity,action:String)->Result<Plan,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _permit=mutation_permit(&app)?;
         let state=app.state::<PackageOperations>();
         let _guard=state.operation.try_lock().map_err(|_|"Another native package operation is active.")?;
         let enabled=enabled_from_settings(&dir)?;
@@ -278,6 +299,7 @@ pub async fn package_manager_plan(app:tauri::AppHandle,identity:PackageIdentity,
 pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<ResultState,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _permit=mutation_permit(&app)?;
         let state=app.state::<PackageOperations>();
         let _guard=state.operation.try_lock().map_err(|_|"Another native package operation is active.")?;
         let stored={
@@ -323,6 +345,14 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
 
 #[cfg(test)]
 mod journal_tests{
+    #[test]
+    fn installation_permit_excludes_other_operations_and_releases_on_drop(){
+        let flag=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let first=super::acquire_exclusive(&flag).unwrap();
+        assert!(super::acquire_exclusive(&flag).is_err());
+        drop(first);
+        assert!(super::acquire_exclusive(&flag).is_ok());
+    }
     use super::*;
     #[test]fn pending_survives_restart_and_requires_exact_acknowledgment(){
         let dir=runner::TempDir::new().unwrap();

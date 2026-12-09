@@ -399,6 +399,7 @@ fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Resul
 
 #[tauri::command]
 fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String) -> Result<(), String> {
+    let _permit=package_managers::operations::direct_mutation_permit(&app)?;
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
     let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
@@ -1082,7 +1083,8 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn uninstall_app(identifier: String) -> Result<(), String> {
+fn uninstall_app(app: tauri::AppHandle, identifier: String) -> Result<(), String> {
+    let _permit=package_managers::operations::direct_mutation_permit(&app)?;
     validate_identifier(&identifier)?;
 
     #[cfg(target_os = "macos")]

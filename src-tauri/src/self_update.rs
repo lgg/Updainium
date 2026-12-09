@@ -225,6 +225,7 @@ fn release_version(tag:&str)->Option<[u32;3]>{
 
 #[tauri::command]
 pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,tag:String,asset_name:String,path:String,sha256:String)->Result<(),String>{
+    let _permit=crate::package_managers::operations::direct_mutation_permit(&app)?;
     #[cfg(windows)]
     {
         use tauri::Manager;
