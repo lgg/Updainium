@@ -1,10 +1,40 @@
-# Package manager integration (in development)
-Contract v1. Discovery checks executable availability only. It never installs or executes a manager. Explicit local opt-in is required before requesting inventory. Import previews exact manager, scope, source and identifier; it only creates library records. Unknown or ambiguous identities cannot be used for native changes. Local manager permissions are excluded from backups. Inventory uses bounded output, explicit arguments and no shell interpolation. AUR helper detection is not a claim that foreign packages originate in AUR.
-Current coverage: WinGet/Microsoft Store export, Scoop export, Chocolatey local list, Homebrew installed JSON, Flatpak installed refs, Snap list, dpkg-query, RPM database via DNF discovery, Pacman local database, MacPorts active installations. AUR discovery only. Inventory can omit unresolved entries; absence is not evidence that an app is uninstalled. Flatpak search is explicit and limited to exact IDs, architecture, source and scope; user-scope native install/update/uninstall plans are reviewed before applying. WinGet update/uninstall plans require an explicitly known scope and exact winget source. Other adapters do not advertise mutation support. Post-command verification must establish a change; ambiguous outcomes require reconciliation. A package from another Flatpak origin blocks the operation rather than silently switching it. These flows are not yet platform-verified.
-CLI: updainium-cli managers --json reports discovery and local enablement without executing managers. list --json includes validated package identity, with unknown update status until a reliable comparison is implemented.
+# Package manager integration (v1.9 development)
 
-Explicit name search now supports APT cached candidates and Homebrew formula/cask metadata in addition to Flatpak. `package-search-many MANAGER[,MANAGER...] QUERY --json` runs selected enabled adapters sequentially and reports each source's errors separately. APT and Homebrew search is read-only; results are not permission to install or proof of ownership. Inventory-only adapters no longer report an omitted record as confirmed uninstalled. Native plans revalidate the executable path, command and remote identity before execution.
+Contract v1. Discovery checks executable availability without running a manager. Explicit device-local enablement is required for inventory, manager-version queries, searches, update checks and operations. No manager is installed automatically; enabling one does not authorize mutations. Backups exclude device-local permissions and recovery journals.
 
-A device-local `native-package-pending.json` interlock is created and flushed before starting any mutating process. It survives restarts and blocks further native changes until the result is verified or the user explicitly acknowledges that the native process has stopped. Acknowledgment is not a successful-operation assertion. A damaged interlock fails closed; inspect the native process and local recovery file before manually resolving it. The interlock is not exported in backups.
+## Implemented capability surface
 
-Explicit update queries are exposed via adapter capabilities and `package-update MANAGER SOURCE SCOPE ID --json`. APT uses the native Debian version comparator and cached candidates; Flatpak uses native update listings; Homebrew uses outdated JSON; Pacman uses existing sync databases without refreshing or upgrading the system. Uncertain versions remain unknown. No update query runs on startup. Native smoke verification is still required.
+| Manager | Inventory | Search | Update query | Native mutation plans |
+| --- | --- | --- | --- | --- |
+| WinGet | Export | Structured client | Structured client | Exact source and known scope |
+| Microsoft Store | Export | Structured client | Structured client | Not exposed |
+| Scoop | Export | Bucket search | Native status | Exact local bucket and scope |
+| Chocolatey | Local list | Public community catalog | Native outdated | Not exposed |
+| Homebrew | Formula/cask JSON | Formula/cask catalog | Native outdated | Exact tap and type |
+| Flatpak | Installed refs | Remote refs | Native update listing | User scope, exact origin |
+| Snap | Installed list | Store search | Native refresh listing | Exact system identity/channel |
+| APT | dpkg database | Cached candidates | Debian version comparison | Not exposed |
+| DNF | RPM database | Repository query | Native update query | Not exposed |
+| Pacman | Local database | Cached sync database | Native update query | Not exposed |
+| AUR helper | Not exposed | Helper query | Not exposed | Not exposed |
+| MacPorts | Installed list | Native search | Native outdated | Not exposed |
+
+These are code-level capabilities, not claims of successful native-platform verification. WinGet structured queries require a locally installed Microsoft.WinGet.Client module. A missing dependency or ambiguous output fails closed. Inventory omissions do not establish absence. Search results do not prove installed ownership; Chocolatey community results are distinct from local records, and AUR results do not prove provenance of locally installed foreign packages.
+
+## Operations and identity
+
+The selected-source search is bounded and cancellable, with separate errors and paged results. Native actions require a reviewed plan, then revalidate executable, identity, installed state and candidate. Exact supported installer options are passed as separate arguments. WinGet architecture/version can be portable preferences, but a custom install location stays on the device. Unknown scope or provenance blocks unsafe operations. Native pin/skip policies currently conservatively block installation or updates until resolved, rather than silently overriding the policy.
+
+A device-local `native-package-pending.json` interlock is flushed before starting a mutating process and survives restart. A failed or ambiguous result requires reconciliation or explicit acknowledgment that the process has stopped; acknowledgment is not proof of success. Damaged journals fail closed. Native exit codes alone are insufficient to establish completion.
+
+Import previews exact and possible matches. Uncertain cross-source matches require review; they are not merged automatically. A verified direct Linux dpkg record can be switched to APT tracking without modifying its installation or application data. Broader native source switching remains unsupported.
+
+## CLI
+
+- `updainium-cli managers --json`: local discovery and enablement
+- `updainium-cli manager-version MANAGER --json`: explicit local version query
+- `updainium-cli package-search-many MANAGER[,MANAGER...] QUERY --json`: selected-source search
+- `updainium-cli package-update MANAGER SOURCE SCOPE ID --json`: read-only update check
+- `updainium-cli package-install --id ID`, `package-upgrade --id ID`, `package-uninstall --id ID`: forward a request to the app for review and confirmation; do not directly execute a mutation
+
+The adapter registry is centralized and versioned, but runtime registration of external adapters still needs a reviewed trust/permission design. Native smoke tests and complete build verification remain outstanding.
