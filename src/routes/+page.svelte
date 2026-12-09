@@ -3098,7 +3098,7 @@ const downloadStatusLabel = $derived(
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} beforeAction={()=>persistSources(true)}/>{/key}
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforePreview={()=>persistSources(true)} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
-          {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
+          {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
           <section class="detail-card" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>
             <div class="detail-section-label">{t("operations.localOnly")}</div>

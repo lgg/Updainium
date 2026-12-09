@@ -1127,7 +1127,11 @@
     "changed": "Installation, catalog entry or selected release changed; review again.",
     "invalidVersion": "Enter a valid installed version.",
     "duplicate": "This native application identifier is already linked to another catalog entry.",
-    "downloaded": "Release asset downloaded; no installer was opened."
+    "downloaded": "Release asset downloaded; no installer was opened.",
+    "browse": "Browse native installed-app inventory",
+    "scanning": "Reading native installation metadata…",
+    "filter": "Filter installed applications",
+    "reviewNative": "Review link"
   },
   "shortcuts": {
     "title": "Managed shortcuts",

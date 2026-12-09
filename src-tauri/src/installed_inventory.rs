@@ -1,0 +1,146 @@
+//! Optional native inventory. No broad disk scan and no repository guessing.
+use serde::Serialize;
+use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}},time::{Instant,Duration},collections::BTreeMap};
+const MAX_ROWS:usize=4096;
+#[derive(Clone,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct InstalledRow{id:String,name:String,scope:String,source:String,version:Option<String>,path:Option<String>,can_link:bool,reason:Option<String>}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Inventory{rows:Vec<InstalledRow>,complete:bool,cancelled:bool,error:Option<String>}
+static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
+fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
+struct Lease{flag:Arc<AtomicBool>}
+impl Lease{
+    fn acquire(id:String)->Result<Self,String>{
+        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid installed inventory request.".into());}
+        let mut a=active().lock().map_err(|_|"Inventory registry unavailable.")?;
+        if a.is_some(){return Err("Another installed inventory is active.".into());}
+        let flag=Arc::new(AtomicBool::new(false));*a=Some((id,flag.clone()));Ok(Self{flag})
+    }
+}
+impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+struct Context<'a>{cancel:&'a AtomicBool,deadline:Instant}
+impl Context<'_>{
+    fn check(&self)->Result<(),String>{if self.cancel.load(Ordering::Acquire){Err("Installed inventory cancelled.".into())}else if Instant::now()>=self.deadline{Err("Installed inventory timed out.".into())}else{Ok(())}}
+    fn command(&self,executable:&Path,args:&[&str])->Result<String,String>{
+        self.check()?;
+        crate::package_managers::query::run(executable,&args.iter().map(|s|s.to_string()).collect::<Vec<_>>(),self.deadline,false,Some(self.cancel))
+    }
+}
+fn text(s:&str)->bool{!s.is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)}
+fn mark_ambiguity(rows:&mut [InstalledRow],complete:bool){
+    let mut ids=BTreeMap::<String,usize>::new();
+    for row in rows.iter(){*ids.entry(row.id.to_lowercase()).or_default()+=1;}
+    for row in rows{
+        if !complete||ids.get(&row.id.to_lowercase())!=Some(&1)||crate::validate_identifier(&row.id).is_err()||row.version.is_none()||row.path.is_none(){
+            row.can_link=false;row.reason=Some(if !complete{"Inventory incomplete; exact binding is unavailable."}else if ids.get(&row.id.to_lowercase())!=Some(&1){"Native identifier is ambiguous across scopes or views."}else{"Exact version or executable evidence is unavailable."}.into());
+        }
+    }
+}
+fn icon_path(raw:&str)->Option<String>{
+    let raw=raw.trim();let value=if let Some(rest)=raw.strip_prefix('"'){
+        let (path,tail)=rest.split_once('"')?;
+        if !tail.trim().is_empty()&&!tail.trim().strip_prefix(',').is_some_and(|s|s.trim().parse::<i32>().is_ok()){return None;}path
+    }else if let Some((path,index))=raw.rsplit_once(','){
+        if index.trim().parse::<i32>().is_ok(){path.trim_end()}else{raw}
+    }else{raw};
+    if text(value)&&value.to_ascii_lowercase().ends_with(".exe")&&value.as_bytes().get(1)==Some(&b':')&&value.as_bytes().get(2)==Some(&b'\\')&&!value.contains('"'){Some(value.into())}else{None}
+}
+#[cfg(windows)]
+fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
+    let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
+    let exe=system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let script=r#"
+$ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+$rows=New-Object 'System.Collections.Generic.List[object]';$partial=$false
+$spec=@(@('CurrentUser','Default','user'),@('LocalMachine','Registry32','machine'))
+if([Environment]::Is64BitOperatingSystem){$spec+=,@('LocalMachine','Registry64','machine')}
+foreach($s in $spec){
+  $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]$s[0],[Microsoft.Win32.RegistryView]$s[1])
+  try{
+    $root=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
+    if(!$root){continue}
+    try{
+      foreach($id in $root.GetSubKeyNames()){
+        if($rows.Count -ge 4096){$partial=$true;break}
+        try{
+          $k=$root.OpenSubKey($id);if(!$k){$partial=$true;continue}
+          try{
+            $name=$k.GetValue('DisplayName',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if(!($name -is [string]) -or !$name.Trim() -or $k.GetValue('SystemComponent',0) -eq 1){continue}
+            $version=$k.GetValue('DisplayVersion',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $icon=$k.GetValue('DisplayIcon',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if(!($version -is [string])){$version=$null};if(!($icon -is [string])){$icon=$null}
+            $rows.Add(@{id=$id;name=$name;scope=$s[2];source=$s[1];version=$version;icon=$icon})
+          }finally{$k.Dispose()}
+        }catch{$partial=$true}
+      }
+    }finally{$root.Dispose()}
+  }finally{$base.Dispose()}
+}
+ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4 -Compress
+"#;
+    let raw=ctx.command(&exe,&["-NoLogo","-NoProfile","-NonInteractive","-Command",script])?;
+    let data:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid installed registry inventory.")?;
+    let rows=data["rows"].as_array().ok_or("Invalid installed registry inventory.")?;
+    let mut output=Vec::new();let mut complete=data["partial"].as_bool()==Some(false)&&rows.len()<=MAX_ROWS;
+    for row in rows.iter().take(MAX_ROWS){
+        ctx.check()?;
+        let field=|key:&str|row.get(key).and_then(serde_json::Value::as_str).filter(|s|text(s));
+        let (Some(id),Some(name),Some(scope),Some(source))=(field("id"),field("name"),field("scope"),field("source"))else{complete=false;continue;};
+        let version=field("version").filter(|v|v.len()<=256).map(str::to_owned);
+        let path=field("icon").and_then(icon_path);
+        output.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:source.into(),version,path,can_link:true,reason:None});
+    }Ok((output,complete))
+}
+#[cfg(target_os="macos")]
+fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
+    let mut roots=vec![(PathBuf::from("/Applications"),"system")];
+    if let Some(home)=std::env::var_os("HOME"){roots.push((PathBuf::from(home).join("Applications"),"user"));}
+    let mut rows=Vec::new();let mut complete=true;let mut visited=0usize;
+    for (root,scope) in roots{
+        if ctx.check().is_err(){return Ok((rows,false));}
+        let dir=match std::fs::read_dir(&root){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>{complete=false;continue;}};
+        for item in dir{
+            if ctx.check().is_err(){return Ok((rows,false));}
+            visited+=1;if visited>MAX_ROWS{return Ok((rows,false));}
+            let Ok(item)=item else{complete=false;continue;};let path=item.path();
+            if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){complete=false;continue;}
+            let plist=path.join("Contents/Info.plist");
+            if !std::fs::symlink_metadata(&plist).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.len()<=128*1024){complete=false;continue;}
+            let Some(name)=plist.to_str()else{complete=false;continue;};
+            let Ok(raw)=ctx.command(Path::new("/usr/bin/plutil"),&["-convert","json","-o","-",name])else{complete=false;continue;};
+            let Ok(data)=serde_json::from_str::<serde_json::Value>(&raw)else{complete=false;continue;};
+            let field=|key:&str|data.get(key).and_then(serde_json::Value::as_str).filter(|s|text(s));
+            let Some(id)=field("CFBundleIdentifier")else{complete=false;continue;};
+            let name=field("CFBundleDisplayName").or_else(||field("CFBundleName")).or_else(||path.file_stem().and_then(|s|s.to_str())).unwrap_or(id);
+            let version=field("CFBundleShortVersionString").or_else(||field("CFBundleVersion")).filter(|v|v.len()<=256).map(str::to_owned);
+            rows.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None});
+        }
+    }Ok((rows,complete))
+}
+#[cfg(not(any(windows,target_os="macos")))]
+fn scan(_: &Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{Err("Use the existing native package manager inventory on Linux.".into())}
+#[tauri::command]
+pub async fn installed_inventory(request_id:String)->Result<Inventory,String>{
+    let lease=Lease::acquire(request_id)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
+        let (mut rows,complete,error)=match scan(&ctx){Ok((rows,complete))=>(rows,complete,None),Err(e)=>(vec![],false,Some(e))};
+        let cancelled=lease.flag.load(Ordering::Acquire);
+        mark_ambiguity(&mut rows,complete&&!cancelled);
+        rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)).then(a.scope.cmp(&b.scope)));
+        Inventory{rows,complete:complete&&!cancelled,cancelled,error}
+    }).await.map_err(|_|"Installed inventory worker failed.".into())
+}
+#[tauri::command]
+pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
+    let a=active().lock().map_err(|_|"Inventory registry unavailable.")?;
+    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+}
+#[cfg(test)]mod tests{use super::*;
+#[test]fn parses_only_exact_executable_icons(){assert_eq!(icon_path(r#""C:\App Files\App.exe",0"#).as_deref(),Some(r"C:\App Files\App.exe"));assert_eq!(icon_path(r"C:\App.exe,-1").as_deref(),Some(r"C:\App.exe"));assert!(icon_path(r"%ProgramFiles%\App.exe").is_none());assert!(icon_path(r#""C:\App.exe" --run"#).is_none());}
+#[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
+}

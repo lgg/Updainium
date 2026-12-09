@@ -26,6 +26,7 @@ mod process;
 mod portable;
 mod installer_location;
 mod installation_link;
+mod installed_inventory;
 mod adoption;
 mod shortcuts;
 mod startup;
@@ -353,6 +354,8 @@ pub fn run() {
             fetch_repository_icon,
             open_cached_installer,
             installation_link::inspect_existing_installation,
+            installed_inventory::installed_inventory,
+            installed_inventory::cancel_installed_inventory,
             adoption::portable_adoption_preview,
             adoption::portable_adoption_commit,
             adoption::cancel_portable_adoption,
