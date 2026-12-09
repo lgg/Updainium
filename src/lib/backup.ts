@@ -260,7 +260,7 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     }
     used.add(id);
     const localOnly = local && !source.packageIdentity ? Object.fromEntries(
-      ["portableDirectory","portableExecutable","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
+      ["portableDirectory","portableExecutable","installerDirectory","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
         .filter(key => Object.hasOwn(local,key)).map(key => [key,local[key]])
     ) : local&&source.packageIdentity&&validNativeOptions(local.nativeOptions,source.packageIdentity)?{nativeOptions:local.nativeOptions}:{};
     const privacy=local&&!source.packageIdentity&&isPrivateProvider(local.privateProvider)?{privateProvider:local.privateProvider}:{};

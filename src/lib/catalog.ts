@@ -21,6 +21,7 @@ export type TrackedSource = {
   packageIdentity?: PackageIdentity;
   nativeOptions?: NativeOptions;
   appIdentifier?: string;
+  installerDirectory?: string;
   portableDirectory?: string;
   portableExecutable?: string;
   releaseCheckSucceeded?: boolean;
@@ -162,6 +163,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.packageIdentity === undefined ? !source.url.startsWith("pkg:") && source.nativeOptions===undefined : validPackageSource(source)) &&
     (source.privateProvider === undefined || isPrivateProvider(source.privateProvider)) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
+    (source.installerDirectory === undefined || (typeof source.installerDirectory === "string" && source.installerDirectory.length <= 1024 && !/[\x00-\x1f\x7f]/.test(source.installerDirectory))) &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&
     (source.portableExecutable === undefined || typeof source.portableExecutable === "string") &&
     (source.releaseCheckSucceeded === undefined || typeof source.releaseCheckSucceeded === "boolean") &&

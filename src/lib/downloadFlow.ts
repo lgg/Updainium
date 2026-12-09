@@ -23,7 +23,7 @@ export type DownloadState = {
 
 export type DownloadDependencies = {
   invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
-  openPath: (path: string, sha256: string) => Promise<void>;
+  openPath: (path: string, sha256: string, source?:TrackedSource) => Promise<void>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
   saveResumeSession?: (source: TrackedSource, session: {
@@ -296,7 +296,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
         } else {
           setState(source.id,{status:"installing"});
-          await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
+          await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256,working);
         }
         const completedState = getState(source.id);
         setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });

@@ -100,6 +100,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let sourceUrl = $state("");
   let sourcePrivateProvider=$state<PrivateProvider|"">("");
   let sourceAppIdentifier = $state("");
+  let sourceInstallerDirectory=$state("");
   let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
@@ -136,7 +137,23 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
-  const openInstaller = (path: string, sha256: string) => invoke<void>("open_cached_installer", { path, sha256 });
+  async function openInstaller(path:string,sha256:string,source?:TrackedSource):Promise<void>{
+    if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
+      const location=source.installerDirectory;
+      const confirmedAbsent=Boolean(source.appIdentifier)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);
+      if(confirmedAbsent){
+        const capability=await invoke<{kind:string;properties:string[];reason?:string}>("inspect_installer_location",{path,sha256});
+        if(capability.properties.length===1){
+          const property=capability.properties[0];
+          if(!await requestConfirm(t("installerLocation.confirm",{property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
+          await invoke("open_msi_with_location",{path,sha256,sourceId:source.id,property,location});
+          return;
+        }
+      }
+      if(!await requestConfirm(t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
+    }
+    await invoke("open_cached_installer",{path,sha256});
+  }
   async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
     try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
     catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
@@ -769,6 +786,7 @@ const downloadStatusLabel = $derived(
   function startAdd(url = ""): void {
     editingSourceId = null;
     sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
     sourcePortable = false;
     sourcePortableDirectory = "";
     sourcePortableExecutable = "";
@@ -1420,6 +1438,7 @@ const downloadStatusLabel = $derived(
     sourceUrl = source.url;
     sourcePrivateProvider=source.privateProvider??"";
     sourceAppIdentifier = source.appIdentifier ?? "";
+    sourceInstallerDirectory=source.installerDirectory??"";
     sourcePortable = Boolean(source.portableDirectory);
     sourcePortableDirectory = source.portableDirectory ?? "";
     sourcePortableExecutable = source.portableExecutable ?? "";
@@ -1510,6 +1529,7 @@ const downloadStatusLabel = $derived(
     sourcePrivateProvider="";
     sourcePortable = true;
     sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
     sourcePortableDirectory = selfPortable.directory;
     sourcePortableExecutable = "updainium.exe";
     sourceExtension = ".zip";
@@ -1526,6 +1546,7 @@ const downloadStatusLabel = $derived(
       sourceExtension = platform?.os==="linux"?".appimage":".zip";
       if(platform?.os==="linux")sourcePortableExecutable="";
       sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
       if (!sourcePortableDirectory && sourceUrl.trim()) void useDefaultPortableDirectory();
     } else {
       sourcePortableDirectory = "";
@@ -1618,6 +1639,7 @@ const downloadStatusLabel = $derived(
       if (assetPattern && !isValidAssetPattern(assetPattern, sourceAssetPatternMode)) {
         throw new Error(t("errors.invalidAssetPattern"));
       }
+      if(sourceInstallerDirectory.length>1024||/[\x00-\x1f\x7f]/.test(sourceInstallerDirectory))throw new Error(t("installerLocation.invalid"));
       const launchArguments = normalizeLaunchArguments(sourceLaunchArguments);
       let launchEnvironment: string | undefined;
       try {
@@ -1639,6 +1661,7 @@ const downloadStatusLabel = $derived(
         url: repo.url,
         privateProvider:sourcePrivateProvider||undefined,
         appIdentifier: appIdentifier || undefined,
+        installerDirectory: !sourcePortable&&platform?.os==="windows"?sourceInstallerDirectory.trim()||undefined:undefined,
         portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
         portableExecutable: sourcePortable&&platform?.os==="windows" ? sourcePortableExecutable.trim() || undefined : undefined,
         launchArguments,
@@ -1688,6 +1711,7 @@ const downloadStatusLabel = $derived(
       sourceUrl = "";
       sourcePrivateProvider="";
       sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
       sourcePortable = false;
       sourcePortableDirectory = "";
       sourcePortableExecutable = "";
@@ -1900,7 +1924,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.appIdentifier]);
+    return JSON.stringify([source.url, source.portableDirectory, source.appIdentifier,source.installerDirectory]);
   }
 
   function installedSourceIsCurrent(source: TrackedSource): boolean {
@@ -2453,7 +2477,7 @@ const downloadStatusLabel = $derived(
     installWatches.delete(source.id);
     downloading=source.id;
     try {
-      await operationCoordinator.run(source.id,isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install",()=>openInstaller(source.downloadPath!,digest));
+      await operationCoordinator.run(source.id,isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install",()=>openInstaller(source.downloadPath!,digest,source));
       sources=sources.map(item=>item.id===source.id?{...item,error:""}:item);
       if(!source.portableDirectory) {
         await recordOperation(source,isInstalled(source)?"update":"install","installer-opened",installedVersionForComparison(source),source.normalizedVersion??source.version);
@@ -3180,6 +3204,10 @@ const downloadStatusLabel = $derived(
             </div>
             <p class="app-file-hint">{t("addApp.dragHint")}</p>
             {/if}
+            {#if !sourcePortable&&platform?.os==="windows"}
+              <label class="add-field"><span>{t("installerLocation.title")}</span><input bind:value={sourceInstallerDirectory} maxlength="1024" placeholder={t("installerLocation.placeholder")} /></label>
+              <p class="app-file-hint">{t("installerLocation.hint")}</p>
+            {/if}
             <label class="add-field add-field-multiline">
               <span class="visually-hidden">{t("addApp.launchArguments")}</span>
               <input bind:value={sourceLaunchArguments} placeholder={t("addApp.launchArguments")} type="text" autocomplete="off" />
@@ -3728,6 +3756,7 @@ aria-label={t("dialogs.checkForUpdates")}
             } else {
               editingSourceId = null;
               sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
               sourcePortable = false;
               sourcePortableDirectory = "";
               sourcePortableExecutable = "";
