@@ -146,7 +146,11 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-    let exit=command.status().map_err(|_|"Could not start the native package manager.")?;
+    let mut child=command.spawn().map_err(|_|"Could not start the native package manager.")?;
+    let exit=match child.wait(){
+        Ok(status)=>status,
+        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
+    };
     let after_inventory=inventory(identity,false);
     let after=match after_inventory.as_ref().map_err(|e|e.clone()).and_then(|result|observed(result,identity)){
         Ok(version)=>version,

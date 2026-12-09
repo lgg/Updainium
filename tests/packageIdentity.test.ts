@@ -74,3 +74,12 @@ test("initial native installs cannot bypass a portable pin or skipped versions",
   assert.equal(nativeInstallAllowed({skippedVersions:["2.0"],nativeOptions:{installVersion:"2.0"}}),false);
   assert.equal(nativeInstallAllowed({skippedVersion:"2.0",nativeOptions:{installVersion:"3.0"}}),true);
 });
+
+import {nativeMutationReady} from "../src/lib/packageIdentity.ts";
+test("partial native inventory can inform tracking but never authorize a mutation",()=>{
+  for(const kind of ["install","update","uninstall"] as const)assert.equal(nativeMutationReady(kind,false,true),false);
+  assert.equal(nativeMutationReady("update",true,false),false);
+  assert.equal(nativeMutationReady("update",true,true),true);
+  assert.equal(nativeMutationReady("install",true,false),true);
+  assert.equal(nativeMutationReady("uninstall",true,false),true);
+});

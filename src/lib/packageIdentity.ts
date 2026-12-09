@@ -89,6 +89,9 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
     (row.installLocation===undefined||nativeLocationValid(row.installLocation))&&
     (row.channel===undefined||snapChannelValid(row.channel));
 }
+export function nativeMutationReady(kind:NativeActionKind,installedComplete:boolean,updatesComplete:boolean):boolean{
+  return installedComplete&&(kind!=="update"||updatesComplete);
+}
 export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]}):boolean{
   const requested=source.nativeOptions?.installVersion;
   const skipped=[...(source.skippedVersions??[]),...(source.skippedVersion?[source.skippedVersion]:[])];
