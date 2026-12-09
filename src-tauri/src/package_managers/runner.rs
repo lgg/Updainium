@@ -42,7 +42,7 @@ pub(super) fn protected_system_program(path:&str)->Result<PathBuf,String>{
 }
 pub fn find(names:&[&str])->Option<PathBuf>{
     #[cfg(target_os="linux")]
-    if !names.is_empty()&&names.iter().all(|name|matches!(*name,"dpkg-query"|"dpkg"|"apt-cache"|"apt-get"|"dnf"|"dnf5"|"rpm"|"pacman")){
+    if !names.is_empty()&&names.iter().all(|name|matches!(*name,"dpkg-query"|"dpkg"|"apt-cache"|"apt-get"|"dnf"|"dnf5"|"rpm"|"pacman"|"vercmp")){
         return names.iter().find_map(|name|protected_system_program(&format!("/usr/bin/{name}")).ok());
     }
     let mut dirs:Vec<PathBuf>=env::var_os("PATH").map(|p|env::split_paths(&p).filter(|p|p.is_absolute()).collect()).unwrap_or_default();

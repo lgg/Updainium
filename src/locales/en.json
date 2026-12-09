@@ -1030,7 +1030,7 @@
     "removeAdapter": "Remove local approval",
     "storeAuthorization": "Microsoft Store actions are limited to verified user-scope packages. Account sign-in or source agreements must be resolved in the native Microsoft Store or WinGet first. Scope is verified by native exact list queries, not assumed from the export.",
     "aurReview": "Review package on AUR",
-    "aurReviewHint": "AUR packages contain community-maintained build scripts. Review them using your native helper; installed foreign packages do not establish AUR provenance and automatic execution is unavailable.",
+    "aurReviewHint": "AUR packages contain community-maintained build scripts. Foreign Pacman records are not proof of AUR provenance. Candidate versions are informational; review the native helper command and build scripts manually.",
     "chocolateySourcePolicy": "Chocolatey resolves upgrades using its configured sources. The original download source cannot be established from the local inventory. Review the exact version and your native source configuration before upgrading.",
     "rpmRepositoryHint": "Repository-specific RPM records require DNF to confirm the installed origin. If ownership changes or is unknown, the operation is blocked. Remove duplicate records for the same native installation before changing it.",
     "chocolateyImportHint": "Imported as a local Chocolatey package identity; the public catalog does not prove installation ownership.",
@@ -1039,7 +1039,11 @@
     "resolveScope": "Verify installed scope",
     "scopeUnresolved": "A unique installed scope could not be verified. No tracking changes were made.",
     "scopeResolved": "Verified scope: {scope}",
-    "nativeMigrationConfirm": "Switch {name} to the verified {manager} identity {id} ({version}), source {from} → {to}, scope {scope}? Only the tracking identity changes. Installed files, application data, record ID and version policies remain unchanged; no reinstall is needed."
+    "nativeMigrationConfirm": "Switch {name} to the verified {manager} identity {id} ({version}), source {from} → {to}, scope {scope}? Only the tracking identity changes. Installed files, application data, record ID and version policies remain unchanged; no reinstall is needed.",
+    "aurCommand": "Review native helper command",
+    "copyCommand": "Copy command",
+    "aurCommandConfirm": "Catalog version: {version}; matching foreign installed version: {installed}. Review and copy this command: {command}. Updainium will not execute it, escalate privileges or claim an installation succeeded. In your terminal, review the PKGBUILD, dependencies and native prompts before proceeding. The catalog version can change before execution.",
+    "aurCommandCopied": "Command copied for manual review; no package operation was started."
   },
   "privateRepository": {
     "mode": "Repository access",

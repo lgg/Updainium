@@ -11,6 +11,7 @@ mod apt;
 mod dnf;
 mod pacman;
 mod aur;
+pub use aur::ReviewCommand as AurReviewCommand;
 mod macports;
 use serde::{Deserialize,Serialize};
 use std::{path::Path,time::Duration};
@@ -155,7 +156,8 @@ pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->R
     if extension::valid_id(&identity.manager){return extension::actions(&dir,&enabled,&identity);}
     let Ok((a,_))=active_adapter(&identity.manager,&enabled) else{return Ok(vec![])};
     let mut actions=vec![];
-    if a.update_check.is_some(){actions.push("check-update".to_owned());}
+    if a.update_check.is_some()&&(identity.manager!="aur"||identity.source=="foreign"){actions.push("check-update".to_owned());}
+    if identity.manager=="aur"&&matches!(identity.source.as_str(),"aur"|"foreign"){actions.push("review-manual".to_owned());}
     if let Some(mutation)=a.mutation.filter(|_|operations::mutation_environment_available(&identity)){
         actions.extend(["install","update","uninstall"].into_iter().filter(|action|mutation(&identity,action).is_ok()&&(*action!="install"||a.search.is_some()&&a.observe.is_some())).map(str::to_owned));
     }
@@ -250,6 +252,17 @@ fn compatible_native_migration(old:&PackageIdentity,target:&PackageIdentity)->bo
     }
     old.manager=="dnf"&&target.manager=="dnf"&&old.scope=="system"&&target.scope=="system"&&old.id==target.id&&
         ((old.source=="rpmdb"&&target.source.starts_with("repo:"))||(target.source=="rpmdb"&&old.source.starts_with("repo:")))
+}
+#[tauri::command]
+pub async fn package_manager_aur_review(app:tauri::AppHandle,identity:PackageIdentity)->Result<AurReviewCommand,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        if !valid_identity(&identity)||identity.manager!="aur"{return Err("Invalid AUR review request.".into());}
+        if operations::read_pending(&dir)?.is_some(){return Err("Resolve the pending native operation before reviewing an external command.".into());}
+        let enabled=enabled_from_settings(&dir)?;
+        let (_,exe)=active_adapter("aur",&enabled)?;
+        aur::review(&exe,&identity)
+    }).await.map_err(|_|"AUR review query failed.")?
 }
 #[tauri::command]
 pub async fn package_manager_resolve_scope(app:tauri::AppHandle,identity:PackageIdentity)->Result<Option<String>,String>{

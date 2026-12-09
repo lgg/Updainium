@@ -755,6 +755,19 @@ const downloadStatusLabel = $derived(
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
     finally{await refreshNativePending();nativeBusy=false;}
   }
+  async function reviewAurCommand(source:TrackedSource){
+    if(source.package?.manager!=="aur"||anyOperationInFlight()||unresolvedInstaller()||adding)return;
+    nativeBusy=true;
+    try{
+      const review=await invoke<{program:"yay"|"paru";command:string[];candidate:string;installedVersion:string|null}>("package_manager_aur_review",{identity:source.package});
+      if(nativePolicyBlocked(source,review.candidate)){showSnackbar(t("packageManagers.policyBlocked"),6000,"error");return;}
+      if(!["yay","paru"].includes(review.program)||review.command.some(arg=>!/^[A-Za-z0-9._+-]+$/.test(arg)))throw Error(t("packageManagers.invalidOptions"));
+      const command=[review.program,...review.command].join(" ");
+      if(!(await requestConfirm(t("packageManagers.aurCommandConfirm",{command,version:review.candidate,installed:review.installedVersion??t("packageManagers.unknown")}),{actionLabel:t("packageManagers.copyCommand")})))return;
+      await navigator.clipboard.writeText(command);
+      showSnackbar(t("packageManagers.aurCommandCopied"));
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}finally{nativeBusy=false;}
+  }
   async function resolveNativeScope(source:TrackedSource){
     if(!source.package||source.package.scope!=="unknown"||adding||anyOperationInFlight()||installedChecks.has(source.id)||!isSettingsFileValid())return;
     nativeBusy=true;
@@ -3317,8 +3330,9 @@ const downloadStatusLabel = $derived(
           {/if}
           {#if selectedSource.package.manager==="aur"}
             <p>{t("packageManagers.aurReviewHint")}</p>
-            {#if selectedSource.package.source==="aur"&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/.test(selectedSource.package.id)}
+            {#if ["aur","foreign"].includes(selectedSource.package.source)&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/.test(selectedSource.package.id)}
               <button type="button" onclick={()=>openDetailLink("https://aur.archlinux.org/packages/"+encodeURIComponent(selectedSource!.package!.id))}>{t("packageManagers.aurReview")}</button>
+              {#if nativeActions.includes("review-manual")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>reviewAurCommand(selectedSource!)}>{t("packageManagers.aurCommand")}</button>{/if}
             {/if}
           {/if}
           {#if selectedSource.package.manager==="msstore"}<p>{t("packageManagers.storeAuthorization")}</p>{/if}
@@ -3350,7 +3364,7 @@ const downloadStatusLabel = $derived(
             {/each}
             {#if nativePolicyBlocked(selectedSource,nativeUpdateChecks[selectedSource.id]?.candidateVersion,true)}<p>{t("packageManagers.policyBlocked")}</p>{/if}
           {/if}
-          {#if nativeActions.some(action=>action!=="check-update")}
+          {#if nativeActions.some(action=>["install","update","uninstall"].includes(action))}
             {#if installedVersions[selectedSource.id]}
               {#if nativeActions.includes("update")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())||nativePolicyBlocked(selectedSource,nativeUpdateChecks[selectedSource.id]?.candidateVersion,true)} onclick={()=>nativePackageAction(selectedSource!,"update")}>{t("packageManagers.nativeUpdate")}</button>{/if}
               {#if nativeActions.includes("uninstall")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"uninstall")}>{t("packageManagers.nativeUninstall")}</button>{/if}
