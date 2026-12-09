@@ -247,13 +247,17 @@ pub async fn fetch_private_provider_page(provider:crate::private_repositories::P
     if api_urls.is_empty()||api_urls.len()>5{return Err("Invalid private endpoint list.".into());}
     let scope=private::Scope::new(provider,&repository)?;
     let urls=api_urls.iter().map(|value|scope.metadata_url(value)).collect::<Result<Vec<_>,_>>()?;
-    let token=private::token(scope).await?;
+    let token=private::token(scope.clone()).await?;
     let client=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"Cannot initialize private provider client.")?;
     let mut state=cache.0.lock().await;
     for url in urls{
         match fetch_one(&mut state,&client,url,Some(&token),false,Some(provider)).await{
-            Ok(page)=>return Ok(page),Err(Failure::NotFound)=>continue,Err(error)=>return Err(error.message())
+            Ok(mut page)=>{
+                if page.payload.to_string().contains(&token){return Err("Provider response contained sensitive credential material.".into());}
+                scope.prepare_payload(&mut page.payload);
+                return Ok(page)
+            },Err(Failure::NotFound)=>continue,Err(error)=>return Err(error.message())
         }
     }
     Err(Failure::NotFound.message())

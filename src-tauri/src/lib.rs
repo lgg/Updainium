@@ -1443,12 +1443,13 @@ fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option
 }
 
 #[tauri::command]
-async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String) -> Result<DownloadedAsset, String> {
+async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<PrivateAccess>) -> Result<DownloadedAsset, String> {
     const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
     const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
     let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
+    let private=private_download_scope(private_access,&parsed).await?;
     let digest = normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
     let name = verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
     let directory = cache_directory(&app)?;
@@ -1461,8 +1462,12 @@ async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: S
     }
     let limit = CACHE_LIMIT.saturating_sub(used).min(ASSET_LIMIT);
     if limit == 0 { return Err("Automatic download cache budget is exhausted.".into()); }
-    let mut response = https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium")
-        .send().await.map_err(|e|e.without_url().to_string())?.error_for_status().map_err(|e|e.without_url().to_string())?;
+    let mut response=if let Some((scope,token))=&private{
+        private_repositories::asset_response(scope,&parsed,token,reqwest::header::HeaderMap::new()).await?
+    }else{
+        https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium")
+            .send().await.map_err(|e|e.without_url().to_string())?.error_for_status().map_err(|e|e.without_url().to_string())?
+    };
     if response.content_length().is_some_and(|size|size > limit) { return Err("Automatic download exceeds the cache budget.".into()); }
     let destination = directory.join(&name);
     let temporary = directory.join(format!(".{name}.download"));
@@ -1497,6 +1502,16 @@ async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: S
     Ok(DownloadedAsset {path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivateAccess{provider:private_repositories::Provider,repository:String}
+async fn private_download_scope(access:Option<PrivateAccess>,url:&reqwest::Url)->Result<Option<(private_repositories::Scope,String)>,String>{
+    let Some(access)=access else{return Ok(None);};
+    let scope=private_repositories::Scope::new(access.provider,&access.repository)?;
+    scope.asset_url(url.as_str())?;
+    let token=private_repositories::token(scope.clone()).await?;
+    Ok(Some((scope,token)))
+}
 #[tauri::command]
 async fn download_release_asset(
     app: tauri::AppHandle,
@@ -1506,8 +1521,9 @@ async fn download_release_asset(
     download_id: String,
     source_id: Option<String>,
     previous_path: Option<String>,
+    private_access: Option<PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
-    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path).await
+    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,private_access).await
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
@@ -1580,9 +1596,11 @@ async fn download_release_asset_resilient(
     max_retries: Option<u32>,
     source_id: Option<String>,
     previous_path: Option<String>,
+    private_access: Option<PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
     let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
+    let private=private_download_scope(private_access,&parsed_url).await?;
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
     let safe_name = verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
 
@@ -1673,7 +1691,10 @@ async fn download_release_asset_resilient(
             }
         }
 
-        let mut response = match request.send().await {
+        let mut response = if let Some((scope,token))=&private{
+            let built=request.build().map_err(|_|"Invalid private asset request.")?;
+            private_repositories::asset_response(scope,&parsed_url,token,built.headers().clone()).await?
+        }else{match request.send().await {
             Ok(resp) => resp,
             Err(error) => {
                 if attempt >= max_retries {
@@ -1686,7 +1707,7 @@ async fn download_release_asset_resilient(
                 tokio::time::sleep(delay).await;
                 continue;
             }
-        };
+        }};
 
         let status = response.status();
         let total = response.content_length();

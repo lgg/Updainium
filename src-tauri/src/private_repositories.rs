@@ -70,6 +70,54 @@ impl Scope{
         }
         Ok(url)
     }
+    pub fn prepare_payload(&self,payload:&mut serde_json::Value){
+        if let Some(releases)=payload.as_array_mut(){for release in releases{self.prepare_release(release);}}
+        else{self.prepare_release(payload);}
+    }
+    fn prepare_release(&self,release:&mut serde_json::Value){
+        use serde_json::Value;
+        let tag=release["tag_name"].as_str().unwrap_or("").to_owned();
+        if self.provider==Provider::Gitlab{
+            if let Some(links)=release["assets"]["links"].as_array_mut(){
+                links.retain_mut(|link|{
+                    let direct=link["direct_asset_url"].as_str().and_then(|v|https(v).ok());
+                    let path=link["direct_asset_path"].as_str().map(str::to_owned).or_else(||{
+                        let url=direct.as_ref()?;
+                        if url.origin()!=self.repo.origin()||url.query().is_some(){return None;}
+                        let tail=url.path().strip_prefix(&format!("{}/-/releases/",self.repo.path()))?;
+                        let (encoded_tag,file)=tail.split_once("/downloads/")?;
+                        let mut tag_url=self.repo.clone();
+                        tag_url.path_segments_mut().ok()?.clear().push(&tag);
+                        if encoded_tag!=tag_url.path().trim_start_matches('/'){return None;}
+                        Some(format!("/{file}"))
+                    });
+                    let Some(path)=path else{return false;};
+                    let file=path.trim_start_matches('/');
+                    if !safe_path(file)||tag.is_empty(){return false;}
+                    let mut tag_url=self.repo.clone();
+                    if let Ok(mut seg)=tag_url.path_segments_mut(){seg.clear().push(&tag);}else{return false;}
+                    let endpoint=format!("{}{}{}{}{}",self.api.origin().ascii_serialization(),self.prefix,"/releases",tag_url.path(),format!("/downloads/{file}"));
+                    if self.asset_url(&endpoint).is_err(){return false;}
+                    link["direct_asset_url"]=Value::String(endpoint.clone());
+                    link["url"]=Value::String(endpoint);
+                    true
+                });
+            }
+        }else if let Some(assets)=release["assets"].as_array_mut(){
+            assets.retain_mut(|asset|{
+                let endpoint=match self.provider{
+                    Provider::Github=>asset["id"].as_u64().map(|id|format!("{}{}/releases/assets/{id}",self.api.origin().ascii_serialization(),self.prefix)),
+                    Provider::Gitea=>asset["browser_download_url"].as_str().map(str::to_owned),
+                    _=>None,
+                };
+                let Some(endpoint)=endpoint else{return false;};
+                if self.asset_url(&endpoint).is_err(){return false;}
+                asset["browser_download_url"]=Value::String(endpoint.clone());
+                if asset.get("url").is_some(){asset["url"]=Value::String(endpoint);}
+                true
+            });
+        }
+    }
     pub fn asset_url(&self,value:&str)->Result<Url,String>{
         let url=https(value)?;
         if url.query().is_some(){return Err("Private asset URLs must not contain query credentials.".into());}
@@ -187,6 +235,18 @@ pub async fn asset_response(scope:&Scope,url:&Url,token:&str,headers:HeaderMap)-
         }
         assert!(scope.asset_url("https://api.github.com/repos/acme/other/releases/assets/123").is_err());
         assert!(scope.asset_url("https://api.github.com/repos/acme/app/releases/assets/123?token=secret").is_err());
+    }
+    #[test]fn private_assets_use_native_endpoints_and_reject_external_links(){
+        let github=Scope::new(Provider::Github,"https://github.com/acme/app").unwrap();
+        let mut payload=serde_json::json!([{"tag_name":"v1","assets":[{"id":123,"name":"a.zip","browser_download_url":"https://evil.test/file?secret=x"},{"name":"invalid"}]}]);
+        github.prepare_payload(&mut payload);
+        assert_eq!(payload[0]["assets"].as_array().unwrap().len(),1);
+        assert_eq!(payload[0]["assets"][0]["browser_download_url"],"https://api.github.com/repos/acme/app/releases/assets/123");
+        let gitlab=Scope::new(Provider::Gitlab,"https://git.example/group/app").unwrap();
+        let mut payload=serde_json::json!({"tag_name":"v1","assets":{"links":[{"name":"a.zip","direct_asset_url":"https://git.example/group/app/-/releases/v1/downloads/bin/a.zip"},{"name":"b.zip","url":"https://evil.test/b.zip"}]}});
+        gitlab.prepare_payload(&mut payload);
+        assert_eq!(payload["assets"]["links"].as_array().unwrap().len(),1);
+        assert_eq!(payload["assets"]["links"][0]["direct_asset_url"],"https://git.example/api/v4/projects/group%2Fapp/releases/v1/downloads/bin/a.zip");
     }
     #[test]fn gitlab_and_gitea_have_distinct_scopes(){
         let gitlab=Scope::new(Provider::Gitlab,"https://git.example/group/sub/app").unwrap();
