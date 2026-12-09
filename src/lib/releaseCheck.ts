@@ -163,13 +163,15 @@ export async function fetchReleaseNotesForVersion(
   }
 }
 
+export function sameReleaseAsset(left:TrackedSource,right:TrackedSource):boolean{
+  return left.id===right.id&&left.url===right.url&&left.privateProvider===right.privateProvider&&
+    (left.releaseTag??left.version)===(right.releaseTag??right.version)&&left.assetName===right.assetName&&
+    left.assetUrl===right.assetUrl&&left.sha256===right.sha256;
+}
+
 export function mergeReleaseObservation(source:TrackedSource,release:Release,asset:ReleaseAsset,normalizedVersion:string|undefined,downloadUrl:string,releasePageUrl:string|undefined,iconUrl:string|undefined,checkedAt:string):TrackedSource{
     const version = release.tag_name || release.name || t("cards.unversionedRelease");
-    const sameAsset =
-      (source.releaseTag ?? source.version) === version &&
-      source.assetName === asset.name &&
-      source.assetUrl === downloadUrl &&
-      (source.sha256 ?? undefined) === (asset.sha256 ?? undefined);
+    const sameAsset = sameReleaseAsset(source,{...source,version,releaseTag:release.tag_name,assetName:asset.name,assetUrl:downloadUrl,sha256:asset.sha256??undefined});
     return {
       ...source,
       version,

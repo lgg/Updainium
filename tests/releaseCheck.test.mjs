@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkSourceFlow, pickRelease, selectReleaseAsset } from "../src/lib/releaseCheck.ts";
+import { checkSourceFlow, pickRelease, selectReleaseAsset, sameReleaseAsset, fetchReleaseNotesForVersion } from "../src/lib/releaseCheck.ts";
 
 const source = {
   id: "source-1",
@@ -308,4 +308,10 @@ test("optional release notes fail closed if the provider cannot be resolved",asy
   let called=false;
   const result=await fetchReleaseNotesForVersion({url:"not-a-url"},"v1",{fetchReleaseMetadata:async()=>{called=true;return {};}});
   assert.equal(result,undefined);assert.equal(called,false);
+});
+
+test("release identity includes source, authentication, tag, asset name, URL and hash",()=>{
+  const base={...source,version:"v1",releaseTag:"v1",assetName:"a.exe",assetUrl:"https://example.com/a.exe",sha256:"a".repeat(64)};
+  assert.equal(sameReleaseAsset(base,{...base,error:"changed"}),true);
+  for(const patch of [{id:"other"},{url:"https://github.com/x/y"},{privateProvider:"github"},{releaseTag:"v2"},{assetName:"b.exe"},{assetUrl:"https://example.com/b.exe"},{sha256:"b".repeat(64)}])assert.equal(sameReleaseAsset(base,{...base,...patch}),false);
 });

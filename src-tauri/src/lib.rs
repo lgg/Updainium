@@ -347,6 +347,7 @@ pub fn run() {
             pause_download,
             resume_download,
             hash_file,
+            hash_cached_release_asset,
             fetch_release_metadata,
             provider_http::fetch_provider_page,
             provider_http::search_github_repositories,
@@ -373,14 +374,35 @@ pub fn run() {
 
 // Keep the verified file handle alive through the open request. On Windows it denies
 // writes and deletion while the system receives the installer path.
-fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Result<(std::path::PathBuf, fs::File), String> {
-    let digest = normalize_expected_sha256(Some(sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+fn cached_installer_path(directory: &Path, path: &Path) -> Result<std::path::PathBuf,String>{
     let cache = fs::canonicalize(directory).map_err(|e| e.to_string())?;
     check_regular_file(path)?;
     let installer = fs::canonicalize(path).map_err(|e| e.to_string())?;
     if installer.parent() != Some(cache.as_path()) || !is_cached_installer(&installer) {
         return Err("The installer is not a regular file in the download cache.".into());
     }
+    Ok(installer)
+}
+
+#[tauri::command]
+async fn hash_cached_release_asset(app:tauri::AppHandle,path:String,url:String,file_name:String,source_id:String,expected_sha256:Option<String>)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another download or cache operation is active.")?;
+        let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let expected=normalize_expected_sha256(expected_sha256)?;
+        let name=verified_cache_name(&url,&file_name,expected.as_deref().unwrap_or("unverified"),Some(&source_id))?;
+        let installer=cached_installer_path(&directory,Path::new(&path))?;
+        if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){
+            return Err("Cached installer belongs to a different release asset. Download it again.".into());
+        }
+        file_digest(&installer)
+    }).await.map_err(|_|"Could not verify the cached installer.".to_owned())?
+}
+
+fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Result<(std::path::PathBuf, fs::File), String> {
+    let digest = normalize_expected_sha256(Some(sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+    let installer=cached_installer_path(directory,path)?;
     let mut file = open_regular_file(&installer)?;
     if digest_reader(&mut file)? != digest {
         return Err("Cached installer failed SHA-256 verification. Download it again.".into());
@@ -1525,8 +1547,9 @@ async fn download_release_asset(
     download_id: String,
     source_id: Option<String>,
     previous_path: Option<String>,
+    private_access: Option<private_provider::PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
-    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,None).await
+    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,private_access).await
 }
 
 fn backoff_delay(attempt: u32) -> Duration {

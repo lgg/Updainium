@@ -15,7 +15,7 @@
   import { comparableInstalledVersion, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
-  import { selectCompatibleRelease, mergeReleaseObservation } from "#lib/releaseCheck";
+  import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset } from "#lib/releaseCheck";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
@@ -40,7 +40,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
-  import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
+  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -185,13 +185,15 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let launchingApp = $state<string | null>(null);
   let scheduledCheckRunning = $state(false);
   let prefetching = $state(false);
-  let updatePreferences = $state<Record<string,AppUpdatePreference>>({});
-  function appPreference(id:string): AppUpdatePreference {return Object.hasOwn(updatePreferences,id) ? updatePreferences[id] : {};}
+  function appPreference(id:string): AppUpdatePreference {
+    const apps=getSetting("plugins.updateChecks.apps");
+    return apps&&typeof apps==="object"&&Object.hasOwn(apps,id)?appUpdatePreference((apps as Record<string,unknown>)[id]):{};
+  }
   async function saveAppPreference(id:string,patch:AppUpdatePreference) {
-    const next={...updatePreferences,[id]:{...appPreference(id),...patch}};
-    const before=updatePreferences;
-    updatePreferences=next;
-    try{await setSetting("plugins.updateChecks.apps",next);}catch(error){if(updatePreferences===next)updatePreferences=before;showSnackbar(messageOf(error),6000,"error");}
+    try{await updateSettings(current=>{
+      if(!current.sources.some(source=>source.id===id))return current;
+      return {...current,plugins:{...current.plugins,updateChecks:patchAppUpdatePreference(current.plugins.updateChecks,id,patch)}};
+    });}catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
   function dueSources(): TrackedSource[] {
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
@@ -556,9 +558,7 @@ const downloadStatusLabel = $derived(
       await loadSettings();
       sources = [...getSettings().sources];
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
-      const savedApps=getSetting("plugins.updateChecks.apps") as Record<string,unknown> | undefined;
-      updatePreferences=Object.fromEntries(sources.map(source=>[source.id,appUpdatePreference(savedApps?.[source.id])]));
-      const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
+       const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
       const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
       const bool = (key:string) => saved?.[key] === true;
       filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
@@ -690,9 +690,9 @@ const downloadStatusLabel = $derived(
     if(anyOperationInFlight()||scheduledCheckRunning||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||!nativeOperationReady(source,kind)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
     nativeActionId=source.id;
     try{
-      await persistSources();
+      await persistSources(true);
       const result=await operationCoordinator.run(source.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:source.id,identity,kind,expectedInstalled:installed,target,options:source.nativeOptions}}));
-      await recordOperation(source,kind,result.outcome,installed,result.installedVersion,result.outcome==="completed"?undefined:result.message);
+      await recordOperation(source,kind,result.outcome,installed,kind==="update"?target:kind==="install"?source.nativeOptions?.installVersion??result.installedVersion:undefined,result.outcome==="completed"?undefined:result.message);
       nativeInventoryBatch.invalidate(identity.manager);
       await checkNativeUpdates(source);
       showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
@@ -1077,8 +1077,11 @@ const downloadStatusLabel = $derived(
     }, 250);
   }
 
-  async function persistSources(): Promise<void> {
-    if (pageDisposed || !isSettingsFileValid()) return;
+  async function persistSources(required=false): Promise<void> {
+    if (pageDisposed || !isSettingsFileValid()) {
+      if(required)throw new Error(t("external.invalidCatalog"));
+      return;
+    }
     if (statusSaveTimer) { clearTimeout(statusSaveTimer); statusSaveTimer = undefined; }
     try {
       const currentSources = sources.map((source) => ({
@@ -1087,6 +1090,7 @@ const downloadStatusLabel = $derived(
       }));
       await updateSettings((current) => ({ ...current, sources: currentSources }));
     } catch (error) {
+      if(required)throw error;
       showSnackbar(t("errors.couldNotSaveCatalog", { error: messageOf(error) }), 6000, "error");
     }
   }
@@ -1267,7 +1271,7 @@ const downloadStatusLabel = $derived(
   function checkSource(id: string): Promise<void> {
     const source = sources.find((item) => item.id === id);
     const device = platform;
-    if (pageDisposed || !source || !device || (source.portableDirectory && anyOperationInFlight())) return Promise.resolve();
+    if (pageDisposed || !source || !device || operationInFlight(source)) return Promise.resolve();
     if(source.packageIdentity)return checkNativeUpdates(source);
     const signature = releaseSignature(source);
     const previous = releaseChecks.get(id);
@@ -1756,12 +1760,19 @@ const downloadStatusLabel = $derived(
     try {
       const targets = options.notify ? sources.filter(source=>!isIgnored(source)&&(!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))) : dueSources();
       if(!targets.length)return;
+      const attempted=new Map<string,number>();
+      await checkInBatches(targets,async source=>{
+        if(pageDisposed||operationInFlight(source)||!installedSourceIsCurrent(source))return;
+        if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
+        attempted.set(source.id,Date.now());
+        await refreshSource(source);
+      });
+      if(pageDisposed)return;
       const previousAttempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
-      await setSetting("plugins.updateChecks.attempts",Object.fromEntries(sources.map(source=>[source.id,targets.some(target=>target.id===source.id)?Date.now():previousAttempts?.[source.id] ?? 0])));
-      await checkInBatches(targets,refreshSource);
+      await setSetting("plugins.updateChecks.attempts",Object.fromEntries(sources.map(source=>[source.id,attempted.get(source.id)??previousAttempts?.[source.id]??0])));
       const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
       setTrayUpdateStatus(updates.length);
-      const targetIds=new Set(targets.map(source=>source.id));
+      const targetIds=new Set(attempted.keys());
       const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
       const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
       const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
@@ -1775,7 +1786,7 @@ const downloadStatusLabel = $derived(
         try{
           const asset=await operationCoordinator.run(source.id,"predownload",()=>invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)}));
           if(!asset.verified||asset.sha256.toLowerCase()!==source.sha256?.toLowerCase())throw new Error(t("operations.cachedInstallerInvalid"));
-          if(!pageDisposed) sources=sources.map(item=>item.id===source.id&&item.version===source.version&&item.assetName===source.assetName&&item.assetUrl===source.assetUrl&&item.sha256===source.sha256?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
+          if(!pageDisposed) sources=sources.map(item=>sameReleaseAsset(item,source)?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
           await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
         }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
@@ -1818,7 +1829,7 @@ const downloadStatusLabel = $derived(
       for(const source of getEligibleUpdates(targets,installedVersions))installWatches.delete(source.id);
       const result = await manager.run(targets);
       for (const item of result.results.filter((item) => !item.skipped && !item.cancelled)) {
-        sources = sources.map((source) => source.id === item.source.id && source.assetUrl===item.source.assetUrl && source.sha256===item.source.sha256 ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
+        sources = sources.map((source) => sameReleaseAsset(source,item.source) ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
         if(item.ok) {
           await checkInstalled(item.source);
           if(!item.source.portableDirectory) void watchForInstallCompletion(item.source,true);
@@ -2148,47 +2159,50 @@ const downloadStatusLabel = $derived(
   }
 
   async function verifySource(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || anyOperationInFlight()) return;
+    if (!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight()) return;
     verifying = source.id;
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
       if (source.downloadPath) {
-        const actual = await invoke<string>("hash_file", { path: source.downloadPath });
+        const actual = await invoke<string>("hash_cached_release_asset", { path:source.downloadPath,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null });
+        if(!/^[a-f0-9]{64}$/i.test(actual))throw new Error(t("operations.cachedInstallerInvalid"));
         const verified = Boolean(source.sha256) && actual.toLowerCase() === source.sha256?.toLowerCase();
         sources = sources.map((item) =>
           item.id === source.id
             ? {
                 ...item,
                 downloadedSha256: actual,
-                hashVerified: verified,
+                hashVerified: source.sha256?verified:undefined,
                 verificationStatus: verified ? "verified" : source.sha256 ? "failed" : "unavailable",
               }
             : item,
         );
         await persistSources();
-        showSnackbar(verified ? t("snackbar.checksumVerified") : t("snackbar.checksumVerificationFailed"), 6000, verified ? "info" : "error");
+        showSnackbar(verified ? t("snackbar.checksumVerified") : source.sha256?t("snackbar.checksumVerificationFailed"):t("cards.calculatedLocally"), 6000, verified||!source.sha256 ? "info" : "error");
       } else {
         const downloaded = await invoke<{ path: string; sha256: string; verified: boolean }>("download_release_asset", {
           url: source.assetUrl,
+          ...privateArgs(source),
           fileName: source.assetName,
           expectedSha256: source.sha256 ?? null,
           downloadId: source.id,
           sourceId: source.id,
           previousPath: source.downloadPath ?? null,
         });
+        if(!/^[a-f0-9]{64}$/i.test(downloaded.sha256)||source.sha256&&(!downloaded.verified||downloaded.sha256.toLowerCase()!==source.sha256.toLowerCase()))throw new Error(t("operations.cachedInstallerInvalid"));
         sources = sources.map((item) =>
           item.id === source.id
             ? {
                 ...item,
                 downloadPath: downloaded.path,
                 downloadedSha256: downloaded.sha256,
-                hashVerified: downloaded.verified,
+                hashVerified: source.sha256?downloaded.verified:undefined,
                 verificationStatus: downloaded.verified ? "verified" : source.sha256 ? "failed" : "unavailable",
               }
             : item,
         );
         await persistSources();
-        showSnackbar(downloaded.verified ? t("snackbar.checksumVerified") : t("snackbar.checksumVerificationFailed"), 6000, downloaded.verified ? "info" : "error");
+        showSnackbar(downloaded.verified ? t("snackbar.checksumVerified") : source.sha256?t("snackbar.checksumVerificationFailed"):t("cards.calculatedLocally"), 6000, downloaded.verified||!source.sha256 ? "info" : "error");
       }
     } catch (error) {
       setSourceError(source.id, t("errors.couldNotVerifyApp", { error: messageOf(error) }));
@@ -2278,7 +2292,7 @@ const downloadStatusLabel = $derived(
     const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
     if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
-        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return false;
+        installedSignature(item) === installedSignature(source) && releaseSignature(item)===releaseSignature(source) && sameReleaseAsset(item,source) && item.releaseCheckSucceeded!==false && !isReleaseBlocked(item))) return false;
     installWatches.delete(source.id);
     downloading = source.id;
     downloadPaused = false;
@@ -2292,7 +2306,7 @@ const downloadStatusLabel = $derived(
     try {
       const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf });
       sources = sources.map((item) =>
-        item.id === source.id && item.assetUrl === source.assetUrl && item.sha256 === source.sha256
+        sameReleaseAsset(item,source)
           ? {
               ...item,
               downloadPath: result.source.downloadPath,
@@ -2391,7 +2405,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
+    if (!source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded===false || !sources.some(item=>sameReleaseAsset(item,source)&&!isReleaseBlocked(item))) return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }

@@ -39,8 +39,15 @@ export function appUpdatePreference(value: unknown): AppUpdatePreference {
   return { interval: raw.interval === undefined ? undefined : normalizeUpdateCheckInterval(raw.interval),
     notify: typeof raw.notify === "boolean" ? raw.notify : undefined, prefetch:typeof raw.prefetch === "boolean" ? raw.prefetch : undefined };
 }
+export function patchAppUpdatePreference(input:unknown,id:string,patch:AppUpdatePreference):Record<string,unknown>{
+  const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+  const checks=record(input)?input:{};
+  const apps=record(checks.apps)?checks.apps:{};
+  const value={...appUpdatePreference(Object.hasOwn(apps,id)?apps[id]:undefined),...patch};
+  return {...checks,apps:{...apps,[id]:value}};
+}
 export function scheduledSourceDue(source: TrackedSource, pref: AppUpdatePreference, global: UpdateCheckInterval, lastAttempt: unknown, now: number): boolean {
-  const previous = typeof lastAttempt === "number" && Number.isFinite(lastAttempt) ? lastAttempt : undefined;
+  const previous = typeof lastAttempt === "number" && Number.isFinite(lastAttempt) && lastAttempt>0 ? lastAttempt : undefined;
   return isUpdateCheckDue(pref.interval ?? global,previous,now);
 }
 export function newNotificationOffers(updates: TrackedSource[], previous: Record<string,string>): TrackedSource[] {
@@ -48,6 +55,7 @@ export function newNotificationOffers(updates: TrackedSource[], previous: Record
 }
 
 export function needsVerifiedPrefetch(source: TrackedSource): boolean {
+  if(source.packageIdentity)return false;
   const digest=source.sha256?.toLowerCase();
   if(!digest || !/^[a-f0-9]{64}$/.test(digest) || !source.assetUrl || source.releaseCheckSucceeded!==true || source.verificationStatus==="failed" || source.hashVerified===false)return false;
   return !(source.downloadPath && source.hashVerified===true && source.downloadedSha256?.toLowerCase()===digest);

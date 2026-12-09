@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   availableUpdateSignature,
+  patchAppUpdatePreference,
+  scheduledSourceDue,
   isUpdateCheckDue,
   normalizeUpdateCheckInterval,
 } from "../src/lib/updateSchedule.ts";
@@ -46,4 +48,18 @@ test("update signature changes when a version changes", () => {
 test("a backward clock change cannot postpone checks indefinitely",()=>{
   assert.equal(isUpdateCheckDue("daily",2*DAY,DAY),true);
   assert.equal(isUpdateCheckDue("disabled",2*DAY,DAY),false);
+});
+
+test("per-app preference updates preserve other apps and global options",()=>{
+  const initial={interval:"daily",notifications:true,apps:{a:{interval:"weekly",notify:true},b:{prefetch:false}}};
+  const changed=patchAppUpdatePreference(initial,"a",{notify:false});
+  assert.equal(changed.interval,"daily");assert.equal(changed.notifications,true);
+  assert.deepEqual(changed.apps.b,{prefetch:false});
+  assert.equal(changed.apps.a.interval,"weekly");assert.equal(changed.apps.a.notify,false);
+  assert.equal(initial.apps.a.notify,true);
+  const inherited=patchAppUpdatePreference(changed,"a",{interval:undefined});
+  assert.equal(inherited.apps.a.interval,undefined);
+});
+test("unattempted and invalid timestamps are due immediately",()=>{
+  for(const timestamp of [0,-1,NaN,Infinity,undefined])assert.equal(scheduledSourceDue({},{},"daily",timestamp,100),true);
 });
