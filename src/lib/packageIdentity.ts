@@ -1,0 +1,44 @@
+export const managerIds = ["winget","msstore","scoop","chocolatey","homebrew","macports","flatpak","snap","apt","dnf","pacman","aur"] as const;
+export type ManagerId = typeof managerIds[number];
+export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string};
+export type NativePackage = {id:string;version?:string;source?:string;scope?:string};
+export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};
+const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
+export function packageIdentity(value:unknown):PackageIdentity|undefined{
+  if(!value||typeof value!=="object"||Array.isArray(value))return;
+  const row=value as Record<string,unknown>;
+  if(!managerIds.includes(row.manager as ManagerId)||!component(row.id)||!component(row.source)||!component(row.scope))return;
+  const manager=row.manager as ManagerId;
+  if(manager==="flatpak" && (!["user","system"].includes(row.scope)||!/^([A-Za-z0-9_-]+\.)+[A-Za-z0-9_-]+$/.test(row.id)))return;
+  if(manager==="homebrew"&&(!["formula","cask"].includes(row.source)||row.scope!=="prefix"))return;
+  if(manager==="macports"&&(row.source!=="macports"||row.scope!=="prefix"))return;
+  if(manager==="snap"&&(row.source!=="snap"||row.scope!=="system"))return;
+  if(manager==="apt"&&(row.source!=="apt"||row.scope!=="system"))return;
+  if(manager==="dnf"&&(row.source!=="rpm"||row.scope!=="system"))return;
+  if(manager==="pacman"&&(row.source!=="pacman"||row.scope!=="system"))return;
+  return {manager,id:row.id,source:row.source,scope:row.scope};
+}
+export function packageUrl(identity:PackageIdentity):string{
+  return "pkg://"+identity.manager+"/"+encodeURIComponent(identity.id)+"?source="+encodeURIComponent(identity.source)+"&scope="+encodeURIComponent(identity.scope);
+}
+export function validPackageSource(value:Record<string,unknown>):boolean{
+  const identity=packageIdentity(value.packageIdentity);
+  if(!identity)return false;
+  return value.url===packageUrl(identity)&&value.repo===identity.manager+"/"+identity.id&&
+    ["privateProvider","appIdentifier","portableDirectory","portableExecutable","launchArguments","launchEnvironment","downloadPath","sha256","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].every(key=>value[key]===undefined)&&
+    (value.assetUrl===undefined||value.assetUrl==="")&&(value.assetName===undefined||value.assetName==="");
+}
+export function identityFromRow(manager:string,row:NativePackage):PackageIdentity|undefined{
+  return packageIdentity({manager,id:row.id,source:row.source,scope:row.scope});
+}
+export function installedPackageVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
+  if(result.manager!==identity.manager)throw new Error("Package result belongs to a different manager.");
+  const matched=result.packages.filter(row=>{const key=identityFromRow(result.manager,row);return key&&packageUrl(key)===packageUrl(identity);});
+  if(matched.length>1)throw new Error("More than one installed package matches this identity.");
+  if(matched.length===1)return matched[0].version||undefined;
+  return result.truncated?undefined:null;
+}
+export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
+  const name=identity.id.split("/").at(-1)?.toLowerCase();
+  return sources.filter(source=>(source.packageIdentity?.id.split("/").at(-1)??source.repo.split("/").at(-1))?.toLowerCase()===name).map(source=>source.repo);
+}

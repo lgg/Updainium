@@ -2,8 +2,17 @@
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[]};
-  type Package={id:string;version?:string;source?:string;scope?:string};
-  type Result={manager:string;version?:string;packages:Package[];truncated:boolean};
+  import { identityFromRow,packageUrl,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
+  let {onImport,existing=[]}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[]}=$props();
+  type Result=NativeQueryResult;
+  let selectedKeys=$state<string[]>([]);
+  const importable=$derived((result?.packages??[]).slice(0,250).map(row=>identityFromRow(result!.manager,row)).filter((row):row is PackageIdentity=>!!row));
+  async function importSelected(){
+    if(!onImport||busy||!selectedKeys.length)return;
+    busy=true;error="";
+    try{await onImport(importable.filter(row=>selectedKeys.includes(packageUrl(row))&&!existing.includes(packageUrl(row))));selectedKeys=[];}
+    catch(cause){error=String(cause);}finally{busy=false;}
+  }
   let managers=$state<Manager[]>([]);
   let result=$state<Result|null>(null);
   let busy=$state(false);
@@ -20,7 +29,7 @@
   }
   async function run(next:"version"|"installed"|"search"){
     if(busy||!manager?.capabilities.includes(next))return;
-    busy=true;error="";result=null;kind=next;
+    busy=true;error="";result=null;selectedKeys=[];kind=next;
     try{result=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next}});}
     catch(cause){error=String(cause);}finally{busy=false;}
   }
@@ -31,7 +40,7 @@
   {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
   {#if loaded}
     <label>{t("nativeManagers.manager")}
-      <select bind:value={selected} disabled={busy} onchange={()=>{result=null;error="";}}>
+      <select bind:value={selected} disabled={busy} onchange={()=>{result=null;selectedKeys=[];error="";}}>
         <option value="">{t("nativeManagers.choose")}</option>
         {#each managers.filter(row=>row.platformSupported) as row}
           <option value={row.id} disabled={!row.executableFound}>{row.id} — {row.executableFound ? t("nativeManagers.found") : t("nativeManagers.missing")}</option>
@@ -60,9 +69,12 @@
       {#if result.packages.length>250}<p>{t("nativeManagers.previewLimit")}</p>{/if}
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
         {#each result.packages.slice(0,250) as pkg}
-          <div class="package"><strong>{pkg.id}</strong><span>{[pkg.version,pkg.source,pkg.scope].filter(Boolean).join(" · ")}</span></div>
+          {@const identity=identityFromRow(result.manager,pkg)}
+          <div class="package">{#if onImport && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
+      {#if onImport && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
+      {#if onImport}<p>{t("nativeManagers.importHint")}</p>{/if}
     {/if}
   {/if}
 </div>

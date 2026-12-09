@@ -950,7 +950,17 @@
     "count": "{count} packages",
     "truncated": "Result limit reached",
     "previewLimit": "Showing the first 250 rows. Use the CLI for the full result.",
-    "results": "Package query results"
+    "results": "Package query results",
+    "importHeading": "Add packages from a local manager",
+    "importSelected": "Track selected packages ({count})",
+    "importHint": "Only rows with an exact package, source and scope can be tracked. Tracking does not install or remove software.",
+    "invalidIdentity": "Invalid package identity.",
+    "confirmImport": "Track {count} packages? Possible duplicate names (not proof of identical software): {duplicates}. Existing tracking entries will not be switched or removed.",
+    "imported": "Package tracking entries added.",
+    "unknownInstalled": "Installed state is not confirmed.",
+    "installedVersion": "Installed version",
+    "noReleaseAsset": "Native package tracking does not use direct release downloads. Update availability is unknown until a manager-specific update check is implemented.",
+    "removeTracking": "Remove tracking (keep installed package)"
   },
   "gistSync": {
     "title": "Automatic Gist backup",

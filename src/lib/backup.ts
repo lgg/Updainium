@@ -1,5 +1,6 @@
 import { t } from "./i18n.ts";
 import { normalizeOrganization } from "./libraryOrganization.ts";
+import { packageIdentity, validPackageSource, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
@@ -28,6 +29,7 @@ export type BackupSource = {
   repo: string;
   url: string;
   privateProvider?: PrivateProvider;
+  packageIdentity?: PackageIdentity;
   appIdentifier?: string;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
@@ -108,7 +110,8 @@ export function parseBackup(text: string): Backup {
       throw new Error(t("backup.invalidApp"));
     }
     const url = new URL(source.url);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2) {
+    const native = source.packageIdentity !== undefined;
+    if (native ? !validPackageSource(source) : (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2)) {
       throw new Error(t("backup.sourcesMustBeHttps"));
     }
     const key = sourceKey(url.href);
@@ -116,6 +119,7 @@ export function parseBackup(text: string): Backup {
     ids.add(source.id);
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
+    if (native) result.packageIdentity=packageIdentity(source.packageIdentity)!;
     if (source.privateProvider !== undefined) {
       if (!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
@@ -224,7 +228,7 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
       do { id = crypto.randomUUID(); } while (used.has(id));
     }
     used.add(id);
-    const localOnly = local ? Object.fromEntries(
+    const localOnly = local && !source.packageIdentity ? Object.fromEntries(
       ["portableDirectory","portableExecutable","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
         .filter(key => Object.hasOwn(local,key)).map(key => [key,local[key]])
     ) : {};

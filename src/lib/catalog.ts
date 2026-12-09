@@ -1,4 +1,5 @@
 import type { Architecture, AssetPatternMode } from "./assets";
+import { validPackageSource, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions, type InstalledNormalization } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
@@ -17,6 +18,7 @@ export type TrackedSource = {
   repo: string;
   url: string;
   privateProvider?: PrivateProvider;
+  packageIdentity?: PackageIdentity;
   appIdentifier?: string;
   portableDirectory?: string;
   portableExecutable?: string;
@@ -156,6 +158,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     typeof source.id === "string" &&
     typeof source.repo === "string" &&
     typeof source.url === "string" &&
+    (source.packageIdentity === undefined ? !source.url.startsWith("pkg:") : validPackageSource(source)) &&
     (source.privateProvider === undefined || isPrivateProvider(source.privateProvider)) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&

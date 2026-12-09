@@ -43,7 +43,7 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
         },
         ManagerQuery::Installed => match manager {
             "chocolatey"=>return Err("Chocolatey installed-list requires native major-version detection before execution.".into()),
-            "homebrew"=>vec![plan("brew",&["list","--formula","--versions"],Output::Brew("formula"),Some("formula"),None),plan("brew",&["list","--cask","--versions"],Output::Brew("cask"),Some("cask"),None)],
+            "homebrew"=>vec![plan("brew",&["list","--formula","--versions"],Output::Brew("formula"),Some("formula"),Some("prefix")),plan("brew",&["list","--cask","--versions"],Output::Brew("cask"),Some("cask"),Some("prefix"))],
             "flatpak"=>vec![plan("flatpak",&["list","--app","--columns=application,version,origin,installation"],Output::Flatpak,None,None)],
             "snap"=>vec![plan("snap",&["list","--color=never","--unicode=never"],Output::Snap,Some("snap"),Some("system"))],
             "apt"=>vec![plan("dpkg-query",&["-W","-f=${binary:Package}\t${Version}\t${db:Status-Abbrev}\n"],Output::AptInstalled,Some("apt"),Some("system"))],
@@ -51,7 +51,7 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
             "pacman"=>vec![plan("pacman",&["-Q"],Output::Words,Some("pacman"),Some("system"))],
             // Foreign pacman packages are not necessarily AUR packages. Do not assign AUR ownership.
             "aur"=>return Err("Cannot establish AUR ownership from the foreign-package list.".into()),
-            "macports"=>vec![plan("port",&["-q","installed","active"],Output::Macports,Some("macports"),None)],
+            "macports"=>vec![plan("port",&["-q","installed","active"],Output::Macports,Some("macports"),Some("prefix"))],
             _=>return Err("Installed-package enumeration is not implemented for this manager.".into()),
         },
         ManagerQuery::Search{query}=>{
