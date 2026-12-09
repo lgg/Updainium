@@ -12,7 +12,7 @@ export const formats: Record<string, string[]> = {
 export const archAliases: Record<string, string[]> = {
   x86_64: ["x86_64", "amd64", "x64"],
   aarch64: ["aarch64", "arm64", "armv8"],
-  x86: ["i386", "i686", "x86"],
+  x86: ["i386", "i686", "ia32", "x86"],
   arm: ["armv7", "armhf", "arm"],
 };
 
@@ -112,11 +112,16 @@ export function assetForPlatform(assets: ReleaseAsset[], platform: Platform): Re
   const extensions = formats[platform.os];
   if (!extensions) return undefined;
   const aliases = archAliases[platform.arch] ?? [platform.arch];
+  const foreignKeyword = wordBoundaryRegExp(
+    Object.entries(osKeywordSets)
+      .filter(([os]) => os !== platform.os)
+      .flatMap(([, fragments]) => fragments),
+  );
 
   const extensionCandidates = assets.flatMap((asset) => {
     const name = asset.name.toLowerCase();
     const extensionRank = extensions.findIndex((extension) => name.endsWith(extension));
-    if (extensionRank < 0) return [];
+    if (extensionRank < 0 || foreignKeyword.test(name)) return [];
     return architectureMatches(name, aliases)
       ? [{ asset, extensionRank, specificity: mentions(name, allArchitectureAliases).length ? 0 : 1 }]
       : [];
@@ -130,11 +135,6 @@ export function assetForPlatform(assets: ReleaseAsset[], platform: Platform): Re
   }
 
   const platformKeyword = wordBoundaryRegExp(osKeywordSets[platform.os] ?? []);
-  const foreignKeyword = wordBoundaryRegExp(
-    Object.entries(osKeywordSets)
-      .filter(([os]) => os !== platform.os)
-      .flatMap(([, fragments]) => fragments),
-  );
   const keywordCandidates = assets.flatMap((asset) => {
     const name = asset.name.toLowerCase();
     if (!platformKeyword.test(name) || foreignKeyword.test(name)) return [];

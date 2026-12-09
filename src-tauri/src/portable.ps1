@@ -173,10 +173,19 @@ function Choose-Executable([string]$root, [string]$requested, $old) {
         return $relative
     }
     $all = @(Safe-Tree $root | Where-Object { $_.Extension -ieq '.exe' })
-    $top = @($all | Where-Object { $_.DirectoryName -ieq $root })
-    if ($top.Count -eq 1) { return (Rel $root $top[0].FullName) }
-    if ($all.Count -eq 1) { return (Rel $root $all[0].FullName) }
-    Fail 'No unique EXE found. Specify the executable path relative to the extracted folder.'
+    $repo = ([Uri]$inputData.sourceUrl).AbsolutePath.TrimEnd('/').Split('/')[-1] -replace '\.git$', ''
+    $short = $repo -replace '[-_.](desktop|app|gui|windows|win|portable)$', ''
+    $names = @($repo, $short) | ForEach-Object { ($_ -replace '[^a-zA-Z0-9]', '').ToLowerInvariant() } | Where-Object { $_ }
+    $named = @($all | Where-Object { $names -contains (($_.BaseName -replace '[^a-zA-Z0-9]', '').ToLowerInvariant()) })
+    if ($named.Count -eq 1) { return (Rel $root $named[0].FullName) }
+    if ($named.Count -eq 0) {
+        $top = @($all | Where-Object { $_.DirectoryName -ieq $root })
+        if ($top.Count -eq 1 -and $top[0].BaseName -notmatch '^(crashpad_handler|elevate|update|updater|uninstall|unins\d*|setup)$') { return (Rel $root $top[0].FullName) }
+        if ($all.Count -eq 1 -and $all[0].BaseName -notmatch '^(crashpad_handler|elevate|update|updater|uninstall|unins\d*|setup)$') { return (Rel $root $all[0].FullName) }
+    }
+    $examples = @($all | Select-Object -First 12 | ForEach-Object { Rel $root $_.FullName }) -join '; '
+    if (!$examples) { Fail 'No EXE found in the ZIP archive.' }
+    Fail "No unique EXE found. Specify the executable path relative to the extracted folder. Candidates: $examples"
 }
 function Running-App([string]$root) {
     Add-Type -AssemblyName System.Management

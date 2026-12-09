@@ -22,14 +22,14 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '') {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = 'App.exe' } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable } | ConvertTo-Json -Compress
     $env:UPDAINIUM_PORTABLE_SCRIPT = $script
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -110,6 +110,16 @@ try {
     Assert (!$state.version) 'Uninstalled version still detected'
     Assert (Test-Path (Join-Path $directory 'user.txt')) 'Uninstall deleted user data'
     Assert (Test-Path (Join-Path $directory 'config.ini')) 'Uninstall deleted modified package data'
+    $sourceUrl = 'https://github.com/webtorrent/webtorrent-desktop'
+    $sourceId = 'webtorrent-test'
+    $webtorrent = New-Zip 'webtorrent.zip' @{ 'WebTorrent-win32-x64/WebTorrent.exe' = 'main'; 'WebTorrent-win32-x64/elevate.exe' = 'helper'; 'WebTorrent-win32-x64/resources/crashpad_handler.exe' = 'helper' }
+    $webDirectory = Join-Path $root 'WebTorrent'
+    $webState = Run-Operation install $webtorrent 'v0.24.0' $webDirectory $false '' ''
+    Assert ($webState.executable -eq (Join-Path $webDirectory 'WebTorrent.exe')) 'Repository name did not identify primary EXE'
+    $ambiguous = New-Zip 'ambiguous.zip' @{ 'WebTorrent.exe' = 'main'; 'resources/WebTorrent.exe' = 'other' }
+    Run-Operation install $ambiguous 'v0.25.0' (Join-Path $root 'Ambiguous') $true '' ''
+    $helpers = New-Zip 'helpers.zip' @{ 'crashpad_handler.exe' = 'helper' }
+    Run-Operation install $helpers 'v0.25.0' (Join-Path $root 'Helpers') $true '' ''
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

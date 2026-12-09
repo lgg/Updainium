@@ -14,7 +14,7 @@
   import { hasTrackedVersionUpdate } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
-  import { pickRelease, selectReleaseAsset } from "#lib/releaseCheck";
+  import { selectCompatibleRelease } from "#lib/releaseCheck";
   import { watchForInstalledVersion } from "#lib/installedDetection";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
@@ -1038,9 +1038,7 @@ const downloadStatusLabel = $derived(
       const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
       const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
       if (!isCurrent()) return;
-      const release = provider.normalize(pickRelease(payload, getUpdateChannel(source)));
-      const assets = release.assets ?? [];
-      const asset = selectReleaseAsset(source, assets, device);
+      const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, device);
       if (!asset) {
         if (source.assetPattern) {
           throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
@@ -1396,7 +1394,13 @@ const downloadStatusLabel = $derived(
       const { provider, reference } = resolveProvider(sourceUrl.trim());
       const apiUrls = provider.releaseApiUrls(reference, editUpdateChannel);
       const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
-      const release = provider.normalize(pickRelease(payload, editUpdateChannel));
+      const previewSource: TrackedSource = {
+        id: "preview", repo: reference.repo, url: reference.url, version: "", assetName: "", assetUrl: "",
+        checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
+        assetPattern: pattern, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
+        assetArchitecture: sourceArchitecture,
+      };
+      const { release } = selectCompatibleRelease(payload, editUpdateChannel, (candidate) => provider.normalize(candidate), previewSource, platform);
       const matches = (release.assets ?? [])
         .filter((asset) => {
           const name = asset.name.toLowerCase();

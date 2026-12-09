@@ -55,7 +55,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function publishedAt(item: Record<string, unknown>): number {
   const value =
     item.published_at ?? item.released_at ?? item.created_at;
-  return typeof value === "string" ? new Date(value).getTime() : 0;
+  const time = typeof value === "string" ? Date.parse(value) : 0;
+  return Number.isFinite(time) ? time : 0;
 }
 
 export function selectReleaseAsset(
@@ -108,39 +109,36 @@ export function selectReleaseAsset(
 const isDraftRelease = (item: Record<string, unknown>) => item.draft === true;
 const isPrereleaseRelease = (item: Record<string, unknown>) => item.prerelease === true;
 
-function newestRelease(
-  candidates: Record<string, unknown>[],
-): Record<string, unknown> | undefined {
-  return candidates.sort((a, b) => publishedAt(b) - publishedAt(a))[0];
+function rankedReleases(payload: unknown, channel: "stable" | "pre-release"): Record<string, unknown>[] {
+  const candidates = (Array.isArray(payload) ? payload : [payload])
+    .filter(isRecord).filter((item) => !isDraftRelease(item));
+  if (!candidates.length) throw new Error(t("errors.noPublishedReleases"));
+  const newestFirst = (left: Record<string, unknown>, right: Record<string, unknown>) => publishedAt(right) - publishedAt(left);
+  const stable = candidates.filter((item) => !isPrereleaseRelease(item)).sort(newestFirst);
+  if (channel === "stable") {
+    if (!stable.length) throw new Error(t("errors.noStableRelease"));
+    return stable;
+  }
+  return [...candidates.filter(isPrereleaseRelease).sort(newestFirst), ...stable];
 }
 
-export function pickRelease(
+export function pickRelease(payload: unknown, channel: "stable" | "pre-release"): unknown {
+  return rankedReleases(payload, channel)[0];
+}
+
+export function selectCompatibleRelease(
   payload: unknown,
   channel: "stable" | "pre-release",
-): unknown {
-  const list = Array.isArray(payload) ? payload : [payload];
-  const candidates = list.filter(isRecord);
-  if (candidates.length === 0) throw new Error(t("errors.noStableRelease"));
-
-  if (channel === "stable") {
-    const stable = candidates.filter(
-      (item) => !isDraftRelease(item) && !isPrereleaseRelease(item),
-    );
-    if (stable.length === 0) {
-      throw new Error(t("errors.noStableRelease"));
-    }
-    return list.length === 1 ? list[0] : newestRelease(stable);
+  normalize: (payload: unknown) => Release,
+  source: TrackedSource,
+  platform: Platform | null | undefined,
+): { release: Release; asset: ReleaseAsset | undefined } {
+  const releases = rankedReleases(payload, channel).map((candidate) => normalize(candidate));
+  for (const release of releases) {
+    const asset = selectReleaseAsset(source, release.assets ?? [], platform);
+    if (asset) return { release, asset };
   }
-
-  const prereleases = candidates.filter(
-    (item) => !isDraftRelease(item) && isPrereleaseRelease(item),
-  );
-  const best = newestRelease(prereleases);
-  if (best) return best;
-
-  const fallback = candidates.filter((item) => !isDraftRelease(item));
-  if (!fallback.length) throw new Error(t("errors.noStableRelease"));
-  return newestRelease(fallback);
+  return { release: releases[0], asset: undefined };
 }
 
 export async function fetchReleaseNotesForVersion(
@@ -181,12 +179,8 @@ export async function checkSourceFlow(
 
     const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
     const payload = await dependencies.fetchReleaseMetadata(apiUrls);
-    const release = provider.normalize(
-      pickRelease(payload, getUpdateChannel(source)),
-    ) as Release;
+    const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
     const assets = release.assets ?? [];
-
-    const asset = selectReleaseAsset(source, assets, platform);
 
     if (!asset) {
       if (source.assetPattern) {

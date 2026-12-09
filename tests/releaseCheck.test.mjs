@@ -220,3 +220,30 @@ test("draft-only and empty release lists never become downloadable releases", ()
     assert.throws(() => pickRelease([{tag_name:"v2", draft:true}], channel));
   }
 });
+
+test("selects the most recent matching Windows release from a split-platform feed", async () => {
+  const source = {id:"leaf",repo:"lgg/leaf",url:"https://github.com/lgg/leaf",version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",portableDirectory:"D:\\Apps\\Leaf",updateChannel:"pre-release",assetPattern:"Leaf-Windows-10-11-x64-Portable.zip",assetPatternMode:"exact"};
+  const releases = [
+    {tag_name:"v1.13.3-lgg.1-linux-rc.1",prerelease:true,published_at:"2026-12-09",assets:[{name:"Leaf-linux-x64.AppImage",browser_download_url:"https://example.com/linux"}]},
+    {tag_name:"v1.13.3-lgg.1-windows-rc.1",prerelease:true,published_at:"2026-12-08",assets:[{name:"Leaf-Windows-10-11-x64-Portable.zip",browser_download_url:"https://example.com/windows.zip"}]},
+  ];
+  const deps = {fetchReleaseMetadata: async urls => {assert.match(urls[0], /\/releases\?per_page=100$/);return releases;}};
+  const result = await checkSourceFlow(source,{os:"windows",arch:"x86_64"},deps);
+  assert.equal(result.ok,true);
+  assert.equal(result.source.version,releases[1].tag_name);
+  assert.equal(result.source.assetName,"Leaf-Windows-10-11-x64-Portable.zip");
+  const stable = await checkSourceFlow({...source,updateChannel:"stable"},{os:"windows",arch:"x86_64"},deps);
+  assert.equal(stable.ok,false);
+  assert.match(stable.error,/Pre-release/);
+});
+
+test("stable release discovery falls back only to a compatible non-draft stable release", async () => {
+  const releases = [
+    {tag_name:"v3",draft:true,assets:[{name:"app-win-x64.exe",browser_download_url:"https://example.com/draft.exe"}]},
+    {tag_name:"v2",published_at:"2026-12-09",assets:[{name:"app-linux-x64.zip",browser_download_url:"https://example.com/linux.zip"}]},
+    {tag_name:"v1",published_at:"2026-12-08",assets:[{name:"app-win-x64.exe",browser_download_url:"https://example.com/win.exe"}]}
+  ];
+  const result = await checkSourceFlow(source,{os:"windows",arch:"x86_64"},{fetchReleaseMetadata:async()=>releases});
+  assert.equal(result.ok,true);
+  assert.equal(result.source.version,"v1");
+});

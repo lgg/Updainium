@@ -222,6 +222,8 @@
   "errors": {
     "invalidUrl": "Enter a valid HTTPS repository URL.",
     "networkDown": "Could not reach the release source.",
+    "noPublishedReleases": "This repository has no published releases.",
+    "noStableRelease": "No stable release is published. If you want preview versions, edit this app and choose Pre-release.",
     "noAssetMatched": "No release asset matched this device.",
     "couldNotApplyBackgroundSettings": "Could not apply background settings: {error}",
     "couldNotCheckAppRunning": "Could not check if {appName} is running: {error}",

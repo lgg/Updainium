@@ -129,7 +129,7 @@ export function hasUpdateForSource(
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
   const installed = resolveInstalledForSource(source, installedVersions);
-  return hasVersionUpdate(installed, source.version);
+  return hasTrackedVersionUpdate(source, installed);
 }
 
 export function isEligibleForUpdateAll(
