@@ -38,3 +38,5 @@ assert.equal(await backupHash(JSON.stringify(first)),await backupHash(JSON.strin
 
 
 test("automatic sync is tied to the selected main backup", async()=>{const {syncTargetsMain,normalizeSyncConfig}=await import("../src/lib/gistSync.ts");const config=normalizeSyncConfig({login:"Owner",gistId:"abc",interval:"daily"});assert.equal(syncTargetsMain(config,{owner:"ABC"}),true);assert.equal(syncTargetsMain(config,{owner:"def"}),false);assert.equal(syncTargetsMain(config,{}),false);});
+
+test("private identity sharing is explicit and changes the sync generation identity",async()=>{const {syncIdentity}=await import("../src/lib/gistSync.ts");const raw={login:"Alice",gistId:"abc",interval:"daily"};const disabled=normalizeSyncConfig(raw);const enabled=normalizeSyncConfig({...raw,allowPrivateSources:true});assert.equal(disabled.allowPrivateSources,false);assert.equal(normalizeSyncConfig({...raw,allowPrivateSources:"true"}).allowPrivateSources,false);assert.notEqual(syncIdentity(enabled),syncIdentity(disabled));});

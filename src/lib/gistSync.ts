@@ -4,7 +4,7 @@ export const syncIntervals = ["hourly","daily","weekly"] as const;
 export type SyncInterval = typeof syncIntervals[number];
 const intervals:Record<SyncInterval,number>={hourly:3600000,daily:86400000,weekly:604800000};
 export type SyncStatus="idle"|"synced"|"review"|"incoming"|"conflict"|"error";
-export type SyncConfig={login:string;gistId:string;interval:SyncInterval;baselineHash?:string;baselineRevision?:string;lastChecked?:number;lastSync?:number;failures?:number;status?:SyncStatus;error?:string};
+export type SyncConfig={login:string;gistId:string;interval:SyncInterval;allowPrivateSources?:boolean;baselineHash?:string;baselineRevision?:string;lastChecked?:number;lastSync?:number;failures?:number;status?:SyncStatus;error?:string};
 
 export function normalizeSyncConfig(value:unknown):SyncConfig|null{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
@@ -13,14 +13,14 @@ export function normalizeSyncConfig(value:unknown):SyncConfig|null{
   const hash=(value:unknown)=>typeof value==="string"&&/^[a-f0-9]{64}$/.test(value)?value:undefined;
   const rev=(value:unknown)=>typeof value==="string"&&/^[a-f0-9]{40}$/i.test(value)?value:undefined;
   const time=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)&&value>=0?value:undefined;
-  const status=["idle","synced","review","incoming","conflict","error"].includes(String(raw.status))?raw.status as SyncStatus:undefined;
-  return {login:raw.login.toLowerCase(),gistId:raw.gistId.toLowerCase(),interval:raw.interval as SyncInterval,
+  const status=typeof raw.status==="string"&&["idle","synced","review","incoming","conflict","error"].includes(raw.status)?raw.status as SyncStatus:undefined;
+  return {login:raw.login.toLowerCase(),gistId:raw.gistId.toLowerCase(),interval:raw.interval as SyncInterval,allowPrivateSources:raw.allowPrivateSources===true,
     baselineHash:hash(raw.baselineHash),baselineRevision:rev(raw.baselineRevision),lastChecked:time(raw.lastChecked),lastSync:time(raw.lastSync),
     failures:typeof raw.failures==="number"&&Number.isInteger(raw.failures)?Math.max(0,Math.min(10,raw.failures)):0,status,
     error:typeof raw.error==="string"?raw.error.slice(0,256):undefined};
 }
 export function syncTargetsMain(config:SyncConfig,mainBackups:Record<string,string>):boolean{return mainBackups[config.login]?.toLowerCase()===config.gistId;}
-export function syncIdentity(config:SyncConfig):string{return [config.login,config.gistId,config.interval].join("|");}
+export function syncIdentity(config:SyncConfig):string{return [config.login,config.gistId,config.interval,config.allowPrivateSources===true].join("|");}
 export function syncDue(config:SyncConfig,now:number):boolean{
   if(config.status==="review"||config.status==="incoming"||config.status==="conflict")return false;
   const delay=config.failures?Math.max(intervals[config.interval],Math.min(24*3600000,60000*2**config.failures)):intervals[config.interval];

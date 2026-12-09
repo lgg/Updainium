@@ -42,7 +42,7 @@ export function parseSettings(input: unknown): Settings {
   const mainBackups: Record<string, string> = {};
   if (record(input.mainBackups)) {
     for (const [login, id] of Object.entries(input.mainBackups)) {
-      if (typeof id === "string" && id.trim()) mainBackups[login.toLowerCase()] = id;
+      if (/^[a-z0-9-]{1,39}$/i.test(login)&&typeof id === "string" && /^[a-f0-9]{1,64}$/i.test(id)) mainBackups[login.toLowerCase()] = id.toLowerCase();
     }
   }
   return {

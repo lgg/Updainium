@@ -799,6 +799,15 @@ pub async fn github_atomic_backup_available() -> Result<bool,String> {
     tauri::async_runtime::spawn_blocking(crate::gist_git::available).await.map_err(|_| "Could not detect Git.".into())
 }
 
+fn ensure_gist_private_consent(content:&str,allowed:bool)->Result<(),String>{
+    let backup:Value=serde_json::from_str(content).map_err(|_|"Invalid backup JSON.")?;
+    let sources=backup["sources"].as_array().ok_or("Backup catalog is missing.")?;
+    if !allowed&&sources.iter().any(|source|!source["privateProvider"].is_null()){
+        return Err("This backup contains private repository identities. Explicitly allow sharing them with this Gist, or export local JSON instead.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn github_write_backup(
     state: State<'_, GithubState>,
@@ -806,20 +815,22 @@ pub async fn github_write_backup(
     content: String,
     is_public: bool,
     expected_revision: Option<String>,
+    allow_private_sources:Option<bool>,
 ) -> Result<GistSummary, String> {
-    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision)).await
+    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision,allow_private_sources==Some(true))).await
 }
 
 #[tauri::command]
-pub async fn github_sync_upload(state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String)->Result<GistSummary,String>{
+pub async fn github_sync_upload(state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<GistSummary,String>{
     sync_operation(&sync,&state,async {
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
-        write_backup(&state,Some(id),content,false,Some(expected_revision)).await
+        write_backup(&state,Some(id),content,false,Some(expected_revision),allow_private_sources==Some(true)).await
     }).await
 }
 
-async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>)->Result<GistSummary,String>{
+async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool)->Result<GistSummary,String>{
     validate_backup_size(&content)?;
+    ensure_gist_private_consent(&content,allow_private_sources)?;
     let token = token(&state)?;
     let body = gist_write_payload(&content, id.is_none().then_some(is_public));
     let value = if let Some(id) = id {
@@ -1035,4 +1046,14 @@ mod tests {
             assert!(gist_id(id).is_err());
         }
     }
+    #[test]
+    fn private_repository_identities_require_gist_consent(){
+        let private=r#"{"sources":[{"privateProvider":"github","url":"https://github.com/owner/private"}]}"#;
+        let public=r#"{"sources":[{"url":"https://github.com/owner/public"}]}"#;
+        assert!(ensure_gist_private_consent(private,false).is_err());
+        assert!(ensure_gist_private_consent(private,true).is_ok());
+        assert!(ensure_gist_private_consent(public,false).is_ok());
+        assert!(ensure_gist_private_consent("{}",true).is_err());
+    }
+
 }

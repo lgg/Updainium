@@ -174,3 +174,5 @@ assert.deepEqual(input.settings.plugins,{updateChecks:{interval:"daily",apps:{"a
 const local=[{id:"local",url:input.sources[0].url}],preferences={updateChecks:{interval:"disabled",prefetch:false,apps:{local:{notify:false}}}};
 assert.deepEqual(restoreLibraryPreferences(input,local,preferences,"replace"),preferences);
 assert.deepEqual(restoreLibraryPreferences(input,local,preferences,"replace",true).updateChecks,{interval:"daily",prefetch:false,apps:{local:{notify:false,interval:"weekly"}}});});
+
+test("backup rejects coerced architecture or pattern fields",()=>{const value=fixture();assert.throws(()=>parseBackup(JSON.stringify({...value,sources:[{...value.sources[0],assetArchitecture:["auto"]}]})));assert.throws(()=>parseBackup(JSON.stringify({...value,sources:[{...value.sources[0],assetPatternMode:["exact"]}]})));});

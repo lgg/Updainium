@@ -185,12 +185,20 @@ import { locale, locales, t } from "#lib/i18n";
   let gistVisibility = $state<"secret" | "public">("secret");
   let sharedGist = $state("");
   let syncInterval=$state<SyncInterval>("daily");
+  let syncPrivateConsent=$state(false);
+  let uploadPrivateConsent=$state(false);
+  const hasPrivateSources=$derived(getSettings().sources.some(source=>!!source.privateProvider));
   let atomicGit=$state(false);
   const syncConfig=$derived(getSyncConfig());
   const matchingSync=$derived(syncConfig?.login===login.toLowerCase()&&syncConfig?.gistId===selectedGist.toLowerCase());
   async function checkAtomicGit(){atomicGit=await invoke<boolean>("github_atomic_backup_available");}
-  async function changeSync(){if(matchingSync)await disableSync();else await configureSync(login,selectedGist,syncInterval);}
-  async function changeSyncInterval(value:SyncInterval){syncInterval=value;if(matchingSync)await configureSync(login,selectedGist,value);}
+  async function changeSync(){if(matchingSync)await disableSync();else await configureSync(login,selectedGist,syncInterval,syncPrivateConsent);}
+  async function changeSyncInterval(value:SyncInterval){syncInterval=value;if(matchingSync)await configureSync(login,selectedGist,value,syncConfig?.allowPrivateSources===true);}
+
+  async function changePrivateSyncConsent(value:boolean){
+    syncPrivateConsent=value;
+    if(matchingSync&&syncConfig)await configureSync(login,selectedGist,syncConfig.interval,value);
+  }
 
   beforeNavigate((navigation) => {
     if (busy) navigation.cancel();
@@ -396,6 +404,7 @@ import { locale, locales, t } from "#lib/i18n";
     const account=login.toLowerCase();
     await withManualSync(async()=>{
     if(account!==login.toLowerCase())return;
+    if(selectedGist!==id){syncPrivateConsent=false;uploadPrivateConsent=false;}
     selectedGist = id;
     confirmUpload = false;
     expectedRevision = "";
@@ -419,6 +428,7 @@ import { locale, locales, t } from "#lib/i18n";
     gists = gists.map((gist) => gist.id === info.gist.id ? info.gist : gist);
     cacheGists(login, gists);
     expectedRevision = info.revision;
+    uploadPrivateConsent=false;
     confirmUpload = true;
   }
 
@@ -503,7 +513,9 @@ import { locale, locales, t } from "#lib/i18n";
     connectionStatus = t("settingsPage.uploadingBackup");
     const content = await backupContent();
     if (attempt !== githubAttempt) return;
-    const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null });
+    const allowPrivateSources=uploadPrivateConsent;
+    uploadPrivateConsent=false;
+    const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
     try{await acknowledgeManualUpload(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
@@ -628,6 +640,10 @@ import { locale, locales, t } from "#lib/i18n";
   <meta name="description" content={t("settingsPage.subtitle")} />
 </svelte:head>
 
+{#snippet privateGistConsent()}
+  {#if hasPrivateSources}<label class="check-field"><input type="checkbox" bind:checked={uploadPrivateConsent} disabled={busy}/>{t("gistSync.privateUploadConsent")}</label><p class="warning">{t("gistSync.privateWarning")}</p>{/if}
+{/snippet}
+
 {#snippet backupVisibility()}
   <label class="field">{t("settingsPage.backupVisibility")}
     <select bind:value={gistVisibility} disabled={busy}>
@@ -636,6 +652,7 @@ import { locale, locales, t } from "#lib/i18n";
     </select>
   </label>
   {#if gistVisibility === "public"}<p class="warning">{t("settingsPage.publicWarning")}</p>{/if}
+  {@render privateGistConsent()}
 {/snippet}
 
 <main class="settings-page">
@@ -929,7 +946,7 @@ import { locale, locales, t } from "#lib/i18n";
               <p>{t("settingsPage.createBackupDesc")}</p>
               {@render backupVisibility()}
               <div class="actions">
-                <button disabled={!ready || busy} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createBackup")}</button>
+                <button disabled={!ready || busy || (hasPrivateSources&&!uploadPrivateConsent)} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createBackup")}</button>
                 <button class="secondary" disabled={busy} onclick={() => runGithub(loadGists)}>{t("settingsPage.refresh")}</button>
               </div>
             {:else}
@@ -960,6 +977,7 @@ import { locale, locales, t } from "#lib/i18n";
                   <strong>{t("gistSync.title")}</strong><p>{t("gistSync.description")}</p>
                   {#if syncConfig && !matchingSync}<p>{t("gistSync.otherGist")}</p><button class="secondary" disabled={busy} onclick={()=>run(disableSync)}>{t("gistSync.disable")}</button>{/if}
                   <label class="field">{t("gistSync.interval")}<select value={matchingSync?syncConfig?.interval:syncInterval} disabled={busy} onchange={event=>run(()=>changeSyncInterval(event.currentTarget.value as SyncInterval))}>{#each syncIntervals as interval}<option value={interval}>{t("gistSync."+interval)}</option>{/each}</select></label>
+                  <label class="check-field"><input type="checkbox" checked={matchingSync?syncConfig?.allowPrivateSources===true:syncPrivateConsent} disabled={busy||!!(syncConfig&&!matchingSync)} onchange={event=>{const checked=event.currentTarget.checked;void run(()=>changePrivateSyncConsent(checked));}}/>{t("gistSync.privateSyncConsent")}</label><p class="warning">{t("gistSync.privateWarning")}</p>
                   <div class="actions"><button disabled={busy||(!matchingSync&&!atomicGit)||!!(syncConfig&&!matchingSync)} onclick={()=>run(changeSync)}>{t(matchingSync?"gistSync.disable":"gistSync.enable")}</button>{#if matchingSync}<button class="secondary" disabled={busy||syncBusy()} onclick={()=>run(()=>runSync(true))}>{t("gistSync.checkNow")}</button>{/if}</div>
                   {#if matchingSync && syncConfig}<p role="status">{t("gistSync."+(syncBusy()?"checking":syncConfig.status??"idle"))}</p>{#if syncConfig.lastSync}<p>{t("gistSync.lastSync",{date:new Date(syncConfig.lastSync).toLocaleString()})}</p>{/if}{#if syncConfig.error}<p role="alert">{syncConfig.error}</p>{/if}{/if}
                 </div>
@@ -968,8 +986,9 @@ import { locale, locales, t } from "#lib/i18n";
                 <div class="upload-confirm">
                   <p>{t("settingsPage.latestBackupUpdated", { date: new Date(mainBackup.updated_at).toLocaleString() })}</p>
                   <p>{t("settingsPage.uploadCurrentAsRevision")}</p>
+                  {@render privateGistConsent()}
                   <div class="actions">
-                    <button disabled={busy} onclick={() => runGithub(() => uploadGist(selectedGist))}>{t("settingsPage.confirmUpdate")}</button>
+                    <button disabled={busy||(hasPrivateSources&&!uploadPrivateConsent)} onclick={() => runGithub(() => uploadGist(selectedGist))}>{t("settingsPage.confirmUpdate")}</button>
                     <button class="secondary" disabled={busy} onclick={() => confirmUpload = false}>{t("settingsPage.cancel")}</button>
                   </div>
                 </div>
@@ -993,7 +1012,7 @@ import { locale, locales, t } from "#lib/i18n";
                 <summary>{t("settingsPage.createSeparateBackup")}</summary>
                 <p>{t("settingsPage.separateBackupDesc")}</p>
                 {@render backupVisibility()}
-                <div class="actions"><button class="secondary" disabled={!ready || busy} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createSeparateBackupBtn")}</button></div>
+                <div class="actions"><button class="secondary" disabled={!ready || busy || (hasPrivateSources&&!uploadPrivateConsent)} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createSeparateBackupBtn")}</button></div>
               </details>
             {/if}
           {:else}

@@ -1015,7 +1015,10 @@
     "conflict": "Local and remote changes detected. Resolve explicitly before continuing.",
     "error": "Synchronization failed; retry after the interval or check manually.",
     "lastSync": "Last synchronized: {date}",
-    "baselineFailed": "Backup was uploaded, but the sync baseline could not be verified: {error}"
+    "baselineFailed": "Backup was uploaded, but the sync baseline could not be verified: {error}",
+    "privateUploadConsent": "Include private repository names and URLs in this Gist upload",
+    "privateSyncConsent": "Allow private repository names and URLs in scheduled uploads to this Gist",
+    "privateWarning": "Both public and secret Gists can be read by anyone who has the link. Repository identities may be sensitive even though credentials are excluded."
   },
   "privateProvider": {
     "mode": "Repository access",

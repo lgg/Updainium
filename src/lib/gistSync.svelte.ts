@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { parseBackup } from "./backup.ts";
 import { portableBackupContent } from "./portableBackup.svelte";
 import { getSettings,loadSettings,setSetting,updateSettings,isSettingsFileValid } from "./settings.svelte";
 import { backupHash,normalizeSyncConfig,syncDecision,syncDue,syncIdentity,syncTargetsMain,type SyncConfig,type SyncInterval } from "./gistSync.ts";
@@ -31,15 +32,15 @@ export async function withManualSync<T>(action:()=>Promise<T>):Promise<T>{
 export async function disableSync(){
   await withManualSync(async()=>{if(getSyncConfig()&&isSettingsFileValid())await setSetting(key,null);});
 }
-export async function configureSync(login:string,gistId:string,interval:SyncInterval){
-  const candidate=normalizeSyncConfig({login,gistId,interval,status:"idle"});
+export async function configureSync(login:string,gistId:string,interval:SyncInterval,allowPrivateSources=false){
+  const candidate=normalizeSyncConfig({login,gistId,interval,allowPrivateSources,status:"idle"});
   if(!candidate)throw new Error("Select an account and Gist before enabling synchronization.");
   if(!await invoke<boolean>("github_atomic_backup_available"))throw new Error("Install Git separately before enabling automatic Gist backups.");
   await withManualSync(async()=>{
     if(!syncTargetsMain(candidate,getSettings().mainBackups))throw new Error("Synchronization requires the selected main Gist.");
     const old=getSyncConfig();
     const same=old?.login===candidate.login&&old?.gistId===candidate.gistId;
-    await setSetting(key,same?{...old,interval}:candidate);
+    await setSetting(key,same?{...old,interval,allowPrivateSources}:candidate);
   });
 }
 export async function runSync(force=false):Promise<void>{
@@ -59,6 +60,7 @@ export async function runSync(force=false):Promise<void>{
       const snapshot=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
       if(!current(identity,attempt))return;
       const content=await portableBackupContent();
+      if(!config.allowPrivateSources&&parseBackup(content).sources.some(source=>source.privateProvider))throw new Error("Private repository identities require separate Gist synchronization consent.");
       const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(snapshot.content)]);
       if(!current(identity,attempt))return;
       const decision=syncDecision(localHash,remoteHash,config.baselineHash);
@@ -67,7 +69,7 @@ export async function runSync(force=false):Promise<void>{
         await patch(identity,attempt,{baselineHash:localHash,baselineRevision:snapshot.revision,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined});
       }else if(decision==="upload"){
         if(await backupHash(await portableBackupContent())!==localHash||!current(identity,attempt))return;
-        await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision:snapshot.revision});
+        await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision:snapshot.revision,allowPrivateSources:config.allowPrivateSources===true});
         if(!current(identity,attempt))return;
         const confirmed=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
         if(!current(identity,attempt))return;

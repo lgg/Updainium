@@ -83,7 +83,7 @@ function safePreferences(input: unknown, ids: string[]): Record<string, unknown>
   }
   if (record(input.libraryOrganization)) output.libraryOrganization = normalizeOrganization(input.libraryOrganization, ids);
   if (input.applicationView === "all" || input.applicationView === "ignored") output.applicationView = input.applicationView;
-  if (record(input.sort) && ["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(String(input.sort.sortBy)) &&
+  if (record(input.sort) && typeof input.sort.sortBy==="string" && ["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(input.sort.sortBy) &&
       (input.sort.sortDirection === "asc" || input.sort.sortDirection === "desc")) {
     output.sort = { sortBy: input.sort.sortBy, sortDirection: input.sort.sortDirection };
   }
@@ -144,13 +144,13 @@ export function parseBackup(text: string): Backup {
       }
     }
     if (source.assetArchitecture !== undefined) {
-      if (!["auto", "x86_64", "aarch64", "x86", "arm"].includes(String(source.assetArchitecture))) {
+      if (typeof source.assetArchitecture!=="string"||!["auto", "x86_64", "aarch64", "x86", "arm"].includes(source.assetArchitecture)) {
         throw new Error(t("backup.invalidArchitecture"));
       }
       result.assetArchitecture = source.assetArchitecture as BackupSource["assetArchitecture"];
     }
     if (source.assetPatternMode !== undefined) {
-      if (!["exact", "regex"].includes(String(source.assetPatternMode))) {
+      if (typeof source.assetPatternMode!=="string"||!["exact", "regex"].includes(source.assetPatternMode)) {
         throw new Error(t("backup.invalidField", { field: "assetPatternMode" }));
       }
       result.assetPatternMode = source.assetPatternMode as BackupSource["assetPatternMode"];
