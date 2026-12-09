@@ -7,11 +7,25 @@ const MAX_SETTINGS: u64 = 64 * 1024 * 1024;
 const STALE_MS: u64 = 24 * 60 * 60 * 1000;
 const IDENTIFIER: &str = "com.livrasand.updainium";
 
+#[cfg(any(windows, test))]
+fn portable_config_dir(executable: &Path) -> Option<PathBuf> {
+    let directory = executable.parent()?;
+    if directory.join("updainium.portable").is_file() {
+        Some(directory.join("app-data"))
+    } else {
+        None
+    }
+}
+
 pub fn config_dir() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("UPDAINIUM_CONFIG_DIR") {
         let path = PathBuf::from(path);
         if path.is_absolute() { return Ok(path); }
         return Err("UPDAINIUM_CONFIG_DIR must be absolute.".into());
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(directory) = std::env::current_exe().ok().as_deref().and_then(portable_config_dir) {
+        return Ok(directory);
     }
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
@@ -175,6 +189,17 @@ mod tests {
         assert_eq!(project(&s, STALE_MS+11).unwrap().update_state, "unknown");
         assert!(safe_source_url(&json!("https://user:secret@github.com/a/b")).is_none());
         assert!(safe_source_url(&json!("https://example.com/a/b")).is_none());
+    }
+    #[test]
+    fn portable_directory_is_selected_even_before_first_gui_launch() {
+        let dir = std::env::temp_dir().join(format!("updainium-portable-config-test-{}-{}",std::process::id(),now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let executable = dir.join("updainium-cli.exe");
+        assert_eq!(portable_config_dir(&executable), None);
+        fs::write(dir.join("updainium.portable"), "1").unwrap();
+        assert_eq!(portable_config_dir(&executable), Some(dir.join("app-data")));
+        assert!(!dir.join("app-data").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn query_missing_corrupt_and_concurrent_atomic_writes() {

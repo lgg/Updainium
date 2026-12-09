@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $root = Join-Path ([IO.Path]::GetTempPath()) ('updainium-portable-test-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\src-tauri\src\portable.ps1'))
@@ -21,7 +23,11 @@ function New-Zip([string]$name, [hashtable]$entries) {
     return $path
 }
 function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '') {
-    $sha = if ($archive) { (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash } else { '' }
+    $sha = if ($archive) {
+        $algorithm = [Security.Cryptography.SHA256]::Create()
+        try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
+        finally { $algorithm.Dispose() }
+    } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
     $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = 'App.exe' } | ConvertTo-Json -Compress
     $env:UPDAINIUM_PORTABLE_SCRIPT = $script

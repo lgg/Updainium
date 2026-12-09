@@ -313,4 +313,4 @@ Portable ZIP management requires Windows PowerShell 5.1 and .NET Framework 4.7.2
 
 ### External launcher integration
 
-The Windows installer and portable ZIP include `updainium-cli.exe`. Use `list --json`, `updates --json`, `status --json` and `capabilities --json` without opening the GUI. Interactive actions use the same validated command queue and confirmation UI. See [External integration API v1](docs/external-integration.md) for the full CLI, Deep Links, schemas, protocol registration and smoke tests.
+The Windows installer and portable ZIP include `updainium-cli.exe`. Keep `updainium.portable` alongside the portable executables so the CLI finds the matching local catalog. Use `list --json`, `updates --json`, `status --json` and `capabilities --json` without opening the GUI. Interactive actions use the same validated command queue and confirmation UI. See [External integration API v1](docs/external-integration.md) for the full CLI, Deep Links, schemas, protocol registration and smoke tests.

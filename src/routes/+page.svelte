@@ -74,6 +74,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let installedObservedAt = $state<Record<string, number | undefined>>({});
   let statusSaveTimer: ReturnType<typeof setTimeout> | undefined;
   const installedChecks = new Map<string, { signature: string; promise: Promise<void> }>();
+  const releaseChecks = new Map<string, { signature: string; promise: Promise<void> }>();
   let filter = $state("");
   let showAddSection = $state(false);
   let selectedSourceId = $state<string | null>(null);
@@ -961,10 +962,36 @@ const downloadStatusLabel = $derived(
     return `${value} B`;
   }
 
-  async function checkSource(id: string): Promise<void> {
+  function releaseSignature(source: TrackedSource): string {
+    return JSON.stringify([source.url, source.portableDirectory, source.assetExtension,
+      source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source)]);
+  }
+
+  function checkSource(id: string): Promise<void> {
     const source = sources.find((item) => item.id === id);
-    if (pageDisposed || !source || !platform || checking.includes(id) || (source.portableDirectory && anyOperationInFlight())) return;
-    checking = [...checking, id];
+    const device = platform;
+    if (pageDisposed || !source || !device || (source.portableDirectory && anyOperationInFlight())) return Promise.resolve();
+    const signature = releaseSignature(source);
+    const previous = releaseChecks.get(id);
+    if (previous?.signature === signature) return previous.promise;
+    if (!checking.includes(id)) checking = [...checking, id];
+    const isCurrent = () => !pageDisposed && releaseChecks.get(id)?.promise === promise &&
+      sources.some((item) => item.id === id && releaseSignature(item) === signature);
+    const promise: Promise<void> = Promise.resolve().then(() => {
+      if (isCurrent()) return checkSourceImpl(source, device, isCurrent);
+    }).finally(() => {
+      if (releaseChecks.get(id)?.promise === promise) {
+        releaseChecks.delete(id);
+        checking = checking.filter((item) => item !== id);
+        scheduleStatusSave();
+      }
+    });
+    releaseChecks.set(id, { signature, promise });
+    return promise;
+  }
+
+  async function checkSourceImpl(source: TrackedSource, device: Platform, isCurrent: () => boolean): Promise<void> {
+    const id = source.id;
     try {
       const { provider, reference } = resolveProvider(source.url);
       if (!source.appIdentifier && !source.portableDirectory) {
@@ -973,7 +1000,7 @@ const downloadStatusLabel = $derived(
           const identifier = await invoke<string | null>("identify_installed_app_identifier", {
             appName,
           });
-          if (identifier && !pageDisposed && sources.some((item) => item.id === id && item.url === source.url && !item.appIdentifier && !item.portableDirectory)) {
+          if (identifier && isCurrent() && sources.some((item) => item.id === id && item.url === source.url && !item.appIdentifier && !item.portableDirectory)) {
             sources = sources.map((item) =>
               item.id === id ? { ...item, appIdentifier: identifier } : item,
             );
@@ -983,6 +1010,7 @@ const downloadStatusLabel = $derived(
         } catch {
         }
       }
+      if (!isCurrent()) return;
       const repositoryApiUrl = provider.repoApiUrl(reference);
       let iconUrl = source.iconUrl;
       if (!iconUrl) {
@@ -991,7 +1019,7 @@ const downloadStatusLabel = $derived(
             (await invoke<string | null>("fetch_repository_icon", {
               apiUrl: repositoryApiUrl,
             })) ?? undefined;
-          if (iconUrl) {
+          if (iconUrl && isCurrent()) {
             sources = sources.map((item) =>
               item.id === id ? { ...item, iconUrl } : item,
             );
@@ -999,11 +1027,13 @@ const downloadStatusLabel = $derived(
         } catch {
         }
       }
+      if (!isCurrent()) return;
       const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
       const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
+      if (!isCurrent()) return;
       const release = provider.normalize(pickRelease(payload, getUpdateChannel(source)));
       const assets = release.assets ?? [];
-      const asset = selectReleaseAsset(source, assets, platform);
+      const asset = selectReleaseAsset(source, assets, device);
       if (!asset) {
         if (source.assetPattern) {
           throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
@@ -1023,7 +1053,7 @@ const downloadStatusLabel = $derived(
           const availableLabel = availableExtensions.length
             ? t("errors.releaseOffers", { extensions: availableExtensions.join(", ") })
             : "";
-          const osKey = platform?.os ?? "";
+          const osKey = device.os ?? "";
           const nativeFormat = formats[osKey]?.find((format) =>
             availableExtensions.includes(format),
           );
@@ -1035,9 +1065,9 @@ const downloadStatusLabel = $derived(
             t("errors.noAssetForExtension", { extension: source.assetExtension, architecture: architectureLabel, availableLabel, platformHint }),
           );
         }
-        const supported = formats[platform.os]?.join(", ") ?? t("errors.noKnownFormats");
+        const supported = formats[device.os]?.join(", ") ?? t("errors.noKnownFormats");
         throw new Error(
-          t("errors.noAssetMatchedAutomatically", { os: platform.os, arch: platform.arch, supported }),
+          t("errors.noAssetMatchedAutomatically", { os: device.os, arch: device.arch, supported }),
         );
       }
       sources = sources.map((item) =>
@@ -1062,14 +1092,12 @@ const downloadStatusLabel = $derived(
           : item,
       );
     } catch (error) {
+      if (!isCurrent()) return;
       const detail = messageOf(error);
       sources = sources.map((item) =>
         item.id === id ? { ...item, checkedAt: new Date().toISOString(), releaseCheckSucceeded: false, error: detail } : item,
       );
       showSnackbar(t("errors.couldNotCheckRepo", { repo: source.repo, detail }), 6000, "error");
-    } finally {
-      checking = checking.filter((item) => item !== id);
-      scheduleStatusSave();
     }
   }
 
@@ -1279,11 +1307,16 @@ const downloadStatusLabel = $derived(
         assetUrl: "",
         checkedAt: "",
         error: "",
-        lastKnownInstalledVersion: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url ? currentSource.lastKnownInstalledVersion : undefined,
-        installedVersionSource: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url ? currentSource.installedVersionSource : undefined,
+        lastKnownInstalledVersion: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url && (currentSource.appIdentifier ?? "") === appIdentifier ? currentSource.lastKnownInstalledVersion : undefined,
+        installedVersionSource: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url && (currentSource.appIdentifier ?? "") === appIdentifier ? currentSource.installedVersionSource : undefined,
       };
       if (editingSourceId) {
         const previousSource = sources.find((item) => item.id === editingSourceId);
+        if (!previousSource || installedSignature(previousSource) !== installedSignature(source)) {
+          delete installedVersions[source.id];
+          delete installedObservedAt[source.id];
+          delete portableStates[source.id];
+        }
         source.iconUrl = previousSource?.url === repo.url ? previousSource.iconUrl : undefined;
         sources = sources.map((item) => (item.id === editingSourceId ? source : item));
         selectedSourceId = editingSourceId;
@@ -1475,7 +1508,10 @@ const downloadStatusLabel = $derived(
     const previous = installedChecks.get(source.id);
     if (previous?.signature === signature) return previous.promise;
     delete installedObservedAt[source.id];
-    const promise: Promise<void> = checkInstalledImpl(source).finally(() => {
+    const isCurrent = () => installedChecks.get(source.id)?.promise === promise && installedSourceIsCurrent(source);
+    const promise: Promise<void> = Promise.resolve().then(() => {
+      if (isCurrent()) return checkInstalledImpl(source, isCurrent);
+    }).finally(() => {
       if (installedChecks.get(source.id)?.promise === promise) {
         installedChecks.delete(source.id);
         if (installedSourceIsCurrent(source)) {
@@ -1488,7 +1524,7 @@ const downloadStatusLabel = $derived(
     return promise;
   }
 
-  async function checkInstalledImpl(source: TrackedSource): Promise<void> {
+  async function checkInstalledImpl(source: TrackedSource, isCurrent: () => boolean): Promise<void> {
     installedCheckErrors = installedCheckErrors.filter((id) => id !== source.id);
     if (source.portableDirectory) {
       if (platform?.os !== "windows") {
@@ -1499,11 +1535,11 @@ const downloadStatusLabel = $derived(
       installedVersions[source.id] = undefined;
       try {
         const state = await invoke<PortableState>("portable_state", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
-        if (!sources.some((item) => item.id === source.id && item.portableDirectory === source.portableDirectory && item.url === source.url)) return;
+        if (!isCurrent()) return;
         portableStates[source.id] = state;
         installedVersions[source.id] = state.version;
       } catch (error) {
-        if (!sources.some((item) => item.id === source.id && item.portableDirectory === source.portableDirectory && item.url === source.url)) return;
+        if (!isCurrent()) return;
         delete portableStates[source.id];
         installedCheckErrors = [...installedCheckErrors, source.id];
         showSnackbar(messageOf(error), 6000, "error");
@@ -1519,12 +1555,12 @@ const downloadStatusLabel = $derived(
       const installedVersion = await invoke<string | null>("get_installed_app_version", {
         identifier: source.appIdentifier,
       });
-      if (!installedSourceIsCurrent(source)) return;
+      if (!isCurrent()) return;
       installedVersions[source.id] = installedVersion;
       if (installedVersion?.trim()) rememberInstalledVersion(source.id, installedVersion, "detected");
       await maybeResumeApp(source);
     } catch (error) {
-      if (!installedSourceIsCurrent(source)) return;
+      if (!isCurrent()) return;
       installedCheckErrors = [...installedCheckErrors, source.id];
       showSnackbar(t("errors.couldNotCheckInstalled", { repo: source.repo, error: messageOf(error) }), 6000, "error");
     }

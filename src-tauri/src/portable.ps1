@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ProgressPreference = 'SilentlyContinue'
 $inputData = ConvertFrom-Json $env:UPDAINIUM_PORTABLE_INPUT
@@ -42,7 +44,14 @@ function Safe-Entries([string]$root) {
     }
 }
 function Safe-Tree([string]$root) { Safe-Entries $root | Where-Object { !$_.PSIsContainer } }
-function Hash([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+function Hash([string]$path) {
+    $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
 function Rel([string]$root, [string]$path) { $path.Substring($root.Length + 1) }
 function Read-Manifest([string]$root) {
     $item = Check-Item $root
@@ -164,11 +173,21 @@ function Choose-Executable([string]$root, [string]$requested, $old) {
     Fail 'No unique EXE found. Specify the executable path relative to the extracted folder.'
 }
 function Running-App([string]$root) {
-    foreach ($process in Get-CimInstance Win32_Process -ErrorAction Stop) {
-        if ($process.ExecutablePath -and $process.ExecutablePath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            return $process.Name
-        }
-    }
+    Add-Type -AssemblyName System.Management
+    $searcher = [System.Management.ManagementObjectSearcher]::new('SELECT Name, ExecutablePath FROM Win32_Process')
+    try {
+        $processes = $searcher.Get()
+        try {
+            foreach ($process in $processes) {
+                try {
+                    $path = [string]$process['ExecutablePath']
+                    if ($path -and $path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                        return [string]$process['Name']
+                    }
+                } finally { $process.Dispose() }
+            }
+        } finally { $processes.Dispose() }
+    } finally { $searcher.Dispose() }
     return $null
 }
 function Assert-Stopped([string]$root) {

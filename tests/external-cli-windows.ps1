@@ -1,5 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$CliPath)
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $cli = (Resolve-Path -LiteralPath $CliPath).Path
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('updainium-external-test-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($dir) | Out-Null
@@ -32,6 +34,20 @@ try {
     $json = ConvertTo-Json $data -Depth 8
     Assert ($json -notmatch 'secret-token|private-folder') 'Private data escaped the whitelist'
     Assert ((Read-Cli @('status','--json')).apps.Count -eq 0) 'Status should contain counts only'
+    $portable = Join-Path $dir 'portable copy'
+    [IO.Directory]::CreateDirectory($portable) | Out-Null
+    $portableCli = Join-Path $portable 'updainium-cli.exe'
+    [IO.File]::Copy($cli, $portableCli)
+    [IO.File]::WriteAllText((Join-Path $portable 'updainium.portable'), '1')
+    $env:UPDAINIUM_CONFIG_DIR = $null
+    $result = & $portableCli list --json
+    Assert ($LASTEXITCODE -eq 0 -and ($result | ConvertFrom-Json).state -eq 'missing') 'Portable CLI reads the installed catalog before first launch'
+    Assert (!(Test-Path -LiteralPath (Join-Path $portable 'app-data'))) 'Read-only portable query created data'
+    [IO.Directory]::CreateDirectory((Join-Path $portable 'app-data')) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $portable 'app-data\settings.json'),$settings,[Text.UTF8Encoding]::new($false))
+    $result = & $portableCli list --json
+    Assert ($LASTEXITCODE -eq 0 -and ($result | ConvertFrom-Json).apps[0].id -eq 'test-id') 'Portable catalog was not discovered'
+    $env:UPDAINIUM_CONFIG_DIR = $dir
     # Verify direct executable forwarding, including Unicode and reserved URI characters.
     $stub = Join-Path $dir 'stub.exe'
     Add-Type -TypeDefinition @'

@@ -35,6 +35,16 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  portable-windows:
+    name: Portable ZIP integration (Windows)
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Windows PowerShell portable operations
+        shell: powershell
+        run: ./tests/portable-windows.ps1
+
   build-tauri:
     if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     name: Build Tauri (${{ matrix.os }})
@@ -90,10 +100,6 @@ jobs:
 
       - run: npm ci
 
-      - name: Test managed portable ZIP operations (Windows)
-        if: runner.os == 'Windows'
-        run: npm run test:portable:windows
-
       - name: Build frontend
         run: npm run build
 
@@ -106,7 +112,8 @@ jobs:
 
       - name: Test Windows CLI contract
         if: runner.os == 'Windows'
-        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+        shell: powershell
+        run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

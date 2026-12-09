@@ -1,6 +1,6 @@
 # External integration API v1
 
-The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables together. No administrator access, HTTP server or daemon is needed. The GUI remains the sole installer and update manager.
+The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables and the bundled portable marker file (updainium.portable) together. No administrator access, HTTP server or daemon is needed. The GUI remains the sole installer and update manager.
 
 ## CLI
 ```powershell
@@ -74,7 +74,7 @@ The application queues valid external commands in the single running process unt
 
 list returns all valid entries in stable case-insensitive name/ID order. updates returns confirmed update-available entries only; status returns counts with an empty apps array. state is ready, partial, missing or error. Unknown/stale items are not represented as up-to-date. Cached version checks expire after 24 hours; lastCheckedAt is Unix milliseconds or null. updateState is unknown, not-installed, up-to-date or update-available. installedVersion/latestVersion may be null. sourceUrl is optional; only simple repository URLs on recognized public hosting domains are exposed. No asset URLs, secrets, launch arguments, environment variables or filesystem paths are returned.
 
-The CLI reads the existing settings.json, written atomically by the GUI. There is no competing catalog database, network call or GUI launch for read-only commands. Default Windows location is %APPDATA%\com.livrasand.updainium; for a custom data directory set UPDAINIUM_CONFIG_DIR to the absolute directory holding settings.json. Missing/corrupt data is not repaired or overwritten by a query.
+The CLI reads the existing settings.json, written atomically by the GUI. There is no competing catalog database, network call or GUI launch for read-only commands. Default Windows location is %APPDATA%\com.livrasand.updainium. A portable ZIP includes updainium.portable and the CLI automatically reads its adjacent app-data\settings.json, even before the first GUI launch. For a custom data directory or a separately located CLI set UPDAINIUM_CONFIG_DIR to the absolute directory holding settings.json. Installed and portable copies share the single-instance application identity; close the other copy before dispatching interactive commands to a portable library. Missing/corrupt data is not repaired or overwritten by a query.
 
 ## Windows smoke test
 

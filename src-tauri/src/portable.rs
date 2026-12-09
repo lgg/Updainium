@@ -40,7 +40,7 @@ fn run_locked(input: serde_json::Value) -> Result<PortableState, String> {
     let powershell = std::path::PathBuf::from(system_root)
         .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let output = Command::new(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", "& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))"])
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))"])
         .env("UPDAINIUM_PORTABLE_SCRIPT", include_str!("portable.ps1"))
         .env("UPDAINIUM_PORTABLE_INPUT", input.to_string())
         .creation_flags(0x08000000)
