@@ -110,7 +110,8 @@ fn run_status_inner(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32],is
             Ok(Some(status))=>{
                 let code=status.code().ok_or("Package manager was terminated.")?;
                 if !accepted.contains(&code){return Err(format!("Package manager exited unsuccessfully ({code})."));}
-                if code!=0&&!bounded_read(&err)?.trim().is_empty(){return Err("Package manager reported a query error.".into());}
+                let diagnostic=bounded_read(&err)?;
+                if code!=0&&!diagnostic.trim().is_empty(){return Err("Package manager reported a query error.".into());}
                 return Ok((code,bounded_read(&out)?));
             }
             Ok(None)=>{},
@@ -134,4 +135,32 @@ pub fn mutate(exe:&Path,args:&[String])->Result<bool,String>{
         .env("LC_ALL","C").env("LANG","C").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     let status=command.status().map_err(|_|"Could not execute the native package manager.")?;
     Ok(status.success())
+}
+
+#[cfg(all(test,unix))]mod process_tests{
+    use super::*;
+    fn shell(script:&str)->Vec<String>{vec!["-c".into(),script.into()]}
+    #[test]fn query_exit_and_output_contract(){
+        let sh=Path::new("/bin/sh");
+        let timeout=Duration::from_secs(3);
+        assert_eq!(run(sh,&shell("printf ok"),timeout).unwrap(),"ok");
+        assert!(run(sh,&shell("exit 7"),timeout).is_err());
+        assert_eq!(run_status(sh,&shell("exit 1"),timeout,&[0,1]).unwrap(),(1,String::new()));
+        assert!(run_status(sh,&shell("printf failed >&2; exit 1"),timeout,&[0,1]).is_err());
+    }
+    #[test]fn cancelled_and_timed_out_queries_fail_closed(){
+        let sh=Path::new("/bin/sh");
+        let flag=Arc::new(AtomicBool::new(true));
+        assert!(with_cancel(flag,||run(sh,&shell("printf never"),Duration::from_secs(1))).unwrap_err().contains("cancelled"));
+        assert!(!cancelled());
+        assert!(run(sh,&shell("while :; do :; done"),Duration::from_millis(20)).unwrap_err().contains("timed out"));
+    }
+    #[test]fn oversized_and_invalid_utf8_output_rejected(){
+        let dir=TempDir::new().unwrap();
+        let file=dir.path().join("output");
+        fs::write(&file,[0xff]).unwrap();
+        assert!(bounded_read(&file).is_err());
+        fs::File::create(&file).unwrap().set_len(LIMIT+1).unwrap();
+        assert!(bounded_read(&file).unwrap_err().contains("size limit"));
+    }
 }

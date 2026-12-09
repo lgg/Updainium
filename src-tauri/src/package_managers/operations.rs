@@ -223,6 +223,16 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
         }
         return Ok((native,command));
     }
+    if action=="update"&&p.manager=="flatpak"{
+        let version=candidate.ok_or("Flatpak update version is unknown.")?;
+        let commit=flatpak::reviewed_update_commit(exe,p,version)?;
+        command.push(format!("--commit={commit}"));
+    }
+    if action=="update"&&p.manager=="snap"{
+        let version=candidate.ok_or("Snap update version is unknown.")?;
+        let revision=snap::reviewed_update_revision(exe,p,version)?;
+        command.push(format!("--revision={revision}"));
+    }
     Ok((exe.to_owned(),command))
 }
 fn checked_source(dir:&Path,identity:&PackageIdentity,_action:&str)->Result<SourcePolicy,String>{
@@ -392,7 +402,9 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let after=observed(&p.identity,&enabled);
         match (success,after){
             (Ok(true),Ok(after))=>{
-                let version_matches=candidate_matches(&p.identity,candidate.as_deref(),after.as_deref());
+                let revision_target=args.iter().find_map(|arg|arg.strip_prefix("--commit=").or_else(||arg.strip_prefix("--revision=")));
+                let revision_matches=revision_target.is_none_or(|target|revision_marker(&exe,&p.identity).is_ok_and(|actual|actual.as_deref()==Some(target)));
+                let version_matches=candidate_matches(&p.identity,candidate.as_deref(),after.as_deref())&&revision_matches;
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some()&&version_matches,
                     "update"=>after.is_some()&&version_matches&&(after!=from||stored.commit.as_ref().is_some_and(|before|revision_marker(&exe,&p.identity).is_ok_and(|after|after.is_some_and(|v|v!=*before)))),

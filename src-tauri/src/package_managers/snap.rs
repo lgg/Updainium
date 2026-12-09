@@ -95,3 +95,32 @@ fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
         assert!(installed_record("foo 1 123 latest/edge publisher -",&p).is_err());
     }
 }
+
+pub(super) fn reviewed_update_revision(exe:&Path,p:&PackageIdentity,expected:&str)->Result<String,String>{
+    if !exact_identity(p){return Err("Invalid exact Snap identity.".into());}
+    update_revision_from_rows(&query(exe,&["refresh","--list"])?,p,expected)
+}
+fn update_revision_from_rows(output:&str,p:&PackageIdentity,expected:&str)->Result<String,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let cols:Vec<_>=line.split_whitespace().collect();
+        if cols.first()==Some(&"Name")||line.trim()=="All snaps up to date."{continue;}
+        if cols.len()<4{return Err("Unexpected Snap refresh listing.".into());}
+        if cols[0]!=p.id{continue;}
+        if cols[1]!=expected||cols[2].is_empty()||!cols[2].bytes().all(|b|b.is_ascii_digit())||matched.is_some(){
+            return Err("Snap update version or revision is ambiguous.".into());
+        }
+        matched=Some(cols[2].to_owned());
+    }
+    matched.ok_or("Exact Snap update revision is unavailable.".into())
+}
+#[cfg(test)]mod revision_tests{
+    use super::*;
+    #[test]fn exact_store_revision_matches_reviewed_version(){
+        let p=package("snap","store:latest/stable","system","foo","1").unwrap().identity;
+        assert_eq!(update_revision_from_rows("foo 2 14 2MB example -",&p,"2").unwrap(),"14");
+        assert!(update_revision_from_rows("foo 2 x14 2MB example -",&p,"2").is_err());
+        assert!(update_revision_from_rows("foo 3 14 2MB example -",&p,"2").is_err());
+        assert!(update_revision_from_rows("foo 2 14 2MB example -\nfoo 2 15 2MB example -",&p,"2").is_err());
+    }
+}

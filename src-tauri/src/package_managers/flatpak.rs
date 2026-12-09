@@ -113,3 +113,38 @@ fn update_from_rows(output:&str,p:&PackageIdentity,installed:String)->Result<Upd
         assert!(update_from_rows(&format!("{row}\n{row}"),&p,"1".into()).is_err());
     }
 }
+
+pub(super) fn reviewed_update_commit(exe:&Path,p:&PackageIdentity,expected:&str)->Result<String,String>{
+    if !exact_ref(p){return Err("Invalid exact Flatpak identity.".into());}
+    let flag=format!("--{}",p.scope);
+    let output=query(exe,&["remote-ls","--updates","--app",&flag,"--columns=ref:f,origin:f,version:f,commit:f"])?;
+    update_commit_from_rows(&output,p,expected)
+}
+fn update_commit_from_rows(output:&str,p:&PackageIdentity,expected:&str)->Result<String,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split('\t').collect();
+        if fields.len()!=4{return Err("Unexpected Flatpak revision listing.".into());}
+        let raw=fields[0].trim();
+        let id=if raw.starts_with("app/"){raw.to_owned()}else{format!("app/{raw}")};
+        if id!=p.id{continue;}
+        let commit=fields[3].trim();
+        if fields[1].trim()!=p.source||fields[2].trim()!=expected||commit.len()!=64||!commit.bytes().all(|b|b.is_ascii_hexdigit())||matched.is_some(){
+            return Err("Flatpak update version or commit is ambiguous.".into());
+        }
+        matched=Some(commit.to_owned());
+    }
+    matched.ok_or("Exact Flatpak update commit is unavailable.".into())
+}
+#[cfg(test)]mod revision_tests{
+    use super::*;
+    #[test]fn exact_remote_commit_matches_reviewed_version(){
+        let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;
+        let commit="a".repeat(64);
+        let row=format!("org.foo.App/x86_64/stable\tflathub\t2\t{commit}");
+        assert_eq!(update_commit_from_rows(&row,&p,"2").unwrap(),commit);
+        assert!(update_commit_from_rows(&row,&p,"3").is_err());
+        assert!(update_commit_from_rows(&format!("{row}\n{row}"),&p,"2").is_err());
+        assert!(update_commit_from_rows(&row.replace("flathub","other"),&p,"2").is_err());
+    }
+}
