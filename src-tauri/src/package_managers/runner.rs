@@ -1,0 +1,67 @@
+use std::{env,fs,io::Read,path::{Path,PathBuf},process::{Command,Stdio},sync::atomic::{AtomicU64,Ordering},thread,time::{Duration,Instant}};
+const LIMIT:u64=8*1024*1024;
+static NEXT:AtomicU64=AtomicU64::new(0);
+pub struct TempDir(PathBuf);
+impl TempDir{
+    pub fn new()->Result<Self,String>{
+        let dir=env::temp_dir().join(format!("updainium-pkg-{}-{}-{}",std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        let mut builder=fs::DirBuilder::new();
+        #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        builder.create(&dir).map_err(|_|"Cannot create private package query directory.")?;
+        Ok(Self(dir))
+    }
+    pub fn path(&self)->&Path{&self.0}
+}
+impl Drop for TempDir{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+pub fn bounded_read(path:&Path)->Result<String,String>{
+    let mut bytes=Vec::new();
+    fs::File::open(path).map_err(|_|"Cannot read package manager output.")?.take(LIMIT+1).read_to_end(&mut bytes).map_err(|_|"Cannot read package manager output.")?;
+    if bytes.len() as u64>LIMIT{return Err("Package manager output exceeds the size limit.".into());}
+    String::from_utf8(bytes).map_err(|_|"Package manager returned unsupported output encoding.".into())
+}
+pub fn find(names:&[&str])->Option<PathBuf>{
+    let mut dirs:Vec<PathBuf>=env::var_os("PATH").map(|p|env::split_paths(&p).filter(|p|p.is_absolute()).collect()).unwrap_or_default();
+    #[cfg(target_os="macos")] dirs.extend(["/opt/homebrew/bin","/usr/local/bin","/opt/local/bin"].iter().map(PathBuf::from));
+    #[cfg(unix)] dirs.extend(["/usr/bin","/bin"].iter().map(PathBuf::from));
+    for name in names{
+        for dir in &dirs{
+            let path=dir.join(name);
+            if path.is_file(){return Some(path);}
+        }
+    }
+    None
+}
+pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
+    let tmp=TempDir::new()?;
+    let out=tmp.path().join("stdout");
+    let err=tmp.path().join("stderr");
+    let mut command=if exe.extension().is_some_and(|x|x.eq_ignore_ascii_case("ps1")){
+        let system=env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Cannot find Windows PowerShell.")?;
+        let mut c=Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        c.args(["-NoLogo","-NoProfile","-NonInteractive","-File"]).arg(exe);c
+    }else{Command::new(exe)};
+    command.args(args).stdin(Stdio::null())
+        .stdout(fs::File::create(&out).map_err(|_|"Cannot capture package output.")?)
+        .stderr(fs::File::create(&err).map_err(|_|"Cannot capture package output.")?)
+        .env("LC_ALL","C").env("LANG","C").env("HOMEBREW_NO_AUTO_UPDATE","1")
+        .env("HOMEBREW_NO_ANALYTICS","1").current_dir(tmp.path());
+    #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+    let mut child=command.spawn().map_err(|_|"Could not start the package manager.")?;
+    let started=Instant::now();
+    loop{
+        match child.try_wait(){
+            Ok(Some(status))=>{
+                if !status.success(){return Err(format!("Package manager exited unsuccessfully ({}).",status.code().map(|n|n.to_string()).unwrap_or_else(||"signal".into())));}
+                return bounded_read(&out);
+            }
+            Ok(None)=>{},
+            Err(_)=>{let _=child.kill();let _=child.wait();return Err("Could not observe package manager process.".into());}
+        }
+        let oversized=[&out,&err].iter().any(|p|fs::metadata(p).is_ok_and(|m|m.len()>LIMIT));
+        if oversized||started.elapsed()>timeout{
+            let _=child.kill();let _=child.wait();
+            return Err(if oversized{"Package query output exceeded its limit."}else{"Package query timed out."}.into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}

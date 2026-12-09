@@ -1,0 +1,26 @@
+use super::*;
+pub const ADAPTER:Adapter=Adapter{id:"winget",name:"WinGet",os:"windows",executables:&["winget.exe"],inventory:Some(list)};
+pub const STORE:Adapter=Adapter{id:"msstore",name:"Microsoft Store",os:"windows",executables:&["winget.exe"],inventory:Some(store)};
+fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{read(exe,"winget")}
+fn store(exe:&Path)->Result<Vec<InstalledPackage>,String>{read(exe,"msstore")}
+fn read(exe:&Path,manager:&str)->Result<Vec<InstalledPackage>,String>{
+    let dir=runner::TempDir::new()?;
+    let output=dir.path().join("packages.json");
+    runner::run(exe,&vec!["export".into(),"--output".into(),output.to_string_lossy().into_owned(),"--include-versions".into(),"--disable-interactivity".into()],Duration::from_secs(120))?;
+    parse(&runner::bounded_read(&output)?,manager)
+}
+fn parse(text:&str,manager:&str)->Result<Vec<InstalledPackage>,String>{
+    let root:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Invalid WinGet export JSON.")?;
+    let sources=root["Sources"].as_array().ok_or("WinGet export has no Sources array.")?;
+    let mut result=vec![];
+    for source in sources{
+        if source["SourceDetails"]["Name"].as_str()!=Some(manager){continue;}
+        for p in source["Packages"].as_array().ok_or("Invalid WinGet package array.")?{
+            let id=p["PackageIdentifier"].as_str().ok_or("WinGet package has no identifier.")?;
+            let scope=match p["Scope"].as_str(){Some("user")=>"user",Some("machine")=>"system",_=>"unknown"};
+            if let Some(version)=p["Version"].as_str(){if let Some(row)=package(manager,manager,scope,id,version){result.push(row);}}
+        }
+    }
+    Ok(result)
+}
+#[cfg(test)]mod tests{use super::*;#[test]fn source_and_scope(){let json=r#"{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[{"PackageIdentifier":"A.B","Version":"1","Scope":"machine"}]},{"SourceDetails":{"Name":"msstore"},"Packages":[{"PackageIdentifier":"9ABC","Version":"2"}]}]}"#;assert_eq!(parse(json,"winget").unwrap()[0].identity.scope,"system");assert_eq!(parse(json,"msstore").unwrap()[0].identity.scope,"unknown");}}

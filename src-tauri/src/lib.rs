@@ -20,6 +20,7 @@ pub mod external_store;
 mod github;
 mod process;
 mod portable;
+pub mod package_managers;
 pub mod self_update;
 #[cfg(windows)]
 mod window_focus;
@@ -314,6 +315,9 @@ pub fn run() {
             github::github_api_token_save,
             github::github_api_token_clear,
             github::github_api_token_validate,
+            package_managers::package_manager_discover,
+            package_managers::package_manager_inventory,
+            package_managers::package_manager_installed,
             get_platform,
             set_background_mode,
             set_tray_update_status,
