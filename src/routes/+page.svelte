@@ -37,7 +37,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
-  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome } from "#lib/operationHistory";
+  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
@@ -147,8 +147,8 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
   async function reconcileDetected(source:TrackedSource,detected:string) {
     const before=normalizeHistory(getSettings().operationHistory);
-    if(reconcileHistory(before,source.id,detected)===before)return;
-    try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected)}));}
+    if(reconcileHistory(before,source.id,detected,historySource(source))===before)return;
+    try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,historySource(source))}));}
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
   const downloadManager = createDownloadManager({
@@ -3442,7 +3442,7 @@ const downloadStatusLabel = $derived(
             <strong>{t("operations.title")}</strong>
             <div class="detail-section-label">{t("operations.localOnly")}</div>
             {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===selectedSource.id).reverse().slice(0,20) as entry (entry.id)}
-              <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
+              <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
             {:else}<p>{t("operations.empty")}</p>{/each}
           </section>
           <section class="detail-card" aria-label={t("automation.title")}>

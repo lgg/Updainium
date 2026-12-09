@@ -87,6 +87,7 @@ export type SyncCycleDependencies={
 export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Promise<Partial<SyncConfig>|undefined>{
   const {active,now,account,local,snapshot,upload,hash,privateSources}=deps;
   if(!active())return;
+  let writeAttempted=false;
   try{
     const signedIn=await account();
     if(!active())return;
@@ -103,11 +104,13 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     const checked=now();
     if(decision==="synced")return {baselineHash:localHash,baselineRevision:remote.revision,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined};
     if(decision!=="upload")return {status:decision,lastChecked:checked,failures:0,error:undefined};
+    if(config.status==="review"||config.status==="incoming"||config.status==="conflict")return {status:"review",lastChecked:checked,failures:0,error:undefined};
     const latest=await local();
     if(!active())return;
     const latestHash=await hash(latest);
     if(!active())return;
     if(latestHash!==localHash)return {status:"idle",lastChecked:checked,failures:0,error:undefined};
+    writeAttempted=true;
     await upload(content,remote.revision);
     if(!active())return;
     const confirmed=await snapshot();
@@ -118,6 +121,6 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     return {baselineHash:localHash,baselineRevision:confirmed.revision,lastChecked:checked,lastSync:now(),status:"synced",failures:0,error:undefined};
   }catch(cause){
     if(!active())return;
-    return {status:"error",lastChecked:now(),failures:Math.min(10,(config.failures??0)+1),error:(cause instanceof Error?cause.message:String(cause)).slice(0,256)};
+    return {status:writeAttempted?"review":"error",lastChecked:now(),failures:Math.min(10,(config.failures??0)+1),error:(cause instanceof Error?cause.message:String(cause)).slice(0,256)};
   }
 }

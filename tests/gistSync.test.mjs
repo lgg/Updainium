@@ -73,8 +73,8 @@ test("mock cancellation, concurrent local edit and stale revision never blindly 
   changed.deps.local=async()=>++reads===1?"b":"c";
   assert.equal((await syncCycle(changed.config,changed.deps)).status,"idle");assert.ok(!changed.events.includes("upload"));
   const stale=cycleMock({local:"b",remote:"a",baseline:"a"});stale.deps.upload=async()=>{throw new Error("revision changed");};
-  const result=await syncCycle(stale.config,stale.deps);assert.equal(result.status,"error");assert.equal(result.failures,1);assert.equal(result.lastChecked,100);
-  assert.equal(syncDue({...stale.config,...result},100+3599999),false);
+  const result=await syncCycle(stale.config,stale.deps);assert.equal(result.status,"review");assert.equal(result.failures,1);assert.equal(result.lastChecked,100);
+  assert.equal(syncDue({...stale.config,...result},100+7200000),false);
 });
 test("restoring any catalog requires review; changing the main Gist revokes previous opt-in",()=>{
   const config={login:"alice",gistId:"abc",interval:"hourly",baselineHash:"a".repeat(64),baselineRevision:REV,status:"synced"};
@@ -83,4 +83,23 @@ test("restoring any catalog requires review; changing the main Gist revokes prev
   assert.equal(syncForSelection(config,"alice",{alice:"abc"}).gistId,"abc");
   assert.equal(syncForSelection(config,"alice",{alice:"def"}),null);
   assert.equal(syncForSelection(config,"bob",{alice:"abc"}),null);
+});
+
+test("checking an unresolved sync never writes even if the remote reverted to its baseline",async()=>{
+  for(const status of ["review","incoming","conflict"]){
+    const mock=cycleMock({local:"new",remote:"old",baseline:"old"});
+    assert.equal((await syncCycle({...mock.config,status},mock.deps)).status,"review");
+    assert.ok(!mock.events.includes("upload"));
+  }
+  const same=cycleMock({local:"new",remote:"new",baseline:"old"});
+  assert.equal((await syncCycle({...same.config,status:"review"},same.deps)).status,"synced");
+  assert.ok(!same.events.includes("upload"));
+});
+test("an ambiguous upload outcome pauses scheduling until reconciliation",async()=>{
+  const mock=cycleMock({local:"new",remote:"old",baseline:"old"});
+  mock.deps.upload=async()=>{mock.setRemote({revision:NEW_REV,content:"new"});throw Error("connection interrupted");};
+  const result=await syncCycle(mock.config,mock.deps);
+  assert.equal(result.status,"review");
+  assert.equal(syncDue({...mock.config,...result},1e12),false);
+  assert.equal((await syncCycle({...mock.config,...result},mock.deps)).status,"synced");
 });

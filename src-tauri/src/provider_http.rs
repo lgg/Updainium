@@ -6,6 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, VecDeque}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tokio::sync::Mutex;
+use tauri::Manager;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_CACHE: usize = 32;
@@ -216,6 +217,9 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     if search && urls.iter().any(|url| !github_url(url) || url.path() != "/search/repositories") {
         return Err("Invalid GitHub search endpoint.".into());
     }
+    if !search && urls.iter().any(|url| github_url(url) && url.path().to_ascii_lowercase().starts_with("/search/")) {
+        return Err("GitHub repository search requires the dedicated search command.".into());
+    }
     let private_scope=private_access.as_ref().map(Scope::from_access).transpose()?;
     if let Some(scope)=&private_scope {
         if search {return Err("Private repository search is not enabled.".into());}
@@ -258,8 +262,19 @@ pub async fn fetch_provider_page(api_urls: Vec<String>, private_access: Option<P
     fetch_page(&cache,&token_state,api_urls,Mode::History,private_access).await
 }
 
+fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>{
+    if !root.is_object() || root["version"] != 1 || !root["sources"].is_array() {
+        return Err("Invalid local settings schema.".into());
+    }
+    match root["plugins"]["repositorySearch"]["mode"].as_str() {
+        Some("disabled") => Err("GitHub repository search is disabled.".into()),
+        Some("anonymous") => Ok(requested_anonymous),
+        _ if requested_anonymous => Err("Enable anonymous GitHub repository search in Settings first.".into()),
+        _ => Ok(false),
+    }
+}
 #[tauri::command]
-pub async fn search_github_repositories(query: String, page: u32, allow_anonymous: bool,
+pub async fn search_github_repositories(app:tauri::AppHandle, query: String, page: u32, allow_anonymous: bool,
     token_state: tauri::State<'_, ApiTokenState>, cache: tauri::State<'_, PageCache>) -> Result<Page,String> {
     let query = query.trim();
     if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control) || !(1..=50).contains(&page) {
@@ -267,6 +282,12 @@ pub async fn search_github_repositories(query: String, page: u32, allow_anonymou
     }
     let mut url = Url::parse("https://api.github.com/search/repositories").map_err(|_| "Invalid search URL.")?;
     if query.split_whitespace().any(|term|{let term=term.to_ascii_lowercase();term=="is:private"||term=="visibility:private"}){return Err("Repository search is limited to public repositories.".into());}
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    let allow_anonymous=tauri::async_runtime::spawn_blocking(move || {
+        let text=crate::external_store::read_settings(&directory)?.ok_or("Local settings are not initialized.")?;
+        let root:Value=serde_json::from_str(&text).map_err(|_|"Invalid local settings JSON.")?;
+        search_permission(&root,allow_anonymous)
+    }).await.map_err(|_|"Could not read repository search preferences.")??;
     let public_query=format!("{query} is:public");
     url.query_pairs_mut().append_pair("q",&public_query).append_pair("per_page","20").append_pair("page",&page.to_string());
     fetch_page(&cache,&token_state,vec![url.to_string()],Mode::Search{allow_anonymous},None).await
@@ -275,6 +296,18 @@ pub async fn search_github_repositories(query: String, page: u32, allow_anonymou
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_requires_the_persisted_device_preference() {
+        let settings=|mode:Option<&str>| serde_json::json!({"version":1,"sources":[],"plugins":{"repositorySearch":{"mode":mode}}});
+        assert_eq!(search_permission(&settings(None),false),Ok(false));
+        assert!(search_permission(&settings(None),true).is_err());
+        assert!(search_permission(&settings(Some("auto")),true).is_err());
+        assert!(search_permission(&settings(Some("disabled")),false).is_err());
+        assert!(search_permission(&settings(Some("disabled")),true).is_err());
+        assert_eq!(search_permission(&settings(Some("anonymous")),true),Ok(true));
+        assert_eq!(search_permission(&settings(Some("anonymous")),false),Ok(false));
+        assert!(search_permission(&serde_json::json!({}),false).is_err());
+    }
     #[test]
     fn credentials_and_non_https_urls_are_rejected() {
         for value in ["http://api.github.com/repositories","https://user:pass@api.github.com/a",
