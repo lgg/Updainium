@@ -14,10 +14,14 @@ export type Release = {
   published_at?: string | null;
   body?: string | null;
   assets: ReleaseAsset[];
+  prerelease?: boolean;
+  draft?: boolean;
 };
 
 export type Provider = {
   id: string;
+  contractVersion?: 1;
+  releasePageApiUrls?(reference: SourceReference, page: number, pageSize: number): string[];
   match(url: URL): boolean;
   reference(url: URL): SourceReference;
   repoApiUrl(reference: SourceReference): string;

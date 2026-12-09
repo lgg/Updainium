@@ -21,6 +21,8 @@ export function isProvider(value: unknown): value is Provider {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<Provider>;
   return (
+    (candidate.contractVersion === undefined || candidate.contractVersion === 1) &&
+    (candidate.releasePageApiUrls === undefined || typeof candidate.releasePageApiUrls === "function") &&
     typeof candidate.id === "string" &&
     candidate.id.length > 0 &&
     typeof candidate.match === "function" &&

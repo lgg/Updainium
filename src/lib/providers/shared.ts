@@ -57,6 +57,8 @@ export function normalizeRelease(payload: unknown): Release {
 
   return {
     tag_name: stringField(value, "tag_name"),
+    prerelease: typeof value.prerelease === "boolean" ? value.prerelease : undefined,
+    draft: typeof value.draft === "boolean" ? value.draft : undefined,
     webUrl: stringField(value, "html_url") ?? stringField(value._links, "self"),
     name: stringField(value, "name"),
     published_at:

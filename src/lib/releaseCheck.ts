@@ -11,6 +11,7 @@ import { resolveProvider } from "./providers/registry.ts";
 import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
 import { getUpdateChannel } from "./updateChannels.ts";
+import { isVersionSkipped } from "./versionComparison.ts";
 import { t } from "./i18n.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 
@@ -112,11 +113,14 @@ export function selectCompatibleRelease(
   platform: Platform | null | undefined,
 ): { release: Release; asset: ReleaseAsset | undefined } {
   const releases = rankedReleases(payload, channel).map((candidate) => normalize(candidate));
+  let firstCompatible: { release: Release; asset: ReleaseAsset } | undefined;
   for (const release of releases) {
     const asset = selectReleaseAsset(source, release.assets ?? [], platform);
-    if (asset) return { release, asset };
+    if (!asset) continue;
+    firstCompatible ??= { release, asset };
+    if (!isVersionSkipped(source, release.tag_name || release.name || "")) return { release, asset };
   }
-  return { release: releases[0], asset: undefined };
+  return firstCompatible ?? { release: releases[0], asset: undefined };
 }
 
 export async function fetchReleaseNotesForVersion(

@@ -27,6 +27,16 @@ export const giteaProvider: Provider = {
       `${origin}/api/v4/projects/${encodeURIComponent(reference.repositoryPath)}/releases/permalink/latest`,
     ];
   },
+  contractVersion: 1,
+  releasePageApiUrls(reference, page, pageSize) {
+    const origin = new URL(reference.url).origin;
+    const path = reference.repositoryPath.split("/").map(encodeURIComponent).join("/");
+    return [
+      `${origin}/api/v1/repos/${path}/releases?limit=${pageSize}&page=${page}`,
+      `${origin}/api/v3/repos/${path}/releases?per_page=${pageSize}&page=${page}`,
+      `${origin}/api/v4/projects/${encodeURIComponent(reference.repositoryPath)}/releases?per_page=${pageSize}&page=${page}`,
+    ];
+  },
   releaseByTagApiUrls(reference, tag) {
     const origin = new URL(reference.url).origin;
     const repositoryPath = reference.repositoryPath.split("/").map(encodeURIComponent).join("/");

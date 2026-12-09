@@ -152,7 +152,7 @@ fn extract_into<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, lim
     let mut total = 0u64;
     for index in 0..zip.len() {
         let entry = zip.by_index_data(index).map_err(|e| failure(e.to_string()))?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(|e| failure(e.to_string()))?.into_owned();
         let directory = name.ends_with('/') || name.ends_with('\\');
         let attrs = entry.external_attributes();
         let kind = (attrs >> 16) & 0xf000;

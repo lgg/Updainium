@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 pub mod archive;
+mod provider_http;
 mod backup;
 mod cache_permissions;
 mod deep_link;
@@ -169,6 +170,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(github::GithubState::default())
         .manage(github::ApiTokenState::default())
+        .manage(provider_http::PageCache::default())
         .manage(deep_link::PendingDeepLinks::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // Raw process arguments are the sole delivery path for secondary instances.
@@ -326,6 +328,8 @@ pub fn run() {
             resume_download,
             hash_file,
             fetch_release_metadata,
+            provider_http::fetch_provider_page,
+            provider_http::search_github_repositories,
             fetch_repository_icon,
             open_cached_installer,
             portable::portable_default_root,
@@ -596,141 +600,39 @@ fn https_client() -> Result<reqwest::Client, String> {
 
 fn parse_https_url(url: &str, rejection: &'static str) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+    if parsed.scheme() != "https" || parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(rejection.into());
     }
     Ok(parsed)
 }
 
-async fn github_api_token_or_anonymous(state: &github::ApiTokenState) -> Option<String> {
-    github::api_token(state.clone()).await.ok().flatten()
-}
-
+#[cfg(test)]
 fn token_for_host<'a>(url: &reqwest::Url, token: Option<&'a str>) -> Option<&'a str> {
-    (url.host_str() == Some("api.github.com"))
-        .then_some(token)
-        .flatten()
-}
-
-async fn api_get(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: Option<&str>,
-) -> Result<reqwest::Response, String> {
-    let mut request = client
-        .get(url)
-        .header(reqwest::header::USER_AGENT, "Updainium")
-        .header(reqwest::header::ACCEPT, "application/json");
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    request.send().await.map_err(|error| error.to_string())
-}
-
-async fn api_get_with_anonymous_fallback(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: Option<&str>,
-) -> Result<reqwest::Response, String> {
-    let response = api_get(client, url.clone(), token).await?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED && token.is_some() {
-        api_get(client, url, None).await
-    } else {
-        Ok(response)
-    }
+    (url.host_str() == Some("api.github.com")).then_some(token).flatten()
 }
 
 #[tauri::command]
 async fn fetch_release_metadata(
     api_urls: Vec<String>,
     token_state: tauri::State<'_, github::ApiTokenState>,
+    cache: tauri::State<'_, provider_http::PageCache>,
 ) -> Result<serde_json::Value, String> {
-    if api_urls.is_empty() {
-        return Err("No release API endpoint could be derived from the URL.".into());
-    }
-
-    let client = https_client()?;
-    let api_token = github_api_token_or_anonymous(&token_state).await;
-    let mut not_found = false;
-    let mut last_error: Option<String> = None;
-
-    for api_url in api_urls {
-        let parsed_url =
-            match parse_https_url(&api_url, "The release API must be reached over HTTPS.") {
-                Ok(parsed_url) => parsed_url,
-                Err(error) => {
-                    last_error = last_error.or(Some(error));
-                    continue;
-                }
-            };
-
-        let token = token_for_host(&parsed_url, api_token.as_deref());
-        let response =
-            match api_get_with_anonymous_fallback(&client, parsed_url.clone(), token).await {
-                Ok(response) => response,
-                Err(error) => {
-                    last_error = last_error.or(Some(error));
-                    continue;
-                }
-            };
-
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            not_found = true;
-            continue;
-        }
-        if !status.is_success() {
-            last_error = last_error
-                .or_else(|| Some(format!("The release API responded with status {status}.")));
-            continue;
-        }
-
-        let payload: serde_json::Value = response
-            .json()
-            .await
-            .map_err(|error| format!("The release API returned unreadable data: {error}"))?;
-        return Ok(payload);
-    }
-
-    if not_found && last_error.is_none() {
-        return Err("The repository has no published releases or is not accessible.".into());
-    }
-    Err(last_error.unwrap_or_else(|| "The release API could not be reached.".into()))
+    provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking)
+        .await.map(|page| page.payload)
 }
 
 #[tauri::command]
 async fn fetch_repository_icon(
     api_url: String,
     token_state: tauri::State<'_, github::ApiTokenState>,
+    cache: tauri::State<'_, provider_http::PageCache>,
 ) -> Result<Option<String>, String> {
-    let parsed_url = parse_https_url(&api_url, "The repository API must be reached over HTTPS.")?;
-    let api_token = github_api_token_or_anonymous(&token_state).await;
-    let client = https_client()?;
-    let response = api_get_with_anonymous_fallback(
-        &client,
-        parsed_url.clone(),
-        token_for_host(&parsed_url, api_token.as_deref()),
-    )
-    .await?;
-    let payload: serde_json::Value = response
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .await
-        .map_err(|error| format!("The repository API returned unreadable data: {error}"))?;
-
-    let icon_url = payload
-        .get("avatar_url")
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            payload
-                .get("owner")
-                .and_then(|owner| owner.get("avatar_url"))
-                .and_then(serde_json::Value::as_str)
-        });
+    let payload = provider_http::fetch_page(&cache, &token_state, vec![api_url], provider_http::Mode::PublicTracking)
+        .await?.payload;
+    let icon_url = payload.get("avatar_url").and_then(serde_json::Value::as_str)
+        .or_else(|| payload.get("owner").and_then(|owner| owner.get("avatar_url")).and_then(serde_json::Value::as_str));
     match icon_url {
-        Some(url) => parse_https_url(url, "The repository icon must come from an HTTPS source.")
-            .map(|url| Some(url.to_string())),
+        Some(url) => parse_https_url(url, "The repository icon must come from an HTTPS source.").map(|url| Some(url.to_string())),
         None => Ok(None),
     }
 }

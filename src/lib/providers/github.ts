@@ -17,6 +17,10 @@ export const githubProvider: Provider = {
   releaseApiUrls(reference) {
     return [`https://api.github.com/repos/${reference.repositoryPath}/releases?per_page=100`];
   },
+  contractVersion: 1,
+  releasePageApiUrls(reference, page, pageSize) {
+    return [`https://api.github.com/repos/${reference.repositoryPath}/releases?per_page=${pageSize}&page=${page}`];
+  },
   releaseByTagApiUrls(reference, tag) {
     return [`https://api.github.com/repos/${reference.repositoryPath}/releases/tags/${encodeURIComponent(tag)}`];
   },
