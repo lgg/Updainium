@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, versionsEqual, hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion } from "./versionComparison.ts";
+import { hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion, isVersionSkipped, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, maxSkippedVersions } from "./versionComparison.ts";
 
 export type UpdateChannel = "stable" | "pre-release";
 
@@ -61,17 +61,19 @@ export function isSkippedVersion(
   source: TrackedSource | null | undefined,
   version: string | null | undefined,
 ): boolean {
-  if (!source?.skippedVersion || !version) return false;
-  return versionsEqual(source.skippedVersion, version) || source.skippedVersion === version;
+  return Boolean(source && version && isVersionSkipped(source, version === source.version ? releaseIdentity(source) : version));
 }
 
 export function skipVersion(source: TrackedSource, version: string): TrackedSource {
-  return { ...source, skippedVersion: version };
+  if (!validVersionIdentity(version)) throw new Error("Invalid release identity.");
+  const versions = [...new Set([...skippedReleaseIdentities(source), version])];
+  if (versions.length > maxSkippedVersions) throw new Error("Skipped-release limit reached; restore a release first.");
+  return { ...source, skippedVersion: undefined, skippedVersions: versions };
 }
 
-export function unskipVersion(source: TrackedSource): TrackedSource {
-  const { skippedVersion: _removed, ...rest } = source;
-  return rest as TrackedSource;
+export function unskipVersion(source: TrackedSource, version?: string): TrackedSource {
+  const versions = version === undefined ? [] : skippedReleaseIdentities(source).filter((item) => item !== version);
+  return { ...source, skippedVersion: undefined, skippedVersions: versions.length ? versions : undefined };
 }
 
 export const reconsiderSkippedVersion = unskipVersion;
@@ -132,7 +134,7 @@ export function isUpdateEligible(
   const detected = installedVersions?.[source.id];
   const installed = source.portableDirectory ? detected : resolveInstalledVersion(source, detected);
   if (!installed) return false;
-  return hasTrackedVersionUpdate({ ...source, version: latestVersion }, installed);
+  return hasTrackedVersionUpdate({ ...source, version: latestVersion, releaseTag: latestVersion === source.version ? source.releaseTag : undefined }, installed);
 }
 
 export const isEligibleForUpdates = isUpdateEligible;

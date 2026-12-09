@@ -1,6 +1,6 @@
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate } from "./versionComparison.ts";
-import { isIgnored, isSkippedVersion, isPrereleaseVersion } from "./updateChannels.ts";
+import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked } from "./versionComparison.ts";
+import { isIgnored, isPrereleaseVersion } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
 import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
 
@@ -141,7 +141,7 @@ export function isEligibleForUpdateAll(
   const hasPublishedPortableHash = Boolean(source.portableDirectory && /^[a-f0-9]{64}$/i.test(source.sha256 ?? ""));
   if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;
   if (isIgnored(source)) return false;
-  if (source.skippedVersion && isSkippedVersion(source, source.version)) return false;
+  if (isReleaseBlocked(source)) return false;
   const channel = source.updateChannel === "pre-release" ? "pre-release" : "stable";
   if (channel === "stable" && isPrereleaseVersion(source.version)) return false;
   const installed = resolveInstalledForSource(source, installedVersions);

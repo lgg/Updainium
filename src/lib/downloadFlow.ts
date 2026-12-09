@@ -1,5 +1,6 @@
 import type { TrackedSource } from "./catalog.ts";
 import { t } from "./i18n.ts";
+import { isReleaseBlocked } from "./versionComparison.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -135,6 +136,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean } = {}): Promise<DownloadResult> {
+    if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
     }

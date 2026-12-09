@@ -217,6 +217,7 @@ export async function checkSourceFlow(
       version: release.tag_name || release.name || t("cards.unversionedRelease"),
       releaseDate: release.published_at ?? undefined,
       releasePageUrl: resolveReleasePageUrl(provider, reference, release),
+      releaseTag: release.tag_name,
       releaseNotes: release.body ?? undefined,
       assetName: asset.name,
       assetUrl: asset.browser_download_url,

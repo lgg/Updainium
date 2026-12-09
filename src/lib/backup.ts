@@ -1,4 +1,5 @@
 import { t } from "./i18n.ts";
+import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 
 export const backupFileName = "updainium-settings.json";
 export const maxBackupBytes = 5 * 1024 * 1024;
@@ -34,6 +35,8 @@ export type BackupSource = {
   assetPatternMode?: "exact" | "regex";
   updateChannel?: "stable" | "pre-release";
   skippedVersion?: string;
+  skippedVersions?: string[];
+  pinnedVersion?: string;
   ignoredUntil?: string;
   ignoreIndefinitely?: boolean;
 };
@@ -125,6 +128,14 @@ export function parseBackup(text: string): Backup {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
         result[key] = source[key];
       }
+    }
+    if (source.pinnedVersion !== undefined) {
+      if (!validVersionIdentity(source.pinnedVersion)) throw new Error(t("backup.invalidField", { field: "pinnedVersion" }));
+      result.pinnedVersion = source.pinnedVersion;
+    }
+    if (source.skippedVersions !== undefined) {
+      if (!validSkippedVersions(source.skippedVersions)) throw new Error(t("backup.invalidField", { field: "skippedVersions" }));
+      result.skippedVersions = [...source.skippedVersions];
     }
     if (source.ignoreIndefinitely !== undefined) {
       if (typeof source.ignoreIndefinitely !== "boolean") throw new Error(t("backup.invalidField", { field: "ignoreIndefinitely" }));

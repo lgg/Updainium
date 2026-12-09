@@ -127,3 +127,8 @@ Command `uninstall_app` (`src-tauri/src/lib.rs`) dispatches to platform-specific
 ## Project stance
 
 This project aims to be a fast, reliable, and hackable tool for developers. It will **never** contain, support, or condone: AI, telemetry, proprietary server components, third-party service integrations, contributor license agreements, terms of service, or subscription fees. See [AI_POLICY.md](../AI_POLICY.md).
+
+
+### Version preferences
+
+Pin the installed version (or the selected release when no installed version is known) from application details to prevent installing a different release. Skipped releases are stored as exact release identities, and multiple skips can coexist; restore each from application details. Pin and skip preferences apply to individual and bulk installs and are included in backups. Release metadata remains visible when an installation is blocked; later releases with different identities are not blocked by a skip. Catalogs with the previous single skipped-version field remain readable.

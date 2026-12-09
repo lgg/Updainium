@@ -1,4 +1,5 @@
 import type { Architecture, AssetPatternMode } from "./assets";
+import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 
 export type ExternalStatus = {
   installedVersion?: string;
@@ -27,6 +28,7 @@ export type TrackedSource = {
   version: string;
   releaseDate?: string;
   releasePageUrl?: string;
+  releaseTag?: string;
   releaseNotes?: string;
   installedReleaseNotes?: string;
   installedReleaseNotesVersion?: string;
@@ -46,6 +48,8 @@ export type TrackedSource = {
   installedVersionSource?: "detected" | "manual";
   updateChannel?: "stable" | "pre-release";
   skippedVersion?: string;
+  skippedVersions?: string[];
+  pinnedVersion?: string;
   ignoredUntil?: string;
   ignoreIndefinitely?: boolean;
   favorite?: boolean;
@@ -159,6 +163,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     typeof source.version === "string" &&
     (source.releaseDate === undefined || typeof source.releaseDate === "string") &&
     (source.releasePageUrl === undefined || typeof source.releasePageUrl === "string") &&
+    (source.releaseTag === undefined || typeof source.releaseTag === "string") &&
     (source.releaseNotes === undefined || typeof source.releaseNotes === "string") &&
     (source.installedReleaseNotes === undefined || typeof source.installedReleaseNotes === "string") &&
     (source.installedReleaseNotesVersion === undefined || typeof source.installedReleaseNotesVersion === "string") &&
@@ -184,6 +189,8 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
       source.updateChannel === "stable" ||
       source.updateChannel === "pre-release") &&
     (source.skippedVersion === undefined || typeof source.skippedVersion === "string") &&
+    (source.pinnedVersion === undefined || validVersionIdentity(source.pinnedVersion)) &&
+    (source.skippedVersions === undefined || validSkippedVersions(source.skippedVersions)) &&
     (source.ignoredUntil === undefined || typeof source.ignoredUntil === "string") &&
     (source.ignoreIndefinitely === undefined || typeof source.ignoreIndefinitely === "boolean") &&
     (source.favorite === undefined || typeof source.favorite === "boolean") &&

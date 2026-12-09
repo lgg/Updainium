@@ -11,9 +11,9 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import { hasTrackedVersionUpdate, isInstalledVersionCurrent } from "#lib/versionComparison";
+  import { hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
-  import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
+  import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease } from "#lib/releaseCheck";
   import { repositoryPageUrl, repositoryChildUrl, resolveReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
@@ -99,7 +99,6 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let patternPreviewError = $state("");
   let patternPreviewLoading = $state(false);
   let editUpdateChannel = $state<"stable" | "pre-release">("stable");
-  let editSkippedVersion = $state("");
   let editIgnoredUntil = $state("");
   let editIgnoreDays = $state("");
   let editIgnoreIndefinitely = $state(false);
@@ -508,7 +507,6 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     editUpdateChannel = "stable";
-    editSkippedVersion = "";
     editIgnoredUntil = "";
     editIgnoreIndefinitely = false;
     editIgnoreDays = "";
@@ -1087,6 +1085,7 @@ const downloadStatusLabel = $derived(
               version: release.tag_name || release.name || t("cards.unversionedRelease"),
               releaseDate: release.published_at ?? undefined,
               releasePageUrl: resolveReleasePageUrl(provider, reference, release),
+              releaseTag: release.tag_name,
               releaseNotes: release.body ?? undefined,
               assetName: asset.name,
               assetUrl: asset.browser_download_url,
@@ -1129,7 +1128,6 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     editUpdateChannel = source.updateChannel ?? "stable";
-    editSkippedVersion = source.skippedVersion ?? "";
     editIgnoredUntil = source.ignoredUntil ?? "";
     if (source.ignoredUntil) {
       const ms = new Date(source.ignoredUntil).getTime() - Date.now();
@@ -1331,7 +1329,9 @@ const downloadStatusLabel = $derived(
         assetPattern: assetPattern || undefined,
         assetPatternMode: assetPattern ? sourceAssetPatternMode : undefined,
         updateChannel: editUpdateChannel,
-        skippedVersion: editSkippedVersion.trim() || undefined,
+        skippedVersion: currentSource?.url === repo.url ? currentSource.skippedVersion : undefined,
+        skippedVersions: currentSource?.url === repo.url ? currentSource.skippedVersions : undefined,
+        pinnedVersion: currentSource?.url === repo.url ? currentSource.pinnedVersion : undefined,
         ignoredUntil: editIgnoreIndefinitely ? undefined : Number(editIgnoreDays) > 0 ? new Date(Date.now() + Number(editIgnoreDays) * 24 * 60 * 60 * 1000).toISOString() : undefined,
         ignoreIndefinitely: editIgnoreIndefinitely || undefined,
         version: "",
@@ -1664,15 +1664,31 @@ const downloadStatusLabel = $derived(
   }
 
   function skipThisVersion(source: TrackedSource): void {
-    if (!source.version) return;
-    sources = sources.map((item) => (item.id === source.id ? { ...item, skippedVersion: source.version } : item));
-    persistSources();
-    showSnackbar(t("snackbar.versionSkipped", { version: source.version, appName: appNameFor(source) }));
+    const identity = releaseIdentity(source);
+    if (!validVersionIdentity(identity) || operationInFlight(source) || checking.includes(source.id)) return;
+    if (source.version === t("cards.unversionedRelease")) return;
+    if (skippedReleaseIdentities(source).length >= maxSkippedVersions) {
+      showSnackbar(t("detail.skipLimit"), 6000, "error");
+      return;
+    }
+    sources = sources.map((item) => item.id === source.id ? skipVersion(item, identity) : item);
+    void persistSources();
+    showSnackbar(t("snackbar.versionSkipped", { version: identity, appName: appNameFor(source) }));
   }
 
-  function reconsiderSkippedVersion(source: TrackedSource): void {
-    sources = sources.map((item) => (item.id === source.id ? { ...item, skippedVersion: undefined } : item));
-    persistSources();
+  function reconsiderSkippedVersion(source: TrackedSource, version: string): void {
+    if (operationInFlight(source) || checking.includes(source.id)) return;
+    sources = sources.map((item) => item.id === source.id ? unskipVersion(item, version) : item);
+    void persistSources();
+  }
+
+  function setVersionPin(source: TrackedSource, pin: boolean): void {
+    if (operationInFlight(source) || checking.includes(source.id)) return;
+    const installed = installedVersionForComparison(source);
+    const identity = installed && !versionsEqual(installed, source.version) ? installed : releaseIdentity(source);
+    if (pin && (!validVersionIdentity(identity) || identity === t("cards.unversionedRelease"))) return;
+    sources = sources.map((item) => item.id === source.id ? { ...item, pinnedVersion: pin ? identity : undefined } : item);
+    void persistSources();
   }
 
   function ignoreAppTemporarily(source: TrackedSource, days: number): void {
@@ -1724,6 +1740,7 @@ const downloadStatusLabel = $derived(
 
   function installActionLabel(source: TrackedSource): string {
     if (uninstalling === source.id) return t("installAction.uninstalling");
+    if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
     if (isSelfPortable(source)) return downloading === source.id ? t("installAction.updating") : hasUpdate(source) ? t("portable.selfDownload") : t("portable.selfTracked");
     if (source.portableDirectory && installedVersions[source.id] === undefined && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
@@ -1741,7 +1758,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!isSettingsFileValid() || !source.assetUrl || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (
@@ -1763,6 +1780,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
+    if (isReleaseBlocked(source)) return;
     if (isSelfPortable(source)) {
       if (canInstallOrUpdate(source)) await downloadAndOpen(source);
       return;
@@ -1857,12 +1875,12 @@ const downloadStatusLabel = $derived(
   }
 
   async function downloadAndOpen(source: TrackedSource): Promise<void> {
-    if (!isSettingsFileValid() || !source.assetUrl || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+    if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
     const selfUpdate = isSelfPortable(source);
     if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
-        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256)) return;
+        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return;
     downloading = source.id;
     downloadPaused = false;
     downloadCancelling = false;
@@ -1946,7 +1964,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!source.downloadPath) return;
+    if (!source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight()) return;
     try {
       await openInstaller(source.downloadPath);
       sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
@@ -2004,6 +2022,7 @@ const downloadStatusLabel = $derived(
     if (checking.includes(source.id)) return t("sourceStatus.checking");
     if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
+    if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
     if (source.version && isInstalled(source) && !hasUpdate(source)) return t("sourceStatus.upToDate");
     if (source.version && hasUpdate(source)) return t("sourceStatus.updateAvailable");
     if (source.version) return t("sourceStatus.notInstalled");
@@ -2715,10 +2734,6 @@ const downloadStatusLabel = $derived(
                 </label>
               </div>
               <div class="add-field">
-                <span class="visually-hidden">{t("detail.skippedVersion")}</span>
-                <input bind:value={editSkippedVersion} placeholder={t("addApp.skippedVersion")} type="text" />
-              </div>
-              <div class="add-field">
                 <span class="visually-hidden">{t("detail.ignoreForDays")}</span>
                 <input bind:value={editIgnoreDays} placeholder={t("addApp.ignoreDays")} type="number" min="0" />
               </div>
@@ -2844,7 +2859,31 @@ const downloadStatusLabel = $derived(
               {/if}
             {/if}
             {#if selectedSource.downloadPath && (!selectedSource.portableDirectory || isSelfPortable(selectedSource))}
-              <button class="reopen-link" type="button" onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
+              <button class="reopen-link" type="button" disabled={isReleaseBlocked(selectedSource) || anyOperationInFlight()} onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
+            {/if}
+          </section>
+          <section class="detail-card" aria-label={t("detail.versionPolicy")}>
+            <div class="detail-section-label">{t("detail.versionPolicy")}</div>
+            {#if selectedSource.pinnedVersion}
+              <div class="detail-asset">{t("detail.pinnedVersion", { version: selectedSource.pinnedVersion })}</div>
+              <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => setVersionPin(selectedSource, false)}>{t("detail.unpinVersion")}</button>
+            {:else if installedVersionForComparison(selectedSource) || (selectedSource.version && selectedSource.version !== t("cards.unversionedRelease"))}
+              <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => setVersionPin(selectedSource, true)}>{t("detail.pinVersion")}</button>
+            {/if}
+            {#if selectedSource.version && selectedSource.version !== t("cards.unversionedRelease") && !isVersionSkipped(selectedSource, releaseIdentity(selectedSource))}
+              <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => skipThisVersion(selectedSource)}>{t("detail.skipRelease")}</button>
+            {/if}
+            {#each skippedReleaseIdentities(selectedSource) as identity (identity)}
+              <div class="portable-folder-row">
+                <span>{t("library.skippedVersion", { version: identity })}</span>
+                <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => reconsiderSkippedVersion(selectedSource, identity)}>{t("detail.restoreRelease", { version: identity })}</button>
+              </div>
+            {/each}
+            {#if isReleaseBlocked(selectedSource)}
+              <p class="detail-hint" role="status">{t("detail.releaseBlockedHint")}</p>
+              {#if canUninstall(selectedSource) && !isSelfPortable(selectedSource)}
+                <button class="mark-current-button" type="button" onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
+              {/if}
             {/if}
           </section>
 {#if selectedSource.version && selectedSource.version !== t("cards.unversionedRelease")}
@@ -2995,7 +3034,7 @@ const downloadStatusLabel = $derived(
                   </Button>
                 </div>
               {:else if downloading !== selectedSource.id}
-                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || platform?.os !== "windows"))}>
+                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={isReleaseBlocked(selectedSource) || anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || platform?.os !== "windows"))}>
                   <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
                   {isSelfPortable(selectedSource) ? t("portable.selfDownload") : selectedSource.portableDirectory ? t("portable.installPackage") : t("actions.downloadAsset")}
                 </Button>
@@ -3023,10 +3062,10 @@ const downloadStatusLabel = $derived(
               {/if}
             <button
               class="detail-install-button"
-              class:destructive={!isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
+              class:destructive={!isReleaseBlocked(selectedSource) && !isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
               type="button"
               onclick={() => runPrimaryAction(selectedSource)}
-              disabled={selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource)}
+              disabled={isReleaseBlocked(selectedSource) || (selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource))}
             >
               {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
               {installActionLabel(selectedSource)}
@@ -3076,7 +3115,6 @@ aria-label={t("dialogs.checkForUpdates")}
               patternPreviewError = "";
               sourceUrl = "";
               editUpdateChannel = "stable";
-              editSkippedVersion = "";
               editIgnoredUntil = "";
               editIgnoreIndefinitely = false;
               editIgnoreDays = "";
@@ -3240,7 +3278,8 @@ aria-label={t("dialogs.checkForUpdates")}
                       <span class="app-name">{source.repo.split("/").at(-1)}</span>
                       {#if hasUpdate(source)}<span class="update-badge">{t("library.updateAvailable")}</span>{/if}
                       {#if source.ignoreIndefinitely || source.ignoredUntil}<span class="update-badge" style="background:#9e9e9e;">{t("library.ignored")}</span>{/if}
-                      {#if source.skippedVersion}<span class="update-badge" style="background:#ff9800;">{t("library.skippedVersion", { version: source.skippedVersion })}</span>{/if}
+                      {#if source.pinnedVersion}<span class="category-badge">{t("detail.pinnedVersion", { version: source.pinnedVersion })}</span>{/if}
+                      {#if isVersionSkipped(source, releaseIdentity(source))}<span class="update-badge" style="background:#ff9800;">{t("library.skippedVersion", { version: releaseIdentity(source) })}</span>{/if}
                       {#if appCategories[source.id]?.length}
                         <span class="category-badges">
                           {#each appCategories[source.id] as cat}

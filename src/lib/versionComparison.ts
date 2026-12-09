@@ -186,12 +186,51 @@ export function isMajorVersionChange(
 export const isMajorUpdate = isMajorVersionChange;
 export const hasMajorVersionChange = isMajorVersionChange;
 
-/** A tracked source's explicit channel selection governs update eligibility. */
+export type VersionPolicy = {
+  version: string;
+  releaseTag?: string;
+  pinnedVersion?: string;
+  skippedVersion?: string;
+  skippedVersions?: string[];
+};
+
+export const maxSkippedVersions = 1000;
+
+export function validVersionIdentity(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+export function validSkippedVersions(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= maxSkippedVersions &&
+    value.every(validVersionIdentity) && new Set(value).size === value.length;
+}
+
+export function releaseIdentity(source: Pick<VersionPolicy, "version" | "releaseTag">): string {
+  return source.releaseTag || source.version;
+}
+
+export function skippedReleaseIdentities(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">): string[] {
+  return [...new Set([...(source.skippedVersions ?? []), ...(validVersionIdentity(source.skippedVersion) ? [source.skippedVersion] : [])])];
+}
+
+export function isVersionSkipped(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">, identity: string): boolean {
+  if (!identity) return false;
+  if (source.skippedVersions?.includes(identity)) return true;
+  // Old catalogs stored a single display version rather than an exact provider tag.
+  return Boolean(source.skippedVersion && versionsEqual(source.skippedVersion, identity));
+}
+
+export function isReleaseBlocked(source: VersionPolicy): boolean {
+  const identity = releaseIdentity(source);
+  return Boolean(source.pinnedVersion && source.pinnedVersion !== identity) || isVersionSkipped(source, identity);
+}
+
+/** A tracked source's channel and version policy govern update eligibility. */
 export function hasTrackedVersionUpdate(
-  source: { version: string; updateChannel?: string; releaseCheckSucceeded?: boolean },
+  source: VersionPolicy & { updateChannel?: string; releaseCheckSucceeded?: boolean },
   installed: string | null | undefined,
 ): boolean {
-  if (source.releaseCheckSucceeded === false || !extractVersionNumbers(installed) || !extractVersionNumbers(source.version)) return false;
+  if (source.releaseCheckSucceeded === false || isReleaseBlocked(source) || !extractVersionNumbers(installed) || !extractVersionNumbers(source.version)) return false;
   if (source.updateChannel !== "pre-release" && versionChannel(source.version) !== "stable") return false;
   return compareVersions(source.version, installed) > 0;
 }
