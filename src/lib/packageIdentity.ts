@@ -1,5 +1,11 @@
 export const managerIds = ["winget","msstore","scoop","chocolatey","homebrew","macports","flatpak","snap","apt","dnf","pacman","aur"] as const;
 export type ManagerId = typeof managerIds[number];
+export function enabledManagerIds(value:unknown):ManagerId[]{
+  return Array.isArray(value)?managerIds.filter(id=>value.includes(id)):[];
+}
+export function managerEnabled(value:unknown,id:string):boolean{
+  return enabledManagerIds(value).some(item=>item===id);
+}
 export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string;variant?:string};
 export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string};
 export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};

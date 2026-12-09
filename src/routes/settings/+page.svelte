@@ -1000,7 +1000,7 @@ import { locale, locales, t } from "#lib/i18n";
       </section>
 
 <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="native-managers-heading">
-  <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery /></div>
+  <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery configure /></div>
 </section>
 
 <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="private-provider-heading">

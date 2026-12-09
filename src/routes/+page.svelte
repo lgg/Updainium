@@ -20,7 +20,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
-  import { packageIdentity, packageUrl, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, type NativeActionKind, possiblePackageDuplicates, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, type NativeActionKind, possiblePackageDuplicates, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -189,7 +189,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   function dueSources(): TrackedSource[] {
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
-    return sources.filter(source=>!source.packageIdentity && !isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
+    return sources.filter(source=>(!source.packageIdentity || managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)) && !isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
   }
   async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
     for(let i=0;i<targets.length;i+=3){if(pageDisposed)break;await Promise.allSettled(targets.slice(i,i+3).map(action));}
@@ -605,6 +605,7 @@ const downloadStatusLabel = $derived(
     for(const input of items){
       const identity=packageIdentity(input);
       if(!identity)throw new Error(t("nativeManagers.invalidIdentity"));
+      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
       const url=packageUrl(identity);
       if(existing.has(url))continue;
       existing.add(url);
@@ -618,7 +619,7 @@ const downloadStatusLabel = $derived(
     // Commit against the current settings so a concurrent import cannot replace the catalog.
     await updateSettings(current=>{
       const urls=new Set(current.sources.map(source=>source.url));
-      const next=additions.filter(source=>!urls.has(source.url));
+      const next=additions.filter(source=>!urls.has(source.url)&&source.packageIdentity&&managerEnabled(current.plugins.nativeManagers,source.packageIdentity.manager));
       if(current.sources.length+next.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
       return {...current,sources:[...current.sources,...next]};
     });
@@ -629,6 +630,7 @@ const downloadStatusLabel = $derived(
 
   const nativeQueries=new Map<string,Promise<NativeQueryResult>>();
   function queryNative(manager:string,kind:"installed"|"updates"):Promise<NativeQueryResult>{
+    if(!managerEnabled(getSettings().plugins.nativeManagers,manager))return Promise.reject(new Error(t("nativeManagers.disabled")));
     const key=manager+":"+kind;
     const existing=nativeQueries.get(key);if(existing)return existing;
     const promise=invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind}}).finally(()=>{if(nativeQueries.get(key)===promise)nativeQueries.delete(key);});
@@ -637,12 +639,12 @@ const downloadStatusLabel = $derived(
   let nativeActionId=$state<string|null>(null);
   async function performNativeAction(source:TrackedSource,kind:NativeActionKind):Promise<void>{
     const identity=source.packageIdentity;
-    if(!identity||!nativeActionSupported(identity,kind)||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())return;
+    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!nativeActionSupported(identity,kind)||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())return;
     const installed=installedVersions[source.id];
     const target=kind==="update"?source.version:undefined;
     if(installed===undefined||kind==="install"&&installed!==null||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
     if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??"—"})))return;
-    if(anyOperationInFlight()||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||kind==="update"&&sources.find(item=>item.id===source.id)?.version!==target)return;
+    if(anyOperationInFlight()||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||kind==="update"&&sources.find(item=>item.id===source.id)?.version!==target)return;
     nativeActionId=source.id;
     try{
       const result=await operationCoordinator.run(source.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{identity,kind,expectedInstalled:installed,target}}));
@@ -666,6 +668,7 @@ const downloadStatusLabel = $derived(
     try{
       await checkInstalled(source);
       if(!installedSourceIsCurrent(source))return;
+      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
       const installed=installedVersions[id];
       if(installed===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
       if(installed===null || !nativeUpdateManagers.has(identity.manager)){
@@ -1687,7 +1690,7 @@ const downloadStatusLabel = $derived(
     if (scheduledCheckRunning || checking.length > 0 || anyOperationInFlight() || !sources.length) return;
     scheduledCheckRunning = true;
     try {
-      const targets = options.notify ? sources.filter(source=>!isIgnored(source)) : dueSources();
+      const targets = options.notify ? sources.filter(source=>!isIgnored(source)&&(!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))) : dueSources();
       if(!targets.length)return;
       const previousAttempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
       await setSetting("plugins.updateChecks.attempts",Object.fromEntries(sources.map(source=>[source.id,targets.some(target=>target.id===source.id)?Date.now():previousAttempts?.[source.id] ?? 0])));
@@ -2143,7 +2146,7 @@ const downloadStatusLabel = $derived(
   }
 
   function hasUpdate(source: TrackedSource): boolean {
-    if(source.packageIdentity)return source.releaseCheckSucceeded===true && !!installedVersions[source.id] && !!source.version && source.version!==installedVersions[source.id] && !isReleaseBlocked(source);
+    if(source.packageIdentity)return managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&source.releaseCheckSucceeded===true && !!installedVersions[source.id] && !!source.version && source.version!==installedVersions[source.id] && !isReleaseBlocked(source);
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
@@ -2372,6 +2375,7 @@ const downloadStatusLabel = $derived(
 
   function sourceStatusLabel(source: TrackedSource): string {
     if (checking.includes(source.id)) return t("sourceStatus.checking");
+    if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return t("nativeManagers.disabled");
     if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
     if(source.packageIdentity)return t(installedVersions[source.id]===undefined?"nativeManagers.unknownInstalled":installedVersions[source.id]===null?"sourceStatus.notInstalled":hasUpdate(source)?"sourceStatus.updateAvailable":source.releaseCheckSucceeded?"nativeManagers.noReportedUpdates":"nativeManagers.installed");
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");

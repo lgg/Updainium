@@ -1,5 +1,6 @@
 import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "./catalog.ts";
 import { t } from "./i18n.ts";
+import { enabledManagerIds } from "./packageIdentity.ts";
 import { normalizeHistory, type HistoryEntry } from "./operationHistory.ts";
 
 export type Settings = {
@@ -53,7 +54,7 @@ export function parseSettings(input: unknown): Settings {
     backgroundEnabled: input.backgroundEnabled === true,
     startOnLogin: input.startOnLogin === true,
     mainBackups,
-    plugins: record(input.plugins) ? input.plugins : {},
+    plugins: record(input.plugins) ? {...input.plugins,nativeManagers:enabledManagerIds(input.plugins.nativeManagers)} : {},
   };
 }
 

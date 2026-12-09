@@ -2,9 +2,17 @@
   import { onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n";
+  import { getSettings, setSetting } from "./settings.svelte";
+  import { enabledManagerIds, managerEnabled } from "./packageIdentity";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[]};
   import { identityFromRow,packageUrl,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
-  let {onImport,existing=[]}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[]}=$props();
+  let {onImport,existing=[],configure=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[];configure?:boolean}=$props();
+  const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers));
+  async function toggle(id:string,checked:boolean){
+    if(busy)return;busy=true;error="";
+    try{await setSetting("plugins.nativeManagers",checked?[...enabled,id]:enabled.filter(item=>item!==id));if(!checked&&selected===id){selected="";result=null;selectedKeys=[];}}
+    catch(cause){error=String(cause);}finally{busy=false;}
+  }
   type Result=NativeQueryResult;
   let selectedKeys=$state<string[]>([]);
   const importable=$derived((result?.packages??[]).slice(0,250).map(row=>identityFromRow(result!.manager,row)).filter((row):row is PackageIdentity=>!!row));
@@ -28,11 +36,11 @@
   const manager=$derived(managers.find(row=>row.id===selected));
   async function discover(){
     if(busy)return;busy=true;error="";result=null;
-    try{managers=await invoke<Manager[]>("discover_package_managers");loaded=true;if(!managers.some(row=>row.id===selected&&row.executableFound))selected="";}
+    try{managers=await invoke<Manager[]>("discover_package_managers");loaded=true;if(!managers.some(row=>row.id===selected&&row.executableFound&&managerEnabled(enabled,row.id)))selected="";}
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   async function run(next:"version"|"installed"|"updates"|"search"){
-    if(busy||!manager?.capabilities.includes(next))return;
+    if(busy||!manager?.capabilities.includes(next)||!managerEnabled(enabled,selected))return;
     busy=true;error="";result=null;selectedKeys=[];kind=next;
     const id=crypto.randomUUID();requestId=id;
     try{const response=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(requestId===id)result=response;}
@@ -45,10 +53,12 @@
   {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
   {#if requestId}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}
   {#if loaded}
+    {#if configure}<p>{t("nativeManagers.enableHint")}</p>{#each managers.filter(row=>row.platformSupported) as row}<label class="manager-toggle"><input type="checkbox" checked={managerEnabled(enabled,row.id)} disabled={busy||(!row.executableFound&&!managerEnabled(enabled,row.id))} onchange={event=>toggle(row.id,event.currentTarget.checked)}/>{row.id} — {row.executableFound?t("nativeManagers.found"):t("nativeManagers.missing")}</label>{/each}{/if}
+    {#if !enabled.length}<p>{t("nativeManagers.enableHint")}</p>{/if}
     <label>{t("nativeManagers.manager")}
       <select bind:value={selected} disabled={busy} onchange={()=>{result=null;selectedKeys=[];error="";}}>
         <option value="">{t("nativeManagers.choose")}</option>
-        {#each managers.filter(row=>row.platformSupported) as row}
+        {#each managers.filter(row=>row.platformSupported&&managerEnabled(enabled,row.id)) as row}
           <option value={row.id} disabled={!row.executableFound}>{row.id} — {row.executableFound ? t("nativeManagers.found") : t("nativeManagers.missing")}</option>
         {/each}
       </select>
@@ -87,6 +97,6 @@
 </div>
 <style>
   .native-manager{display:grid;gap:12px}.controls,form{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
-  label{display:grid;gap:4px}select,input,button{font:inherit;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
+  .manager-toggle{display:flex;align-items:center;gap:8px}label{display:grid;gap:4px}select,input,button{font:inherit;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
   button:disabled{opacity:.55}.rows{max-height:300px;overflow:auto}.package{display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere;padding:6px;border-bottom:1px solid var(--border)}.package span{color:var(--muted)}
 </style>
