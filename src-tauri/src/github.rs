@@ -705,51 +705,93 @@ pub async fn github_read_backup(
         };
         let credential = if authenticated == Some(true) { token(&state)? } else { String::new() };
         let value = api(&credential, Method::GET, &path, None).await?;
-        let file = &value["files"][FILE_NAME];
-        if file["truncated"].as_bool() == Some(true) {
-            let raw_url = file["raw_url"]
-                .as_str()
-                .ok_or("GitHub did not provide the full backup URL.")?;
-            let url = reqwest::Url::parse(raw_url).map_err(|_| "Invalid GitHub backup URL.")?;
-            if url.scheme() != "https"
-                || url.host_str() != Some("gist.githubusercontent.com")
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.port().is_some()
-            {
-                return Err("GitHub returned an unexpected backup URL.".into());
-            }
-            let mut response = client()?
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| "Could not download the full gist backup.")?;
-            if !response.status().is_success() {
-                return Err(
-                    "Could not download the full gist backup. Import the JSON file instead.".into(),
-                );
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| "Could not read the gist backup.")?
-            {
-                if bytes.len() + chunk.len() > MAX_BACKUP_BYTES {
-                    return Err("Backup exceeds the 5 MB limit.".into());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            return String::from_utf8(bytes).map_err(|_| "Gist backup is not valid UTF-8.".into());
-        }
-        let content = file["content"]
-            .as_str()
-            .ok_or("This gist does not contain an Updainium backup.")?
-            .to_owned();
-        validate_backup_size(&content)?;
-        Ok(content)
+        read_backup_value(&value).await
     })
     .await
+}
+
+async fn read_backup_value(value: &Value) -> Result<String,String> {
+    let file = &value["files"][FILE_NAME];
+    if file["truncated"].as_bool() == Some(true) {
+        let raw_url = file["raw_url"]
+            .as_str()
+            .ok_or("GitHub did not provide the full backup URL.")?;
+        let url = reqwest::Url::parse(raw_url).map_err(|_| "Invalid GitHub backup URL.")?;
+        if url.scheme() != "https"
+            || url.host_str() != Some("gist.githubusercontent.com")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return Err("GitHub returned an unexpected backup URL.".into());
+        }
+        let mut response = client()?
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| "Could not download the full gist backup.")?;
+        if !response.status().is_success() {
+            return Err(
+                "Could not download the full gist backup. Import the JSON file instead.".into(),
+            );
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Could not read the gist backup.")?
+        {
+            if bytes.len() + chunk.len() > MAX_BACKUP_BYTES {
+                return Err("Backup exceeds the 5 MB limit.".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return String::from_utf8(bytes).map_err(|_| "Gist backup is not valid UTF-8.".into());
+    }
+    let content = file["content"]
+        .as_str()
+        .ok_or("This gist does not contain an Updainium backup.")?
+        .to_owned();
+    validate_backup_size(&content)?;
+    Ok(content)
+}
+
+#[derive(Default)]
+pub struct GistSyncRequest(Mutex<Option<AbortHandle>>);
+struct SyncGuard<'a>(&'a GistSyncRequest);
+impl Drop for SyncGuard<'_> { fn drop(&mut self) { if let Ok(mut handle)=self.0.0.lock(){*handle=None;} } }
+async fn sync_operation<T>(sync:&GistSyncRequest,state:&GithubState,future:impl Future<Output=Result<T,String>>)->Result<T,String>{
+    let (abort,registration)=AbortHandle::new_pair();
+    {
+        let mut active=sync.0.lock().map_err(|_|"Gist synchronization state is unavailable.")?;
+        if active.is_some(){return Err("Another Gist synchronization request is active.".into());}
+        *active=Some(abort);
+    }
+    let _guard=SyncGuard(sync);
+    github_operation(state,async { Abortable::new(future,registration).await.unwrap_or_else(|_|Err("Gist synchronization cancelled.".into())) }).await
+}
+#[tauri::command]
+pub fn github_cancel_sync(sync:State<'_,GistSyncRequest>)->Result<(),String>{
+    if let Some(abort)=sync.0.lock().map_err(|_|"Gist synchronization state is unavailable.")?.as_ref(){abort.abort();}
+    Ok(())
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct SyncSnapshot { revision:String, content:String }
+#[tauri::command]
+pub async fn github_sync_snapshot(state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String)->Result<SyncSnapshot,String>{
+    sync_operation(&sync,&state,async {
+        gist_id(&id)?;
+        if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
+        let value=api(&token(&state)?,Method::GET,&format!("/gists/{id}"),None).await?;
+        if !value["owner"]["login"].as_str().is_some_and(|owner|owner.eq_ignore_ascii_case(&account_login)){
+            return Err("Synchronization is only available for your own Gist.".into());
+        }
+        let revision=value["history"][0]["version"].as_str().ok_or("GitHub did not return a backup revision.")?.to_owned();
+        revision_id(&revision)?;
+        let content=read_backup_value(&value).await?;
+        Ok(SyncSnapshot{revision,content})
+    }).await
 }
 
 #[tauri::command]
@@ -765,43 +807,52 @@ pub async fn github_write_backup(
     is_public: bool,
     expected_revision: Option<String>,
 ) -> Result<GistSummary, String> {
-    github_operation(&state, async {
-        validate_backup_size(&content)?;
-        let token = token(&state)?;
-        let body = gist_write_payload(&content, id.is_none().then_some(is_public));
-        let value = if let Some(id) = id {
-            gist_id(&id)?;
-            let expected = expected_revision
-                .as_deref()
-                .ok_or("Review the latest backup before updating it.")?;
-            let existing = api_request(&token, Method::GET, &format!("/gists/{id}"), None).await?;
-            verify_revision(&existing.value, expected)?;
-            if !existing.value["files"][FILE_NAME].is_object() {
-                return Err("This gist is not an Updainium backup.".into());
-            }
-            if existing.value["owner"]["login"].as_str() != Some(login(&state)?.as_str()) {
-                return Err("You can only update your own backup gists.".into());
-            }
-            let cancel = crate::gist_git::Cancel::new();
-            let flag = cancel.flag();
-            let owned_id = id.clone();
-            let owned_expected = expected.to_owned();
-            let owned_token = token.clone();
-            let written = tauri::async_runtime::spawn_blocking(move || crate::gist_git::update(&owned_id,&owned_expected,&owned_token,&content,flag)).await
-                .map_err(|_| "Gist update did not complete; refresh remote state.")??;
-            drop(cancel);
-            let updated = api(&token, Method::GET, &format!("/gists/{id}"), None).await?;
-            if updated["history"][0]["version"].as_str()!=Some(written.as_str()) {
-                return Err("Gist update was sent but the latest remote revision differs. Refresh before retrying.".into());
-            }
-            verify_no_interleaving(&updated, expected)?;
-            updated
-        } else {
-            api(&token, Method::POST, "/gists", Some(body)).await?
-        };
-        summary(value)
-    })
-    .await
+    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision)).await
+}
+
+#[tauri::command]
+pub async fn github_sync_upload(state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String)->Result<GistSummary,String>{
+    sync_operation(&sync,&state,async {
+        if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
+        write_backup(&state,Some(id),content,false,Some(expected_revision)).await
+    }).await
+}
+
+async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>)->Result<GistSummary,String>{
+    validate_backup_size(&content)?;
+    let token = token(&state)?;
+    let body = gist_write_payload(&content, id.is_none().then_some(is_public));
+    let value = if let Some(id) = id {
+        gist_id(&id)?;
+        let expected = expected_revision
+            .as_deref()
+            .ok_or("Review the latest backup before updating it.")?;
+        let existing = api_request(&token, Method::GET, &format!("/gists/{id}"), None).await?;
+        verify_revision(&existing.value, expected)?;
+        if !existing.value["files"][FILE_NAME].is_object() {
+            return Err("This gist is not an Updainium backup.".into());
+        }
+        if !existing.value["owner"]["login"].as_str().is_some_and(|owner| login(state).is_ok_and(|account|owner.eq_ignore_ascii_case(&account))) {
+            return Err("You can only update your own backup gists.".into());
+        }
+        let cancel = crate::gist_git::Cancel::new();
+        let flag = cancel.flag();
+        let owned_id = id.clone();
+        let owned_expected = expected.to_owned();
+        let owned_token = token.clone();
+        let written = tauri::async_runtime::spawn_blocking(move || crate::gist_git::update(&owned_id,&owned_expected,&owned_token,&content,flag)).await
+            .map_err(|_| "Gist update did not complete; refresh remote state.")??;
+        drop(cancel);
+        let updated = api(&token, Method::GET, &format!("/gists/{id}"), None).await?;
+        if updated["history"][0]["version"].as_str()!=Some(written.as_str()) {
+            return Err("Gist update was sent but the latest remote revision differs. Refresh before retrying.".into());
+        }
+        verify_no_interleaving(&updated, expected)?;
+        updated
+    } else {
+        api(&token, Method::POST, "/gists", Some(body)).await?
+    };
+    summary(value)
 }
 
 #[cfg(test)]

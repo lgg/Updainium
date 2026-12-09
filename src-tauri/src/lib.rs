@@ -173,6 +173,7 @@ pub fn run() {
     prepare_linux_rendering();
     tauri::Builder::default()
         .manage(github::GithubState::default())
+        .manage(github::GistSyncRequest::default())
         .manage(github::ApiTokenState::default())
         .manage(provider_http::PageCache::default())
         .manage(deep_link::PendingDeepLinks::default())
@@ -311,6 +312,9 @@ pub fn run() {
             github::github_list_backups,
             github::github_backup_info,
             github::github_atomic_backup_available,
+            github::github_sync_snapshot,
+            github::github_sync_upload,
+            github::github_cancel_sync,
             github::github_backup_history,
             github::github_read_backup,
             github::github_write_backup,
