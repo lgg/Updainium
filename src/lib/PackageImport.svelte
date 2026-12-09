@@ -159,10 +159,10 @@
         {#if packageMatches(item.identity,catalog).some(match=>match.kind==="possible")}
           <small>{t("packageManagers.possibleMatch",{names:packageMatches(item.identity,catalog).filter(match=>match.kind==="possible").map(match=>match.source.repo).join(", ")})}</small>
         {/if}
-        {#if searching&&["winget","msstore"].includes(item.identity.manager)&&item.identity.scope==="unknown"&&selected.has(key)}
+        {#if searching&&((["winget","msstore"].includes(item.identity.manager)&&item.identity.scope==="unknown")||item.identity.manager==="scoop")&&selected.has(key)}
           <label>{t("packageManagers.installScope")}
-            <select value={scopeChoices[key]??"unknown"} disabled={busy||disabled} onchange={e=>{scopeChoices={...scopeChoices,[key]:e.currentTarget.value as "user"|"system"|"unknown"};}}>
-              <option value="unknown">{t("packageManagers.scopeUnknown")}</option><option value="user">{t("packageManagers.scopeUser")}</option>{#if item.identity.manager==="winget"}<option value="system">{t("packageManagers.scopeSystem")}</option>{/if}
+            <select value={scopeChoices[key]??item.identity.scope} disabled={busy||disabled} onchange={e=>{scopeChoices={...scopeChoices,[key]:e.currentTarget.value as "user"|"system"|"unknown"};}}>
+              {#if item.identity.manager!=="scoop"}<option value="unknown">{t("packageManagers.scopeUnknown")}</option>{/if}<option value="user">{t("packageManagers.scopeUser")}</option>{#if item.identity.manager!=="msstore"}<option value="system">{t("packageManagers.scopeSystem")}</option>{/if}
             </select>
           </label>
         {/if}

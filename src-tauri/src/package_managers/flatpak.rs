@@ -37,16 +37,17 @@ pub fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
     Ok(result)
 }
 pub fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    if !exact_ref(p)||p.scope!="user"{return Err("Only exact per-user Flatpak operations are supported.".into());}
+    if !exact_ref(p){return Err("Flatpak requires exact installation scope and origin.".into());}
+    let scope=if p.scope=="user"{"--user"}else{"--system"};
     let result=match action{
-        "install"=>vec!["install","--user","--noninteractive",&p.source,&p.id],
-        "update"=>vec!["update","--user","--noninteractive",&p.id],
-        "uninstall"=>vec!["uninstall","--user","--noninteractive",&p.id],
+        "install"=>vec!["install",scope,"--noninteractive",&p.source,&p.id],
+        "update"=>vec!["update",scope,"--noninteractive",&p.id],
+        "uninstall"=>vec!["uninstall",scope,"--noninteractive",&p.id],
         _=>return Err("Unsupported Flatpak action.".into())
     };
     Ok(args(&result))
 }
-#[cfg(test)]mod mutation_tests{use super::*;#[test]fn no_data_deletion_or_system_scope(){let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","--user","--noninteractive","app/org.foo.App/x86_64/stable"]));assert!(mutation_args(&PackageIdentity{scope:"system".into(),..p},"update").is_err());}}
+#[cfg(test)]mod mutation_tests{use super::*;#[test]fn no_data_deletion_and_exact_scope(){let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","--user","--noninteractive","app/org.foo.App/x86_64/stable"]));let system=PackageIdentity{scope:"system".into(),..p.clone()};assert_eq!(mutation_args(&system,"update").unwrap(),args(&["update","--system","--noninteractive","app/org.foo.App/x86_64/stable"]));assert!(mutation_args(&PackageIdentity{scope:"unknown".into(),..p},"update").is_err());}}
 
 pub fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
     if !exact_ref(p){return Err("Invalid exact Flatpak identity.".into());}

@@ -196,6 +196,15 @@ fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>,ca
         }
         #[cfg(not(target_os="linux"))]{return Err("System mutation is unavailable on this platform.".into());}
     }
+    #[cfg(windows)]
+    if p.manager=="scoop"&&p.scope=="system"{
+        let status=runner::powershell_query(r#"$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+$principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'authorized' } else { 'not-authorized' }
+"#,&[])?;
+        if status.trim()!="authorized"{return Err("Global Scoop operations need an already authorized administrator process. Use Scoop's native administrator workflow if unavailable.".into());}
+    }
     #[cfg(target_os="macos")]
     if p.manager=="macports"{
         use std::os::unix::fs::MetadataExt;
@@ -249,7 +258,8 @@ fn lookup_term(identity:&PackageIdentity)->String{
     if identity.manager=="brew"{identity.id.rsplit('/').next().unwrap_or(&identity.id).to_ascii_lowercase()}else{identity.id.to_ascii_lowercase()}
 }
 fn remote_matches(candidate:&PackageIdentity,requested:&PackageIdentity)->bool{
-    if candidate==requested{return true;}
+    if same_identity(candidate,requested){return true;}
+    if requested.manager=="scoop"&&candidate.manager=="scoop"&&candidate.source.eq_ignore_ascii_case(&requested.source)&&candidate.id.eq_ignore_ascii_case(&requested.id)&&candidate.scope=="user"&&requested.scope=="system"{return true;}
     // A remote WinGet catalog does not declare the installed scope. The requested scope
     // is explicit, and the native installer must accept it; the source and exact ID cannot change.
     matches!(requested.manager.as_str(),"winget"|"msstore")&&candidate.manager==requested.manager&&candidate.source==requested.source&&

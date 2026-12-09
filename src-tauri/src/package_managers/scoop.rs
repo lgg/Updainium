@@ -15,7 +15,7 @@ fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
 #[cfg(test)]mod tests{use super::*;#[test]fn buckets(){let a=parse(r#"{"apps":[{"Name":"foo","Version":"1","Source":"extras","Info":"Global install"},{"Name":"bar","Version":"2","Source":"https://example.com/a.json"}]}"#).unwrap();assert_eq!(a.len(),1);assert_eq!(a[0].identity.scope,"system");assert_eq!(a[0].identity.source,"extras");}}
 
 fn valid_local(p:&PackageIdentity)->bool{
-    valid_identity(p)&&p.manager=="scoop"&&p.scope=="user"&&
+    valid_identity(p)&&p.manager=="scoop"&&matches!(p.scope.as_str(),"user"|"system")&&!p.id.eq_ignore_ascii_case("scoop")&&
     p.source.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))&&
     p.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))
 }
@@ -48,7 +48,7 @@ fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
     }).collect())
 }
 fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
-    if !valid_local(p){return Err("Scoop native changes require an exact user-scope bucket package.".into());}
+    if !valid_local(p){return Err("Scoop requires an exact bucket package and known scope.".into());}
     let raw=query(exe,&["export"])?;
     observe_export(&raw,p)
 }
@@ -60,7 +60,8 @@ fn observe_export(raw:&str,p:&PackageIdentity)->Result<Option<String>,String>{
         let name=row["Name"].as_str().ok_or("Scoop export contains an invalid app.")?;
         if !name.eq_ignore_ascii_case(&p.id){continue;}
         let info=row["Info"].as_str().unwrap_or("");
-        if info.contains("Global install")||info.contains("Install failed")||row["Source"].as_str()!=Some(p.source.as_str())||matched.is_some(){
+        let scope=if info.contains("Global install"){"system"}else{"user"};
+        if scope!=p.scope||info.contains("Install failed")||!row["Source"].as_str().is_some_and(|s|s.eq_ignore_ascii_case(&p.source))||matched.is_some(){
             return Err("Scoop package scope or bucket is ambiguous; no source switch is permitted.".into());
         }
         let version=row["Version"].as_str().filter(|v|!v.is_empty()).ok_or("Scoop installed version is unknown.")?;
@@ -69,14 +70,16 @@ fn observe_export(raw:&str,p:&PackageIdentity)->Result<Option<String>,String>{
     Ok(matched)
 }
 fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    if !valid_local(p){return Err("Only exact user-scope Scoop operations are supported.".into());}
+    if !valid_local(p){return Err("Only exact scoped Scoop operations are supported.".into());}
     let target=format!("{}/{}",p.source,p.id);
-    match action{
-        "install"=>Ok(args(&["install",&target])),
-        "update"=>Ok(args(&["update",&p.id])),
-        "uninstall"=>Ok(args(&["uninstall",&p.id])),
-        _=>Err("Unsupported Scoop action.".into())
-    }
+    let mut result=match action{
+        "install"=>args(&["install",&target]),
+        "update"=>args(&["update",&p.id]),
+        "uninstall"=>args(&["uninstall",&p.id]),
+        _=>return Err("Unsupported Scoop action.".into())
+    };
+    if p.scope=="system"{result.push("--global".into());}
+    Ok(result)
 }
 const STATUS_SCRIPT:&str=r#"
 param([string]$Scoop)
@@ -109,7 +112,12 @@ fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
         assert_eq!(mutation_args(&p,"install").unwrap(),args(&["install","main/foo"]));
         assert_eq!(observe_export(r#"{"apps":[{"Name":"foo","Source":"main","Version":"1"}]}"#,&p).unwrap(),Some("1".into()));
         assert!(observe_export(r#"{"apps":[{"Name":"foo","Source":"extras","Version":"1"}]}"#,&p).is_err());
-        assert!(observe_export(r#"{"apps":[{"Name":"foo","Source":"main","Version":"1","Info":"Global install"}]}"#,&p).is_err());
+        let global=r#"{"apps":[{"Name":"foo","Source":"main","Version":"1","Info":"Global install"}]}"#;
+        assert!(observe_export(global,&p).is_err());
+        let system=PackageIdentity{scope:"system".into(),..p.clone()};
+        assert_eq!(observe_export(global,&system).unwrap(),Some("1".into()));
+        assert_eq!(mutation_args(&system,"uninstall").unwrap(),args(&["uninstall","foo","--global"]));
+        assert!(mutation_args(&PackageIdentity{id:"scoop".into(),..system},"uninstall").is_err());
         assert_eq!(observe_export(r#"{"apps":[]}"#,&p).unwrap(),None);
     }
 }

@@ -11,7 +11,38 @@ fn search(_exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
     let names=search_names(&query(&cache,&["search","--names-only",&pattern])?,term)?;
     if names.is_empty(){return Ok(vec![]);}
     let mut args=vec!["policy".to_owned()];args.extend(names.iter().cloned());
-    parse_candidates(&runner::run(&cache,&args,Duration::from_secs(60))?,&names)
+    let rows=parse_candidates(&runner::run(&cache,&args,Duration::from_secs(60))?,&names)?;
+    if rows.is_empty(){return Ok(rows);}
+    let mut command=vec!["show".to_owned(),"--no-all-versions".to_owned()];
+    command.extend(rows.iter().map(|row|format!("{}={}",row.identity.id,row.version)));
+    let metadata=runner::run(&cache,&command,Duration::from_secs(60))?;
+    qualify_candidates(rows,&metadata)
+}
+fn qualify_candidates(rows:Vec<InstalledPackage>,metadata:&str)->Result<Vec<InstalledPackage>,String>{
+    let mut identities:std::collections::HashMap<(String,String),std::collections::BTreeSet<String>>=std::collections::HashMap::new();
+    for paragraph in metadata.split("\n\n"){
+        let mut name=None;let mut version=None;let mut arch=None;let mut multi=None;
+        for line in paragraph.lines(){
+            if let Some(value)=line.strip_prefix("Package: "){name=Some(value);}
+            if let Some(value)=line.strip_prefix("Version: "){version=Some(value);}
+            if let Some(value)=line.strip_prefix("Architecture: "){arch=Some(value);}
+            if let Some(value)=line.strip_prefix("Multi-Arch: "){multi=Some(value);}
+        }
+        let (Some(name),Some(version),Some(arch))=(name,version,arch) else{continue};
+        if !atom(name)||!atom(arch){return Err("Invalid APT candidate package or architecture.".into());}
+        let id=if multi==Some("same"){format!("{name}:{arch}")}else{name.to_owned()};
+        identities.entry((name.to_owned(),version.to_owned())).or_default().insert(id);
+    }
+    let mut result=vec![];
+    for row in rows{
+        let ids=identities.remove(&(row.identity.id.clone(),row.version.clone())).ok_or("APT candidate metadata is missing.")?;
+        for id in ids{
+            let mut identity=row.identity.clone();identity.id=id;
+            if !exact_identity(&identity){return Err("Invalid qualified APT identity.".into());}
+            result.push(InstalledPackage{identity,version:row.version.clone()});
+        }
+    }
+    Ok(result)
 }
 fn literal_pattern(term:&str)->Result<String,String>{
     if !term.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)||
@@ -55,6 +86,14 @@ fn parse_candidates(output:&str,names:&[String])->Result<Vec<InstalledPackage>,S
 #[cfg(test)]
 mod search_tests{
     use super::*;
+    #[test]fn search_qualifies_multiarch_candidates(){
+        let rows=vec![package("apt","dpkg","system","foo","2").unwrap(),package("apt","dpkg","system","bar","1").unwrap()];
+        let metadata="Package: foo\nVersion: 2\nArchitecture: amd64\nMulti-Arch: same\n\nPackage: bar\nVersion: 1\nArchitecture: all\n";
+        let result=qualify_candidates(rows.clone(),metadata).unwrap();
+        assert_eq!(result[0].identity.id,"foo:amd64");
+        assert_eq!(result[1].identity.id,"bar");
+        assert!(qualify_candidates(rows,"Package: other\nVersion: 1\nArchitecture: all\n").is_err());
+    }
     #[test]fn literal_and_bounded_search(){
         assert_eq!(literal_pattern("libc++").unwrap(),r"libc\+\+");
         assert!(literal_pattern("--help").is_err());

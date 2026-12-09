@@ -1028,7 +1028,9 @@
     "trustAdapter": "I trust this exact executable and understand it runs with my account permissions.",
     "approveAdapter": "Approve executable",
     "removeAdapter": "Remove local approval",
-    "storeAuthorization": "Microsoft Store actions are limited to verified user-scope packages. Account sign-in or source agreements must be resolved in the native Microsoft Store or WinGet first."
+    "storeAuthorization": "Microsoft Store actions are limited to verified user-scope packages. Account sign-in or source agreements must be resolved in the native Microsoft Store or WinGet first.",
+    "aurReview": "Review package on AUR",
+    "aurReviewHint": "AUR packages contain community-maintained build scripts. Review them using your native helper; installed foreign packages do not establish AUR provenance and automatic execution is unavailable."
   },
   "privateRepository": {
     "mode": "Repository access",

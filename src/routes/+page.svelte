@@ -3290,6 +3290,12 @@ const downloadStatusLabel = $derived(
               <p>{t("packageManagers.updateState."+nativeUpdateChecks[selectedSource.id].state)} {nativeUpdateChecks[selectedSource.id].candidateVersion??""}</p>
             {/if}
           {/if}
+          {#if selectedSource.package.manager==="aur"}
+            <p>{t("packageManagers.aurReviewHint")}</p>
+            {#if selectedSource.package.source==="aur"&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/.test(selectedSource.package.id)}
+              <button type="button" onclick={()=>openDetailLink("https://aur.archlinux.org/packages/"+encodeURIComponent(selectedSource!.package!.id))}>{t("packageManagers.aurReview")}</button>
+            {/if}
+          {/if}
           {#if selectedSource.package.manager==="msstore"}<p>{t("packageManagers.storeAuthorization")}</p>{/if}
           {#if selectedSource.package?.manager==="winget"&&selectedSource.package.scope!=="unknown"}
             <fieldset disabled={anyOperationInFlight()||updateAllInProgress}>
