@@ -41,8 +41,13 @@ fn validate(m:&Manifest)->Result<(),String>{
 }
 fn fingerprint(m:&Manifest)->Result<String,String>{
     validate(m)?;
-    let bytes=bounded(&m.executable,MAX_BINARY)?;
-    if !native_binary(&bytes){return Err("Only explicitly trusted native binaries are supported; scripts are not accepted.".into());}
+    let metadata=fs::symlink_metadata(&m.executable).map_err(|_|"Cannot inspect adapter binary.")?;
+    if !metadata.file_type().is_file()||metadata.len()>MAX_BINARY{return Err("Invalid local adapter binary or size.".into());}
+    if fs::canonicalize(&m.executable).map_err(|_|"Cannot resolve adapter binary.")?!=m.executable{return Err("Adapter executable path changed.".into());}
+    let mut file=fs::File::open(&m.executable).map_err(|_|"Cannot open adapter binary.")?;
+    let mut header=[0u8;4];
+    file.read_exact(&mut header).map_err(|_|"Invalid adapter binary header.")?;
+    if !native_binary(&header){return Err("Only explicitly trusted native binaries are supported; scripts are not accepted.".into());}
     #[cfg(unix)]{
         use std::os::unix::fs::PermissionsExt;
         let mode=fs::metadata(&m.executable).map_err(|_|"Cannot inspect adapter binary.")?.permissions().mode();
@@ -50,7 +55,16 @@ fn fingerprint(m:&Manifest)->Result<String,String>{
     }
     let mut hash=Sha256::new();
     hash.update(serde_json::to_vec(m).map_err(|_|"Cannot encode adapter manifest.")?);
-    hash.update([0]);hash.update(bytes);
+    hash.update([0]);hash.update(header);
+    let mut total=4u64;
+    let mut buf=[0u8;64*1024];
+    loop{
+        let n=file.read(&mut buf).map_err(|_|"Cannot read adapter binary.")?;
+        if n==0{break;}
+        total+=n as u64;
+        if total>MAX_BINARY{return Err("Local adapter binary exceeds its limit.".into());}
+        hash.update(&buf[..n]);
+    }
     Ok(format!("{:x}",hash.finalize()))
 }
 fn preview(path:&Path)->Result<Registration,String>{
@@ -83,7 +97,7 @@ fn load(dir:&Path,id:&str)->Result<Registration,String>{
     }
     Ok(row)
 }
-fn records(dir:&Path)->Result<Vec<Registration>,String>{
+fn registered_ids(dir:&Path)->Result<Vec<String>,String>{
     if !registry_exists(dir)?{return Ok(vec![]);}
     let mut ids=Vec::new();
     for entry in fs::read_dir(registry(dir)).map_err(|_|"Cannot list local adapter trust records.")?{
@@ -94,10 +108,14 @@ fn records(dir:&Path)->Result<Vec<Registration>,String>{
         if ids.len()>MAX_ADAPTERS{return Err("Too many registered external adapters.".into());}
     }
     ids.sort();
-    ids.iter().map(|id|load(dir,id)).collect()
+    Ok(ids)
 }
 pub fn discover(dir:&Path,enabled:&[String])->Result<Vec<ManagerInfo>,String>{
-    Ok(records(dir)?.into_iter().map(|r|{
+    Ok(registered_ids(dir)?.into_iter().map(|id|{
+        let r=match load(dir,&id){
+            Ok(row)=>row,
+            Err(_)=>return ManagerInfo{id:id.clone(),name:format!("{id} (invalid approval)"),available:false,enabled:enabled.contains(&id),inventory:false,search:false,update_check:false,contract_version:CONTRACT_VERSION,external:true}
+        };
         let m=r.manifest;
         // Discovery does not execute or hash large binaries. Trust is revalidated before every query.
         let available=m.executable.is_file();
@@ -108,7 +126,7 @@ fn register(dir:&Path,path:&Path,reviewed:&str)->Result<(),String>{
     let row=preview(path)?;
     if row.fingerprint!=reviewed{return Err("Adapter changed after review. Inspect it again.".into());}
     if enabled_from_settings(dir)?.contains(&row.manifest.id){return Err("Disable this adapter identity before approving a new executable.".into());}
-    if records(dir)?.len()>=MAX_ADAPTERS{return Err("External adapter limit reached.".into());}
+    if registered_ids(dir)?.len()>=MAX_ADAPTERS{return Err("External adapter limit reached.".into());}
     if !registry_exists(dir)?{
         let mut builder=fs::DirBuilder::new();
         #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
@@ -171,7 +189,8 @@ pub fn check_update(dir:&Path,enabled:&[String],p:&PackageIdentity)->Result<Upda
     if !valid_identity(p){return Err("Invalid package identity.".into());}
     let r=authorized(dir,enabled,&p.manager)?;
     if !r.manifest.update_check{return Err("External adapter does not support update queries.".into());}
-    let installed=inventory(dir,enabled,&p.manager)?.into_iter().find(|row|row.identity==*p).ok_or("Exact installed identity was not established.")?.version;
+    let installed=rows(&execute(&r,"inventory",&[])?,&p.manager,20_000)?.into_iter().find(|row|row.identity==*p).ok_or("Exact installed identity was not established.")?.version;
+    if fingerprint(&r.manifest)?!=r.fingerprint{return Err("Adapter executable changed during the query.".into());}
     let value=execute(&r,"check-update",&[&p.source,&p.scope,&p.id])?;
     if serde_json::from_value::<PackageIdentity>(value["identity"].clone()).ok().as_ref()!=Some(p)||
         value["installedVersion"].as_str()!=Some(installed.as_str()){
@@ -212,6 +231,16 @@ pub fn package_adapter_remove(app:tauri::AppHandle,id:String)->Result<(),String>
         assert!(rows(&value,"ext-other",1).is_err());
         assert!(rows(&value,"ext-example",0).is_err());
         assert!(!safe_version("github_pat_secret"));
+    }
+    #[test]fn invalid_approval_does_not_hide_other_registered_ids(){
+        let dir=runner::TempDir::new().unwrap();
+        fs::create_dir(registry(dir.path())).unwrap();
+        fs::write(record_path(dir.path(),"ext-broken").unwrap(),b"invalid").unwrap();
+        let list=discover(dir.path(),&[]).unwrap();
+        assert_eq!(list.len(),1);
+        assert_eq!(list[0].id,"ext-broken");
+        assert!(!list[0].available);
+        assert!(authorized(dir.path(),&["ext-broken".into()],"ext-broken").is_err());
     }
     #[test]fn disabled_and_unregistered_never_execute(){
         let dir=runner::TempDir::new().unwrap();

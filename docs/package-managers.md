@@ -9,13 +9,13 @@ Contract v1. Discovery checks executable availability without running a manager.
 | WinGet | Export | Structured client | Structured client | Exact source and known scope |
 | Microsoft Store | Export | Structured client | Structured client | Not exposed |
 | Scoop | Export | Bucket search | Native status | Exact local bucket and scope |
-| Chocolatey | Local list | Public community catalog | Native outdated | Not exposed |
+| Chocolatey | Local list | Public community catalog | Native outdated | Exact local uninstall |
 | Homebrew | Formula/cask JSON | Formula/cask catalog | Native outdated | Exact tap and type |
 | Flatpak | Installed refs | Remote refs | Native update listing | User scope, exact origin |
 | Snap | Installed list | Store search | Native refresh listing | Exact system identity/channel |
-| APT | dpkg database | Cached candidates | Debian version comparison | Not exposed |
+| APT | dpkg database | Cached candidates | Debian version comparison | Exact install/update; guarded removal |
 | DNF | RPM database | Repository query | Native update query | Not exposed |
-| Pacman | Local database | Cached sync database | Native update query | Not exposed |
+| Pacman | Local database | Cached sync database | Native update query | Guarded exact removal; no partial upgrades |
 | AUR helper | Not exposed | Helper query | Not exposed | Not exposed |
 | MacPorts | Installed list | Native search | Native outdated | Not exposed |
 
@@ -23,11 +23,11 @@ These are code-level capabilities, not claims of successful native-platform veri
 
 ## Operations and identity
 
-The selected-source search is bounded and cancellable, with separate errors and paged results. Native actions require a reviewed plan, then revalidate executable, identity, installed state and candidate. Exact supported installer options are passed as separate arguments. WinGet architecture/version can be portable preferences, but a custom install location stays on the device. Unknown scope or provenance blocks unsafe operations. Native pin/skip policies currently conservatively block installation or updates until resolved, rather than silently overriding the policy.
+The selected-source search is bounded and cancellable, with separate errors and paged results. Native actions require a reviewed plan, then revalidate executable, identity, installed state and candidate. Exact supported installer options are passed as separate arguments. WinGet architecture/version can be portable preferences, but a custom install location stays on the device. Unknown scope or provenance blocks unsafe operations. Pins block version-changing mutations until removed. For APT and WinGet, a newer exact candidate can proceed when it is not skipped. Other adapters conservatively block mutations if a skip cannot be respected safely.
 
-A device-local `native-package-pending.json` interlock is flushed before starting a mutating process and survives restart. A failed or ambiguous result requires reconciliation or explicit acknowledgment that the process has stopped; acknowledgment is not proof of success. Damaged journals fail closed. Native exit codes alone are insufficient to establish completion.
+A device-local `native-package-pending.json` interlock is flushed before starting a mutating process and survives restart. A failed or ambiguous result requires reconciliation or explicit acknowledgment that the process has stopped; acknowledgment is not proof of success. Damaged journals fail closed. Native exit codes alone are insufficient to establish completion. Direct and native mutations share an exclusive backend gate; the native recovery journal also blocks direct mutations. External installers persist an unresolved launch intent before opening, and ambiguous launch failures retain that intent.
 
-Import previews exact and possible matches. Uncertain cross-source matches require review; they are not merged automatically. A verified direct Linux dpkg record can be switched to APT tracking without modifying its installation or application data. Broader native source switching remains unsupported.
+Import previews exact and possible matches. Uncertain cross-source matches require review; they are not merged automatically. A verified direct Linux dpkg or RPM record can be switched to its native tracking identity without modifying its installation or application data. The backend verifies ownership before preview and again before committing the change; ambiguous records cannot be switched. RPM inventory omits ambiguous multi-version identities without hiding unrelated packages. Broader native source switching remains unsupported.
 
 ## CLI
 
@@ -37,4 +37,25 @@ Import previews exact and possible matches. Uncertain cross-source matches requi
 - `updainium-cli package-update MANAGER SOURCE SCOPE ID --json`: read-only update check
 - `updainium-cli package-install --id ID`, `package-upgrade --id ID`, `package-uninstall --id ID`: forward a request to the app for review and confirmation; do not directly execute a mutation
 
-The adapter registry is centralized and versioned, but runtime registration of external adapters still needs a reviewed trust/permission design. Native smoke tests and complete build verification remain outstanding.
+## Trusted external adapters
+
+The v1 contract accepts explicitly approved native executables for read-only queries. Select a local JSON manifest, review the canonical executable and manifest fingerprint, approve it, then enable the adapter. No shell scripts, automatic execution on registration, or externally supplied mutation plans are supported. The binary runs with the user's permissions; this is a trust mechanism, not an operating-system sandbox. Do not approve untrusted software. Executable changes require removal of the approval and renewed review. Trust and enablement are device-local and not portable backup data.
+
+Example manifest (adjust the platform and absolute path):
+
+```json
+{
+  "contractVersion": 1,
+  "id": "ext-example",
+  "name": "Example inventory",
+  "platform": "linux",
+  "executable": "/opt/example/bin/adapter",
+  "inventory": true,
+  "search": true,
+  "updateCheck": true
+}
+```
+
+The application passes separate arguments: `--updainium-contract 1 version`, `inventory`, `search TERM`, or `check-update SOURCE SCOPE ID`. Every successful response is UTF-8 JSON with `contractVersion: 1`. Version responses contain `version`; inventory and search responses contain `items` of `{identity:{manager,source,scope,id},version}` with the approved manager ID. Update responses contain the exact `identity`, `installedVersion`, `state` (available/current/unknown), and optional `candidateVersion`. The app rejects mismatched identities and versions. Inventory and search have limits of 20,000 and 500 items respectively. Nonzero exits, invalid output and timeouts are errors. Cancellation stops the directly launched query process; do not spawn detached children.
+
+Native smoke tests and complete build verification remain outstanding. DNF and MacPorts mutations, AUR provenance and mutations, and Microsoft Store mutations are not advertised. The bulk release-update flow is distinct from individually confirmed native plans.
