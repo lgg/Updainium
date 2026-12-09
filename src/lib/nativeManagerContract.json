@@ -47,7 +47,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "dot-suffix",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": "windows-registry"
       },
       "exactQuery": true
     },
@@ -87,7 +88,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": true
     },
@@ -128,7 +130,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -168,7 +171,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -208,7 +212,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -245,7 +250,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -283,7 +289,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "dot-suffix",
-        "osIdentifierHint": true
+        "osIdentifierHint": true,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -324,7 +331,8 @@
         "maxIdLength": 40,
         "requiresLetter": true,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -361,7 +369,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "colon-prefix",
-        "osIdentifierHint": true
+        "osIdentifierHint": true,
+        "migrationBinding": "debian"
       },
       "exactQuery": false
     },
@@ -399,7 +408,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "dot-prefix",
-        "osIdentifierHint": true
+        "osIdentifierHint": true,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -436,7 +446,8 @@
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     },
@@ -450,12 +461,13 @@
         "system"
       ],
       "sources": [
-        "aur"
+        "foreign"
       ],
       "operations": {},
       "options": [],
       "queries": [
         "version",
+        "installed",
         "updates",
         "search"
       ],
@@ -463,13 +475,14 @@
         "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*$",
         "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
         "variantPattern": null,
-        "trackable": false,
+        "trackable": true,
         "caseInsensitive": false,
         "blockedIds": [],
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
-        "osIdentifierHint": false
+        "osIdentifierHint": false,
+        "migrationBinding": null
       },
       "exactQuery": false
     }

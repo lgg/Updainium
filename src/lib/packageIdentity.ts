@@ -2,11 +2,14 @@ import contract from "./nativeManagerContract.json" with {type:"json"};
 export const nativeManagerContractVersion=contract.version;
 export type ManagerId = keyof typeof contract.managers;
 export const managerIds=Object.keys(contract.managers) as ManagerId[];
-type IdentityContract={idPattern:string;sourcePattern:string;variantPattern:string|null;trackable:boolean;caseInsensitive:boolean;blockedIds:string[];maxIdLength:number;requiresLetter:boolean;nameStrategy:string;osIdentifierHint:boolean};
+type IdentityContract={idPattern:string;sourcePattern:string;variantPattern:string|null;trackable:boolean;caseInsensitive:boolean;blockedIds:string[];maxIdLength:number;requiresLetter:boolean;nameStrategy:string;osIdentifierHint:boolean;migrationBinding:string|null};
 type ManagerContract={scopes:string[];sources:string[];operations:Record<string,string[]>;queries:string[];options:string[];identity:IdentityContract;exactQuery:boolean};
 const managerContract=(id:ManagerId):ManagerContract=>contract.managers[id];
 const identityMatchers=new Map(managerIds.map(id=>{const rules=managerContract(id).identity;return [id,{id:new RegExp(rules.idPattern),source:new RegExp(rules.sourcePattern),variant:rules.variantPattern?new RegExp(rules.variantPattern):null}] as const;}));
 export function nativeExactQuery(manager:ManagerId):boolean{return managerContract(manager).exactQuery;}
+export function nativeMigrationBinding(manager:string):string|null{
+  return managerIds.includes(manager as ManagerId)?managerContract(manager as ManagerId).identity.migrationBinding:null;
+}
 export function nativeOptionSupported(identity:PackageIdentity,option:keyof NativeOptions):boolean{return managerContract(identity.manager).options.includes(option);}
 export function enabledManagerIds(value:unknown):ManagerId[]{
   return Array.isArray(value)?managerIds.filter(id=>value.includes(id)):[];

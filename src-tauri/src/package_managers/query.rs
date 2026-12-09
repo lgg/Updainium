@@ -60,6 +60,7 @@ pub(super) enum Output {
     FlatpakSearch,
     BrewSearch,
     MacportsSearch,
+    AurBaseline,
     AurUpdates,
     PacmanSearch,
     AptUpdates,
@@ -252,11 +253,11 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 if fields.len()>=2{package(fields[0],Some(fields[1].trim_start_matches('@')),plan.source,plan.scope)}else{None}
             },
             Output::AptSearch => line.split_once(" - ").and_then(|(id,_)|package(id,None,plan.source,plan.scope)),
-            Output::Words|Output::Macports|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::PacmanSearch => {
+            Output::Words|Output::AurBaseline|Output::Macports|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::PacmanSearch => {
                 let mut fields=line.split_whitespace();
                 let id=fields.next(); let ver=fields.next();
                 match plan.output {
-                    Output::Words => id.zip(ver).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
+                    Output::Words|Output::AurBaseline => id.zip(ver).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
                     Output::Macports => id.zip(ver).filter(|(_,ver)|ver.starts_with('@')).and_then(|(id,ver)|package(id,Some(ver.trim_start_matches('@')),plan.source,plan.scope)),
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch => {
                         if line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet."{None}else{
@@ -452,9 +453,10 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
     }else{None};
     let plans=adapters::plans(manager,primary,&request,major)?;
     let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(runner(name,&["--default-arch".into()],false)?.trim().to_owned())}else{None};
-    let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();
+    let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();let mut aur_baseline=Vec::new();
     for plan in plans {
-        let output=runner(plan.executable,&plan.args,matches!(manager,"pacman"|"aur") && matches!(&request,ManagerQuery::Updates))?;
+        let empty_ok=matches!(manager,"pacman"|"aur")&&matches!(&request,ManagerQuery::Installed|ManagerQuery::Updates);
+        let output=runner(plan.executable,&plan.args,empty_ok)?;
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
@@ -465,6 +467,18 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                 Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
                 Output::ScoopUpdates|Output::ScoopSearch=>{let (rows,partial)=scoop_structured(&output,if matches!(plan.output,Output::ScoopUpdates){Some(&scoop_baseline)}else{None})?;truncated|=partial;rows},
                 Output::BrewInventory|Output::BrewUpdates=>{let (rows,partial)=parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?;truncated|=partial;rows},
+                Output::AurBaseline=>{
+                    aur_baseline=parse(&output,&plan);
+                    if output.lines().filter(|line|!line.trim().is_empty()).count()!=aur_baseline.len(){return Err("Foreign package inventory is incomplete.".into());}
+                    if aur_baseline.is_empty(){return Ok(QueryResult{manager:manager.into(),version:None,packages:vec![],truncated:false});}
+                    continue;
+                },
+                Output::AurUpdates=>{
+                    // Only local foreign identities may receive helper-reported update hints.
+                    let mut counts=std::collections::HashMap::new();
+                    for row in &aur_baseline{*counts.entry(row.id.as_str()).or_insert(0usize)+=1;}
+                    parse(&output,&plan).into_iter().filter(|row|counts.get(row.id.as_str())==Some(&1)).collect()
+                },
                 _=>parse(&output,&plan),
             };
             if matches!(plan.output,Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
@@ -534,6 +548,20 @@ mod tests {
             calls+=1;if calls==1{Ok(winget_table(false,"Vendor.Editor","1.2","winget"))}else{Err("Package query cancelled.".into())}
         }).unwrap_err();
         assert_eq!(calls,2);assert_eq!(err,"Package query cancelled.");
+    }
+    #[test] fn aur_foreign_inventory_and_helper_updates_never_infer_provenance(){
+        let result=query_with_runner("aur",Path::new("yay"),ManagerQuery::Installed,|name,args,_|{
+            assert_eq!(name,"pacman");assert_eq!(args,["-Qm"]);Ok("example-git 1.0\nlocally-built 2.0".into())
+        }).unwrap();
+        assert!(!result.truncated);assert_eq!(result.packages.len(),2);assert!(result.packages.iter().all(|row|row.source.as_deref()==Some("foreign")));
+        let result=query_with_runner("aur",Path::new("paru"),ManagerQuery::Updates,|name,args,_|{
+            if name=="pacman"{assert_eq!(args,["-Qm"]);Ok("example-git 1.0\nlocally-built 2.0".into())}
+            else{assert_eq!(name,"paru");assert_eq!(args,["-Qua","--color","never"]);Ok("example-git 1.0 -> 1.1\nnot-installed 1.0 -> 2.0".into())}
+        }).unwrap();
+        assert!(result.truncated);assert_eq!(result.packages.len(),1);assert_eq!(result.packages[0].id,"example-git");assert_eq!(result.packages[0].source.as_deref(),Some("foreign"));
+        let mut calls=0;
+        let result=query_with_runner("aur",Path::new("yay"),ManagerQuery::Updates,|name,_,_|{calls+=1;assert_eq!(name,"pacman");Ok("".into())}).unwrap();
+        assert_eq!(calls,1);assert!(result.packages.is_empty()&&!result.truncated);
     }
     #[test] fn runner_chocolatey_incomplete_updates_do_not_imply_absence(){
         for (output,partial) in [("git|1|2|false\nheld|1|2|true",false),("git|1|2|false\nbroken row",true)]{

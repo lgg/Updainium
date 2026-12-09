@@ -3,7 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n";
   import { getSettings, setSetting } from "./settings.svelte";
-  import { enabledManagerIds, managerEnabled } from "./packageIdentity";
+  import { enabledManagerIds, managerEnabled, nativeMigrationBinding } from "./packageIdentity";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[];operations:Record<string,string[]>};
   import { identityFromRow,packageIdentityKey,packageUrlKey,uniqueInventoryIdentities,toggleInventorySelection,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
   let {onImport,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
@@ -63,12 +63,13 @@
     <label>{t("nativeManagers.manager")}
       <select bind:value={selected} disabled={busy} onchange={()=>{result=null;selectedKeys=[];error="";}}>
         <option value="">{t("nativeManagers.choose")}</option>
-        {#each managers.filter(row=>row.platformSupported&&managerEnabled(enabled,row.id)) as row}
+        {#each managers.filter(row=>row.platformSupported&&managerEnabled(enabled,row.id)&&(!single||nativeMigrationBinding(row.id)!==null)) as row}
           <option value={row.id} disabled={!row.executableFound}>{row.id} — {row.executableFound ? t("nativeManagers.found") : t("nativeManagers.missing")}</option>
         {/each}
       </select>
     </label>
     {#if manager}
+      {#if manager.id==="aur"}<p>{t("nativeManagers.aurForeignHint")}</p>{/if}
       <div class="controls">
         {#if manager.capabilities.includes("version")}<button type="button" disabled={busy} onclick={()=>run("version")}>{t("nativeManagers.version")}</button>{/if}
         {#if manager.capabilities.includes("installed")}<button type="button" disabled={busy} onclick={()=>run("installed")}>{t("nativeManagers.installed")}</button>{/if}

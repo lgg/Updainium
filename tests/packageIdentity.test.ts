@@ -55,3 +55,11 @@ test("selection remains stable across pages and excludes ambiguous inventory row
 import identityFixtures from "./fixtures/native-identities.json" with {type:"json"};
 test("shared native identity fixtures agree with the backend contract",()=>{for(const entry of identityFixtures)assert.equal(!!packageIdentity(entry.identity),entry.valid,JSON.stringify(entry.identity));});
 test("Store operations are confined to verified user-scope packages",()=>{const identity=packageIdentity({manager:"msstore",id:"9WZDNCRFJ3Q8",source:"msstore",scope:"user"})!;for(const kind of ["install","update","uninstall"] as const){assert.equal(nativeActionSupported(identity,kind),true);assert.equal(nativeActionSupported({...identity,scope:"machine"},kind),false);}assert.equal(validNativeOptions({interactive:true},identity),false);});
+
+test("foreign Arch packages can be tracked without claiming AUR provenance or mutation support",()=>{
+  const foreign=packageIdentity({manager:"aur",id:"example-git",source:"foreign",scope:"system"})!;
+  assert.ok(foreign);assert.equal(packageIdentity({...foreign,source:"aur"}),undefined);
+  for(const kind of ["install","update","uninstall"] as const)assert.equal(nativeActionSupported(foreign,kind),false);
+  assert.equal(installedPackageVersion({manager:"aur",packages:[{id:foreign.id,source:"foreign",scope:"system",version:"1"}],truncated:false},foreign),"1");
+  assert.equal(nativeUpdateVersion({manager:"aur",packages:[],truncated:true},foreign),undefined);
+});

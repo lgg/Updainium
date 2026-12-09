@@ -142,8 +142,10 @@ mod tests {
         assert_eq!(p[0].args,["search","--names-only","libstdc\\+\\+"]);
         assert!(plans("apt",Path::new("apt-get"),&ManagerQuery::Search{query:"--help".into()},None).is_err());
     }
-    #[test] fn no_misleading_aur_ownership_and_scoped_winget(){
-        assert!(plans("aur",Path::new("yay"),&ManagerQuery::Installed,None).is_err());
+    #[test] fn foreign_inventory_does_not_claim_aur_ownership_and_winget_is_scoped(){
+        let foreign=plans("aur",Path::new("yay"),&ManagerQuery::Installed,None).unwrap();
+        assert_eq!(foreign[0].executable,"pacman");assert_eq!(foreign[0].args,["-Qm"]);assert_eq!(foreign[0].source,Some("foreign"));
+        let updates=plans("aur",Path::new("paru"),&ManagerQuery::Updates,None).unwrap();assert_eq!(updates[0].executable,"pacman");assert_eq!(updates[1].args,["-Qua","--color","never"]);
         let plans=plans("winget",Path::new("winget.exe"),&ManagerQuery::Installed,None).unwrap();
         assert_eq!(plans.len(),2);
         assert_eq!(plans[0].scope,Some("user")); assert_eq!(plans[1].scope,Some("machine"));

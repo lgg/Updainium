@@ -554,5 +554,32 @@
       "scope": "system"
     },
     "valid": false
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "example-git",
+      "source": "foreign",
+      "scope": "system"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "example-git",
+      "source": "foreign",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "--force",
+      "source": "foreign",
+      "scope": "system"
+    },
+    "valid": false
   }
 ]

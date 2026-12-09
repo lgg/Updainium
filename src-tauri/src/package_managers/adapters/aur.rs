@@ -7,8 +7,11 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     Ok(match request{
         ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
-        ManagerQuery::Installed=>return Err("This manager does not support installed queries.".into()),
-        ManagerQuery::Updates=>vec![plan(executable,&["-Qu","--aur","--color","never"],Output::AurUpdates,Some("aur"),Some("system"))],
-        ManagerQuery::Search{query}=>vec![plan(executable,&["-Ss","--aur","--color","never",query],Output::PacmanSearch,None,Some("system"))],
+        ManagerQuery::Installed=>vec![plan("pacman",&["-Qm"],Output::Words,Some("foreign"),Some("system"))],
+        ManagerQuery::Updates=>vec![plan("pacman",&["-Qm"],Output::AurBaseline,Some("foreign"),Some("system")),plan(executable,&["-Qua","--color","never"],Output::AurUpdates,Some("foreign"),Some("system"))],
+        ManagerQuery::Search{query}=>{
+            let pattern=query.replace('.',"\\.").replace('+',"\\+");
+            vec![plan(executable,&["-Ss","--aur","--color","never",&pattern],Output::PacmanSearch,None,Some("system"))]
+        },
     })
 }
