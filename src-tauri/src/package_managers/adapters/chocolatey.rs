@@ -5,7 +5,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     let executable="choco.exe";
     let _=(primary_name,major);
     Ok(match request{
-        ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
+        ManagerQuery::Exact{..}|ManagerQuery::Resolve{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>{
                 let args=match major {Some(1)=>vec!["list","--local-only","--limit-output","--no-progress"],Some(2)=>vec!["list","--limit-output","--no-progress"],_=>return Err("Unsupported Chocolatey major version.".into())};

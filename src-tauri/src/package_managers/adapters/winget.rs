@@ -9,6 +9,7 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery,major:Optio
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--source",source,"--scope",scope,"--disable-interactivity"],Output::Winget,Some(source),Some(*scope))).collect(),
         ManagerQuery::Updates=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--upgrade-available","--source",source,"--scope",scope,"--disable-interactivity"],Output::WingetUpdates,Some(source),Some(*scope))).collect(),
+        ManagerQuery::Resolve{..}=>return Err("Package resolution is not supported by this manager.".into()),
         ManagerQuery::Exact{id,scope,updates}=>{
             if !super::valid_search(id)||id.contains(' ')||!matches!(scope.as_str(),"user"|"machine"){return Err("Invalid exact WinGet query.".into());}
             let scope=if scope=="user"{"user"}else{"machine"};

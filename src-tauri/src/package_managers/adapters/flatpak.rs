@@ -5,7 +5,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     let executable="flatpak";
     let _=(primary_name,major);
     Ok(match request{
-        ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
+        ManagerQuery::Exact{..}|ManagerQuery::Resolve{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>["user","system"].iter().map(|scope|plan("flatpak",&["list","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
         ManagerQuery::Updates=>["user","system"].iter().map(|scope|plan("flatpak",&["remote-ls","--updates","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),

@@ -84,6 +84,28 @@
     if(source==="winget"||source==="msstore")return ["user","machine"].flatMap(scope=>{const id=identityFromRow(source,{...row,scope});return id?[id]:[];});
     return [];
   }
+  function canResolve(source:string,row:NativePackage):boolean{
+    return !!row.source&&nativeSources.some(manager=>manager.id===source&&manager.capabilities.includes("resolve"))&&candidates(source,row).length===0;
+  }
+  async function resolveRow(source:string,row:NativePackage){
+    if(busy||!row.source||!canResolve(source,row))return;
+    const requestId=crypto.randomUUID(),requestGeneration=++generation;
+    busy=true;error="";requests.add(requestId);
+    try{
+      const data=await invoke<NativeQueryResult>("query_package_manager",{manager:source,request:{kind:"resolve",id:row.id,source:row.source},requestId});
+      if(disposed||generation!==requestGeneration||!available.includes(source))return;
+      const verified=nativeSearchRows(data,source).filter(item=>item.source===row.source&&candidates(source,item).length>0);
+      if(data.truncated||!verified.length)throw new Error(t("unifiedSearch.identityUnavailable"));
+      const same=(item:NativePackage)=>item.id===row.id&&item.source===row.source&&item.scope===row.scope;
+      results=results.map(outcome=>{
+        if(outcome.source!==source||outcome.error!==undefined||outcome.value.kind!=="native")return outcome;
+        const rows=outcome.value.rows.flatMap(item=>same(item)?verified:[item]);
+        const unique=new Map(rows.map(item=>[JSON.stringify([item.id,item.source,item.scope,item.variant]),item]));
+        return {...outcome,value:{...outcome.value,rows:[...unique.values()]}};
+      });
+    }catch(cause){if(!disposed&&generation===requestGeneration)error=String(cause);}
+    finally{requests.delete(requestId);if(!disposed&&generation===requestGeneration)busy=false;}
+  }
   async function track(identity:PackageIdentity){
     if(!onTrack||busy||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))return;
     busy=true;error="";
@@ -119,7 +141,7 @@
       {:else}
         {#if outcome.value.partial}<p>{t("nativeManagers.truncated")}</p>{/if}
         {#if !outcome.value.rows.length}<p>{t("repositorySearch.noResults")}</p>{/if}
-        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t(nativeActionSupported(identity,"install")?"unifiedSearch.trackScope":"unifiedSearch.trackReadOnly",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
+        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#if canResolve(outcome.source,row)}<button type="button" disabled={busy} onclick={()=>resolveRow(outcome.source,row)}>{t("unifiedSearch.resolveIdentity")}</button>{/if}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t(nativeActionSupported(identity,"install")?"unifiedSearch.trackScope":"unifiedSearch.trackReadOnly",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
         {#if outcome.value.rows.length>50}<div class="pager"><button type="button" disabled={busy||(nativePages[outcome.source]??1)<=1} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)-1}}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page:nativePages[outcome.source]??1})}</span><button type="button" disabled={busy||(nativePages[outcome.source]??1)*50>=outcome.value.rows.length} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)+1}}>{t("repositorySearch.next")}</button></div>{/if}
       {/if}</section>
     {/each}

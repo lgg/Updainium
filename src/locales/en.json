@@ -1054,6 +1054,8 @@
     "chooseSources": "Choose the enabled sources to query. Only selected sources receive your search.",
     "noSources": "No search sources are available. Configure GitHub access or enable a supported package manager in Settings.",
     "trackScope": "Track package ({scope})",
-    "trackReadOnly": "Track for inventory ({scope})"
+    "trackReadOnly": "Track for inventory ({scope})",
+    "resolveIdentity": "Resolve package identity",
+    "identityUnavailable": "The package manager did not confirm an exact trackable identity."
   }
 }

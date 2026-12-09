@@ -108,7 +108,7 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery,major:Optio
         if !valid_search(query){return Err("Enter a package name of up to 128 ASCII letters, numbers, spaces or ._+-.".into());}
     }
     let adapter=REGISTRY.iter().find(|adapter|adapter.id==manager).ok_or("Unknown package manager.")?;
-    let kind=match request{ManagerQuery::Version=>"version",ManagerQuery::Installed=>"installed",ManagerQuery::Updates=>"updates",ManagerQuery::Search{..}=>"search",ManagerQuery::Exact{updates,..}=>if *updates{"updates"}else{"installed"}};
+    let kind=match request{ManagerQuery::Version=>"version",ManagerQuery::Installed=>"installed",ManagerQuery::Updates=>"updates",ManagerQuery::Search{..}=>"search",ManagerQuery::Resolve{..}=>"resolve",ManagerQuery::Exact{updates,..}=>if *updates{"updates"}else{"installed"}};
     if !capabilities(manager,primary.file_name().and_then(|name|name.to_str()).unwrap_or("")).iter().any(|name|name==kind){return Err("This manager does not support the requested query.".into());}
     (adapter.planner)(manager,primary,request,major)
 }
@@ -129,7 +129,7 @@ mod tests {
         for (id,entry) in contracts(){
             for name in &entry.executables{
                 for capability in capabilities(id,name){
-                    let request=match capability.as_str(){"version"=>ManagerQuery::Version,"installed"=>ManagerQuery::Installed,"updates"=>ManagerQuery::Updates,"search"=>ManagerQuery::Search{query:"git".into()},_=>panic!("Unknown query capability: {capability}")};
+                    let request=match capability.as_str(){"version"=>ManagerQuery::Version,"installed"=>ManagerQuery::Installed,"updates"=>ManagerQuery::Updates,"search"=>ManagerQuery::Search{query:"git".into()},"resolve"=>ManagerQuery::Resolve{id:"git".into(),source:if id=="apt"{"apt".into()}else{"formula".into()}},_=>panic!("Unknown query capability: {capability}")};
                     let planned=plans(id,Path::new(name),&request,Some(2)).unwrap_or_else(|e|panic!("{id}/{name}/{capability}: {e}"));
                     assert!(!planned.is_empty(),"{id}/{name}/{capability}");
                     for plan in planned{assert!(!plan.executable.is_empty());assert!(!plan.args.is_empty());}

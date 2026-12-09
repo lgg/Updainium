@@ -15,6 +15,7 @@ pub enum ManagerQuery {
     Installed,
     Updates,
     Search { query: String },
+    Resolve { id:String,source:String },
     #[serde(rename_all="camelCase")]
     Exact { id:String,scope:String,updates:bool },
 }
@@ -59,6 +60,8 @@ pub(super) enum Output {
     SnapSearch,
     FlatpakSearch,
     BrewSearch,
+    BrewResolve,
+    AptResolve,
     MacportsSearch,
     AurBaseline,
     AurUpdates,
@@ -274,13 +277,48 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
-            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates=>None,
+            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates|Output::BrewResolve|Output::AptResolve=>None,
         };
         if let Some(row)=row { result.push(row); if result.len()>MAX_ROWS {break;} }
     }
     result
 }
 
+pub(super) fn valid_resolve_id(manager:&str,id:&str)->bool{
+    if id.is_empty()||id.len()>256{return false;}
+    let apt=|v:&str|!v.is_empty()&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b"+.-".contains(&b));
+    let brew=|v:&str|!v.is_empty()&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@-".contains(&b));
+    match manager{"apt"=>apt(id),"homebrew"=>matches!(id.split('/').count(),1|3)&&id.split('/').all(brew),_=>false}
+}
+fn parse_apt_resolve(text:&str,id:&str)->Result<Vec<Package>,String>{
+    let mut rows=std::collections::BTreeMap::<String,Package>::new();
+    let normalized=text.replace("\r\n","\n");
+    for paragraph in normalized.split("\n\n").filter(|p|!p.trim().is_empty()){
+        let field=|key:&str|{let mut fields=paragraph.lines().filter_map(|line|line.strip_prefix(key)).map(str::trim);let first=fields.next();if fields.next().is_some(){None}else{first}};
+        let (Some(name),Some(arch),Some(version))=(field("Package:"),field("Architecture:"),field("Version:"))else{return Err("Incomplete APT package metadata.".into());};
+        if name!=id||arch.is_empty()||!arch.as_bytes()[0].is_ascii_alphanumeric()||!arch.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'){return Err("APT did not confirm the requested package identity.".into());}
+        let full=format!("{name}:{arch}");
+        let row=package(&full,Some(version),Some("apt"),Some("system")).filter(|p|p.version.is_some()).ok_or("Invalid APT package metadata.")?;
+        if rows.get(&full).is_some_and(|old|old!=&row){return Err("APT returned conflicting versions for one architecture.".into());}
+        rows.insert(full,row);
+        if rows.len()>64{return Err("Too many package architectures.".into());}
+    }
+    if rows.is_empty(){return Err("APT could not resolve the package.".into());}
+    Ok(rows.into_values().collect())
+}
+fn parse_brew_resolve(text:&str,id:&str,source:&str)->Result<Vec<Package>,String>{
+    let json:serde_json::Value=serde_json::from_str(text).map_err(|_|"Homebrew did not return valid package metadata.")?;
+    let field=if source=="formula"{"formulae"}else{"casks"};
+    let items=json.get(field).and_then(|v|v.as_array()).ok_or("Incomplete Homebrew metadata.")?;
+    if items.len()!=1{return Err("Homebrew did not resolve exactly one package.".into());}
+    let entry=&items[0];
+    let name=entry.get(if source=="formula"{"name"}else{"token"}).and_then(|v|v.as_str()).ok_or("Missing Homebrew package name.")?;
+    let tap=entry.get("tap").and_then(|v|v.as_str()).ok_or("Missing Homebrew tap.")?;
+    let full=format!("{tap}/{name}");
+    if name.contains('/')||tap.split('/').count()!=2||!valid_resolve_id("homebrew",&full)||(id!=name&&id!=full){return Err("Homebrew did not confirm the requested package identity.".into());}
+    let version=if source=="formula"{entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())}else{entry.get("version").and_then(|v|v.as_str())};
+    Ok(vec![package(&full,version,Some(source),Some("prefix")).ok_or("Invalid Homebrew package metadata.")?])
+}
 fn flatpak_package(reference:&str,version:&str,remote:&str,scope:Option<&str>)->Option<Package>{
     let mut parts=reference.trim().split('/');
     let first=parts.next()?;
@@ -466,6 +504,10 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                 Output::Scoop=>{let (rows,partial)=parse_scoop(&output)?;truncated|=partial;rows},
                 Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
                 Output::ScoopUpdates|Output::ScoopSearch=>{let (rows,partial)=scoop_structured(&output,if matches!(plan.output,Output::ScoopUpdates){Some(&scoop_baseline)}else{None})?;truncated|=partial;rows},
+                Output::AptResolve|Output::BrewResolve=>{
+                    let ManagerQuery::Resolve{id,source}=&request else{return Err("Invalid resolution request.".into());};
+                    if matches!(plan.output,Output::AptResolve){parse_apt_resolve(&output,id)?}else{parse_brew_resolve(&output,id,source)?}
+                },
                 Output::BrewInventory|Output::BrewUpdates=>{let (rows,partial)=parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?;truncated|=partial;rows},
                 Output::AurBaseline=>{
                     aur_baseline=parse(&output,&plan);
@@ -596,6 +638,23 @@ mod tests {
         let rows=parse("Name Version Rev Tracking Publisher Notes\nfirefox 120.0 123 latest/stable mozilla -",&plan);
         assert_eq!(rows.len(),1);assert_eq!(rows[0].channel.as_deref(),Some("latest/stable"));
         assert!(parse("All snaps up to date.",&Plan{output:Output::SnapUpdates,..plan}).is_empty());
+    }
+    #[test] fn resolves_apt_and_brew_without_guessing_identity(){
+        let result=query_with_runner("apt",Path::new("apt-get"),ManagerQuery::Resolve{id:"curl".into(),source:"apt".into()},|name,args,_|{
+            assert_eq!(name,"apt-cache");assert_eq!(args,["--no-all-versions","show","curl"]);
+            Ok("Package: curl\nArchitecture: amd64\nVersion: 8.1\n\nPackage: curl\nArchitecture: arm64\nVersion: 8.1\n".into())
+        }).unwrap();
+        assert_eq!(result.packages.iter().map(|p|p.id.as_str()).collect::<Vec<_>>(),["curl:amd64","curl:arm64"]);
+        assert!(parse_apt_resolve("Package: other\nArchitecture: amd64\nVersion: 1","curl").is_err());
+        assert!(parse_apt_resolve("Package: curl\nVersion: 1","curl").is_err());
+        let result=query_with_runner("homebrew",Path::new("brew"),ManagerQuery::Resolve{id:"git".into(),source:"formula".into()},|name,args,_|{
+            assert_eq!(name,"brew");assert_eq!(args,["info","--json=v2","--formula","git"]);
+            Ok(r#"{"formulae":[{"name":"git","tap":"homebrew/core","versions":{"stable":"2.50"}}],"casks":[]}"#.into())
+        }).unwrap();
+        assert_eq!(result.packages[0].id,"homebrew/core/git");
+        assert!(parse_brew_resolve(r#"{"formulae":[{"name":"other","tap":"homebrew/core"}]}"#,"git","formula").is_err());
+        for id in ["--help","../git","https://example.com/a","git;ls"]{assert!(!valid_resolve_id("homebrew",id));assert!(!valid_resolve_id("apt",id));}
+        assert!(adapters::plans("winget",Path::new("winget.exe"),&ManagerQuery::Resolve{id:"git".into(),source:"winget".into()},None).is_err());
     }
     #[test] fn rejects_search_flags_and_shell_syntax() {
         for input in ["--help","-x","foo;bar","$(id)","x\n"," x","x|y","x\\y"] { assert!(!valid_search(input),"{input}"); }

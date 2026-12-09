@@ -5,7 +5,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     let executable=if primary_name=="paru"{"paru"}else{"yay"};
     let _=(primary_name,major);
     Ok(match request{
-        ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
+        ManagerQuery::Exact{..}|ManagerQuery::Resolve{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("pacman",&["-Qm"],Output::Words,Some("foreign"),Some("system"))],
         ManagerQuery::Updates=>vec![plan("pacman",&["-Qm"],Output::AurBaseline,Some("foreign"),Some("system")),plan(executable,&["-Qua","--color","never"],Output::AurUpdates,Some("foreign"),Some("system"))],

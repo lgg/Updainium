@@ -5,6 +5,11 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     let executable="brew";
     let _=(primary_name,major);
     Ok(match request{
+        ManagerQuery::Resolve{id,source}=>{
+            let (flag,source)=match source.as_str(){"formula"=>("--formula","formula"),"cask"=>("--cask","cask"),_=>return Err("Invalid Homebrew source.".into())};
+            if !super::super::query::valid_resolve_id("homebrew",id){return Err("Invalid Homebrew package name.".into());}
+            vec![plan("brew",&["info","--json=v2",flag,id],Output::BrewResolve,Some(source),Some("prefix"))]
+        },
         ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("brew",&["info","--json=v2","--installed"],Output::BrewInventory,None,Some("prefix"))],

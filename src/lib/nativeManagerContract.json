@@ -200,7 +200,8 @@
         "version",
         "installed",
         "updates",
-        "search"
+        "search",
+        "resolve"
       ],
       "identity": {
         "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*/[A-Za-z0-9][A-Za-z0-9._+@-]*/[A-Za-z0-9][A-Za-z0-9._+@-]*$",
@@ -357,7 +358,8 @@
         "version",
         "installed",
         "updates",
-        "search"
+        "search",
+        "resolve"
       ],
       "identity": {
         "idPattern": "^[a-z0-9][a-z0-9+.-]*:[a-z0-9][a-z0-9-]*$",
