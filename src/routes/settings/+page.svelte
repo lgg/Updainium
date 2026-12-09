@@ -6,7 +6,8 @@
   import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
-  import {collectAppearance,applyAppearanceBackup} from "#lib/backupAppearance";
+  import {applyAppearanceBackup} from "#lib/backupAppearance";
+  import {configureSync,disableSync,getSyncConfig,gistSyncState,localBackupContent,setManualBackupBusy,tickGistSync} from "#lib/gistSync.svelte";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
   import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
@@ -178,6 +179,9 @@ import { locale, locales, t } from "#lib/i18n";
   let selectedRevision = $state("");
   let gistVisibility = $state<"secret" | "public">("secret");
   let sharedGist = $state("");
+  let syncInterval=$state(60);
+  let syncConfig=$derived(getSyncConfig());
+  let confirmSync=$state(false);
 
   beforeNavigate((navigation) => {
     if (busy) navigation.cancel();
@@ -258,11 +262,11 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function run(action: () => Promise<void>): Promise<void> {
-    if (busy) return;
-    busy = true;
+    if (busy || gistSyncState.busy) return;
+    busy = true;setManualBackupBusy(true);
     try { await action(); }
     catch (cause) { showSnackbar(messageOf(cause), 6000, "error"); }
-    finally { busy = false; }
+    finally { busy = false;setManualBackupBusy(false); }
   }
 
   async function setUpdateCheckInterval(interval: UpdateCheckInterval): Promise<void> {
@@ -271,7 +275,8 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function runGithub(action: () => Promise<void>): Promise<void> {
-    if (busy) return;
+    if (busy || gistSyncState.busy) return;
+    setManualBackupBusy(true);
     const attempt = ++githubAttempt;
     busy = true;
     githubBusy = true;
@@ -287,6 +292,7 @@ import { locale, locales, t } from "#lib/i18n";
         connectionStatus = "";
         githubBusy = false;
         busy = false;
+        setManualBackupBusy(false);
       }
     }
   }
@@ -307,19 +313,11 @@ import { locale, locales, t } from "#lib/i18n";
       githubBusy = false;
       busy = false;
       cancellingGithub = false;
+      setManualBackupBusy(false);
     }
   }
 
-  async function backupContent(): Promise<string> {
-    if (!isSettingsFileValid()) throw new Error(t("external.invalidCatalog"));
-    return JSON.stringify(createBackup({
-      sources: getSettings().sources,
-      backgroundEnabled: getSettings().backgroundEnabled,
-      portableRollbackRetention:getSettings().portableRollbackRetention,
-      appearance:await collectAppearance(),
-      plugins: getSettings().plugins,
-    }, await isEnabled()), null, 2);
-  }
+  const backupContent=localBackupContent;
 
   async function exportJson(): Promise<void> {
     const saved = await invoke<boolean>("export_settings_file", { content: await backupContent() });
@@ -402,6 +400,8 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   function selectMainBackup(id: string): void {
+    if(getSyncConfig()?.gistId!==id)void disableSync().catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    confirmSync=false;
     selectedGist = id;
     confirmUpload = false;
     expectedRevision = "";
@@ -451,6 +451,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function disconnect(): Promise<void> {
+    await disableSync();
     await invoke("github_disconnect");
     clearCachedGists(login);
     login = "";
@@ -944,6 +945,12 @@ import { locale, locales, t } from "#lib/i18n";
               {#if mainBackup}
                 <p><strong>{t("settingsPage.mainBackupUpdated", { visibility: mainBackup.public ? t("settingsPage.public") : t("settingsPage.secret") })}</strong><br />{t("settingsPage.lastUpdated", { date: new Date(mainBackup.updated_at).toLocaleString() })}</p>
                 <p>{t("settingsPage.updatesReuseGist")}</p>
+                <div class="setting-row"><strong>{t("settingsPage.syncTitle")}</strong><span>{syncConfig?.enabled?syncConfig.status:t("automation.disabled")}</span></div>
+                {#if syncConfig?.error}<p class="warning" role="status">{syncConfig.error}</p>{/if}
+                {#if syncConfig?.lastSync}<p>{t("settingsPage.syncLast",{date:new Date(syncConfig.lastSync).toLocaleString()})}</p>{/if}
+                <label class="field">{t("settingsPage.syncInterval")}<select bind:value={syncInterval} disabled={busy||gistSyncState.busy}>{#each [60,360,1440,10080] as minutes}<option value={minutes}>{minutes/60} h</option>{/each}</select></label>
+                {#if confirmSync}<p class="warning">{t("settingsPage.syncConfirm",{visibility:mainBackup.public?"public":"secret"})}</p><button disabled={busy||gistSyncState.busy} onclick={()=>runGithub(async()=>{await configureSync(login,selectedGist,syncInterval,mainBackup.public);confirmSync=false;})}>{t("settingsPage.syncEnable")}</button><button onclick={()=>confirmSync=false}>{t("settingsPage.cancel")}</button>{:else}<button disabled={busy||gistSyncState.busy} onclick={()=>confirmSync=true}>{t("settingsPage.syncConfigure")}</button>{/if}
+                {#if syncConfig?.enabled}<button disabled={busy} onclick={()=>void disableSync().catch(error=>showSnackbar(messageOf(error),6000,"error"))}>{t("settingsPage.syncDisable")}</button><button disabled={busy||gistSyncState.busy||syncConfig.status==="conflict"} onclick={()=>void tickGistSync(true).catch(error=>showSnackbar(messageOf(error),6000,"error"))}>{t("settingsPage.syncNow")}</button>{/if}
               {:else}
                 <p>{t("settingsPage.selectGistToUpdate")}</p>
               {/if}

@@ -1,5 +1,5 @@
 import {normalizeOrganization} from "./libraryOrganization.ts";
-import {normalizeUpdateCheckInterval,appUpdatePreference} from "./updateSchedule.ts";
+import {appUpdatePreference} from "./updateSchedule.ts";
 
 function record(value:unknown):value is Record<string,unknown>{return Boolean(value && typeof value==="object"&&!Array.isArray(value));}
 function plain(value:unknown,max=256):value is string {
@@ -11,7 +11,7 @@ export function validThemeName(value:unknown):value is string{return typeof valu
 // Reject rather than rewrite unsupported CSS; a user can install the original locally.
 export function safeBackupCss(value:unknown):value is string {
   if(typeof value!=="string"||new TextEncoder().encode(value).length>256*1024)return false;
-  const content=value.replace(/\/\*[\s\S]*?\*\//g,"");
+  const content=value;
   return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\\@]/.test(content)&&!/(?:url|src|image-set|expression|paint|element)\s*\(|(?:-moz-binding|behavior)\s*:|https?:|file:|data:|(?:gh[pousr]_|github_pat_|Bearer\s|(?:token|secret|password)\s*[:=])/i.test(content);
 }
 export function normalizeAppearance(value:unknown):AppearanceBackup|undefined{

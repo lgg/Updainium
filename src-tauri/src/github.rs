@@ -209,7 +209,7 @@ fn verify_revision(value: &Value, expected: &str) -> Result<(), String> {
 fn verify_no_interleaving(value: &Value, expected: &str) -> Result<(), String> {
     let history = match value["history"].as_array() {
         Some(history) if !history.is_empty() => history,
-        _ => return Ok(()),
+        _ => return Err("GitHub did not return the revision history; upload outcome requires reconciliation.".into()),
     };
     if history
         .iter()
@@ -352,18 +352,10 @@ async fn api_request(
 
         let status = response.status();
 
-        if status.as_u16() == 429 && retries < 3 {
-            let reset_secs = response
-                .headers()
-                .get("X-RateLimit-Reset")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let wait = reset_secs.saturating_sub(now).max(1).min(300);
+        if method==Method::GET && status.as_u16() == 429 && retries < 1 {
+            let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            let wait=crate::provider_http::retry_seconds(response.headers(),now).unwrap_or(60);
+            if wait>15{return Err(format!("GitHub rate limit reached. Retry in {wait} seconds."));}
             sleep(Duration::from_secs(wait)).await;
             retries += 1;
             continue;
@@ -757,6 +749,28 @@ pub async fn github_read_backup(
     .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct OwnedBackup {login:String,revision:String,content:String,public:bool}
+
+#[tauri::command]
+pub async fn github_read_owned_backup(state: State<'_,GithubState>, id:String, expected_login:String)->Result<OwnedBackup,String>{
+    github_operation(&state,async{
+        gist_id(&id)?;
+        let login=login(&state)?;
+        if !login.eq_ignore_ascii_case(&expected_login){return Err("The selected GitHub account changed.".into());}
+        let value=api(&token(&state)?,Method::GET,&format!("/gists/{id}"),None).await?;
+        if !value["owner"]["login"].as_str().is_some_and(|owner|owner.eq_ignore_ascii_case(&login)){return Err("The selected Gist is not owned by this account.".into());}
+        let revision=value["history"][0]["version"].as_str().ok_or("Missing Gist revision.")?.to_owned();
+        revision_id(&revision)?;
+        let file=&value["files"][FILE_NAME];
+        if file["truncated"].as_bool()==Some(true){return Err("This backup is too large for safe authenticated synchronization. Use manual backup and restore.".into());}
+        let content=file["content"].as_str().ok_or("Missing backup content.")?.to_owned();
+        validate_backup_size(&content)?;
+        Ok(OwnedBackup{login,revision,content,public:value["public"].as_bool().ok_or("Missing Gist visibility.")?})
+    }).await
+}
+
 #[tauri::command]
 pub async fn github_write_backup(
     state: State<'_, GithubState>,
@@ -830,8 +844,8 @@ mod tests {
         assert!(verify_no_interleaving(&clobbered, &base)
             .unwrap_err()
             .contains("while your update was uploading"));
-        assert!(verify_no_interleaving(&json!({}), &base).is_ok());
-        assert!(verify_no_interleaving(&json!({ "history": [] }), &base).is_ok());
+        assert!(verify_no_interleaving(&json!({}), &base).is_err());
+        assert!(verify_no_interleaving(&json!({ "history": [] }), &base).is_err());
     }
 
     #[test]

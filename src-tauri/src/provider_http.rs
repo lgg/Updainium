@@ -72,7 +72,7 @@ fn auth_scope(token: Option<&str>) -> String {
 fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.parse().ok()
 }
-fn retry_seconds(headers: &HeaderMap, now: u64) -> Option<u64> {
+pub(crate) fn retry_seconds(headers: &HeaderMap, now: u64) -> Option<u64> {
     let retry = headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| {
         v.parse::<u64>().ok().or_else(|| httpdate::parse_http_date(v).ok()
             .and_then(|date| date.duration_since(UNIX_EPOCH).ok())

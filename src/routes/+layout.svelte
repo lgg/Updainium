@@ -34,9 +34,18 @@
   } from "#lib/keymap";
   import { getSettings, loadSettings } from "#lib/settings.svelte";
   import { t } from "#lib/i18n";
+  import {getSyncConfig,tickGistSync} from "#lib/gistSync.svelte";
 
   let { children }: { children: Snippet } = $props();
   let copied = $state(false);
+  let settingsReady=$state(false);
+  onMount(()=>{void loadSettings().then(()=>{settingsReady=true;});});
+  $effect(()=>{
+    const config=getSyncConfig();
+    if(!settingsReady||!config?.enabled||config.status==="conflict")return;
+    const run=()=>void tickGistSync().catch(()=>showSnackbar(t("settingsPage.syncError"),6000,"error"));
+    const timer=setInterval(run,60_000);run();return()=>clearInterval(timer);
+  });
 
   async function copyErrorMessage(): Promise<void> {
     try {

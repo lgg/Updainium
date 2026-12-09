@@ -308,6 +308,7 @@ pub fn run() {
             github::github_backup_info,
             github::github_backup_history,
             github::github_read_backup,
+            github::github_read_owned_backup,
             github::github_write_backup,
             github::github_api_token_status,
             github::github_api_token_save,

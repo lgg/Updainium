@@ -1224,7 +1224,7 @@ const downloadStatusLabel = $derived(
     editingSourceId = source.id;
     sourceUrl = source.url;
     sourceAppIdentifier = source.appIdentifier ?? "";
-    sourcePortable = Boolean(source.portableDirectory);
+    sourcePortable = Boolean(source.portableDirectory || source.managedPortable);
     sourcePortableDirectory = source.portableDirectory ?? "";
     sourcePortableExecutable = source.portableExecutable ?? "";
     sourceLaunchArguments = source.launchArguments ?? "";
@@ -1335,9 +1335,9 @@ const downloadStatusLabel = $derived(
   }
 
   async function rollbackPortable(source: TrackedSource, snapshotId = "previous"): Promise<void> {
-    if (!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
+    if (!source.portableDirectory || isSelfPortable(source) || unresolvedInstaller() || anyOperationInFlight()) return;
     if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
-    if(anyOperationInFlight())return;
+    if(unresolvedInstaller() || anyOperationInFlight())return;
     const from=installedVersionForComparison(source);
     const target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
     downloading = source.id;
@@ -1922,7 +1922,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!isSettingsFileValid() || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (!isSettingsFileValid() || (source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (
@@ -2044,7 +2044,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset): Promise<void> {
-    if (!platform || !isSettingsFileValid() || unresolvedInstaller() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source)) return;
+    if (!platform || (source.managedPortable&&!source.portableDirectory) || !isSettingsFileValid() || unresolvedInstaller() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source)) return;
     const candidate = historicalSource(source,release,asset,platform);
     if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
     if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
@@ -2081,7 +2081,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function downloadAndOpen(source: TrackedSource): Promise<boolean> {
-    if (!isSettingsFileValid() || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+    if (!isSettingsFileValid() || (source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     const wasInstalled = Boolean(installedVersionForComparison(source));
     const selfUpdate = isSelfPortable(source);
@@ -2196,7 +2196,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (unresolvedInstaller() || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
+    if ((source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
     if (!(await requestConfirm(t("operations.confirmInstall",{name:appNameFor(source),version:source.version,asset:source.assetName})))) return;
     if(unresolvedInstaller() || anyOperationInFlight())return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {

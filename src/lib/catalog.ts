@@ -17,6 +17,7 @@ export type TrackedSource = {
   url: string;
   appIdentifier?: string;
   portableDirectory?: string;
+  managedPortable?: boolean;
   portableExecutable?: string;
   releaseCheckSucceeded?: boolean;
   externalStatus?: ExternalStatus;
@@ -156,6 +157,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     typeof source.url === "string" &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&
+    (source.managedPortable===undefined || typeof source.managedPortable==="boolean") &&
     (source.portableExecutable === undefined || typeof source.portableExecutable === "string") &&
     (source.releaseCheckSucceeded === undefined || typeof source.releaseCheckSucceeded === "boolean") &&
     (source.launchArguments === undefined || typeof source.launchArguments === "string") &&

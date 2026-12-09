@@ -190,7 +190,7 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 
 export function restoreSources(backup: Backup, current: unknown, mode: "merge" | "replace") {
   if (!Array.isArray(current)) throw new Error(t("backup.invalidCatalog"));
-  const restored = backup.sources.map(({managedPortable,...source}) => ({ ...source, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "", ...(managedPortable?{assetExtension:".zip"}:{}) }));
+  const restored = backup.sources.map(source => ({ ...source, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "", ...(source.managedPortable?{assetExtension:".zip"}:{}) }));
   if (mode === "replace") return restored;
   if (!current.every((source) => record(source) && typeof source.id === "string" && typeof source.url === "string")) {
     throw new Error(t("backup.invalidCatalogExport"));

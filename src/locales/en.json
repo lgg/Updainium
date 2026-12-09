@@ -558,7 +558,16 @@
     "cancelled": "Cancelled.",
     "restoreAppearance": "Restore reviewed appearance and keyboard shortcuts (optional)",
     "appearancePreview": "Locale: {locale}; {count} included theme files. This replaces matching local CSS files and keybindings; no scripts are imported.",
-    "portableRestoreNotice": "Managed portable applications require a local installation directory to be selected after restore. Existing files are not moved."
+    "portableRestoreNotice": "Managed portable applications require a local installation directory to be selected after restore. Existing files are not moved.",
+    "syncTitle": "Scheduled Gist backup",
+    "syncLast": "Last synchronized: {date}",
+    "syncInterval": "Backup interval",
+    "syncConfigure": "Configure automatic backup",
+    "syncConfirm": "Enable automatic backups to the selected {visibility} Gist? Remote changes require explicit review; incoming changes are never applied automatically.",
+    "syncEnable": "Confirm backup synchronization",
+    "syncDisable": "Disable synchronization",
+    "syncNow": "Sync now",
+    "syncError": "Scheduled backup could not finish."
   },
   "status": {
     "upToDate": "Everything is up to date",
