@@ -1,7 +1,7 @@
 name: Unit tests
 
 on:
-  pull_request:
+  # Temporarily manual: routine tests run in the Windows portable CI job.
   workflow_dispatch:
 
 permissions:
