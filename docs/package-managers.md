@@ -6,7 +6,7 @@ Contract v1. Discovery checks executable availability without running a manager.
 
 | Manager | Inventory | Search | Update query | Native mutation plans |
 | --- | --- | --- | --- | --- |
-| WinGet | Export | Structured client | Structured client | Exact source and known scope |
+| WinGet | Export; on-demand scope verification | Structured client | Structured client | Exact source and verified scope |
 | Microsoft Store | Export + structured identity | Structured client | Structured client | Exact product, verified user scope; native account requirements |
 | Scoop | Export | Bucket search | Native status | Exact bucket and scope; existing administrator authorization for global operations |
 | Chocolatey | Local list | Public community catalog | Native outdated | Exact community install into local identity; local upgrade/removal |
@@ -19,7 +19,7 @@ Contract v1. Discovery checks executable availability without running a manager.
 | AUR helper | Not exposed | Helper query | Not exposed | Not exposed |
 | MacPorts | Active installed ports | Native search | Native outdated | Exact active port; existing authorization only |
 
-These are code-level capabilities, not claims of successful native-platform verification. WinGet structured queries require a locally installed Microsoft.WinGet.Client module. A missing dependency or ambiguous output fails closed. Inventory omissions do not establish absence. Search results do not prove installed ownership; Chocolatey community results can be imported into a local record only with explicit confirmation; search never establishes installed ownership, and AUR results do not prove provenance of locally installed foreign packages.
+These are code-level capabilities, not claims of successful native-platform verification. WinGet structured queries use locally installed PowerShell 7 and Microsoft.WinGet.Client; no automatic installation. Exact native scope-filtered list probes establish user/machine ownership independently of export JSON, which often omits scope. A missing dependency or ambiguous output fails closed. Inventory omissions do not establish absence. Search results do not prove installed ownership; Chocolatey community results can be imported into a local record only with explicit confirmation; search never establishes installed ownership, and AUR results do not prove provenance of locally installed foreign packages.
 
 ## Operations and identity
 

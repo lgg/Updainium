@@ -57,7 +57,8 @@ fn identity_key(p:&PackageIdentity)->(String,String,String,String){
 }
 fn same_identity(a:&PackageIdentity,b:&PackageIdentity)->bool{identity_key(a)==identity_key(b)}
 fn same_installation_slot(a:&PackageIdentity,b:&PackageIdentity)->bool{
-    same_identity(a,b)||(a.manager=="dnf"&&b.manager=="dnf"&&a.scope==b.scope&&a.id==b.id)
+    same_identity(a,b)||(a.manager=="dnf"&&b.manager=="dnf"&&a.scope==b.scope&&a.id==b.id)||
+        (matches!(a.manager.as_str(),"winget"|"msstore")&&a.manager==b.manager&&a.source==b.source&&a.id.eq_ignore_ascii_case(&b.id)&&(a.scope=="unknown"||b.scope=="unknown"))
 }
 fn normalize_rows(mut rows:Vec<InstalledPackage>,manager:&str,limit:usize)->Result<Vec<InstalledPackage>,String>{
     if rows.len()>limit{return Err("Package results exceed the limit; narrow the query.".into());}

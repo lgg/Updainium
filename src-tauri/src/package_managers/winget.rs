@@ -29,7 +29,9 @@ pub fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>
     if !valid_identity(p)||p.manager!="winget"||p.source!="winget"||!p.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){return Err("WinGet action requires an exact package ID and source.".into());}
     let scope=match p.scope.as_str(){"user"=>"user","system"=>"machine",_=>return Err("WinGet installation scope is not known.".into())};
     let cmd=match action{"install"=>"install","update"=>"upgrade","uninstall"=>"uninstall",_=>return Err("Unsupported WinGet action.".into())};
-    Ok(args(&[cmd,"--id",&p.id,"--exact","--source","winget","--scope",scope,"--disable-interactivity"]))
+    let mut result=args(&[cmd,"--id",&p.id,"--exact","--source","winget","--scope",scope,"--disable-interactivity"]);
+    if action=="install"{result.push("--no-upgrade".into());}
+    Ok(result)
 }
 fn store_mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
     if !valid_identity(p)||p.manager!="msstore"||p.source!="msstore"||p.scope!="user"||
@@ -38,7 +40,9 @@ fn store_mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,Strin
     }
     let cmd=match action{"install"=>"install","update"=>"upgrade","uninstall"=>"uninstall",_=>return Err("Unsupported Microsoft Store action.".into())};
     // Agreements and account authentication are never silently accepted or substituted.
-    Ok(args(&[cmd,"--id",&p.id,"--exact","--source","msstore","--scope","user","--disable-interactivity"]))
+    let mut result=args(&[cmd,"--id",&p.id,"--exact","--source","msstore","--scope","user","--disable-interactivity"]);
+    if action=="install"{result.push("--no-upgrade".into());}
+    Ok(result)
 }
 #[cfg(test)]mod mutation_tests{use super::*;#[test]fn exact_source_scope(){let p=package("winget","winget","user","Vendor.App","1").unwrap().identity;assert_eq!(mutation_args(&p,"update").unwrap(),args(&["upgrade","--id","Vendor.App","--exact","--source","winget","--scope","user","--disable-interactivity"]));assert!(mutation_args(&PackageIdentity{scope:"unknown".into(),..p},"update").is_err());}}
 
@@ -66,7 +70,7 @@ fn module_query(source:&str,term:&str,mode:&str)->Result<Vec<serde_json::Value>,
     query_target(source,term,mode,"")
 }
 fn query_target(source:&str,term:&str,mode:&str,target:&str)->Result<Vec<serde_json::Value>,String>{
-    let raw=runner::powershell_query(QUERY,&args(&[source,term,mode,target]))?;
+    let raw=runner::powershell7_query(QUERY,&args(&[source,term,mode,target]))?;
     serde_json::from_str(&raw).map_err(|_|"WinGet structured query unavailable. Install the official Microsoft.WinGet.Client module manually if needed.".into())
 }
 pub(super) fn validate_upgrade_version(p:&PackageIdentity,installed:&str,target:&str)->Result<(),String>{
@@ -112,25 +116,50 @@ fn installed_row(p:&PackageIdentity)->Result<Option<serde_json::Value>,String>{
     }
     Ok(rows.into_iter().next())
 }
+const NO_APPLICATIONS:i32=0x8A150014u32 as i32;
+fn probe(exe:&Path,id:&str,source:Option<&str>,scope:Option<&str>)->Result<bool,String>{
+    let mut command=args(&["list","--id",id,"--exact","--disable-interactivity"]);
+    if let Some(source)=source{command.extend(args(&["--source",source]));}
+    if let Some(scope)=scope{command.extend(args(&["--scope",scope]));}
+    let (code,output)=runner::run_status(exe,&command,Duration::from_secs(60),&[0,NO_APPLICATIONS])?;
+    probe_result(code,&output,id)
+}
+fn probe_result(code:i32,output:&str,id:&str)->Result<bool,String>{
+    if code==NO_APPLICATIONS{return Ok(false);}
+    if code!=0||!output.lines().any(|line|line.split_whitespace().any(|part|part.eq_ignore_ascii_case(id))){
+        return Err("WinGet did not return an exact installed package row.".into());
+    }
+    Ok(true)
+}
+fn verify_scope(requested:&str,user:bool,machine:bool)->Result<(),String>{
+    match (requested,user,machine){
+        ("user",true,false)|("system",false,true)=>Ok(()),
+        _=>Err("WinGet installation scope is different, unknown or ambiguous.".into())
+    }
+}
 fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
     if p.manager!=p.source||!matches!(p.manager.as_str(),"winget"|"msstore")||!valid_identity(p){return Err("Invalid WinGet identity.".into());}
-    let exported=read(exe,&p.manager)?;
-    observed_export(&exported,p,||installed_row(p))
-}
-fn observed_export(exported:&[InstalledPackage],p:&PackageIdentity,lookup:impl FnOnce()->Result<Option<serde_json::Value>,String>)->Result<Option<String>,String>{
-    let matches:Vec<_>=exported.iter().filter(|row|row.identity.manager==p.manager&&row.identity.source==p.source&&row.identity.id.eq_ignore_ascii_case(&p.id)).collect();
-    if let Some(row)=matches.iter().find(|row|row.identity.scope==p.scope){
-        if matches.len()!=1{return Err("WinGet package is present in multiple scopes.".into());}
-        if row.version.eq_ignore_ascii_case("unknown"){return Err("WinGet installed version is unknown.".into());}
-        // A scoped export can be stale or partial; confirm the same exact installed ID and version.
-        let current=lookup()?.ok_or("WinGet installed state changed.")?;
-        if current["version"].as_str()!=Some(row.version.as_str()){return Err("WinGet installed version is ambiguous.".into());}
-        return Ok(Some(row.version.clone()));
+    let Some(row)=installed_row(p)? else{
+        // A missing catalog correlation alone is not proof of absence.
+        if probe(exe,&p.id,None,None)?{return Err("An installed package matches this ID but its selected source could not be established.".into());}
+        return Ok(None);
+    };
+    let id=row["id"].as_str().ok_or("WinGet installed package ID is unavailable.")?;
+    let version=row["version"].as_str().filter(|v|!v.is_empty()&&!v.eq_ignore_ascii_case("unknown")&&v.len()<=256&&!v.chars().any(char::is_control)).ok_or("WinGet installed version is unknown.")?;
+    if p.scope!="unknown"{
+        let user=probe(exe,id,Some(&p.source),Some("user"))?;
+        let machine=probe(exe,id,Some(&p.source),Some("machine"))?;
+        verify_scope(&p.scope,user,machine)?;
     }
-    if !matches.is_empty(){return Err("WinGet package exists in a different or unknown scope.".into());}
-    // An export is partial. An exact native module query must also establish absence.
-    if lookup()?.is_some(){return Err("WinGet found an installed package but could not establish its scope.".into());}
-    Ok(None)
+    Ok(Some(version.to_owned()))
+}
+pub(super) fn verified_scope(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
+    if p.scope!="unknown"||p.manager!=p.source||!matches!(p.manager.as_str(),"winget"|"msstore"){return Err("Scope resolution requires an unknown-scope WinGet record.".into());}
+    let row=installed_row(p)?.ok_or("WinGet installed identity is unavailable.")?;
+    let id=row["id"].as_str().ok_or("WinGet installed ID is unavailable.")?;
+    let user=probe(exe,id,Some(&p.source),Some("user"))?;
+    let machine=probe(exe,id,Some(&p.source),Some("machine"))?;
+    Ok(match (user,machine){(true,false)=>Some("user".into()),(false,true)=>Some("system".into()),_=>None})
 }
 fn update_status(p:&PackageIdentity,installed:String)->Result<UpdateCheck,String>{
     let row=installed_row(p)?.ok_or("WinGet installed state is unknown.")?;
@@ -154,15 +183,20 @@ fn check_store_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     use super::*;
     #[test]fn exact_source_user_scope_only(){
         let p=package("msstore","msstore","user","9ABC123","1").unwrap().identity;
-        assert_eq!(store_mutation_args(&p,"install").unwrap(),args(&["install","--id","9ABC123","--exact","--source","msstore","--scope","user","--disable-interactivity"]));
+        assert_eq!(store_mutation_args(&p,"install").unwrap(),args(&["install","--id","9ABC123","--exact","--source","msstore","--scope","user","--disable-interactivity","--no-upgrade"]));
         assert!(store_mutation_args(&PackageIdentity{scope:"unknown".into(),..p.clone()},"update").is_err());
-        assert!(store_mutation_args(&PackageIdentity{scope:"system".into(),..p.clone()},"uninstall").is_err());
-        let rows=vec![InstalledPackage{identity:p.clone(),version:"1".into()}];
-        assert_eq!(observed_export(&rows,&p,||Ok(Some(serde_json::json!({"version":"1"})))).unwrap(),Some("1".into()));
-        assert!(observed_export(&rows,&p,||Ok(None)).is_err());
-        assert!(observed_export(&[InstalledPackage{identity:PackageIdentity{scope:"unknown".into(),..p.clone()},version:"1".into()}],&p,||Ok(None)).is_err());
-        assert_eq!(observed_export(&[],&p,||Ok(None)).unwrap(),None);
-        assert!(observed_export(&[],&p,||Ok(Some(serde_json::json!({"version":"1"})))).is_err());
+        assert!(store_mutation_args(&PackageIdentity{scope:"system".into(),..p},"uninstall").is_err());
+    }
+    #[test]fn exact_scope_probes_do_not_guess_from_export(){
+        assert_eq!(probe_result(NO_APPLICATIONS,"No package","Vendor.App").unwrap(),false);
+        assert!(probe_result(0,"Example Vendor.App 1.2 winget","Vendor.App").unwrap());
+        assert!(probe_result(0,"Vendor.App.Other","Vendor.App").is_err());
+        assert!(probe_result(1,"Vendor.App","Vendor.App").is_err());
+        assert!(verify_scope("user",true,false).is_ok());
+        assert!(verify_scope("system",false,true).is_ok());
+        assert!(verify_scope("user",true,true).is_err());
+        assert!(verify_scope("user",false,false).is_err());
+        assert!(verify_scope("system",true,false).is_err());
     }
 }
 

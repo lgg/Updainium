@@ -74,6 +74,15 @@ pub fn powershell_query(script:&str,arguments:&[String])->Result<String,String>{
     fs::write(&path,script).map_err(|_|"Cannot write native query helper.")?;
     run(&path,arguments,Duration::from_secs(90))
 }
+pub fn powershell7_query(script:&str,arguments:&[String])->Result<String,String>{
+    let pwsh=find(&["pwsh.exe"]).ok_or("PowerShell 7 is unavailable; install it manually to use the WinGet structured client.")?;
+    let dir=TempDir::new()?;
+    let path=dir.path().join("query.ps1");
+    fs::write(&path,script).map_err(|_|"Cannot write native query helper.")?;
+    let mut command=vec!["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-File".into(),path.to_str().ok_or("Unsupported query helper path.")?.to_owned()];
+    command.extend_from_slice(arguments);
+    run(&pwsh,&command,Duration::from_secs(90))
+}
 pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
     let (_,out)=run_status(exe,args,timeout,&[0])?;
     Ok(out)
