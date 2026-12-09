@@ -186,6 +186,30 @@ function Assert-Stopped([string]$root) {
 function Remove-OwnedTree([string]$root) {
     if (Test-Path -LiteralPath $root) { $null = @(Safe-Entries $root); [IO.Directory]::Delete($root, $true) }
 }
+function Snapshot-Path([string]$id) {
+    if ($id -notmatch '^[0-9]{19}-[a-f0-9]{32}$') { Fail 'Invalid rollback snapshot ID.' }
+    return Join-Path $parent ('.updainium-snapshot-' + $key + '-' + $id)
+}
+function Snapshot-List {
+    $prefix = '.updainium-snapshot-' + $key + '-'
+    if (!(Check-Item $parent)) { return }
+    foreach ($entry in @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } | Sort-Object Name -Descending)) {
+        $id = $entry.Name.Substring($prefix.Length)
+        $path = Snapshot-Path $id
+        $manifest = Read-Manifest $path
+        if (!$manifest -or !$manifest.version) { Fail 'Unrecognized portable rollback snapshot.' }
+        [PSCustomObject]@{ id = $id; version = [string]$manifest.version; path = $path }
+    }
+}
+function Prune-Snapshots([int]$retention, [string]$backup) {
+    $primary = Read-Manifest $backup
+    $keep = $retention - [int][bool]($primary -and $primary.version)
+    $snapshots = @(Snapshot-List)
+    foreach ($entry in @($snapshots | Select-Object -Skip $keep)) {
+        $null = Read-Manifest $entry.path
+        Remove-OwnedTree $entry.path
+    }
+}
 function State([string]$root, [string]$backup) {
     $m = Read-Manifest $root
     $previous = Read-Manifest $backup
@@ -199,7 +223,10 @@ function State([string]$root, [string]$backup) {
         $item = Check-Item $path
         if ($item -and !$item.PSIsContainer) { $executable = $path }
     }
-    return @{ version = $version; executable = $executable; rollback = [bool]($previous -and $previous.version) }
+    $snapshots = @()
+    if ($previous -and $previous.version) { $snapshots += @{ id = 'previous'; version = [string]$previous.version } }
+    $snapshots += @(Snapshot-List | ForEach-Object { @{ id = $_.id; version = $_.version } })
+    return @{ version = $version; executable = $executable; rollback = [bool]$snapshots.Count; snapshots = @($snapshots) }
 }
 function Test-PackageIntact([string]$root, $manifest) {
     if (!$manifest -or !$manifest.version -or !$manifest.executable) { return $false }
@@ -276,6 +303,26 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
             }
         }
     }
+    if (!$stageItem -and $rootItem -and $journal.snapshotId) {
+        $retention = [int]$journal.retention
+        if ($retention -lt 1 -or $retention -gt 5) { Fail 'Invalid rollback retention in portable journal.' }
+        $archived = Snapshot-Path ([string]$journal.snapshotId)
+        if ((Check-Item $retired) -and $retention -gt 1) {
+            $retiredManifest = Read-Manifest $retired
+            if (Test-PackageIntact $retired $retiredManifest) {
+                if (Check-Item $archived) { Fail 'Ambiguous portable snapshot recovery.' }
+                [IO.Directory]::Move($retired, $archived)
+            }
+        }
+        if ($journal.selectedSnapshot -and $journal.selectedSnapshot -ne 'previous') {
+            $selected = Snapshot-Path ([string]$journal.selectedSnapshot)
+            if (Check-Item $selected) {
+                $null = Read-Manifest $selected
+                Remove-OwnedTree $selected
+            }
+        }
+        Prune-Snapshots $retention $backup
+    }
     foreach ($path in @($stage, $retired, $discarded)) { Remove-OwnedTree $path }
     [IO.File]::Delete($journalPath)
     [IO.Directory]::Delete($txn)
@@ -338,12 +385,25 @@ try {
         Assert-Stopped $root
         if ($old) { $null = @(Safe-Entries $root) }
         if ($previous) { $null = @(Safe-Entries $backup) }
-        if ($inputData.operation -eq 'rollback' -and (!$previous -or !$previous.version)) { Fail 'No previous portable version is available.' }
+        $retention = 1
+        if ($null -ne $inputData.retention) {
+            if ([string]$inputData.retention -notmatch '^[1-5]$') { Fail 'Rollback retention must be between 1 and 5.' }
+            $retention = [int]$inputData.retention
+        }
+        $selectedSnapshot = $null
+        $restorePath = $backup
+        if ($inputData.operation -eq 'rollback') {
+            $selectedSnapshot = if ($inputData.snapshotId) { [string]$inputData.snapshotId } else { 'previous' }
+            if ($selectedSnapshot -ne 'previous') { $restorePath = Snapshot-Path $selectedSnapshot }
+            $previous = Read-Manifest $restorePath
+            if (!(Test-PackageIntact $restorePath $previous)) { Fail 'The selected rollback package is unavailable or modified.' }
+        }
         if ($inputData.operation -eq 'uninstall' -and (!$old -or !$old.version)) { Fail 'No managed portable version is installed.' }
         if ((Test-Path -LiteralPath $backup) -and !$previous) { Fail 'Backup location is already occupied.' }
         [IO.Directory]::CreateDirectory($parent) | Out-Null
         [IO.Directory]::CreateDirectory($txn) | Out-Null
-        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key } | ConvertTo-Json -Compress
+        $snapshotId = [DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')
+        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot } | ConvertTo-Json -Compress
         $pending = Join-Path $txn 'transaction.pending'
         $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
@@ -381,7 +441,7 @@ try {
                 $manifest.files = @($previous.files)
                 foreach ($f in $previous.files) {
                     $relative = Relative-Path $f.path
-                    $from = Join-Path $backup $relative
+                    $from = Join-Path $restorePath $relative
                     if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Hash $from) -ne $f.sha256) { Fail "Backup package file is missing or modified: $relative" }
                     Copy-Safe $from (Join-Path $stage $relative)
                 }

@@ -32,6 +32,7 @@ export type DownloadDependencies = {
   }) => void;
   deleteResumeSession?: (sourceId: string) => void;
   now?: () => number;
+  portableRetention?: () => number;
 };
 
 export type DownloadResult = {
@@ -268,6 +269,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               version: working.version,
               sha256: downloaded.sha256,
               executable: working.portableExecutable ?? null,
+              ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
             });
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

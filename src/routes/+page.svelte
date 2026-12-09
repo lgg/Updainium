@@ -91,7 +91,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
-  type PortableState = { version: string | null; executable: string | null; rollback: boolean; isSelf?: boolean };
+  type PortableState = { version: string | null; executable: string | null; rollback: boolean; snapshots?: {id:string;version:string}[]; isSelf?: boolean };
   type SelfPortableInfo = { directory: string; sourceUrl: string; version: string; executable: string };
   let selfPortable = $state<SelfPortableInfo | null>(null);
   let portableStates = $state<Record<string, PortableState>>({});
@@ -126,6 +126,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let downloadCancelling = $state(false);
   const openInstaller = (path: string) => invoke<void>("open_cached_installer", { path });
   const downloadManager = createDownloadManager({
+    portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     invoke,
     openPath: openInstaller,
     onProgress: (progress) => {
@@ -1243,12 +1244,12 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function rollbackPortable(source: TrackedSource): Promise<void> {
+  async function rollbackPortable(source: TrackedSource, snapshotId = "previous"): Promise<void> {
     if (!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
     if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
     downloading = source.id;
     try {
-      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
+      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1 });
       await checkInstalled(source);
       await persistSources();
     } catch (error) { setSourceError(source.id, messageOf(error)); }
@@ -1516,6 +1517,7 @@ const downloadStatusLabel = $derived(
     updateAllProgress = null;
     try {
       const manager = createUpdateAllManager({
+        portableRetention: () => getSettings().portableRollbackRetention ?? 1,
         invoke,
         openPath: openInstaller,
         installedVersions,
@@ -2950,7 +2952,9 @@ const downloadStatusLabel = $derived(
                 <p class="detail-hint">{t("portable.selfUpdateConfirm")}</p>
               {/if}
               {#if !isSelfPortable(selectedSource) && portableStates[selectedSource.id]?.rollback}
-                <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource)}>{t("portable.rollback")}</button>
+                {#each portableStates[selectedSource.id]?.snapshots ?? [{id:"previous",version:""}] as snapshot (snapshot.id)}
+                  <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource,snapshot.id)}>{t("portable.rollback")} {snapshot.version}</button>
+                {/each}
               {/if}
             {/if}
             {#if selectedSource.downloadPath && (!selectedSource.portableDirectory || isSelfPortable(selectedSource))}

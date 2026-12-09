@@ -333,6 +333,7 @@ pub fn run() {
             fetch_repository_icon,
             open_cached_installer,
             portable::portable_default_root,
+            portable::portable_validate_root,
             portable::portable_self_info,
             portable::portable_state,
             portable::portable_install,

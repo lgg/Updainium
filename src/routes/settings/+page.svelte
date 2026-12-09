@@ -15,6 +15,11 @@
 import { locale, locales, t } from "#lib/i18n";
 
   let portableRoot = $state("");
+  let portableRetention = $state(1);
+  async function changePortableRetention(value: number) {
+    try { await updateSettings(current => ({...current,portableRollbackRetention:value})); portableRetention = value; }
+    catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
   let portableRootBusy = $state(false);
   let defaultPortableRoot = $state("");
   let portableSupported = $state(false);
@@ -25,8 +30,12 @@ import { locale, locales, t } from "#lib/i18n";
     try {
       const path = await openFolderDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
       if (typeof path !== "string") return;
-      await updateSettings((current) => ({ ...current, portableRoot: path }));
-      portableRoot = path;
+      const validated = await invoke<string>("portable_validate_root", {directory:path});
+      const normalized = (value:string) => value.replace(/\//g,"\\").replace(/\\+$/,"").toLowerCase();
+      const root = normalized(validated);
+      if (getSettings().sources.some(source => source.portableDirectory && (root === normalized(source.portableDirectory) || root.startsWith(normalized(source.portableDirectory)+"\\")))) throw new Error(t("portable.folderConflict"));
+      await updateSettings((current) => ({ ...current, portableRoot: validated }));
+      portableRoot = validated;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
     finally { portableRootBusy = false; }
   }
@@ -515,6 +524,7 @@ import { locale, locales, t } from "#lib/i18n";
     void refreshInstallerCache();
     backgroundEnabled = getSettings().backgroundEnabled;
     portableRoot = getSettings().portableRoot ?? "";
+    portableRetention = getSettings().portableRollbackRetention ?? 1;
     try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     releaseNotesTranslationEnabled = getSetting("plugins.releaseNotes.enabled") === true;
@@ -812,6 +822,8 @@ import { locale, locales, t } from "#lib/i18n";
         <div class="group-body">
           <p>{t("portable.defaultRootHint")}</p>
           <div class="portable-root-path" title={portableRoot || defaultPortableRoot}>{portableRoot || defaultPortableRoot}</div>
+          <label>{t("portable.retention")} <select value={portableRetention} onchange={(e) => void changePortableRetention(Number(e.currentTarget.value))} disabled={!ready || busy}>{#each [1,2,3,4,5] as count}<option value={count}>{count}</option>{/each}</select></label>
+          <p>{t("portable.retentionHint")}</p>
           <div class="actions">
             <button type="button" onclick={choosePortableRoot} disabled={!ready || busy || portableRootBusy}>{t("portable.chooseFolder")}</button>
             <button class="secondary" type="button" onclick={resetPortableRoot} disabled={!ready || busy || portableRootBusy || !portableRoot}>{t("portable.resetDefault")}</button>

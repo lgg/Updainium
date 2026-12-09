@@ -6,12 +6,23 @@ pub struct PortableState {
     version: Option<String>,
     executable: Option<String>,
     rollback: bool,
+    #[serde(default)]
+    snapshots: Vec<RollbackSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     is_self: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     process_ids: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RollbackSnapshot { id: String, version: String }
+
+fn validate_retention(retention: Option<u8>) -> Result<u8, String> {
+    let count = retention.unwrap_or(1);
+    if !(1..=5).contains(&count) { return Err("Rollback retention must be between 1 and 5.".into()); }
+    Ok(count)
 }
 
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, Weak}};
@@ -134,7 +145,7 @@ fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<Po
             if !info.source_url.eq_ignore_ascii_case(source_url) {
                 return Err("The running portable package was built from a different repository.".into());
             }
-            return Ok(Some(PortableState { version: Some(info.version), executable: Some(info.executable), rollback: false,
+            return Ok(Some(PortableState { version: Some(info.version), executable: Some(info.executable), rollback: false, snapshots: Vec::new(),
                 is_self: Some(true), running: Some(true), process_ids: Vec::new() }));
         }
     }
@@ -218,7 +229,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -234,7 +245,7 @@ pub async fn portable_install(
             .ok_or("The downloaded archive is not on a local Windows drive.")?.to_owned();
         run(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
-            "archive": path, "version": version, "sha256": sha256, "executable": executable
+            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?
         }))
     }).await.map_err(|e| e.to_string())?
 }
@@ -254,6 +265,34 @@ fn checked_folder(directory: &str) -> Result<std::path::PathBuf, String> {
         }
     }
     Ok(path.to_path_buf())
+}
+
+#[tauri::command]
+pub async fn portable_validate_root(directory: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::{fs, path::{Component, Prefix}, time::{SystemTime, UNIX_EPOCH}};
+            ensure_not_current_directory(&directory)?;
+            let path = checked_folder(&directory)?;
+            if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))) {
+                return Err("Choose a local Windows drive directory.".into());
+            }
+            for ancestor in path.ancestors() {
+                if ancestor.join(".updainium-portable.json").exists() {
+                    return Err("Choose a directory outside an existing managed application.".into());
+                }
+            }
+            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+            let probe = path.join(format!(".updainium-write-probe-{}-{nonce}", std::process::id()));
+            let file = fs::OpenOptions::new().write(true).create_new(true).open(&probe).map_err(|e| format!("The folder is not writable: {e}"))?;
+            drop(file);
+            fs::remove_file(probe).map_err(|e| e.to_string())?;
+            Ok(path.to_string_lossy().into_owned())
+        }).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    { let _ = directory; Err("Portable ZIP management is supported on Windows only.".into()) }
 }
 
 #[tauri::command]
@@ -285,21 +324,21 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
 }
 
 #[tauri::command]
-pub async fn portable_rollback(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
+pub async fn portable_rollback(directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
         run(serde_json::json!({
-            "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
+            "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "snapshotId": snapshot_id, "retention": validate_retention(retention)?
         }))
     }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn portable_uninstall(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
+pub async fn portable_uninstall(directory: String, source_id: String, source_url: String, retention: Option<u8>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
         run(serde_json::json!({
-            "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
+            "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "retention": validate_retention(retention)?
         }))
     }).await.map_err(|e| e.to_string())?
 }

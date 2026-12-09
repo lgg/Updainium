@@ -41,7 +41,9 @@
     "selfDownload": "Download portable update",
     "selfTracked": "Tracking this installation",
     "selfUpdateConfirm": "This is the running Updainium. Download the ZIP, fully quit Updainium (including the tray), then replace the package files in this folder. Keep the app-data directory. The running application will not replace itself.",
-    "selfUpdateDownloaded": "Portable update downloaded. Quit Updainium before replacing the package files; keep app-data."
+    "selfUpdateDownloaded": "Portable update downloaded. Quit Updainium before replacing the package files; keep app-data.",
+    "retention": "Retained rollback versions",
+    "retentionHint": "Keep one to five previous verified packages. Older snapshots are removed after the next successful package operation. Current user files are preserved, not replaced by snapshot data."
   },
   "app": {
     "name": "Updainium",
