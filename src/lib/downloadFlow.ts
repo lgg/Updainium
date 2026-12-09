@@ -133,7 +133,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean } = {}): Promise<DownloadResult> {
+  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean } = {}): Promise<DownloadResult> {
     if (submitted.has(source.id)) return {source,ok:false,error:"An operation for this application is already queued or running."};
     submitted.add(source.id);
     const from = dependencies.installedVersion?.(source);
@@ -151,7 +151,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean }): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean }): Promise<DownloadResult> {
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
@@ -159,6 +159,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) {
       return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
     }
+    if(options.repair&&(!source.portableDirectory||!source.sha256||dependencies.installedVersion?.(source)!==source.version))return {source,ok:false,error:"Repair requires a published checksum and the exact installed managed version."};
     if (source.portableDirectory && !/\.(zip|appimage)$/i.test(source.assetName)) {
       return { source, ok: false, error: "Managed portable installation requires a supported ZIP or AppImage package." };
     }
@@ -287,6 +288,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               version: working.version,
               sha256: downloaded.sha256,
               executable: working.portableExecutable ?? null,
+              ...(options.repair ? {repair:true} : {}),
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
             });
           } catch (error) {

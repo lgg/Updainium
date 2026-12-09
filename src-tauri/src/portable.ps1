@@ -393,6 +393,7 @@ try {
         if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }
         Assert-Stopped $root
+        if ($inputData.repair -and ($inputData.operation -ne 'install' -or !$old -or !$old.version -or $old.version -cne $inputData.version)) { Fail 'Repair requires the exact installed version.' }
         if ($old) { $null = @(Safe-Entries $root) }
         if ($previous) { $null = @(Safe-Entries $backup) }
         $retention = 1
@@ -454,6 +455,14 @@ try {
                     $from = Join-Path $restorePath $relative
                     if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Hash $from) -ne $f.sha256) { Fail "Backup package file is missing or modified: $relative" }
                     Copy-Safe $from (Join-Path $stage $relative)
+                }
+            }
+            if ($inputData.repair) {
+                if ($manifest.executable -cne $old.executable -or @($manifest.files).Count -ne @($old.files).Count) { Fail 'The release does not match the installed package manifest.' }
+                $original = @{}
+                foreach ($file in $old.files) { $original[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
+                foreach ($file in $manifest.files) {
+                    if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
                 }
             }
             Preserve-Data $root $old $stage

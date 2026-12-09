@@ -49,7 +49,10 @@
     "selfNeedsChecksum": "A published, verified checksum is required for automatic self-update.",
     "appimage": "Managed Linux AppImage",
     "appimageHint": "Choose an empty app-specific local directory under your home folder. Packages are verified and retained separately; unrelated files are never deleted.",
-    "cleanupPending": "Retired AppImage files awaiting safe cleanup: {count}."
+    "cleanupPending": "Retired AppImage files awaiting safe cleanup: {count}.",
+    "repairExact": "Repair exact installed package",
+    "repairExactHint": "Requires the currently installed release and a published checksum. Missing package files may be restored; modified files are never silently overwritten.",
+    "repairExactConfirm": "Repair version {version} from the verified release? The package must match its installed manifest. Changed user or package files will block replacement; move them aside only after reviewing them."
   },
   "app": {
     "name": "Updainium",

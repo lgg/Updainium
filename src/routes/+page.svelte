@@ -2207,7 +2207,7 @@ const downloadStatusLabel = $derived(
       source.appIdentifier && installedVersions[source.id] === undefined &&
       !source.lastKnownInstalledVersion && !installedCheckErrors.includes(source.id)
     ) return false;
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return true;
+    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return canRepairPortable(source)||hasUpdate(source);
     return !(isInstalled(source) && !hasUpdate(source));
   }
 
@@ -2229,7 +2229,8 @@ const downloadStatusLabel = $derived(
       return;
     }
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) {
-      if (canInstallOrUpdate(source)) await downloadAndOpen(source);
+      if(canRepairPortable(source))await repairPortable(source);
+      else if(hasUpdate(source)&&canInstallOrUpdate(source))await downloadAndOpen(source);
     } else if (isInstalled(source) && !hasUpdate(source)) {
       await uninstallApp(source);
     } else if (canInstallOrUpdate(source)) {
@@ -2363,7 +2364,17 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource): Promise<boolean> {
+  function canRepairPortable(source:TrackedSource):boolean{
+    return Boolean(source.portableDirectory&&!isSelfPortable(source)&&source.sha256&&/^[a-f0-9]{64}$/i.test(source.sha256)&&installedVersions[source.id]===source.version&&source.releaseCheckSucceeded===true&&!isReleaseBlocked(source)&&source.assetUrl&&source.verificationStatus!=="failed"&&!installedCheckErrors.includes(source.id)&&!anyOperationInFlight()&&!checking.includes(source.id));
+  }
+  async function repairPortable(source:TrackedSource):Promise<void>{
+    if(!canRepairPortable(source))return;
+    if(!await requestConfirm(t("portable.repairExactConfirm",{version:source.version}),{title:t("portable.repair"),actionLabel:t("portable.repair")}))return;
+    if(!canRepairPortable(source))return;
+    await downloadAndOpen(source,true);
+  }
+  async function downloadAndOpen(source: TrackedSource,repair=false): Promise<boolean> {
+    if(repair&&!canRepairPortable(source))return false;
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     const wasInstalled = Boolean(installedVersionForComparison(source));
@@ -2383,7 +2394,7 @@ const downloadStatusLabel = $derived(
         : item,
     );
     try {
-      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf });
+      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair });
       sources = sources.map((item) =>
         sameReleaseAsset(item,source)
           ? {
@@ -3507,6 +3518,7 @@ const downloadStatusLabel = $derived(
             {/if}
             {/if}
             {#if selectedSource.portableDirectory}
+              {#if !isSelfPortable(selectedSource)&&isInstalled(selectedSource)}<button class="mark-current-button" type="button" disabled={!canRepairPortable(selectedSource)} onclick={()=>repairPortable(selectedSource)}>{t("portable.repairExact")}</button><p class="detail-hint">{t("portable.repairExactHint")}</p>{/if}
               {#if isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable}
                 <p class="detail-hint">{t("portable.repairHint")}</p>
                 <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>

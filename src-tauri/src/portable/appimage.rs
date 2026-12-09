@@ -218,9 +218,13 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         if input.get("executable").and_then(Value::as_str).is_some_and(|v|!v.is_empty()){return Err("AppImage executable is determined by the verified package.".into());}
         let digest=field("sha256")?.to_ascii_lowercase();let version=field("version")?;
         if !digest_valid(&digest)||!version_valid(version){return Err("Invalid AppImage package identity.".into());}
+        if input.get("repair").and_then(Value::as_bool)==Some(true)&&(!m.current.as_ref().is_some_and(|d|d==&digest)||!m.packages.iter().any(|p|p.digest==digest&&p.version==version)){return Err("Repair requires the exact installed AppImage version and digest.".into());}
         let package=Package{digest:digest.clone(),version:version.into()};
         m.pending=Some(Pending{package,retention});write_manifest(&root,&m)?;
         let final_path=package_path(&store,&digest);let stage_path=store.join("stage.partial");
+        if final_path.exists()&&!verified(&final_path,&digest)?{
+            m.pending=None;write_manifest(&root,&m)?;return Err("Existing AppImage content was modified. Move it aside explicitly before repair; it will not be overwritten.".into());
+        }
         if !final_path.exists(){
             if let Err(error)=stage(Path::new(field("archive")?),&stage_path,&digest){
                 if stage_path.exists()&&crate::check_regular_file(&stage_path).is_ok(){let _=fs::remove_file(&stage_path);}

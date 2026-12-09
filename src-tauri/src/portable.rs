@@ -241,11 +241,12 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
         ensure_not_current_directory(&directory)?;
+        let transfers=app.state::<crate::DownloadsState>();let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
         let cache = std::fs::canonicalize(app.path().app_cache_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
@@ -261,7 +262,7 @@ pub async fn portable_install(
             .ok_or("The downloaded archive is not on a local Windows drive.")?.to_owned();
         run(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
-            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?
+            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "repair":repair.unwrap_or(false)
         }))
     }).await.map_err(|e| e.to_string())?
 }
