@@ -410,7 +410,9 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   function selectMainBackup(id: string): void {
-    if(getSyncConfig()?.gistId!==id)void disableSync().catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    const account=login.toLowerCase();
+    const sync=getSyncConfig();
+    if(sync&&(sync.gistId!==id||sync.login.toLowerCase()!==account))void disableSync().catch(error=>showSnackbar(messageOf(error),6000,"error"));
     confirmSync=false;
     selectedGist = id;
     confirmUpload = false;
@@ -420,10 +422,10 @@ import { locale, locales, t } from "#lib/i18n";
     selectedRevision = "";
     void updateSettings((current) => {
       const mainBackups = { ...current.mainBackups };
-      if (id) mainBackups[login.toLowerCase()] = id;
-      else delete mainBackups[login.toLowerCase()];
+      if (id) mainBackups[account] = id;
+      else delete mainBackups[account];
       return { ...current, mainBackups };
-    });
+    }).catch(error=>showSnackbar(messageOf(error),6000,"error"));
   }
 
   async function prepareUpdate(): Promise<void> {

@@ -7,6 +7,7 @@ import {parseSyncConfig,runSync,syncDue,fingerprintBackup,type SyncConfig,type R
 export const gistSyncState=$state({busy:false,manual:false});
 let generation=0;
 export function getSyncConfig(){return parseSyncConfig(getSetting("plugins.gistSync"));}
+function selectedMain(login:string,id:string):boolean{return getSettings().mainBackups[login.toLowerCase()]===id;}
 export async function localBackupContent():Promise<string>{
   if(!isSettingsFileValid())throw new Error("Local library is unavailable.");
   const settings=getSettings();
@@ -19,9 +20,10 @@ export async function configureSync(login:string,id:string,intervalMinutes:numbe
   gistSyncState.busy=true;
   const ticket=++generation;
   try{
+    if(!selectedMain(login,id))throw new Error("Save the selected main Gist before enabling synchronization.");
     const local=await localBackupContent(),remote=await read(id,login);
     const localHash=await fingerprintBackup(local),remoteHash=await fingerprintBackup(remote.content);
-    if(ticket!==generation)throw new Error("Synchronization cancelled.");
+    if(ticket!==generation||!selectedMain(login,id))throw new Error("Synchronization cancelled or main Gist changed.");
     if(remote.public!==publicGist||remote.login.toLowerCase()!==login.toLowerCase())throw new Error("Backup account or visibility changed.");
     const now=Date.now();
     const config=parseSyncConfig({enabled:true,login,gistId:id,public:publicGist,intervalMinutes,revision:remote.revision,fingerprint:remoteHash,lastAttempt:now,lastSync:localHash===remoteHash?now:0,failures:0,status:localHash===remoteHash?"ready":"conflict",error:localHash===remoteHash?undefined:"Local and remote differ. Manually review and restore or upload before enabling synchronization."});
@@ -38,10 +40,10 @@ export async function disableSync():Promise<void>{
 export async function tickGistSync(manual=false):Promise<void>{
   await loadSettings();
   const config=getSyncConfig();
-  if(!isSettingsFileValid()||gistSyncState.busy||gistSyncState.manual||!config||!syncDue(config,Date.now(),manual))return;
+  if(!isSettingsFileValid()||gistSyncState.busy||gistSyncState.manual||!config||!selectedMain(config.login,config.gistId)||!syncDue(config,Date.now(),manual))return;
   gistSyncState.busy=true;
   const ticket=generation;
-  const current=()=>{const latest=getSyncConfig();return generation===ticket&&latest?.enabled===true&&latest.gistId===config.gistId&&latest.login===config.login&&latest.revision===config.revision&&latest.public===config.public;};
+  const current=()=>{const latest=getSyncConfig();return generation===ticket&&selectedMain(config.login,config.gistId)&&latest?.enabled===true&&latest.gistId===config.gistId&&latest.login===config.login&&latest.revision===config.revision&&latest.public===config.public;};
   try{
     const account=await invoke<{login:string}|null>("github_status");
     if(!current())return;

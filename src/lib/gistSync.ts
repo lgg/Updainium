@@ -22,7 +22,7 @@ export async function fingerprintBackup(content:string):Promise<string>{
 export function syncDue(config:SyncConfig,now:number,manual=false):boolean{
   if(!config.enabled||config.status==="conflict")return false;
   const backoff=config.failures?Math.min(24*60,Math.max(config.intervalMinutes,15*2**Math.min(config.failures,8))):config.intervalMinutes;
-  return manual||now-config.lastAttempt>=backoff*60_000;
+  return manual||now<config.lastAttempt||now-config.lastAttempt>=backoff*60_000;
 }
 export function decideSync(config:SyncConfig,remote:RemoteBackup,localHash:string,remoteHash:string):"unchanged"|"adopt"|"upload"|"conflict"{
   if(remote.login.toLowerCase()!==config.login.toLowerCase()||remote.public!==config.public)return "conflict";
@@ -50,6 +50,7 @@ export async function runSync(config:SyncConfig,dependencies:{now:()=>number;loc
       try{await dependencies.write(local,remote.revision);}catch{return conflict("Upload outcome uncertain or remote changed. Review revision history before resuming.");}
       ensureCurrent();const verified=await dependencies.read();
       if(verified.login.toLowerCase()!==config.login.toLowerCase()||verified.public!==config.public||await fingerprintBackup(verified.content)!==localHash)return conflict("Remote backup differs after upload. Review revision history.");
+      ensureCurrent();
       return {...next,revision:verified.revision,fingerprint:localHash,lastSync:now,failures:0,status:"ready",error:undefined};
     }
     return {...next,revision:remote.revision,fingerprint:remoteHash,lastSync:now,failures:0,status:"ready",error:undefined};
