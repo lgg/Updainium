@@ -4,7 +4,7 @@
   import {open} from "@tauri-apps/plugin-dialog";
   import {getSetting,setSetting} from "./settings.svelte";
   import {t} from "./i18n";
-  import {packageUrl,packageIdentityKey,packageUrlKey,selectedPackages,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
+  import {packageUrl,packageIdentityKey,packageUrlKey,selectedPackages,importScopes,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
   import {packageMatches} from "./packageMatches";
   import type {TrackedSource} from "./catalog";
   let {existing,catalog=[],onImport,disabled=false}:{existing:string[];catalog?:TrackedSource[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
@@ -50,7 +50,8 @@
   let totalPages=$derived(Math.max(1,Math.ceil(filtered.length/pageSize)));
   let visible=$derived(filtered.slice((page-1)*pageSize,page*pageSize));
   let existingKeys=$derived(new Set(existing.map(packageUrlKey)));
-  let chosen=$derived(selectedPackages(items,selected,new Set(existing)));
+  let chosen=$derived(selectedPackages(items,selected,searching?new Set():new Set(existing)));
+  function allScopesTracked(item:InstalledPackage){return importScopes(item.identity,searching).every(scope=>existingKeys.has(packageIdentityKey({...item.identity,scope})));}
   function chosenIdentity(item:InstalledPackage){
     const scope=scopeChoices[packageUrl(item.identity)]??item.identity.scope;
     return {...item.identity,scope};
@@ -152,14 +153,15 @@
     <input type="search" bind:value={filter} oninput={()=>page=1} placeholder={t("packageManagers.filter")} aria-label={t("packageManagers.filter")} />
     {#each visible as item (packageUrl(item.identity))}
       {@const key=packageUrl(item.identity)}
+      {@const tracked=existingKeys.has(packageIdentityKey(chosenIdentity(item)))}
       <div class="package">
-        <label><input type="checkbox" disabled={busy||disabled||existingKeys.has(packageUrlKey(key))} checked={existingKeys.has(packageUrlKey(key))||selected.has(key)} onchange={e=>select(key,e.currentTarget.checked)} />
-          <span>{item.identity.id} — {item.version}<small>{item.identity.manager} · {item.identity.source} · {item.identity.scope}{existingKeys.has(packageUrlKey(key))?" · "+t("packageManagers.tracked"):""}</small></span>
+        <label><input type="checkbox" disabled={busy||disabled||allScopesTracked(item)} checked={allScopesTracked(item)||selected.has(key)} onchange={e=>select(key,e.currentTarget.checked)} />
+          <span>{item.identity.id} — {item.version}<small>{item.identity.manager} · {item.identity.source} · {item.identity.scope}{tracked?" · "+t("packageManagers.tracked"):""}</small></span>
         </label>
         {#if packageMatches(item.identity,catalog).some(match=>match.kind==="possible")}
           <small>{t("packageManagers.possibleMatch",{names:packageMatches(item.identity,catalog).filter(match=>match.kind==="possible").map(match=>match.source.repo).join(", ")})}</small>
         {/if}
-        {#if searching&&((["winget","msstore"].includes(item.identity.manager)&&item.identity.scope==="unknown")||item.identity.manager==="scoop")&&selected.has(key)}
+        {#if importScopes(item.identity,searching).length>1&&selected.has(key)}
           <label>{t("packageManagers.installScope")}
             <select value={scopeChoices[key]??item.identity.scope} disabled={busy||disabled} onchange={e=>{scopeChoices={...scopeChoices,[key]:e.currentTarget.value as "user"|"system"|"unknown"};}}>
               {#if item.identity.manager!=="scoop"}<option value="unknown">{t("packageManagers.scopeUnknown")}</option>{/if}<option value="user">{t("packageManagers.scopeUser")}</option>{#if item.identity.manager!=="msstore"}<option value="system">{t("packageManagers.scopeSystem")}</option>{/if}

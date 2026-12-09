@@ -303,10 +303,23 @@ fn review_candidate(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,f
         if let Some(version)=&options.version{
             // Selecting a non-latest release is explicit; WinGet must resolve that exact manifest.
             runner::run(exe,&args(&["show","--id",&identity.id,"--exact","--source","winget","--version",version,"--disable-interactivity"]),Duration::from_secs(60))?;
+            if action=="update"{winget::validate_upgrade_version(identity,from.as_deref().ok_or("Installed WinGet version is unknown.")?,version)?;}
             return Ok(Some(version.clone()));
         }
     }
+    if action=="update"&&identity.manager=="winget"{
+        let target=candidate.as_deref().ok_or("Exact WinGet upgrade candidate is required.")?;
+        winget::validate_upgrade_version(identity,from.as_deref().ok_or("Installed WinGet version is unknown.")?,target)?;
+    }
     Ok(candidate)
+}
+fn candidate_matches(identity:&PackageIdentity,candidate:Option<&str>,after:Option<&str>)->bool{
+    match (candidate,after){
+        (Some(expected),Some(actual)) if !expected.eq_ignore_ascii_case("unknown")=>{
+            if identity.manager=="macports"{macports::version_base(actual)==Some(expected)}else{actual==expected}
+        },
+        _=>false,
+    }
 }
 fn revision_marker(exe:&Path,identity:&PackageIdentity)->Result<Option<String>,String>{
     match identity.manager.as_str(){
@@ -379,9 +392,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let after=observed(&p.identity,&enabled);
         match (success,after){
             (Ok(true),Ok(after))=>{
-                let version_matches=if p.identity.manager=="macports"&&p.action!="uninstall"{
-                    candidate.as_deref().is_some_and(|version|after.as_deref().and_then(macports::version_base)==Some(version))
-                }else{!exact_version_target(&p.identity)||candidate.as_ref().is_none_or(|version|after.as_ref()==Some(version))};
+                let version_matches=candidate_matches(&p.identity,candidate.as_deref(),after.as_deref());
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some()&&version_matches,
                     "update"=>after.is_some()&&version_matches&&(after!=from||stored.commit.as_ref().is_some_and(|before|revision_marker(&exe,&p.identity).is_ok_and(|after|after.is_some_and(|v|v!=*before)))),
@@ -439,5 +450,16 @@ mod journal_tests{
         fs::write(dir.path().join(PENDING_FILE),b"{incomplete").unwrap();
         assert!(read_pending(dir.path()).is_err());
         assert!(clear_pending(dir.path(),"1").is_err());
+    }
+}
+
+#[cfg(test)]mod verified_candidates_tests{
+    use super::*;
+    #[test]fn completion_requires_reviewed_target(){
+        let p=package("flatpak","flathub","user","app/org.example.App/x86_64/stable","1").unwrap().identity;
+        assert!(candidate_matches(&p,Some("2"),Some("2")));
+        assert!(!candidate_matches(&p,Some("2"),Some("3")));
+        assert!(!candidate_matches(&p,None,Some("2")));
+        assert!(!candidate_matches(&p,Some("Unknown"),Some("2")));
     }
 }

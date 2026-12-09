@@ -39,6 +39,13 @@ export function selectedPackages(items:InstalledPackage[],selected:Set<string>,e
   });
 }
 
+export function importScopes(p:PackageIdentity,searching:boolean):PackageIdentity["scope"][]{
+  if(!searching)return [p.scope];
+  if(p.manager==="scoop")return ["user","system"];
+  if(p.scope==="unknown"&&p.manager==="winget")return ["unknown","user","system"];
+  if(p.scope==="unknown"&&p.manager==="msstore")return ["unknown","user"];
+  return [p.scope];
+}
 export type PackageOptions={architecture?:"x86"|"x64"|"arm64";version?:string;location?:string};
 export function validPackageOptions(value:unknown,identity:unknown):value is PackageOptions{
   if(!validPackageIdentity(identity)||identity.manager!=="winget"||identity.source!=="winget"||identity.scope==="unknown"||!value||typeof value!=="object"||Array.isArray(value))return false;

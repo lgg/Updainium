@@ -75,3 +75,12 @@ test("migration never silently discards custom launch or version policies",async
  assert.equal(canRequestTrackingMigration(source,identity,"linux"),true);
  for(const fields of [{launchArguments:"--custom"},{launchEnvironment:"A=B"},{pinnedVersion:"1"},{skippedVersions:["2"]}])assert.equal(canRequestTrackingMigration({...source,...fields},identity,"linux"),false);
 });
+
+// Search choices must not discard an alternative installation scope.
+test("native search scopes stay independent",async()=>{
+  const {importScopes}=await import("../src/lib/packageIdentity.ts");
+  const p={manager:"scoop",source:"main",scope:"user",id:"git"};
+  assert.deepEqual(importScopes(p,true),["user","system"]);
+  assert.deepEqual(importScopes(p,false),["user"]);
+  assert.deepEqual(importScopes({...p,manager:"msstore",scope:"unknown"},true),["unknown","user"]);
+});

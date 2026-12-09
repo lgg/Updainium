@@ -43,7 +43,7 @@ fn store_mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,Strin
 #[cfg(test)]mod mutation_tests{use super::*;#[test]fn exact_source_scope(){let p=package("winget","winget","user","Vendor.App","1").unwrap().identity;assert_eq!(mutation_args(&p,"update").unwrap(),args(&["upgrade","--id","Vendor.App","--exact","--source","winget","--scope","user","--disable-interactivity"]));assert!(mutation_args(&PackageIdentity{scope:"unknown".into(),..p},"update").is_err());}}
 
 const QUERY:&str=r#"
-param([string]$Source,[string]$Term,[string]$Mode)
+param([string]$Source,[string]$Term,[string]$Mode,[string]$Target='')
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
@@ -55,7 +55,7 @@ if ($Mode -eq 'search' -or $Mode -eq 'search-exact') {
     $rows=@($items | ForEach-Object { [pscustomobject]@{id=[string]$_.Id;version=[string]$_.Version;source=[string]$_.Source} })
 } else {
     $items=@(Get-WinGetPackage -Source $Source -Id $Term -MatchOption EqualsCaseInsensitive -Count 10)
-    $rows=@($items | ForEach-Object { [pscustomobject]@{id=[string]$_.Id;version=[string]$_.InstalledVersion;source=[string]$_.Source;update=[bool]$_.IsUpdateAvailable} })
+    $rows=@($items | ForEach-Object { $comparison=if ($Mode -eq 'compare') {[string]$_.CompareToVersion($Target)} else {''}; [pscustomobject]@{id=[string]$_.Id;version=[string]$_.InstalledVersion;source=[string]$_.Source;update=[bool]$_.IsUpdateAvailable;comparison=$comparison} })
 }
 ConvertTo-Json -InputObject $rows -Compress -Depth 3
 "#;
@@ -63,8 +63,24 @@ fn module_query(source:&str,term:&str,mode:&str)->Result<Vec<serde_json::Value>,
     if !matches!(source,"winget"|"msstore")||!atom(term)||!term.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){
         return Err("WinGet requires a literal identifier.".into());
     }
-    let raw=runner::powershell_query(QUERY,&args(&[source,term,mode]))?;
+    query_target(source,term,mode,"")
+}
+fn query_target(source:&str,term:&str,mode:&str,target:&str)->Result<Vec<serde_json::Value>,String>{
+    let raw=runner::powershell_query(QUERY,&args(&[source,term,mode,target]))?;
     serde_json::from_str(&raw).map_err(|_|"WinGet structured query unavailable. Install the official Microsoft.WinGet.Client module manually if needed.".into())
+}
+pub(super) fn validate_upgrade_version(p:&PackageIdentity,installed:&str,target:&str)->Result<(),String>{
+    if p.manager!="winget"||p.source!="winget"||!valid_identity(p){return Err("Invalid WinGet upgrade identity.".into());}
+    let rows=query_target(&p.source,&p.id,"compare",target)?;
+    validate_comparison(&rows,p,installed)
+}
+fn validate_comparison(rows:&[serde_json::Value],p:&PackageIdentity,installed:&str)->Result<(),String>{
+    if rows.len()!=1||!rows[0]["id"].as_str().is_some_and(|id|id.eq_ignore_ascii_case(&p.id))||
+        rows[0]["source"].as_str()!=Some(p.source.as_str())||rows[0]["version"].as_str()!=Some(installed)||
+        rows[0]["comparison"].as_str()!=Some("Lesser"){
+        return Err("The selected WinGet release is not a verified upgrade of the installed version.".into());
+    }
+    Ok(())
 }
 fn search_source(source:&str,term:&str)->Result<Vec<InstalledPackage>,String>{
     catalog_rows(source,term,"search")
@@ -147,5 +163,17 @@ fn check_store_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
         assert!(observed_export(&[InstalledPackage{identity:PackageIdentity{scope:"unknown".into(),..p.clone()},version:"1".into()}],&p,||Ok(None)).is_err());
         assert_eq!(observed_export(&[],&p,||Ok(None)).unwrap(),None);
         assert!(observed_export(&[],&p,||Ok(Some(serde_json::json!({"version":"1"})))).is_err());
+    }
+}
+
+#[cfg(test)]mod comparison_tests{
+    use super::*;
+    #[test]fn only_verified_newer_versions_are_upgrades(){
+        let p=package("winget","winget","user","Vendor.App","1").unwrap().identity;
+        let row=|comparison:&str|serde_json::json!({"id":"vendor.app","source":"winget","version":"1","comparison":comparison});
+        assert!(validate_comparison(&[row("Lesser")],&p,"1").is_ok());
+        for v in ["Greater","Equal","Unknown",""]{assert!(validate_comparison(&[row(v)],&p,"1").is_err());}
+        assert!(validate_comparison(&[row("Lesser")],&p,"2").is_err());
+        assert!(validate_comparison(&[row("Lesser"),row("Lesser")],&p,"1").is_err());
     }
 }
