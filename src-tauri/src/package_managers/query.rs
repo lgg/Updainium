@@ -1,7 +1,7 @@
 use super::{directories, is_candidate, MANAGERS};
 use super::adapters;
 use serde::{Deserialize, Serialize};
-use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicU64, Ordering}, time::{Duration, Instant}};
+use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicU64, AtomicBool, Ordering}, time::{Duration, Instant}};
 
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 10000;
@@ -98,7 +98,8 @@ impl Capture {
 }
 impl Drop for Capture { fn drop(&mut self) { let _=fs::remove_file(&self.path); } }
 
-fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool) -> Result<String,String> {
+fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool,cancel:Option<&AtomicBool>) -> Result<String,String> {
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
     if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
     let (stderr, err)=Capture::new()?;
@@ -115,6 +116,9 @@ fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:boo
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
     let mut child=command.spawn().map_err(|_|"Could not start the local package manager.")?;
     loop {
+        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){
+            let _=child.kill();let _=child.wait();return Err("Package query cancelled.".into());
+        }
         let exceeded=stdout.len().and_then(|a|stderr.len().map(|b|a.saturating_add(b)>MAX_OUTPUT));
         let status=child.try_wait();
         match (exceeded,status) {
@@ -189,7 +193,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 match plan.output {
                     Output::Words => id.zip(ver).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
                     Output::Macports => id.zip(ver).filter(|(_,ver)|ver.starts_with('@')).and_then(|(id,ver)|package(id,Some(ver.trim_start_matches('@')),plan.source,plan.scope)),
-                    Output::Snap => id.zip(ver).filter(|(id,_)|*id!="Name").and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
+                    Output::Snap => if line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet."{None}else{id.zip(ver).filter(|(id,_)|id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope))},
                     Output::PacmanSearch => if line.starts_with(char::is_whitespace) { None } else {
                         id.zip(ver).and_then(|(id,ver)|id.split_once('/').and_then(|(repo,name)|package(name,Some(ver),Some(repo),plan.scope)))
                     },
@@ -290,20 +294,21 @@ fn parse_scoop(text:&str)->Result<Vec<Package>,String>{
     Ok(rows)
 }
 
-pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {
+pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {query_with_cancel(manager,request,None)}
+pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<&AtomicBool>)->Result<QueryResult,String>{
     let descriptor=MANAGERS.iter().find(|item|item.id==manager && item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
     let dirs=directories(std::env::var_os("PATH"),descriptor.platform);
     let primary=descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?;
     let deadline=Instant::now()+TIMEOUT;
     let major=if manager=="chocolatey" && matches!(&request,ManagerQuery::Installed) {
-        let output=run(&primary,&["--version".into()],deadline,false)?;
+        let output=run(&primary,&["--version".into()],deadline,false,cancel)?;
         output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
     }else{None};
     let plans=adapters::plans(manager,&primary,&request,major)?;
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;
     for plan in plans {
         let exe=find_executable(plan.executable,&dirs)?;
-        let output=run(&exe,&plan.args,deadline,manager=="pacman" && matches!(&request,ManagerQuery::Updates))?;
+        let output=run(&exe,&plan.args,deadline,manager=="pacman" && matches!(&request,ManagerQuery::Updates),cancel)?;
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
@@ -317,6 +322,15 @@ pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String>
             // WinGet's human-readable table may truncate or omit matches. An absent
             // row cannot prove that a package is not installed.
             if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates){truncated=true;}
+            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::ArrowUpdates|Output::Snap|Output::AptUpdates){
+                let non_data=|line:&str|line.trim().is_empty()||match plan.output {
+                    Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
+                    Output::Snap=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
+                    Output::AptUpdates=>line.trim()=="Listing...",
+                    _=>false,
+                };
+                if output.lines().filter(|line|!non_data(line)).count()>rows.len(){truncated=true;}
+            }
             packages.extend(rows);
             if packages.len()>MAX_ROWS {packages.truncate(MAX_ROWS);truncated=true;break;}
         }

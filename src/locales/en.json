@@ -969,7 +969,8 @@
     "availableVersion": "Available version: {version}",
     "incompleteUpdates": "The package manager did not return a complete update inventory.",
     "confirmAction": "Run {operation} using {manager} for {package} ({scope}), target version {version}? The native manager may install or change dependencies and may require privileges. Updainium will not automatically elevate privileges or interrupt the running installer.",
-    "actionRunning": "Native manager is running. Please do not start another installer; completion will be checked against the package inventory."
+    "actionRunning": "Native manager is running. Please do not start another installer; completion will be checked against the package inventory.",
+    "cancelQuery": "Cancel query"
   },
   "gistSync": {
     "title": "Automatic Gist backup",

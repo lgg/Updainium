@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[]};
@@ -21,6 +22,9 @@
   let query=$state("");
   let error=$state("");
   let kind=$state("");
+  let requestId=$state<string|null>(null);
+  function cancel(){const id=requestId;if(!id)return;requestId=null;busy=false;void invoke("cancel_package_query",{requestId:id}).catch(()=>{});}
+  onDestroy(cancel);
   const manager=$derived(managers.find(row=>row.id===selected));
   async function discover(){
     if(busy)return;busy=true;error="";result=null;
@@ -30,14 +34,16 @@
   async function run(next:"version"|"installed"|"updates"|"search"){
     if(busy||!manager?.capabilities.includes(next))return;
     busy=true;error="";result=null;selectedKeys=[];kind=next;
-    try{result=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next}});}
-    catch(cause){error=String(cause);}finally{busy=false;}
+    const id=crypto.randomUUID();requestId=id;
+    try{const response=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(requestId===id)result=response;}
+    catch(cause){if(requestId===id)error=String(cause);}finally{if(requestId===id){requestId=null;busy=false;}}
   }
 </script>
 <div class="native-manager">
   <p>{t("nativeManagers.description")}</p>
   <button type="button" disabled={busy} onclick={discover}>{t("nativeManagers.discover")}</button>
   {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
+  {#if requestId}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}
   {#if loaded}
     <label>{t("nativeManagers.manager")}
       <select bind:value={selected} disabled={busy} onchange={()=>{result=null;selectedKeys=[];error="";}}>
@@ -71,7 +77,7 @@
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
         {#each result.packages.slice(0,250) as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
       {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}

@@ -299,6 +299,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             package_managers::discover_package_managers,
             package_managers::query_package_manager,
+            package_managers::cancel_package_query,
             package_managers::execute_package_action,
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,

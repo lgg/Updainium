@@ -648,7 +648,7 @@ const downloadStatusLabel = $derived(
       const result=await operationCoordinator.run(source.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{identity,kind,expectedInstalled:installed,target}}));
       await recordOperation(source,kind,result.outcome,installed,result.installedVersion,result.outcome==="completed"?undefined:result.message);
       await checkNativeUpdates(source);
-      showSnackbar(result.message,8000,result.outcome==="completed"?"success":"error");
+      showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
     }catch(error){
       await recordOperation(source,kind,"failed",installed,target,error);
       setSourceError(source.id,messageOf(error));

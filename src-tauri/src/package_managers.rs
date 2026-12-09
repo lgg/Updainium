@@ -5,7 +5,10 @@ mod adapters;
 mod actions;
 pub use actions::{execute_package_action,NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
-use std::{path::{Path, PathBuf}, ffi::OsString};
+use std::{path::{Path, PathBuf}, ffi::OsString,collections::HashMap,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}}};
+static NEXT_QUERY:AtomicU64=AtomicU64::new(1);
+static QUERIES:OnceLock<Mutex<HashMap<String,Arc<AtomicBool>>>>=OnceLock::new();
+fn queries()->&'static Mutex<HashMap<String,Arc<AtomicBool>>>{QUERIES.get_or_init(||Mutex::new(HashMap::new()))}
 
 pub const CONTRACT_VERSION: u32 = 1;
 
@@ -92,8 +95,24 @@ pub async fn discover_package_managers() -> Result<Vec<Discovery>, String> {
 }
 
 #[tauri::command]
-pub async fn query_package_manager(manager: String, request: ManagerQuery) -> Result<QueryResult, String> {
-    tauri::async_runtime::spawn_blocking(move || query(&manager, request)).await.map_err(|_| "Package manager query failed.".to_owned())?
+pub async fn query_package_manager(manager: String, request: ManagerQuery, request_id:Option<String>) -> Result<QueryResult, String> {
+    let id=request_id.unwrap_or_else(||format!("internal-{}",NEXT_QUERY.fetch_add(1,Ordering::Relaxed)));
+    if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid package query identifier.".into());}
+    let flag=Arc::new(AtomicBool::new(false));
+    {
+        let mut active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
+        if active.len()>=4{return Err("Too many active package queries. Try again after a query completes.".into());}
+        if active.contains_key(&id){return Err("Package query identifier is already active.".into());}
+        active.insert(id.clone(),flag.clone());
+    }
+    let result=tauri::async_runtime::spawn_blocking(move || query::query_with_cancel(&manager,request,Some(&flag))).await;
+    if let Ok(mut active)=queries().lock(){active.remove(&id);}
+    result.map_err(|_|"Package manager query failed.".to_owned())?
+}
+#[tauri::command]
+pub fn cancel_package_query(request_id:String)->Result<bool,String>{
+    let active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
+    if let Some(flag)=active.get(&request_id){flag.store(true,Ordering::Release);Ok(true)}else{Ok(false)}
 }
 
 #[cfg(test)]
