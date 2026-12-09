@@ -329,7 +329,7 @@ fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),String>{
 // deriving an incorrect package identity from shifted columns.
 fn winget_column_start(heading:&str,label:&str)->Option<usize>{
     let needle=format!(" {label}");
-    heading.match_indices(&needle).find_map(|(offset,matched)|{
+    heading.match_indices(needle.as_str()).find_map(|(offset,matched)|{
         let after=offset+matched.len();
         if after==heading.len()||heading.as_bytes().get(after)==Some(&b' '){
             Some(heading[..offset+1].chars().count())
@@ -348,7 +348,7 @@ fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
     let lines:Vec<_>=text.lines().collect();
     let (header,columns)=lines.iter().enumerate().find_map(|(i,line)|{
         for columns in [["Name","Id","Version","Available","Match","Source"],["Имя","ИД","Версия","Доступно","Совпадение","Источник"]]{
-            if line.starts_with(&format!("{} ",columns[0]))&&winget_column_start(line,columns[1]).is_some()&&winget_column_start(line,columns[2]).is_some(){return Some((i,columns));}
+            if line.starts_with(format!("{} ",columns[0]).as_str())&&winget_column_start(line,columns[1]).is_some()&&winget_column_start(line,columns[2]).is_some(){return Some((i,columns));}
         }
         None
     }).ok_or("WinGet output is not a recognized English or Russian table.")?;

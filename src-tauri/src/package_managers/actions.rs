@@ -158,6 +158,27 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
 mod tests{
     use super::*;
     fn request()->NativeActionRequest{NativeActionRequest{source_id:"test".into(),identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into()),options:None}}
+    #[test]fn advertised_operation_matrix_matches_argument_planners(){
+        let fixtures:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../../tests/fixtures/native-identities.json")).unwrap();
+        let mut checked=0;
+        for row in fixtures.iter().filter(|row|row["valid"]==true){
+            let identity:Identity=serde_json::from_value(row["identity"].clone()).unwrap();
+            let descriptor=&adapters::contracts()[&identity.manager];
+            for scope in &descriptor.scopes{
+                for kind in [Kind::Install,Kind::Update,Kind::Uninstall]{
+                    let mut identity=identity.clone();identity.scope=scope.clone();
+                    let expected=descriptor.operations.get(scope).is_some_and(|ops|ops.iter().any(|op|op==kind.name()));
+                    let rpm=identity.manager=="dnf";
+                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else{"2.0"}.into())}else{None},options:None};
+                    let result=args(&request);
+                    assert_eq!(result.is_ok(),expected,"{}/{}/{}: {:?}",request.identity.manager,scope,kind.name(),result);
+                    if let Ok(argv)=result{assert!(!argv.is_empty());assert!(!argv.iter().any(|arg|matches!(arg.as_str(),"--force"|"--nodeps"|"--allow-unauthenticated"|"--allow-downgrades")));}
+                    checked+=1;
+                }
+            }
+        }
+        assert!(checked>=33);
+    }
     #[test]fn exact_user_flatpak_reference(){
         assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
         let mut r=request();r.identity.scope="system".into();assert!(args(&r).is_err());

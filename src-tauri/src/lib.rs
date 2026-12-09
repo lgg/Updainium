@@ -587,14 +587,22 @@ async fn read_settings(app: tauri::AppHandle) -> Result<Option<String>, String> 
 #[tauri::command]
 async fn recover_settings(app: tauri::AppHandle, content: String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || appearance::with_appearance(&dir,appearance,||external_store::recover_settings(&dir, &content)))
+    tauri::async_runtime::spawn_blocking(move || {
+        let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings(&dir, &content));
+        if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
+        result
+    })
         .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn write_settings_atomic(app: tauri::AppHandle, content: String,appearance:Option<appearance::Appearance>) -> Result<(), String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || appearance::with_appearance(&dir,appearance,||external_store::write_settings_atomic(&dir, &content)))
+    tauri::async_runtime::spawn_blocking(move || {
+        let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_atomic(&dir, &content));
+        if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
+        result
+    })
         .await.map_err(|e| e.to_string())?
 }
 

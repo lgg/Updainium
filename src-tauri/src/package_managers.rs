@@ -8,8 +8,20 @@ pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
 use std::{path::{Path, PathBuf}, ffi::OsString,collections::HashMap,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}}};
 static NEXT_QUERY:AtomicU64=AtomicU64::new(1);
-static QUERIES:OnceLock<Mutex<HashMap<String,Arc<AtomicBool>>>>=OnceLock::new();
-fn queries()->&'static Mutex<HashMap<String,Arc<AtomicBool>>>{QUERIES.get_or_init(||Mutex::new(HashMap::new()))}
+struct ActiveQuery {manager:String,flag:Arc<AtomicBool>}
+static QUERIES:OnceLock<Mutex<HashMap<String,ActiveQuery>>>=OnceLock::new();
+fn queries()->&'static Mutex<HashMap<String,ActiveQuery>>{QUERIES.get_or_init(||Mutex::new(HashMap::new()))}
+
+fn cancel_disabled(active:&HashMap<String,ActiveQuery>,enabled:&[String]){
+    for query in active.values(){
+        if !enabled.iter().any(|id|id==&query.manager){query.flag.store(true,Ordering::Release);}
+    }
+}
+pub(crate) fn cancel_disabled_queries(directory:&Path){
+    // A settings read failure must not keep an integration running.
+    let enabled=crate::external_store::enabled_managers(directory).unwrap_or_default();
+    if let Ok(active)=queries().lock(){cancel_disabled(&active,&enabled);}
+}
 
 pub const CONTRACT_VERSION: u32 = 1;
 
@@ -98,7 +110,7 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
         let mut active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
         if active.len()>=4{return Err("Too many active package queries. Try again after a query completes.".into());}
         if active.contains_key(&id){return Err("Package query identifier is already active.".into());}
-        active.insert(id.clone(),flag.clone());
+        active.insert(id.clone(),ActiveQuery{manager:manager.clone(),flag:flag.clone()});
     }
     let result=tauri::async_runtime::spawn_blocking(move || {
         require_enabled(&directory,&manager)?;
@@ -117,12 +129,22 @@ pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionReq
 #[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{
     let active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
-    if let Some(flag)=active.get(&request_id){flag.store(true,Ordering::Release);Ok(true)}else{Ok(false)}
+    if let Some(query)=active.get(&request_id){query.flag.store(true,Ordering::Release);Ok(true)}else{Ok(false)}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disabling_one_manager_cancels_only_its_active_queries(){
+        let one=Arc::new(AtomicBool::new(false));
+        let two=Arc::new(AtomicBool::new(false));
+        let active=HashMap::from([("one".into(),ActiveQuery{manager:"winget".into(),flag:one.clone()}),("two".into(),ActiveQuery{manager:"scoop".into(),flag:two.clone()})]);
+        cancel_disabled(&active,&["scoop".into()]);
+        assert!(one.load(Ordering::Acquire));assert!(!two.load(Ordering::Acquire));
+        cancel_disabled(&active,&[]);
+        assert!(two.load(Ordering::Acquire));
+    }
     #[test]
     fn only_current_platform_is_probed_and_store_shares_winget() {
         let dir = if cfg!(windows) { PathBuf::from(r"C:\test") } else { PathBuf::from("/test") };
