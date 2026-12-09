@@ -926,6 +926,7 @@
     },
     "outcome": {
       "completed": "Completed",
+      "installer-starting": "Installer launch requested (outcome unknown)",
       "installer-opened": "Installer opened (not verified)",
       "verified": "Installed version verified",
       "failed": "Failed",

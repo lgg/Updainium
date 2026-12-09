@@ -3,7 +3,7 @@ import type { OperationKind } from "./operationCoordinator.ts";
 import { versionsEqual } from "./versionComparison.ts";
 export const historyLimit=200;
 const kinds=["install","update","rollback","uninstall","predownload","self-update"] as const;
-const outcomes=["completed","installer-opened","verified","failed","cancelled","downloaded","reconciliation-required"] as const;
+const outcomes=["completed","installer-starting","installer-opened","verified","failed","cancelled","downloaded","reconciliation-required"] as const;
 export type OperationOutcome=typeof outcomes[number];
 export type HistoryEntry={id:string;sourceId:string;operation:OperationKind;outcome:OperationOutcome;at:number;from?:string;to?:string;errorCode?:string};
 const codes=["checksum","network","rate-limit","permission","conflict","running","unsupported","cancelled","other"] as const;
@@ -35,7 +35,7 @@ export function historyEntry(source:TrackedSource,operation:OperationKind,outcom
 }
 export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected:string):HistoryEntry[]{
   const last=[...entries].reverse().find(item=>item.sourceId===sourceId&&item.operation!=="predownload");
-  if(!last||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
+  if(!last||!(last.outcome==="installer-starting" || last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
   return [...entries,{...last,id:crypto.randomUUID(),at:Date.now(),outcome:"verified" as const}].slice(-historyLimit);
 }
 
@@ -46,7 +46,7 @@ export function pendingExternalInstall(entries:HistoryEntry[],sourceId?:string):
   for(const entry of [...entries].reverse()){
     if(entry.operation==="predownload" || seen.has(entry.sourceId))continue;
     seen.add(entry.sourceId);
-    if((!sourceId || entry.sourceId===sourceId) && entry.outcome==="installer-opened" && (entry.operation==="install" || entry.operation==="update"))return entry;
+    if((!sourceId || entry.sourceId===sourceId) && (entry.outcome==="installer-starting"||entry.outcome==="installer-opened") && (entry.operation==="install" || entry.operation==="update"))return entry;
   }
   return undefined;
 }

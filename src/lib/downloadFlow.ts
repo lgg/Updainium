@@ -36,6 +36,7 @@ export type DownloadDependencies = {
   now?: () => number;
   portableRetention?: () => number;
   installedVersion?: (source:TrackedSource)=>string|null|undefined;
+  beforeExternalOpen?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined)=>Promise<void>;
   onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult)=>Promise<void>|void;
 };
 
@@ -139,7 +140,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
     try {
       return await operationCoordinator.run(source.id,kind,async()=>{
-        const result=await executeDownload(source,options);
+        const result=await executeDownload(source,options,kind,from);
         if(!result.ok) dependencies.deleteResumeSession?.(source.id);
         // Keep the application operation reserved until its outcome is recorded.
         try { await dependencies.onOutcome?.(source,kind,from,result); }
@@ -150,7 +151,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean }): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean },kind:OperationKind,from:string|null|undefined): Promise<DownloadResult> {
     if(source.package)return {source,ok:false,error:"Use the native package manager adapter."};
     if (source.managedPortable&&!source.portableDirectory) return {source,ok:false,error:"Choose a local managed portable folder before installing."};
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
@@ -297,6 +298,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
         } else {
           setState(source.id,{status:"installing"});
+          await dependencies.beforeExternalOpen?.(working,kind,from);
           await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
         }
         const completedState = getState(source.id);

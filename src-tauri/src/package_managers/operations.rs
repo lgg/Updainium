@@ -195,7 +195,7 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,_action:&str)->Result<Sour
     if let Some(history)=root["operationHistory"].as_array(){
         let mut seen=std::collections::HashSet::new();
         if history.iter().rev().any(|entry|entry["operation"].as_str()!=Some("predownload")&&
-            entry["sourceId"].as_str().is_some_and(|id|seen.insert(id))&&entry["outcome"].as_str()==Some("installer-opened")){
+            entry["sourceId"].as_str().is_some_and(|id|seen.insert(id))&&matches!(entry["outcome"].as_str(),Some("installer-starting"|"installer-opened"))){
             return Err("Reconcile the unfinished external installer first.".into());
         }
     }

@@ -151,9 +151,16 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     try{
       await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory).filter(old=>!pending.some(next=>next.id===old.id)),...pending].slice(-historyLimit)}));
       const saved=new Set(pending.map(item=>item.id));unsavedHistory=unsavedHistory.filter(item=>!saved.has(item.id));
-    }catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
+      return true;
+    }catch(error){showSnackbar(t("operations.historyError"),6000,"error");return false;}
+  }
+  async function beforeExternalOpen(source:TrackedSource,kind:OperationKind,from:string|null|undefined){
+    if(unresolvedInstaller()||nativeRecoveryBlocked()||!isSettingsFileValid())throw new Error(t("operations.notCompleted"));
+    if(!await recordOperation(source,kind,"installer-starting",from,source.normalizedVersion??source.version))throw new Error(t("operations.historyError"));
   }
   async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult) {
+    // A persisted launch intent survives crashes and ambiguous opener failures.
+    if(!result.ok&&pendingExternalInstall(currentOperationHistory(),source.id))return;
     const outcome:OperationOutcome=result.ok ? kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
     if(result.ok && source.portableDirectory && kind!=="self-update" && source.normalizedVersion && source.versionExtractionPattern){
       sources=sources.map(item=>item.id===source.id?{...item,installedNormalization:{tag:source.version,version:source.normalizedVersion!,pattern:source.versionExtractionPattern!,source:source.versionExtractionSource??"tag"}}:item);
@@ -169,6 +176,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
   const downloadManager = createDownloadManager({
     installedVersion:installedVersionForComparison,
+    beforeExternalOpen,
     onOutcome:recordDownloadOutcome,
     portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     invoke,
@@ -1808,7 +1816,8 @@ const downloadStatusLabel = $derived(
       const manager = createUpdateAllManager({
         canStartNext:()=>!unresolvedInstaller(),
         installedVersion:installedVersionForComparison,
-        onOutcome:recordDownloadOutcome,
+        beforeExternalOpen,
+    onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
         invoke,
         openPath: openInstaller,
@@ -2402,7 +2411,11 @@ const downloadStatusLabel = $derived(
     installWatches.delete(source.id);
     downloading=source.id;
     try {
-      await operationCoordinator.run(source.id,isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install",()=>openInstaller(source.downloadPath!,digest));
+      const kind:OperationKind=isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install";
+      await operationCoordinator.run(source.id,kind,async()=>{
+        if(!source.portableDirectory)await beforeExternalOpen(source,kind,installedVersionForComparison(source));
+        await openInstaller(source.downloadPath!,digest);
+      });
       sources=sources.map(item=>item.id===source.id?{...item,error:""}:item);
       if(!source.portableDirectory) {
         await recordOperation(source,isInstalled(source)?"update":"install","installer-opened",installedVersionForComparison(source),source.normalizedVersion??source.version);
