@@ -6,7 +6,7 @@
   import { enabledManagerIds, managerEnabled } from "./packageIdentity";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[]};
   import { identityFromRow,packageUrl,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
-  let {onImport,existing=[],configure=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[];configure?:boolean}=$props();
+  let {onImport,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
   const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers));
   async function toggle(id:string,checked:boolean){
     if(busy)return;busy=true;error="";
@@ -17,7 +17,7 @@
   let selectedKeys=$state<string[]>([]);
   const importable=$derived((result?.packages??[]).slice(0,250).map(row=>identityFromRow(result!.manager,row)).filter((row):row is PackageIdentity=>!!row));
   async function importSelected(){
-    if(!onImport||busy||!selectedKeys.length)return;
+    if(!onImport||busy||!selectedKeys.length||(single&&selectedKeys.length!==1))return;
     busy=true;error="";
     try{await onImport(importable.filter(row=>selectedKeys.includes(packageUrl(row))&&!existing.includes(packageUrl(row))));selectedKeys=[];}
     catch(cause){error=String(cause);}finally{busy=false;}
@@ -87,10 +87,10 @@
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
         {#each result.packages.slice(0,250) as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))||(single&&selectedKeys.length>0&&!selectedKeys.includes(packageUrl(identity)))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
-      {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
+      {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
       {#if onImport}<p>{t("nativeManagers.importHint")}</p>{/if}
     {/if}
   {/if}

@@ -34,7 +34,7 @@ export function packageUrl(identity:PackageIdentity):string{
 export function validPackageSource(value:Record<string,unknown>):boolean{
   const identity=packageIdentity(value.packageIdentity);
   if(!identity)return false;
-  return value.url===packageUrl(identity)&&value.repo===identity.manager+"/"+identity.id&&
+  return (value.nativeOptions===undefined||validNativeOptions(value.nativeOptions,identity))&&value.url===packageUrl(identity)&&value.repo===identity.manager+"/"+identity.id&&
     ["privateProvider","appIdentifier","portableDirectory","portableExecutable","launchArguments","launchEnvironment","downloadPath","sha256","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].every(key=>value[key]===undefined)&&
     (value.assetUrl===undefined||value.assetUrl==="")&&(value.assetName===undefined||value.assetName==="");
 }
@@ -53,6 +53,14 @@ export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIde
   return installedPackageVersion(result,identity);
 }
 export type NativeActionKind="install"|"update"|"uninstall";
+export const nativeArchitectures=["auto","x86","x64","arm64"] as const;
+export type NativeArchitecture=typeof nativeArchitectures[number];
+export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean};
+export function validNativeOptions(value:unknown,identity:PackageIdentity):value is NativeOptions{
+  if(!value||typeof value!=="object"||Array.isArray(value)||identity.manager!=="winget")return false;
+  const row=value as Record<string,unknown>;
+  return Object.keys(row).every(key=>key==="architecture"||key==="interactive")&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean");
+}
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(identity.manager==="flatpak")return identity.scope==="user";
   if(identity.manager==="snap")return kind!=="install";

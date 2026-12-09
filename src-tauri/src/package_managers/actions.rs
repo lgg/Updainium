@@ -17,7 +17,11 @@ pub struct NativeActionRequest {
     kind:Kind,
     expected_installed:Option<String>,
     target:Option<String>,
+    options:Option<NativeOptions>,
 }
+#[derive(Debug,Clone,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct NativeOptions{architecture:Option<String>,interactive:Option<bool>}
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
@@ -46,6 +50,9 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
         request.kind!=Kind::Install && request.expected_installed.is_none() ||
         request.kind==Kind::Update && request.target.is_none() ||
         request.kind!=Kind::Update && request.target.is_some(){return Err("Invalid native operation state.".into());}
+    if let Some(options)=&request.options{
+        if id.manager!="winget"||options.architecture.as_deref().is_some_and(|v|!matches!(v,"auto"|"x86"|"x64"|"arm64")){return Err("Unsupported native installation options.".into());}
+    }
     let mut out:Vec<String>=Vec::new();
     let mut push=|arg:&str|out.push(arg.into());
     match id.manager.as_str(){
@@ -60,7 +67,9 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
         },
         "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && request.kind==Kind::Update && id.variant.is_none() && !id.id.contains('/')=>{
             push("upgrade");push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
-            push("--version");push(request.target.as_deref().ok_or("Missing target version.")?);push("--disable-interactivity");
+            push("--version");push(request.target.as_deref().ok_or("Missing target version.")?);
+            if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}
+            if request.options.as_ref().and_then(|v|v.interactive)==Some(true){push("--interactive");}else{push("--disable-interactivity");}
         },
         "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && request.kind!=Kind::Install=>{
             push(if request.kind==Kind::Update{"refresh"}else{"remove"});push(&id.id);
@@ -121,7 +130,7 @@ pub async fn execute_package_action(request:NativeActionRequest)->Result<NativeA
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn request()->NativeActionRequest{NativeActionRequest{identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into())}}
+    fn request()->NativeActionRequest{NativeActionRequest{identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into()),options:None}}
     #[test]fn exact_user_flatpak_reference(){
         assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
         let mut r=request();r.identity.scope="system".into();assert!(args(&r).is_err());

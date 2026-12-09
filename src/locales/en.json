@@ -972,7 +972,19 @@
     "actionRunning": "Native manager is running. Please do not start another installer; completion will be checked against the package inventory.",
     "cancelQuery": "Cancel query",
     "enableHint": "Enable individual package managers in Settings before using them. Disabled managers are never queried in the background. These permissions are local to this device.",
-    "disabled": "Package manager disabled on this device."
+    "disabled": "Package manager disabled on this device.",
+    "migrationBlocked": "Source switch is blocked: the catalog, manager, installed identity or version is not confirmed.",
+    "migrationTitle": "Switch tracking to an installed native package",
+    "migrationHint": "Only already installed packages with the same independently detected exact version are eligible. No application files or user data are changed. Verify that both entries refer to the same application; a matching name or version alone does not establish ownership.",
+    "migrationConfirm": "Switch tracking from {from} to {to}, installed version {version}? Confirm that this is the same application and compatible installation. No software is installed, removed or moved; existing direct-download settings and version rules will be cleared. Library identity and history are retained. Cancel if a reinstall or data migration is needed.",
+    "migrationDone": "Tracking switched to the confirmed installed native package.",
+    "pin": "Pin installed version in Updainium",
+    "unpin": "Remove version pin",
+    "skip": "Skip reported version",
+    "unskip": "Reconsider skipped version {version}",
+    "architecture": "WinGet installer architecture",
+    "interactive": "Allow interactive installer",
+    "optionsReview": "Installer options: {architecture}, {mode}."
   },
   "gistSync": {
     "title": "Automatic Gist backup",
