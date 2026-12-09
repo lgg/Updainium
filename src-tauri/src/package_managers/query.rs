@@ -24,6 +24,8 @@ pub struct Package {
     pub version: Option<String>,
     pub source: Option<String>,
     pub scope: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub variant: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,7 +43,8 @@ pub(super) enum Output {
     Tabs,
     Pipe,
     Words,
-    Brew(&'static str),
+    BrewInventory,
+    BrewUpdates,
     AptInstalled,
     AptSearch,
     Flatpak,
@@ -138,7 +141,7 @@ pub(super) fn package(id: &str, version: Option<&str>, source: Option<&str>, sco
     let id=id.trim();
     if id.is_empty() || id.len()>256 || id.starts_with('-') || !id.bytes().all(|b|b.is_ascii_alphanumeric() || b"._+@:/-".contains(&b)) { return None; }
     let field=|value:Option<&str>|value.map(str::trim).filter(|v|!v.is_empty() && v.len()<=256 && !v.chars().any(char::is_control)).map(str::to_owned);
-    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope)})
+    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None})
 }
 
 pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
@@ -150,7 +153,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 let fields:Vec<_>=line.split(sep).collect();
                 match (plan.output,fields.as_slice()) {
                     (Output::AptInstalled,[id,ver,state]) if state.starts_with("ii") => package(id,Some(ver),plan.source,plan.scope),
-                    (Output::Flatpak,[id,ver,remote,scope]) if matches!(*scope,"user"|"system") => package(id,Some(ver),Some(remote),Some(scope)),
+                    (Output::Flatpak,[reference,ver,remote]) => flatpak_package(reference,ver,remote,plan.scope),
                     (Output::Tabs|Output::Pipe,[id,ver]) => package(id,Some(ver),plan.source,plan.scope),
                     _=>None,
                 }
@@ -180,12 +183,11 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 }
             },
             Output::AptSearch => line.split_once(" - ").and_then(|(id,_)|package(id,None,plan.source,plan.scope)),
-            Output::Words|Output::Brew(_)|Output::Macports|Output::Snap|Output::PacmanSearch => {
+            Output::Words|Output::Macports|Output::Snap|Output::PacmanSearch => {
                 let mut fields=line.split_whitespace();
                 let id=fields.next(); let ver=fields.next();
                 match plan.output {
                     Output::Words => id.zip(ver).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
-                    Output::Brew(kind) => id.and_then(|id|package(id,ver,Some(kind),plan.scope)),
                     Output::Macports => id.zip(ver).filter(|(_,ver)|ver.starts_with('@')).and_then(|(id,ver)|package(id,Some(ver.trim_start_matches('@')),plan.source,plan.scope)),
                     Output::Snap => id.zip(ver).filter(|(id,_)|*id!="Name").and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
                     Output::PacmanSearch => if line.starts_with(char::is_whitespace) { None } else {
@@ -194,11 +196,55 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
-            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop=>None,
+            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates=>None,
         };
         if let Some(row)=row { result.push(row); if result.len()>MAX_ROWS {break;} }
     }
     result
+}
+
+fn flatpak_package(reference:&str,version:&str,remote:&str,scope:Option<&str>)->Option<Package>{
+    let mut parts=reference.trim().split('/');
+    let first=parts.next()?;
+    let id=if first=="app"{parts.next()?}else{first};
+    let arch=parts.next()?;
+    let branch=parts.next()?;
+    if parts.next().is_some()||!matches!(scope,Some("user"|"system"))||remote.is_empty()||
+        !id.contains('.')||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||
+        [arch,branch].iter().any(|part|part.is_empty()||!part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||part.starts_with('-')||*part=="."||*part==".."){return None;}
+    let mut row=package(id,Some(version),Some(remote),scope)?;
+    row.variant=Some(format!("{arch}/{branch}"));
+    Some(row)
+}
+fn parse_brew(text:&str,updates:bool)->Result<Vec<Package>,String>{
+    let json:serde_json::Value=serde_json::from_str(text).map_err(|_|"Homebrew did not return valid inventory JSON.")?;
+    let mut rows=Vec::new();
+    for (field,kind) in [("formulae","formula"),("casks","cask")]{
+        let packages=json.get(field).and_then(|v|v.as_array()).ok_or("Homebrew inventory is incomplete.")?;
+        for entry in packages{
+            if updates && entry.get("outdated").and_then(|v|v.as_bool())!=Some(true){continue;}
+            let name=entry.get(if kind=="formula"{"name"}else{"token"}).and_then(|v|v.as_str());
+            let tap=entry.get("tap").and_then(|v|v.as_str());
+            let Some((name,tap))=name.zip(tap)else{continue;};
+            if tap.split('/').count()!=2||name.contains('/'){continue;}
+            let owned_version;
+            let version=if updates && kind=="formula"{
+                let Some(stable)=entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())else{continue;};
+                let revision=entry.get("revision").and_then(|v|v.as_u64()).unwrap_or(0);
+                owned_version=if revision>0{format!("{stable}_{revision}")}else{stable.to_owned()};
+                Some(owned_version.as_str())
+            }else if updates{
+                entry.get("version").and_then(|v|v.as_str())
+            }else if kind=="formula"{
+                entry.get("installed").and_then(|v|v.as_array()).filter(|v|v.len()==1).and_then(|v|v[0].get("version")).and_then(|v|v.as_str())
+            }else{
+                entry.get("installed").and_then(|v|v.as_str().or_else(||v.as_array().filter(|a|a.len()==1).and_then(|a|a[0].as_str())))
+            };
+            if let Some(row)=package(&format!("{tap}/{name}"),version,Some(kind),Some("prefix")){rows.push(row);}
+            if rows.len()>MAX_ROWS{return Ok(rows);}
+        }
+    }
+    Ok(rows)
 }
 
 fn parse_winget(text:&str,plan:&Plan)->Result<Vec<Package>,String>{
@@ -265,11 +311,12 @@ pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String>
             let rows=match plan.output {
                 Output::Winget|Output::WingetUpdates=>parse_winget(&output,&plan)?,
                 Output::Scoop=>parse_scoop(&output)?,
+                Output::BrewInventory|Output::BrewUpdates=>parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?,
                 _=>parse(&output,&plan),
             };
             // WinGet's human-readable table may truncate or omit matches. An absent
             // row cannot prove that a package is not installed.
-            if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop){truncated=true;}
+            if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates){truncated=true;}
             packages.extend(rows);
             if packages.len()>MAX_ROWS {packages.truncate(MAX_ROWS);truncated=true;break;}
         }
@@ -291,9 +338,9 @@ mod tests {
         assert!(valid_search("visual-studio code"));
     }
     #[test] fn parses_installed_scope_and_rejects_malformed_rows() {
-        let plan=Plan{executable:"flatpak",args:vec![],output:Output::Flatpak,source:None,scope:None};
-        let rows=parse("org.example.App\t1.2\tflathub\tuser\norg.example.App\t2\tflathub\tsystem\nbad id\t1\tflathub\tuser\norg.bad\t1\tflathub\tunknown",&plan);
-        assert_eq!(rows.len(),2);assert_eq!(rows[0].scope.as_deref(),Some("user"));assert_eq!(rows[1].scope.as_deref(),Some("system"));
+        let plan=Plan{executable:"flatpak",args:vec![],output:Output::Flatpak,source:None,scope:Some("user")};
+        let rows=parse("app/org.example.App/x86_64/stable\t1.2\tflathub\napp/org.example.App/x86_64/beta\t2\tflathub\nbad id\t1\tflathub",&plan);
+        assert_eq!(rows.len(),2);assert_eq!(rows[0].scope.as_deref(),Some("user"));assert_eq!(rows[0].variant.as_deref(),Some("x86_64/stable"));assert_eq!(rows[1].variant.as_deref(),Some("x86_64/beta"));
     }
     #[test] fn apt_ignores_non_installed_and_pacman_preserves_repo() {
         let plan=Plan{executable:"dpkg-query",args:vec![],output:Output::AptInstalled,source:None,scope:Some("system")};

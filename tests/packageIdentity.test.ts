@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import {identityFromRow,packageUrl,validPackageSource,installedPackageVersion,nativeUpdateVersion,packageIdentity} from "../src/lib/packageIdentity.ts";
 import {createBackup} from "../src/lib/backup.ts";
 test("native identity distinguishes scopes and refuses ambiguous or injected rows",()=>{
-const a=identityFromRow("flatpak",{id:"org.example.App",source:"flathub",scope:"user"})!;
+const a=identityFromRow("flatpak",{id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable"})!;
 const b={...a,scope:"system"};
 assert.notEqual(packageUrl(a),packageUrl(b));
+assert.notEqual(packageUrl(a),packageUrl({...a,variant:"x86_64/beta"}));
 assert.equal(packageIdentity({...a,id:"--help"}),undefined);
 assert.equal(identityFromRow("flatpak",{id:"org.example.App",source:"flathub"}),undefined);
 const source={id:"app-1",repo:"flatpak/org.example.App",url:packageUrl(a),packageIdentity:a,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};

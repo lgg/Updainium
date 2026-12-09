@@ -9,7 +9,7 @@ pub(super) fn capabilities(manager:&str)->Vec<&'static str> {
         "homebrew"|"flatpak"|"snap"|"apt"|"dnf"|"pacman"|"macports" => vec!["version","installed"],
         _=>vec![],
     }.into_iter().chain(match manager {
-        "apt"|"pacman"|"macports"|"snap"|"chocolatey" => Some("updates"),
+        "apt"|"pacman"|"macports"|"snap"|"chocolatey"|"homebrew"|"flatpak"|"dnf" => Some("updates"),
         _=>None,
     }).chain(match manager {
         "chocolatey"|"apt"|"pacman" => Some("search"),
@@ -52,11 +52,11 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery, major:Opti
                 let args=match major {Some(1)=>vec!["list","--local-only","--limit-output","--no-progress"],Some(2)=>vec!["list","--limit-output","--no-progress"],_=>return Err("Unsupported Chocolatey major version.".into())};
                 vec![plan(executable,&args,Output::Pipe,Some("local"),Some("prefix"))]
             },
-            "homebrew"=>vec![plan("brew",&["list","--formula","--versions"],Output::Brew("formula"),Some("formula"),Some("prefix")),plan("brew",&["list","--cask","--versions"],Output::Brew("cask"),Some("cask"),Some("prefix"))],
-            "flatpak"=>vec![plan("flatpak",&["list","--app","--columns=application,version,origin,installation"],Output::Flatpak,None,None)],
+            "homebrew"=>vec![plan("brew",&["info","--json=v2","--installed"],Output::BrewInventory,None,Some("prefix"))],
+            "flatpak"=>["user","system"].iter().map(|scope|plan("flatpak",&["list","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
             "snap"=>vec![plan("snap",&["list","--color=never","--unicode=never"],Output::Snap,Some("snap"),Some("system"))],
-            "apt"=>vec![plan("dpkg-query",&["-W","-f=${binary:Package}\t${Version}\t${db:Status-Abbrev}\n"],Output::AptInstalled,Some("apt"),Some("system"))],
-            "dnf"=>vec![plan("rpm",&["-qa","--qf","%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n"],Output::Tabs,Some("rpm"),Some("system"))],
+            "apt"=>vec![plan("dpkg-query",&["-W","-f=${Package}:${Architecture}\t${Version}\t${db:Status-Abbrev}\n"],Output::AptInstalled,Some("apt"),Some("system"))],
+            "dnf"=>vec![plan("rpm",&["-qa","--qf","%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"],Output::Tabs,Some("rpm"),Some("system"))],
             "pacman"=>vec![plan("pacman",&["-Qn"],Output::Words,Some("pacman"),Some("system"))],
             // Foreign pacman packages are not necessarily AUR packages. Do not assign AUR ownership.
             "aur"=>return Err("Cannot establish AUR ownership from the foreign-package list.".into()),
@@ -65,6 +65,9 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery, major:Opti
         },
         ManagerQuery::Updates=>match manager {
             "winget"|"msstore"=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--upgrade-available","--source",if manager=="winget"{"winget"}else{"msstore"},"--scope",scope,"--disable-interactivity"],Output::WingetUpdates,Some(if manager=="winget"{"winget"}else{"msstore"}),Some(*scope))).collect(),
+            "homebrew"=>vec![plan("brew",&["info","--json=v2","--installed"],Output::BrewUpdates,None,Some("prefix"))],
+            "flatpak"=>["user","system"].iter().map(|scope|plan("flatpak",&["remote-ls","--updates","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
+            "dnf"=>vec![plan(executable,&["--cacheonly","repoquery","--upgrades","--queryformat","%{name}.%{arch}\t%{evr}"],Output::Tabs,Some("rpm"),Some("system"))],
             "apt"=>vec![plan("apt",&["list","--upgradable"],Output::AptUpdates,Some("apt"),Some("system"))],
             "pacman"=>vec![plan("pacman",&["-Qu","--color","never"],Output::ArrowUpdates,Some("pacman"),Some("system"))],
             "macports"=>vec![plan("port",&["-q","outdated"],Output::ArrowUpdates,Some("macports"),Some("prefix"))],

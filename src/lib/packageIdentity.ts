@@ -1,7 +1,7 @@
 export const managerIds = ["winget","msstore","scoop","chocolatey","homebrew","macports","flatpak","snap","apt","dnf","pacman","aur"] as const;
 export type ManagerId = typeof managerIds[number];
-export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string};
-export type NativePackage = {id:string;version?:string;source?:string;scope?:string};
+export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string;variant?:string};
+export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string};
 export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};
 const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
 export function packageIdentity(value:unknown):PackageIdentity|undefined{
@@ -9,20 +9,21 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
   const row=value as Record<string,unknown>;
   if(!managerIds.includes(row.manager as ManagerId)||!component(row.id)||!component(row.source)||!component(row.scope))return;
   const manager=row.manager as ManagerId;
-  if(manager==="flatpak" && (!["user","system"].includes(row.scope)||!/^([A-Za-z0-9_-]+\.)+[A-Za-z0-9_-]+$/.test(row.id)))return;
+  if(manager==="flatpak" && (!["user","system"].includes(row.scope)||!/^([A-Za-z0-9_-]+\.)+[A-Za-z0-9_-]+$/.test(row.id)||typeof row.variant!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.variant)))return;
+  if(manager!=="flatpak"&&row.variant!==undefined)return;
   if((manager==="winget"||manager==="msstore")&&(row.source!==manager||!["user","machine"].includes(row.scope)))return;
   if(manager==="scoop"&&(!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","machine"].includes(row.scope)))return;
   if(manager==="chocolatey"&&(row.source!=="local"||row.scope!=="prefix"))return;
-  if(manager==="homebrew"&&(!["formula","cask"].includes(row.source)||row.scope!=="prefix"))return;
+  if(manager==="homebrew"&&(!["formula","cask"].includes(row.source)||row.scope!=="prefix"||row.id.split("/").length!==3))return;
   if(manager==="macports"&&(row.source!=="macports"||row.scope!=="prefix"))return;
   if(manager==="snap"&&(row.source!=="snap"||row.scope!=="system"))return;
   if(manager==="apt"&&(row.source!=="apt"||row.scope!=="system"))return;
   if(manager==="dnf"&&(row.source!=="rpm"||row.scope!=="system"))return;
   if(manager==="pacman"&&(row.source!=="pacman"||row.scope!=="system"))return;
-  return {manager,id:row.id,source:row.source,scope:row.scope};
+  return {manager,id:row.id,source:row.source,scope:row.scope,...(typeof row.variant==="string"?{variant:row.variant}:{})};
 }
 export function packageUrl(identity:PackageIdentity):string{
-  return "pkg://"+identity.manager+"/"+encodeURIComponent(identity.id)+"?source="+encodeURIComponent(identity.source)+"&scope="+encodeURIComponent(identity.scope);
+  return "pkg://"+identity.manager+"/"+encodeURIComponent(identity.id)+"?source="+encodeURIComponent(identity.source)+"&scope="+encodeURIComponent(identity.scope)+(identity.variant?"&variant="+encodeURIComponent(identity.variant):"");
 }
 export function validPackageSource(value:Record<string,unknown>):boolean{
   const identity=packageIdentity(value.packageIdentity);
@@ -32,7 +33,7 @@ export function validPackageSource(value:Record<string,unknown>):boolean{
     (value.assetUrl===undefined||value.assetUrl==="")&&(value.assetName===undefined||value.assetName==="");
 }
 export function identityFromRow(manager:string,row:NativePackage):PackageIdentity|undefined{
-  return packageIdentity({manager,id:row.id,source:row.source,scope:row.scope});
+  return packageIdentity({manager,id:row.id,source:row.source,scope:row.scope,variant:row.variant});
 }
 export function installedPackageVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   if(result.manager!==identity.manager)throw new Error("Package result belongs to a different manager.");
@@ -41,7 +42,7 @@ export function installedPackageVersion(result:NativeQueryResult,identity:Packag
   if(matched.length===1)return matched[0].version||undefined;
   return result.truncated?undefined:null;
 }
-export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","chocolatey","apt","pacman","macports","snap"]);
+export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","chocolatey","apt","pacman","macports","snap","homebrew","flatpak","dnf"]);
 export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   return installedPackageVersion(result,identity);
 }
