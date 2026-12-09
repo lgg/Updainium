@@ -92,7 +92,7 @@ export function parseBackup(text: string): Backup {
   const ids = new Set<string>();
   const urls = new Set<string>();
   const sources = value.sources.map((source: unknown): BackupSource => {
-    if (!record(source) || typeof source.id !== "string" || !source.id.trim() ||
+    if (!record(source) || typeof source.id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(source.id) || ["constructor","prototype","__proto__"].includes(source.id) ||
         typeof source.repo !== "string" || !source.repo.trim() || typeof source.url !== "string") {
       throw new Error(t("backup.invalidApp"));
     }
@@ -127,7 +127,7 @@ export function parseBackup(text: string): Backup {
       }
     }
     if (source.managedPortable!==undefined && typeof source.managedPortable!=="boolean") throw new Error(t("backup.invalidField",{field:"managedPortable"}));
-    if(source.managedPortable===true || (value.version===1 && typeof source.portableDirectory==="string" && source.portableDirectory.trim()))result.managedPortable=true;
+    if(!result.package&&(source.managedPortable===true || (value.version===1 && typeof source.portableDirectory==="string" && source.portableDirectory.trim())))result.managedPortable=true;
     if (source.assetArchitecture !== undefined) {
       if (!["auto", "x86_64", "aarch64", "x86", "arm"].includes(String(source.assetArchitecture))) {
         throw new Error(t("backup.invalidArchitecture"));
@@ -212,16 +212,25 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 export function restoreSources(backup: Backup, current: unknown, mode: "merge" | "replace") {
   if (!Array.isArray(current)) throw new Error(t("backup.invalidCatalog"));
   const restored = backup.sources.map(source => ({ ...source, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "", ...(source.managedPortable?{assetExtension:".zip"}:{}) }));
-  if (mode === "replace") return restored;
   if (!current.every((source) => record(source) && typeof source.id === "string" && typeof source.url === "string")) {
     throw new Error(t("backup.invalidCatalogExport"));
+  }
+  const reserved = new Set([...current.map(source=>source.id),...restored.map(source=>source.id)]);
+  function freshId():string {
+    let id=crypto.randomUUID();
+    while(reserved.has(id))id=crypto.randomUUID();
+    reserved.add(id);return id;
+  }
+  if(mode==="replace"){
+    return restored.map(source=>current.some(existing=>existing.id===source.id&&canonicalBackupUrl(existing.url)!==canonicalBackupUrl(source.url))?{...source,id:freshId()}:source);
   }
   const result = [...current];
   for (const source of restored) {
     if (result.some((existing) => canonicalBackupUrl(existing.url) === canonicalBackupUrl(source.url))) continue;
-    if (result.some((existing) => existing.id === source.id)) source.id = crypto.randomUUID();
+    if (result.some((existing) => existing.id === source.id)) source.id = freshId();
     result.push(source);
   }
+  if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;
 }
 
@@ -237,4 +246,9 @@ export function restorePortablePreferences(backup:Backup,restored:unknown[]):Rec
     if(record(target)&&typeof target.id==="string")mapping.set(source.id,target.id);
   }
   return remapBackupPreferences(backup.settings.plugins,mapping);
+}
+
+export function restoredBackupIds(backup:Backup,restored:{id:string;url:string}[]):string[]{
+  const urls=new Set(backup.sources.map(source=>canonicalBackupUrl(source.url)));
+  return restored.filter(source=>urls.has(canonicalBackupUrl(source.url))).map(source=>source.id);
 }

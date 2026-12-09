@@ -6,7 +6,8 @@
   import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import {pendingExternalInstall,normalizeHistory} from "#lib/operationHistory";
-  import { parseBackup, parseGistId, restoreSources, restorePortablePreferences, type Backup } from "#lib/backup";
+  import { parseBackup, parseGistId, restoreSources, restorePortablePreferences, restoredBackupIds, type Backup } from "#lib/backup";
+  import {combineRestoredPreferences} from "#lib/backupPreferences";
   import {applyAppearanceBackup} from "#lib/backupAppearance";
   import {configureSync,disableSync,getSyncConfig,gistSyncState,localBackupContent,setManualBackupBusy,tickGistSync} from "#lib/gistSync.svelte";
   import { registerCommand } from "#lib/commands";
@@ -342,12 +343,13 @@ import { locale, locales, t } from "#lib/i18n";
     if (!pendingBackup) return;
     const backup = pendingBackup;
     if(pendingExternalInstall(normalizeHistory(getSettings().operationHistory)))throw new Error("Reconcile the unfinished external installer before restoring a backup.");
+    if(await invoke("package_manager_pending"))throw new Error("Reconcile the unfinished native package operation before restoring a backup.");
     const recovering = !isSettingsFileValid();
     if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const previousAutostart = await isEnabled();
     const previousBackground = getSettings().backgroundEnabled;
-    const current = importMode === "merge" ? getSettings().sources : [];
+    const current = oldSettings.sources;
     const nextSources = restoreSources(backup, current, importMode);
     const restoredPreferences=restorePortablePreferences(backup,nextSources);
     let undoAppearance:(()=>Promise<void>)|undefined;
@@ -357,14 +359,19 @@ import { locale, locales, t } from "#lib/i18n";
         if (backup.settings.startOnLogin) await enable(); else await disable();
         await invoke("set_background_mode", { enabled: backup.settings.backgroundEnabled });
       }
-      const apply = (current: Settings): Settings => ({
+      if(await invoke("package_manager_pending"))throw new Error("A native package operation is pending.");
+      const importedIds=new Set(restoredBackupIds(backup,nextSources));
+      const apply = (current: Settings): Settings => {
+        if(JSON.stringify(current.sources)!==JSON.stringify(oldSettings.sources)||pendingExternalInstall(normalizeHistory(current.operationHistory)))throw new Error("The library changed during restore. Review the current library and retry.");
+        return ({
         ...current,
         sources: nextSources,
         backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
         startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
         portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
-        plugins: applyPreferences && restoredPreferences ? { ...current.plugins, ...restoredPreferences } : current.plugins,
+        plugins: combineRestoredPreferences(current.plugins,applyPreferences?restoredPreferences:undefined,nextSources.map(source=>source.id),importedIds,importMode),
       });
+      };
       if (recovering) {
         const recovery = await restoreInvalidSettings(apply(oldSettings));
         if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);

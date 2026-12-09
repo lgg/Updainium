@@ -1,4 +1,4 @@
-import {normalizeOrganization} from "./libraryOrganization.ts";
+import {normalizeOrganization,normalizeLabels} from "./libraryOrganization.ts";
 import {appUpdatePreference} from "./updateSchedule.ts";
 
 function record(value:unknown):value is Record<string,unknown>{return Boolean(value && typeof value==="object"&&!Array.isArray(value));}
@@ -6,13 +6,13 @@ function plain(value:unknown,max=256):value is string {
   return typeof value==="string"&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value)&&!/(?:gh[pousr]_|github_pat_|Bearer\s|(?:token|secret|password)\s*[:=])/i.test(value);
 }
 export type AppearanceBackup={locale?:string;activeTheme?:string|null;themes?:Record<string,string>;customCss?:string;keymap?:Record<string,string>};
-export function validThemeName(value:unknown):value is string{return typeof value==="string"&&/^[a-z0-9][a-z0-9._ -]{0,80}\.css$/i.test(value)&&!value.includes("..");}
+export function validThemeName(value:unknown):value is string{return typeof value==="string"&&/^[a-z0-9][a-z0-9._ -]{0,80}\.css$/i.test(value)&&!value.includes("..")&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value)&&!/[. ]\.css$/i.test(value);}
 // Conservative offline subset: no CSS escapes, imports, external URLs, or legacy executable syntax.
 // Reject rather than rewrite unsupported CSS; a user can install the original locally.
 export function safeBackupCss(value:unknown):value is string {
   if(typeof value!=="string"||new TextEncoder().encode(value).length>256*1024)return false;
   const content=value;
-  return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\\@]/.test(content)&&!/(?:url|src|image-set|expression|paint|element)\s*\(|(?:-moz-binding|behavior)\s*:|https?:|file:|data:|(?:gh[pousr]_|github_pat_|Bearer\s|(?:token|secret|password)\s*[:=])/i.test(content);
+  return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\\@]/.test(content)&&!/(?:url|src|image|image-set|cross-fade|expression|paint|element)\s*\(|(?:-moz-binding|behavior)\s*:|https?:|file:|data:|(?:gh[pousr]_|github_pat_|Bearer\s|(?:token|secret|password)\s*[:=])/i.test(content);
 }
 export function normalizeAppearance(value:unknown):AppearanceBackup|undefined{
   if(value===undefined)return undefined;
@@ -68,5 +68,33 @@ export function remapBackupPreferences(raw:Record<string,unknown>,mapping:Readon
   const remap=(value:unknown)=>record(value)?Object.fromEntries(Object.entries(value).flatMap(([id,entry])=>mapping.has(id)?[[mapping.get(id)!,entry]]:[])):{};
   if(record(raw.libraryOrganization))output.libraryOrganization={...raw.libraryOrganization,assignments:remap(raw.libraryOrganization.assignments),tags:remap(raw.libraryOrganization.tags)};
   if(record(raw.updateChecks))output.updateChecks={...raw.updateChecks,apps:remap(raw.updateChecks.apps)};
+  return output;
+}
+
+/** Merge only imported app preferences; retain unrelated local entries and local-only settings. */
+export function combineRestoredPreferences(current:Record<string,unknown>,incoming:Record<string,unknown>|undefined,ids:string[],importedIds:ReadonlySet<string>,mode:"merge"|"replace"):Record<string,unknown>{
+  const output={...current,...incoming};
+  const allowed=new Set(ids);
+  for(const field of ["favorites","pinned"]){
+    const previous=Array.isArray(current[field])?current[field] as unknown[]:[];
+    const next=incoming?.[field];
+    if(Array.isArray(next))output[field]=[...new Set([...(mode==="merge"?previous.filter(id=>typeof id==="string"&&!importedIds.has(id)):[]),...next].filter(id=>typeof id==="string"&&allowed.has(id)))];
+    else if(Array.isArray(current[field]))output[field]=previous.filter(id=>typeof id==="string"&&allowed.has(id));
+  }
+  if(incoming?.libraryOrganization!==undefined&&mode==="merge"){
+    const old=normalizeOrganization(current.libraryOrganization,ids),added=normalizeOrganization(incoming.libraryOrganization,ids);
+    const categories=normalizeLabels([...old.categories,...added.categories],100);
+    const assignments=Object.fromEntries(ids.map(id=>[id,importedIds.has(id)?(added.assignments[id]??[]).flatMap(name=>categories.filter(category=>category.toLowerCase()===name.toLowerCase())):old.assignments[id]??[]]));
+    const tags=Object.fromEntries(ids.map(id=>[id,importedIds.has(id)?added.tags[id]??[]:old.tags[id]??[]]));
+    output.libraryOrganization=normalizeOrganization({categories,assignments,tags},ids);
+  }else if(output.libraryOrganization!==undefined)output.libraryOrganization=normalizeOrganization(output.libraryOrganization,ids);
+  if(record(output.updateChecks)){
+    const old=record(current.updateChecks)?current.updateChecks:{};
+    const oldApps=record(old.apps)?old.apps:{};
+    const added=record(incoming?.updateChecks)?incoming.updateChecks:undefined;
+    const addedApps=record(added?.apps)?added.apps:{};
+    const apps=added?{...(mode==="merge"?Object.fromEntries(Object.entries(oldApps).filter(([id])=>!importedIds.has(id))):{}),...addedApps}:oldApps;
+    output.updateChecks={...output.updateChecks,apps:Object.fromEntries(Object.entries(apps).filter(([id])=>allowed.has(id)))};
+  }
   return output;
 }

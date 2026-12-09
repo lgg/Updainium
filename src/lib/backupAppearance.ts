@@ -25,7 +25,10 @@ export async function applyAppearanceBackup(input:AppearanceBackup):Promise<()=>
   const value=normalizeAppearance(input)!;
   const previousLocale=getLocale();
   if(value.locale!==undefined&&!locales.some(item=>item.value===value.locale))throw new Error("This build does not provide the backed-up locale.");
-  if(value.activeTheme && !(value.themes && Object.hasOwn(value.themes,value.activeTheme)) && !(await exists("themes/"+value.activeTheme,options)))throw new Error("The selected theme is not installed or included in the backup.");
+  if(value.activeTheme && !(value.themes && Object.hasOwn(value.themes,value.activeTheme))){
+    const css=await read("themes/"+value.activeTheme);
+    if(css===undefined||!safeBackupCss(css))throw new Error("The selected theme is missing or outside the portable offline CSS subset.");
+  }
   const changes:[string,string|undefined][]=[];
   for(const [name,css] of Object.entries(value.themes??{}))changes.push(["themes/"+name,css]);
   if(value.customCss!==undefined)changes.push(["styles.css",value.customCss]);
@@ -45,7 +48,7 @@ export async function applyAppearanceBackup(input:AppearanceBackup):Promise<()=>
   };
   try{
     if(value.themes&&Object.keys(value.themes).length)await mkdir("themes",{...options,recursive:true});
-    for(const [path,content] of changes)await write(path,content);
+    for(const [path,content] of changes){await write(path,content);if(await read(path)!==content)throw new Error("Appearance write verification failed: "+path);}
     if(value.locale!==undefined)locale.set(value.locale);
     await refresh();
     return rollback;
