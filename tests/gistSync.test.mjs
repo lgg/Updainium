@@ -40,3 +40,47 @@ assert.equal(await backupHash(JSON.stringify(first)),await backupHash(JSON.strin
 test("automatic sync is tied to the selected main backup", async()=>{const {syncTargetsMain,normalizeSyncConfig}=await import("../src/lib/gistSync.ts");const config=normalizeSyncConfig({login:"Owner",gistId:"abc",interval:"daily"});assert.equal(syncTargetsMain(config,{owner:"ABC"}),true);assert.equal(syncTargetsMain(config,{owner:"def"}),false);assert.equal(syncTargetsMain(config,{}),false);});
 
 test("private identity sharing is explicit and changes the sync generation identity",async()=>{const {syncIdentity}=await import("../src/lib/gistSync.ts");const raw={login:"Alice",gistId:"abc",interval:"daily"};const disabled=normalizeSyncConfig(raw);const enabled=normalizeSyncConfig({...raw,allowPrivateSources:true});assert.equal(disabled.allowPrivateSources,false);assert.equal(normalizeSyncConfig({...raw,allowPrivateSources:"true"}).allowPrivateSources,false);assert.notEqual(syncIdentity(enabled),syncIdentity(disabled));});
+
+import {syncCycle,syncAfterRestore,syncForSelection} from "../src/lib/gistSync.ts";
+const REV="a".repeat(40),NEW_REV="b".repeat(40);
+function cycleMock({local="same",remote="same",baseline,revision=REV}={}){
+  const events=[];let enabled=true;let now=100;let remoteState={revision,content:remote};let localState=local;
+  const config={login:"alice",gistId:"abc",interval:"hourly",baselineHash:baseline};
+  const deps={active:()=>enabled,now:()=>now,account:async()=>({login:"alice"}),local:async()=>{events.push("local");return localState;},snapshot:async()=>{events.push("snapshot");return {...remoteState};},upload:async(content,expected)=>{events.push("upload");assert.equal(expected,remoteState.revision);remoteState={revision:NEW_REV,content};},hash:async(v)=>v,privateSources:()=>false};
+  return {events,config,deps,disable:()=>{enabled=false;},setLocal:v=>{localState=v;},setRemote:v=>{remoteState=v;},advance:v=>{now+=v;}};
+}
+test("mock sync no-op and exact-lease upload confirm the remote before recording baseline",async()=>{
+  const same=cycleMock();assert.equal((await syncCycle(same.config,same.deps)).status,"synced");assert.ok(!same.events.includes("upload"));
+  const changed=cycleMock({local:"new",remote:"old",baseline:"old"});
+  const result=await syncCycle(changed.config,changed.deps);
+  assert.equal(result.status,"synced");assert.equal(result.baselineRevision,NEW_REV);assert.equal(result.baselineHash,"new");
+  assert.deepEqual(changed.events,["local","snapshot","local","upload","snapshot"]);
+});
+test("mock sync stops incoming and divergent edits, private data and account changes",async()=>{
+  for(const [local,remote,baseline,status] of [["a","b",undefined,"review"],["a","b","a","incoming"],["b","c","a","conflict"]]){
+    const mock=cycleMock({local,remote,baseline});assert.equal((await syncCycle(mock.config,mock.deps)).status,status);assert.ok(!mock.events.includes("upload"));
+  }
+  const mock=cycleMock();mock.deps.privateSources=()=>true;
+  assert.equal((await syncCycle(mock.config,mock.deps)).status,"error");assert.deepEqual(mock.events,["local"]);
+  const other=cycleMock();other.deps.account=async()=>({login:"bob"});
+  assert.equal((await syncCycle(other.config,other.deps)).status,"error");assert.deepEqual(other.events,[]);
+});
+test("mock cancellation, concurrent local edit and stale revision never blindly retry",async()=>{
+  const cancelled=cycleMock({local:"b",remote:"a",baseline:"a"});
+  cancelled.deps.snapshot=async()=>{cancelled.disable();return {revision:REV,content:"a"};};
+  assert.equal(await syncCycle(cancelled.config,cancelled.deps),undefined);assert.ok(!cancelled.events.includes("upload"));
+  const changed=cycleMock({local:"b",remote:"a",baseline:"a"});let reads=0;
+  changed.deps.local=async()=>++reads===1?"b":"c";
+  assert.equal((await syncCycle(changed.config,changed.deps)).status,"idle");assert.ok(!changed.events.includes("upload"));
+  const stale=cycleMock({local:"b",remote:"a",baseline:"a"});stale.deps.upload=async()=>{throw new Error("revision changed");};
+  const result=await syncCycle(stale.config,stale.deps);assert.equal(result.status,"error");assert.equal(result.failures,1);assert.equal(result.lastChecked,100);
+  assert.equal(syncDue({...stale.config,...result},100+3599999),false);
+});
+test("restoring any catalog requires review; changing the main Gist revokes previous opt-in",()=>{
+  const config={login:"alice",gistId:"abc",interval:"hourly",baselineHash:"a".repeat(64),baselineRevision:REV,status:"synced"};
+  const restored=syncAfterRestore(config);assert.equal(restored.baselineHash,undefined);assert.equal(restored.baselineRevision,undefined);assert.equal(restored.status,"review");assert.equal(syncDue(restored,1e12),false);
+  assert.equal(syncDecision("old","new",restored.baselineHash),"review");
+  assert.equal(syncForSelection(config,"alice",{alice:"abc"}).gistId,"abc");
+  assert.equal(syncForSelection(config,"alice",{alice:"def"}),null);
+  assert.equal(syncForSelection(config,"bob",{alice:"abc"}),null);
+});

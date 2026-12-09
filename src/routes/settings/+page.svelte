@@ -3,7 +3,7 @@
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
   import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUpload, withManualSync } from "#lib/gistSync.svelte";
-  import { syncIntervals, type SyncInterval } from "#lib/gistSync";
+  import { syncIntervals, syncAfterRestore, syncForSelection, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
@@ -365,11 +365,12 @@ import { locale, locales, t } from "#lib/i18n";
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const apply = (current: Settings): Settings => {
       const sources = restoreSources(backup, current.sources, importMode);
+      const plugins=applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode,applySchedule) : current.plugins;
       return {
         ...current,
         sources,
         portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
-        plugins: applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode,applySchedule) : current.plugins,
+        plugins: Object.hasOwn(plugins,"gistSync")?{...plugins,gistSync:syncAfterRestore(plugins.gistSync)}:plugins,
       };
     };
     const appearance=applyAppearance?backup.settings.appearance:undefined;
@@ -404,6 +405,13 @@ import { locale, locales, t } from "#lib/i18n";
     const account=login.toLowerCase();
     await withManualSync(async()=>{
     if(account!==login.toLowerCase())return;
+    await updateSettings((current) => {
+      const mainBackups = { ...current.mainBackups };
+      if (id) mainBackups[account] = id;
+      else delete mainBackups[account];
+      const plugins=Object.hasOwn(current.plugins,"gistSync")?{...current.plugins,gistSync:syncForSelection(current.plugins.gistSync,account,mainBackups)}:current.plugins;
+      return { ...current, mainBackups, plugins };
+    });
     if(selectedGist!==id){syncPrivateConsent=false;uploadPrivateConsent=false;}
     selectedGist = id;
     confirmUpload = false;
@@ -411,12 +419,6 @@ import { locale, locales, t } from "#lib/i18n";
     showRestore = false;
     revisions = [];
     selectedRevision = "";
-    await updateSettings((current) => {
-      const mainBackups = { ...current.mainBackups };
-      if (id) mainBackups[account] = id;
-      else delete mainBackups[account];
-      return { ...current, mainBackups };
-    });
     });
   }
 
@@ -450,6 +452,7 @@ import { locale, locales, t } from "#lib/i18n";
     if (attempt !== githubAttempt) return;
     accessToken = "";
     login = account.login;
+    if(getSyncConfig()&&getSyncConfig()?.login!==login.toLowerCase())await disableSync();
     connectionStatus = t("settingsPage.connectedAsSnackbar", { login });
     await loadGists();
     showSnackbar(t("settingsPage.connectedAsSnackbar", { login }));

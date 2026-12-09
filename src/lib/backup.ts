@@ -239,39 +239,57 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
   if (!current.every((source) => record(source) && typeof source.id === "string" && typeof source.url === "string")) {
     throw new Error(t("backup.invalidCatalogExport"));
   }
-  const byUrl = new Map(current.map(source => [sourceKey(source.url), source]));
+  const byUrl = new Map<string, Record<string,unknown>[]>();
+  for (const local of current) {
+    // Invalid legacy URLs may be removed by replace, but must never match another installation.
+    let key:string;
+    try{key=sourceKey(local.url);}catch{continue;}
+    const entries=byUrl.get(key)??[];
+    entries.push(local);byUrl.set(key,entries);
+  }
   const used = new Set(current.map(source => source.id));
   const result = mode === "merge" ? [...current] : [];
   for (const source of backup.sources) {
-    const local = byUrl.get(sourceKey(source.url));
+    const matches=byUrl.get(sourceKey(source.url))??[];
+    if(matches.length>1)throw new Error("Multiple local entries match this backup source. Resolve duplicates before restoring.");
+    const local=matches[0];
     if (mode === "merge" && local) continue;
-    let id = local?.id ?? source.id;
+    let id = local ? String(local.id) : source.id;
     if (!local && used.has(id)) {
       do { id = crypto.randomUUID(); } while (used.has(id));
     }
     used.add(id);
     const localOnly = local && !source.packageIdentity ? Object.fromEntries(
       ["portableDirectory","portableExecutable","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
-        .filter(key => Object.hasOwn(local,key)&&(local.portableDirectory||!source.appIdentifier||local.appIdentifier===source.appIdentifier)).map(key => [key,local[key]])
+        .filter(key => Object.hasOwn(local,key)).map(key => [key,local[key]])
     ) : local&&source.packageIdentity&&validNativeOptions(local.nativeOptions,source.packageIdentity)?{nativeOptions:local.nativeOptions}:{};
     const privacy=local&&!source.packageIdentity&&isPrivateProvider(local.privateProvider)?{privateProvider:local.privateProvider}:{};
-    result.push({ ...source, ...localOnly, ...privacy, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    // A replacement may change tracking preferences, not rebind an existing local installation.
+    const binding=local&&!source.packageIdentity?{appIdentifier:local.appIdentifier}:{};
+    result.push({ ...source, ...localOnly, ...privacy, ...binding, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
+  if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;
 }
 
 /** Map portable library preferences to the IDs of the actual restored catalog. */
 export function restoreLibraryPreferences(backup: Backup, sources: { id: string; url: string }[], current: Record<string, unknown>, mode: "merge" | "replace",restoreSchedule=false): Record<string, unknown> {
   const ids = sources.map(source => source.id);
-  const byUrl = new Map(sources.map(source => [sourceKey(source.url), source.id]));
+  const idSet=new Set(ids);
+  const byUrl = new Map<string,string>();
+  for(const source of sources){try{byUrl.set(sourceKey(source.url),source.id);}catch{/* Unmatched legacy URL; no imported preferences target it. */}}
   const remap = new Map(backup.sources.map(source => [source.id, byUrl.get(sourceKey(source.url))]));
   const incoming = safePreferences(backup.settings.plugins, backup.sources.map(source => source.id));
   const result = { ...current };
   for (const key of ["favorites", "pinned"]) {
-    if (!Array.isArray(incoming[key])) continue;
+    if (!Array.isArray(incoming[key])) {
+      if(Array.isArray(current[key]))result[key]=current[key].filter(id=>typeof id==="string"&&idSet.has(id));
+      continue;
+    }
     const existing = mode === "merge" && Array.isArray(current[key]) ? current[key] : [];
-    result[key] = [...new Set([...existing, ...incoming[key].map(id => remap.get(id))].filter(id => typeof id === "string" && ids.includes(id)))];
+    result[key] = [...new Set([...existing, ...incoming[key].map(id => remap.get(id))].filter(id => typeof id === "string" && idSet.has(id)))];
   }
+  if (!incoming.libraryOrganization&&current.libraryOrganization)result.libraryOrganization=normalizeOrganization(current.libraryOrganization,ids);
   if (incoming.libraryOrganization) {
     const org = normalizeOrganization(incoming.libraryOrganization, backup.sources.map(source => source.id));
     const local = normalizeOrganization(mode === "merge" ? current.libraryOrganization : undefined, ids);
@@ -295,7 +313,7 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
     const checks={...old};
     if(Object.hasOwn(incoming.updateChecks,"interval"))checks.interval=incoming.updateChecks.interval;
     if(record(incoming.updateChecks.apps)){
-      const apps=record(old.apps)?{...old.apps}:{};
+      const apps=record(old.apps)?Object.fromEntries(Object.entries(old.apps).filter(([id])=>idSet.has(id))):{};
       for(const [id,value] of Object.entries(incoming.updateChecks.apps)){
         const target=remap.get(id);if(!target||!record(value))continue;
         const previous=apps[target];

@@ -186,3 +186,30 @@ test("replacing a catalog cannot silently downgrade an existing private reposito
 });
 
 test("backup rejects case-equivalent Windows native duplicates while preserving separate scopes",()=>{const native=(id,scope,entry)=>({id:entry,repo:"winget/"+id,url:"pkg://winget/"+id+"?source=winget&scope="+scope,packageIdentity:{manager:"winget",id,source:"winget",scope}});const a=native("Vendor.App","user","a"),b=native("vendor.app","user","b");assert.throws(()=>parseBackup(JSON.stringify({...fixture(),sources:[a,b]})));assert.equal(parseBackup(JSON.stringify({...fixture(),sources:[a,native("vendor.app","machine","b")]})).sources.length,2);});
+
+test("replacement never overwrites an existing local app binding or transfers its execution options to another identity",()=>{
+  const backup=parseBackup(JSON.stringify({...fixture(),sources:[{...fixture().sources[0],appIdentifier:"foreign.id"}]}));
+  const local={...backup.sources[0],id:"local",appIdentifier:"local.id",launchEnvironment:"TOKEN=local",lastKnownInstalledVersion:"1"};
+  const [restored]=restoreSources(backup,[local],"replace");
+  assert.equal(restored.appIdentifier,"local.id");
+  assert.equal(restored.launchEnvironment,"TOKEN=local");
+  assert.equal(restored.lastKnownInstalledVersion,"1");
+  const [unbound]=restoreSources(backup,[{...local,appIdentifier:undefined,portableDirectory:"C:/Apps/Test"}],"replace");
+  assert.equal(unbound.appIdentifier,undefined);
+});
+test("restore rejects ambiguous local ownership and combined oversize catalogs",()=>{
+  const backup=parseBackup(JSON.stringify(fixture()));
+  const local=[{id:"one",url:backup.sources[0].url},{id:"two",url:backup.sources[0].url.toUpperCase()}];
+  assert.throws(()=>restoreSources(backup,local,"replace"),/Multiple local entries/);
+  assert.throws(()=>restoreSources(backup,local,"merge"),/Multiple local entries/);
+  const full=Array.from({length:maxBackupSources},(_,i)=>({id:"local-"+i,url:"https://github.com/local/app-"+i}));
+  assert.throws(()=>restoreSources(backup,full,"merge"));
+  assert.equal(restoreSources(backup,[{id:"old",url:"bad legacy URL"}],"replace").length,1);
+});
+test("replace without portable labels removes orphaned local label references",()=>{
+  const backup=parseBackup(JSON.stringify(fixture()));
+  const result=restoreLibraryPreferences(backup,[{id:"app-1",url:backup.sources[0].url}],{favorites:["old","app-1"],pinned:["old"],libraryOrganization:{categories:["Tools"],assignments:{old:["Tools"],"app-1":["Tools"]},tags:{old:["work"]}}},"replace");
+  assert.deepEqual(result.favorites,["app-1"]);
+  assert.deepEqual(result.pinned,[]);
+  assert.deepEqual(result.libraryOrganization,{categories:["Tools"],assignments:{"app-1":["Tools"]},tags:{}});
+});

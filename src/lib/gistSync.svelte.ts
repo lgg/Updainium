@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseBackup } from "./backup.ts";
 import { portableBackupContent } from "./portableBackup.svelte";
 import { getSettings,loadSettings,setSetting,updateSettings,isSettingsFileValid } from "./settings.svelte";
-import { backupHash,normalizeSyncConfig,syncDecision,syncDue,syncIdentity,syncTargetsMain,type SyncConfig,type SyncInterval } from "./gistSync.ts";
+import { backupHash,normalizeSyncConfig,syncCycle,syncDue,syncIdentity,syncTargetsMain,type SyncConfig,type SyncInterval,type SyncSnapshot } from "./gistSync.ts";
 
 const key="plugins.gistSync";
 let busy=$state(false);
@@ -51,42 +51,18 @@ export async function runSync(force=false):Promise<void>{
   const identity=syncIdentity(config),attempt=++generation;
   busy=true;
   const work=async()=>{
-    try{
-      await loadSettings();
-      if(!current(identity,attempt))return;
-      const account=await invoke<{login:string}|null>("github_status");
-      if(!current(identity,attempt))return;
-      if(account?.login.toLowerCase()!==config.login)throw new Error("Sign in to the selected GitHub account.");
-      const snapshot=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
-      if(!current(identity,attempt))return;
-      const content=await portableBackupContent();
-      if(!config.allowPrivateSources&&parseBackup(content).sources.some(source=>source.privateProvider))throw new Error("Private repository identities require separate Gist synchronization consent.");
-      const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(snapshot.content)]);
-      if(!current(identity,attempt))return;
-      const decision=syncDecision(localHash,remoteHash,config.baselineHash);
-      const checked=Date.now();
-      if(decision==="synced"){
-        await patch(identity,attempt,{baselineHash:localHash,baselineRevision:snapshot.revision,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined});
-      }else if(decision==="upload"){
-        if(await backupHash(await portableBackupContent())!==localHash||!current(identity,attempt))return;
-        await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision:snapshot.revision,allowPrivateSources:config.allowPrivateSources===true});
-        if(!current(identity,attempt))return;
-        const confirmed=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
-        if(!current(identity,attempt))return;
-        if(await backupHash(confirmed.content)!==localHash){
-          await patch(identity,attempt,{status:"conflict",lastChecked:checked,error:undefined});
-          return;
-        }
-        await patch(identity,attempt,{baselineHash:localHash,baselineRevision:confirmed.revision,lastChecked:checked,lastSync:Date.now(),status:"synced",failures:0,error:undefined});
-      }else{
-        await patch(identity,attempt,{status:decision,lastChecked:checked,failures:0,error:undefined});
-      }
-    }catch(cause){
-      if(current(identity,attempt)){
-        const error=cause instanceof Error?cause.message:String(cause);
-        await patch(identity,attempt,{status:"error",lastChecked:Date.now(),failures:Math.min(10,(config.failures??0)+1),error:error.slice(0,256)});
-      }
-    }
+    await loadSettings();
+    const changes=await syncCycle(config,{
+      active:()=>!!current(identity,attempt)&&isSettingsFileValid(),
+      now:Date.now,
+      account:()=>invoke<{login:string}|null>("github_status"),
+      local:()=>portableBackupContent(),
+      snapshot:()=>invoke<SyncSnapshot>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login}),
+      upload:async(content,expectedRevision)=>{await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});},
+      hash:backupHash,
+      privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider),
+    });
+    if(changes)await patch(identity,attempt,changes);
   };
   running=work();
   try{await running;}finally{running=undefined;busy=false;}
