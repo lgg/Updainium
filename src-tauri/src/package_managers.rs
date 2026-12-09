@@ -68,7 +68,7 @@ fn discover_with(platform: &str, dirs: &[PathBuf], check: impl Fn(&Path) -> bool
     }).collect()
 }
 
-pub(super) fn require_enabled(directory:&Path,manager:&str)->Result<(),String>{
+pub fn require_enabled(directory:&Path,manager:&str)->Result<(),String>{
     if !is_manager_id(manager)||!crate::external_store::enabled_managers(directory)?.iter().any(|id|id==manager){return Err("Package manager is disabled on this device.".into());}
     Ok(())
 }

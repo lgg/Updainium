@@ -21,7 +21,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration} from "#lib/nativeMigration";
-  import { packageIdentity, packageUrl, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, type NativeOptions, type NativeArchitecture, type NativeActionKind, possiblePackageDuplicates, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -614,7 +614,7 @@ const downloadStatusLabel = $derived(
     if(verified.installed!==preview.installed||verified.to!==preview.to||!installedSourceIsCurrent(source)||anyOperationInFlight())throw new Error(t("nativeManagers.migrationBlocked"));
     await updateSettings(current=>{
       const original=current.sources.find(item=>item.id===source.id);
-      if(!original||installedSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.url===verified.to))throw new Error(t("nativeManagers.migrationBlocked"));
+      if(!original||installedSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity)))throw new Error(t("nativeManagers.migrationBlocked"));
       const replacement={...verified.replacement,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely};
       return {...current,sources:current.sources.map(item=>item.id===source.id?replacement:item)};
     });
@@ -625,7 +625,7 @@ const downloadStatusLabel = $derived(
 
   async function importNativePackages(items:PackageIdentity[]):Promise<void>{
     if(!ready||adding||anyOperationInFlight()||!isSettingsFileValid())throw new Error(t("external.invalidCatalog"));
-    const existing=new Set(sources.map(source=>source.url));
+    const existing=new Set(sources.flatMap(source=>source.packageIdentity?[packageIdentityKey(source.packageIdentity)]:[]));
     const additions:TrackedSource[]=[];
     const possible:string[]=[];
     for(const input of items){
@@ -633,9 +633,10 @@ const downloadStatusLabel = $derived(
       if(!identity)throw new Error(t("nativeManagers.invalidIdentity"));
       if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
       const url=packageUrl(identity);
-      if(existing.has(url))continue;
-      existing.add(url);
-      possible.push(...possiblePackageDuplicates([...sources,...additions],identity));
+      const key=packageIdentityKey(identity);
+      if(existing.has(key))continue;
+      existing.add(key);
+      possible.push(...packageDuplicateMatches([...sources,...additions],identity).map(match=>match.repo+" ("+t("nativeManagers.duplicate."+match.kind)+")"));
       additions.push({id:crypto.randomUUID(),repo:identity.manager+"/"+identity.id,url,packageIdentity:identity,version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",addedAt:new Date().toISOString()});
     }
     if(!additions.length)return;
@@ -644,8 +645,8 @@ const downloadStatusLabel = $derived(
     if(pageDisposed||anyOperationInFlight())return;
     // Commit against the current settings so a concurrent import cannot replace the catalog.
     await updateSettings(current=>{
-      const urls=new Set(current.sources.map(source=>source.url));
-      const next=additions.filter(source=>!urls.has(source.url)&&source.packageIdentity&&managerEnabled(current.plugins.nativeManagers,source.packageIdentity.manager));
+      const urls=new Set(current.sources.flatMap(source=>source.packageIdentity?[packageIdentityKey(source.packageIdentity)]:[]));
+      const next=additions.filter(source=>source.packageIdentity&&!urls.has(packageIdentityKey(source.packageIdentity))&&managerEnabled(current.plugins.nativeManagers,source.packageIdentity.manager));
       if(current.sources.length+next.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
       return {...current,sources:[...current.sources,...next]};
     });
@@ -821,11 +822,11 @@ const downloadStatusLabel = $derived(
           const identity=packageIdentity(JSON.parse(action.payload??"null"));
           if(!identity)throw Error(t("nativeManagers.invalidIdentity"));
           if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw Error(t("nativeManagers.disabled"));
-          const existing=sources.find(item=>item.url===packageUrl(identity));
+          const existing=sources.find(item=>item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity));
           showLibrary();
           if(existing){selectedSourceId=existing.id;break;}
           await importNativePackages([identity]);
-          const tracked=sources.find(item=>item.url===packageUrl(identity));
+          const tracked=sources.find(item=>item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity));
           if(tracked)selectedSourceId=tracked.id;
           break;
         }

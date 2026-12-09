@@ -960,7 +960,7 @@
     "importSelected": "Track selected packages ({count})",
     "importHint": "Only rows with an exact package, source and scope can be tracked. Tracking does not install or remove software.",
     "invalidIdentity": "Invalid package identity.",
-    "confirmImport": "Track {count} packages? Possible duplicate names (not proof of identical software): {duplicates}. Existing tracking entries will not be switched or removed.",
+    "confirmImport": "Track {count} packages? Related catalog entries: {duplicates}. Existing tracking entries will not be switched or removed. Only exact package identities are duplicates; other matches need review.",
     "imported": "Package tracking entries added.",
     "unknownInstalled": "Installed state is not confirmed.",
     "installedVersion": "Installed version",
@@ -992,7 +992,14 @@
     "unsupportedAction": "This manager or installation scope does not support the requested operation.",
     "operationUnavailable": "The requested operation is not available for the current confirmed package state.",
     "interactive": "Allow interactive installer",
-    "optionsReview": "Installer options: {architecture}, {mode}."
+    "optionsReview": "Installer options: {architecture}, {mode}.",
+    "readOnly": "This manager has no supported installation or removal operations.",
+    "duplicate": {
+      "exact-package": "same package and scope",
+      "different-scope-or-source": "different scope or source",
+      "os-identifier": "matching OS identifier; verify ownership",
+      "name-only": "similar name only"
+    }
   },
   "gistSync": {
     "title": "Automatic Gist backup",
@@ -1043,6 +1050,7 @@
     "title": "Search repositories and package managers",
     "chooseSources": "Choose the enabled sources to query. Only selected sources receive your search.",
     "noSources": "No search sources are available. Configure GitHub access or enable a supported package manager in Settings.",
-    "trackScope": "Track package ({scope})"
+    "trackScope": "Track package ({scope})",
+    "trackReadOnly": "Track for inventory ({scope})"
   }
 }

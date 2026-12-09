@@ -184,3 +184,5 @@ test("replacing a catalog cannot silently downgrade an existing private reposito
   assert.equal(restored.id,"local-private");
   assert.equal(restored.privateProvider,"github");
 });
+
+test("backup rejects case-equivalent Windows native duplicates while preserving separate scopes",()=>{const native=(id,scope,entry)=>({id:entry,repo:"winget/"+id,url:"pkg://winget/"+id+"?source=winget&scope="+scope,packageIdentity:{manager:"winget",id,source:"winget",scope}});const a=native("Vendor.App","user","a"),b=native("vendor.app","user","b");assert.throws(()=>parseBackup(JSON.stringify({...fixture(),sources:[a,b]})));assert.equal(parseBackup(JSON.stringify({...fixture(),sources:[a,native("vendor.app","machine","b")]})).sources.length,2);});

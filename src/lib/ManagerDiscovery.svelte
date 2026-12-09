@@ -4,8 +4,8 @@
   import { t } from "./i18n";
   import { getSettings, setSetting } from "./settings.svelte";
   import { enabledManagerIds, managerEnabled } from "./packageIdentity";
-  type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[]};
-  import { identityFromRow,packageUrl,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
+  type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[];operations:Record<string,string[]>};
+  import { identityFromRow,packageIdentityKey,packageUrlKey,uniqueInventoryIdentities,toggleInventorySelection,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
   let {onImport,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
   const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers));
   async function toggle(id:string,checked:boolean){
@@ -18,11 +18,13 @@
   let resultPage=$state(1);
   const pageSize=100;
   const visibleRows=$derived((result?.packages??[]).slice((resultPage-1)*pageSize,resultPage*pageSize));
-  const importable=$derived((result?.packages??[]).map(row=>identityFromRow(result!.manager,row)).filter((row):row is PackageIdentity=>!!row));
+  const importable=$derived(result?uniqueInventoryIdentities(result):[]);
+  const importableKeys=$derived(new Set(importable.map(packageIdentityKey)));
+  const existingKeys=$derived(new Set(existing.map(url=>{try{return packageUrlKey(url);}catch{return url;}})));
   async function importSelected(){
     if(!onImport||busy||!selectedKeys.length||(single&&selectedKeys.length!==1))return;
     busy=true;error="";
-    try{await onImport(importable.filter(row=>selectedKeys.includes(packageUrl(row))&&!existing.includes(packageUrl(row))));selectedKeys=[];}
+    try{await onImport(importable.filter(row=>selectedKeys.includes(packageIdentityKey(row))&&!existingKeys.has(packageIdentityKey(row))));selectedKeys=[];}
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   let managers=$state<Manager[]>([]);
@@ -38,7 +40,7 @@
   onDestroy(cancel);
   const manager=$derived(managers.find(row=>row.id===selected));
   async function discover(){
-    if(busy)return;busy=true;error="";result=null;
+    if(busy)return;busy=true;error="";result=null;selectedKeys=[];resultPage=1;
     try{managers=await invoke<Manager[]>("discover_package_managers");loaded=true;if(!managers.some(row=>row.id===selected&&row.executableFound&&managerEnabled(enabled,row.id)))selected="";}
     catch(cause){error=String(cause);}finally{busy=false;}
   }
@@ -78,6 +80,7 @@
           <button type="submit" disabled={busy||!query.trim()}>{t("nativeManagers.search")}</button>
         </form>
       {/if}
+      {#if Object.keys(manager.operations).length}<p>{Object.entries(manager.operations).map(([scope,ops])=>scope+": "+ops.join(", ")).join(" · ")}</p>{:else}<p>{t("nativeManagers.readOnly")}</p>{/if}
       {#if !manager.capabilities.length}<p>{t("nativeManagers.unsupported")}</p>{/if}
     {/if}
   {/if}
@@ -90,7 +93,7 @@
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
         {#each visibleRows as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))||(single&&selectedKeys.length>0&&!selectedKeys.includes(packageUrl(identity)))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if onImport && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
       {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}

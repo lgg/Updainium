@@ -1,7 +1,7 @@
 import { t } from "./i18n.ts";
 import {normalizeAppearance,type PortableAppearance} from "./appearanceModel.ts";
 import { normalizeOrganization } from "./libraryOrganization.ts";
-import { packageIdentity, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
+import { packageIdentity, packageUrlKey, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
@@ -101,6 +101,7 @@ function safePreferences(input: unknown, ids: string[]): Record<string, unknown>
 
 export function sourceKey(url: string): string {
   const parsed = new URL(url);
+  if(parsed.protocol==="pkg:")return packageUrlKey(url);
   const key = parsed.href.replace(/\/$/, "");
   return parsed.hostname === "github.com" ? key.toLowerCase() : key;
 }

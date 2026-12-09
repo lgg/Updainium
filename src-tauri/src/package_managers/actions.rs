@@ -57,8 +57,15 @@ fn identity_tokens(id:&Identity)->bool{
 fn version_safe(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&!value.starts_with('-')&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
 }
+fn identity_eq(manager:&str,left:&str,right:&str)->bool{
+    if matches!(manager,"winget"|"msstore"|"scoop"|"chocolatey"){left.eq_ignore_ascii_case(right)}else{left==right}
+}
+fn same_identity(left:&Identity,right:&Identity)->bool{
+    left.manager==right.manager&&left.scope==right.scope&&left.variant==right.variant&&identity_eq(&left.manager,&left.id,&right.id)&&identity_eq(&left.manager,&left.source,&right.source)
+}
 fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
-    let mut matched=result.packages.iter().filter(|row|row.id==identity.id&&row.source.as_deref()==Some(identity.source.as_str())&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
+    if result.manager!=identity.manager{return Err("Package result belongs to another manager.".into());}
+    let mut matched=result.packages.iter().filter(|row|identity_eq(&identity.manager,&row.id,&identity.id)&&row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
     let Some(row)=matched.next()else{
         return if result.truncated{Err("Package inventory is incomplete; absence cannot be verified.".into())}else{Ok(None)};
     };
@@ -98,6 +105,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     if matched.next().is_some(){return Err("Catalog ID is ambiguous.".into());}
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
+    if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|same_identity(&identity,&other))){return Err("The same native installation is tracked more than once. Resolve the duplicate entries first.".into());}
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
     if request.kind==Kind::Update{
         let target=request.target.as_deref().ok_or("Missing update version.")?;
@@ -114,7 +122,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
     let installed_inventory=inventory(identity,false)?;
-    if identity.manager=="scoop"&&(installed_inventory.truncated||installed_inventory.packages.iter().any(|row|row.id.eq_ignore_ascii_case(&identity.id)&&(row.source.as_deref()!=Some(identity.source.as_str())||row.scope.as_deref()!=Some(identity.scope.as_str())))){return Err("Scoop installation ownership is ambiguous or inventory is incomplete.".into());}
+    if identity.manager=="scoop"&&(installed_inventory.truncated||installed_inventory.packages.iter().any(|row|row.id.eq_ignore_ascii_case(&identity.id)&&(!row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))||row.scope.as_deref()!=Some(identity.scope.as_str())))){return Err("Scoop installation ownership is ambiguous or inventory is incomplete.".into());}
     if identity.manager=="flatpak"&&installed_inventory.packages.iter().any(|row|row.id==identity.id&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant&&row.source.as_deref()!=Some(identity.source.as_str())){return Err("A Flatpak reference is installed from another remote. Review the catalog identity.".into());}
     if identity.manager=="homebrew"&&installed_inventory.packages.iter().any(|row|row.id!=identity.id&&row.id.rsplit('/').next()==identity.id.rsplit('/').next()&&row.source.as_deref()==Some(identity.source.as_str())){return Err("A Homebrew package with the same name is installed from another tap.".into());}
     let before=observed(&installed_inventory,identity)?;
@@ -178,6 +186,10 @@ mod tests{
         let mut r=request();r.identity.source="https:".into();assert!(args(&r).is_err());
         r.identity=Identity{manager:"scoop".into(),id:"C:evil".into(),source:"main".into(),scope:"user".into(),variant:None};assert!(args(&r).is_err());
         r.identity=Identity{manager:"homebrew".into(),id:"owner//formula".into(),source:"formula".into(),scope:"prefix".into(),variant:None};assert!(args(&r).is_err());
+    }
+    #[test]fn identity_equivalence_preserves_scope_and_non_windows_case(){
+        let mut left=request().identity;let mut right=left.clone();right.id=right.id.to_ascii_lowercase();assert!(!same_identity(&left,&right));
+        left.manager="winget".into();right.manager="winget".into();assert!(same_identity(&left,&right));right.scope="machine".into();assert!(!same_identity(&left,&right));
     }
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());

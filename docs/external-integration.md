@@ -111,3 +111,5 @@ Discovery reports platform support, executable availability, query capabilities 
 ### Native tracking and operation review
 
 `native-track '{"manager":"winget","id":"Vendor.App","source":"winget","scope":"user"}'` opens a confirmed tracking import. Existing identical entries are selected without duplication. `native-install --id ID`, `native-update --id ID`, and `native-uninstall --id ID` refresh the selected tracked package and open the ordinary GUI confirmation for that exact supported operation. An unavailable, disabled, ambiguous, pinned or stale operation is rejected. CLI success means dispatch only; there is no unattended native mutation. Deep links use the same verb and a URL-encoded `json` or `id` argument.
+
+All explicit native CLI queries now honor the same persisted local opt-in as GUI queries. `managers` remains a local executable discovery query and does not run disabled managers. Disabled native integrations return an error before executing any subprocess.

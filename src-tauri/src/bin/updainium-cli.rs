@@ -98,7 +98,10 @@ fn protocol_command(register: bool) -> Result<serde_json::Value,String> {
 }
 
 fn manager_query(manager:&str,request:package_managers::ManagerQuery)->Result<(),String>{
+    let directory=external_store::config_dir()?;
+    package_managers::require_enabled(&directory,manager)?;
     let result=package_managers::query(manager,request)?;
+    package_managers::require_enabled(&directory,manager)?;
     println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"result":result}));
     Ok(())
 }

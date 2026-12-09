@@ -74,13 +74,14 @@
     finally{if(!disposed&&generation===request)busy=false;}
   }
   function candidates(source:string,row:NativePackage):PackageIdentity[]{
-    if(row.scope){const id=identityFromRow(source,row);return id&&nativeActionSupported(id,"install")?[id]:[];}
+    if(!managerEnabled(getSettings().plugins.nativeManagers,source))return [];
+    if(row.scope){const id=identityFromRow(source,row);return id?[id]:[];}
     if(source==="scoop") {const id=identityFromRow(source,{...row,scope:"user"});return id&&nativeActionSupported(id,"install")?[id]:[];}
-    if(source==="winget"||source==="msstore")return ["user","machine"].flatMap(scope=>{const id=identityFromRow(source,{...row,scope});return id&&nativeActionSupported(id,"install")?[id]:[];});
+    if(source==="winget"||source==="msstore")return ["user","machine"].flatMap(scope=>{const id=identityFromRow(source,{...row,scope});return id?[id]:[];});
     return [];
   }
   async function track(identity:PackageIdentity){
-    if(!onTrack||busy)return;
+    if(!onTrack||busy||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))return;
     busy=true;error="";
     try{await onTrack([identity]);}catch(cause){error=String(cause);}finally{busy=false;}
   }
@@ -114,7 +115,7 @@
       {:else}
         {#if outcome.value.partial}<p>{t("nativeManagers.truncated")}</p>{/if}
         {#if !outcome.value.rows.length}<p>{t("repositorySearch.noResults")}</p>{/if}
-        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t("unifiedSearch.trackScope",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
+        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t(nativeActionSupported(identity,"install")?"unifiedSearch.trackScope":"unifiedSearch.trackReadOnly",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
         {#if outcome.value.rows.length>50}<div class="pager"><button type="button" disabled={busy||(nativePages[outcome.source]??1)<=1} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)-1}}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page:nativePages[outcome.source]??1})}</span><button type="button" disabled={busy||(nativePages[outcome.source]??1)*50>=outcome.value.rows.length} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)+1}}>{t("repositorySearch.next")}</button></div>{/if}
       {/if}</section>
     {/each}

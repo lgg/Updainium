@@ -37,6 +37,17 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
 export function packageUrl(identity:PackageIdentity):string{
   return "pkg://"+identity.manager+"/"+encodeURIComponent(identity.id)+"?source="+encodeURIComponent(identity.source)+"&scope="+encodeURIComponent(identity.scope)+(identity.variant?"&variant="+encodeURIComponent(identity.variant):"");
 }
+// Windows package identifiers and Scoop bucket names are case-insensitive.
+const caseInsensitiveManagers=new Set<ManagerId>(["winget","msstore","scoop","chocolatey"]);
+export function packageIdentityKey(identity:PackageIdentity):string{
+  return packageUrl(caseInsensitiveManagers.has(identity.manager)?{...identity,id:identity.id.toLowerCase(),source:identity.source.toLowerCase()}:identity);
+}
+export function packageUrlKey(url:string):string{
+  const parsed=new URL(url);
+  if(parsed.protocol!=="pkg:")return url;
+  const id=packageIdentity({manager:parsed.hostname,id:decodeURIComponent(parsed.pathname.slice(1)),source:parsed.searchParams.get("source"),scope:parsed.searchParams.get("scope"),variant:parsed.searchParams.get("variant")??undefined});
+  return id&&packageUrl(id)===url?packageIdentityKey(id):url;
+}
 export function validPackageSource(value:Record<string,unknown>):boolean{
   const identity=packageIdentity(value.packageIdentity);
   if(!identity)return false;
@@ -49,7 +60,7 @@ export function identityFromRow(manager:string,row:NativePackage):PackageIdentit
 }
 export function installedPackageVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   if(result.manager!==identity.manager)throw new Error("Package result belongs to a different manager.");
-  const matched=result.packages.filter(row=>{const key=identityFromRow(result.manager,row);return key&&packageUrl(key)===packageUrl(identity);});
+  const matched=result.packages.filter(row=>{const key=identityFromRow(result.manager,row);return key&&packageIdentityKey(key)===packageIdentityKey(identity);});
   if(matched.length>1)throw new Error("More than one installed package matches this identity.");
   if(matched.length===1)return matched[0].version||undefined;
   return result.truncated?undefined:null;
@@ -82,7 +93,42 @@ export function nativeActionSupported(identity:PackageIdentity,kind:NativeAction
   if(identity.manager==="snap")return /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/.test(identity.id)&&identity.id.length<=40;
   return true;
 }
-export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
-  const name=identity.id.split("/").at(-1)?.toLowerCase();
-  return sources.filter(source=>(source.packageIdentity?.id.split("/").at(-1)??source.repo.split("/").at(-1))?.toLowerCase()===name).map(source=>source.repo);
+export type DuplicateCandidate={repo:string;url?:string;packageIdentity?:PackageIdentity;appIdentifier?:string;portableDirectory?:string};
+export type DuplicateMatch={repo:string;kind:"exact-package"|"different-scope-or-source"|"os-identifier"|"name-only"};
+function nativeName(identity:PackageIdentity):string{
+  const leaf=identity.id.split("/").at(-1)??identity.id;
+  if(identity.manager==="apt")return leaf.split(":")[0];
+  if(identity.manager==="dnf")return leaf.slice(0,leaf.lastIndexOf("."));
+  if(identity.manager==="winget"||identity.manager==="flatpak")return leaf.split(".").at(-1)??leaf;
+  return leaf;
+}
+function comparableName(value:string):string{return value.toLowerCase().replace(/[^a-z0-9]/g,"");}
+export function packageDuplicateMatches(sources:DuplicateCandidate[],identity:PackageIdentity):DuplicateMatch[]{
+  const key=packageIdentityKey(identity),name=comparableName(nativeName(identity));
+  const result:DuplicateMatch[]=[];
+  for(const source of sources){
+    const other=source.packageIdentity;
+    if(other&&packageIdentityKey(other)===key){result.push({repo:source.repo,kind:"exact-package"});continue;}
+    if(other&&other.manager===identity.manager&&packageIdentityKey({...other,source:identity.source,scope:identity.scope,variant:identity.variant})===key){result.push({repo:source.repo,kind:"different-scope-or-source"});continue;}
+    if(!other&&!source.portableDirectory&&source.appIdentifier&&(["apt","dnf","flatpak"].includes(identity.manager))&&source.appIdentifier===identity.id){result.push({repo:source.repo,kind:"os-identifier"});continue;}
+    const candidate=other?nativeName(other):source.repo.split("/").at(-1)??source.repo;
+    if(name.length>=2&&comparableName(candidate)===name)result.push({repo:source.repo,kind:"name-only"});
+  }
+  return result;
+}
+export function possiblePackageDuplicates(sources:DuplicateCandidate[],identity:PackageIdentity):string[]{
+  return packageDuplicateMatches(sources,identity).map(match=>match.repo);
+}
+// Inventory rows must be uniquely selectable; pagination cannot change selections.
+export function uniqueInventoryIdentities(result:NativeQueryResult):PackageIdentity[]{
+  const unique=new Map<string,PackageIdentity|null>();
+  for(const row of result.packages){
+    const id=identityFromRow(result.manager,row);if(!id||!row.version)continue;
+    const key=packageIdentityKey(id);
+    unique.set(key,unique.has(key)?null:id);
+  }
+  return [...unique.values()].filter((id):id is PackageIdentity=>id!==null);
+}
+export function toggleInventorySelection(current:string[],key:string,checked:boolean,single=false):string[]{
+  return checked?(single?[key]:[...new Set([...current,key])]):current.filter(value=>value!==key);
 }
