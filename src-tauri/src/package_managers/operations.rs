@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::{time::Instant,fs,io::{Read,Write}};
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub candidate:Option<String>,pub command:Vec<String>,pub token:String}
+pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub candidate:Option<String>,pub program:String,pub command:Vec<String>,pub token:String}
 struct StoredPlan{plan:Plan,created:Instant,executable:std::path::PathBuf,commit:Option<String>}
 #[derive(Default)]
 pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>}
@@ -96,16 +96,55 @@ fn options_from(source:&serde_json::Value,p:&PackageIdentity)->Result<PackageOpt
     }
     Ok(options)
 }
-fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions)->Result<Vec<String>,String>{
+fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Option<&str>,candidate:Option<&str>)->Result<Vec<String>,String>{
     let a=adapter(&p.manager)?;
     let mutation=a.mutation.ok_or("Native changes are unavailable for this adapter.")?;
     let mut result=mutation(p,action)?;
     if action!="uninstall"&&p.manager=="winget"{
         if let Some(architecture)=&options.architecture{result.extend(["--architecture".into(),architecture.clone()]);}
-        if let Some(version)=&options.version{result.extend(["--version".into(),version.clone()]);}
+        if let Some(version)=candidate{
+            if !valid_option_version(version){return Err("WinGet candidate version cannot be safely passed as an exact argument.".into());}
+            result.extend(["--version".into(),version.into()]);
+        }
         if action=="install"{if let Some(location)=&options.location{result.extend(["--location".into(),location.clone()]);}}
     }
+    if p.manager=="apt"&&action!="uninstall"{
+        let version=candidate.filter(|v|valid_option_version(v)).ok_or("An exact APT candidate is required.")?;
+        *result.last_mut().ok_or("Missing APT target.")?=format!("{}={version}",p.id);
+    }
+    if p.manager=="chocolatey"&&action=="uninstall"{
+        let version=from.filter(|v|valid_option_version(v)).ok_or("An exact installed Chocolatey version is required.")?;
+        result.extend(["--version".into(),version.into()]);
+    }
     Ok(result)
+}
+#[cfg(target_os="linux")]
+fn privileged_program(path:&str)->Result<std::path::PathBuf,String>{
+    use std::os::unix::fs::MetadataExt;
+    let path=std::fs::canonicalize(path).map_err(|_|"Required system executable is unavailable.")?;
+    let meta=std::fs::metadata(&path).map_err(|_|"Cannot inspect system executable.")?;
+    if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0||meta.mode()&0o111==0{return Err("System executable is not root-owned and protected.".into());}
+    Ok(path)
+}
+pub(super) fn mutation_environment_available(p:&PackageIdentity)->bool{
+    if !matches!(p.manager.as_str(),"apt"|"pacman"){return true;}
+    #[cfg(target_os="linux")]{
+        privileged_program("/usr/bin/pkexec").is_ok()&&if p.manager=="apt"{privileged_program("/usr/bin/apt-get").is_ok()&&privileged_program("/usr/bin/dpkg").is_ok()}else{privileged_program("/usr/bin/pacman").is_ok()}
+    }
+    #[cfg(not(target_os="linux"))]{false}
+}
+fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>)->Result<(std::path::PathBuf,Vec<String>),String>{
+    if matches!(p.manager.as_str(),"apt"|"pacman"){
+        #[cfg(target_os="linux")]{
+            let program=if p.manager=="pacman"{"/usr/bin/pacman"}else if action=="uninstall"{"/usr/bin/dpkg"}else{"/usr/bin/apt-get"};
+            let native=privileged_program(program)?;
+            let pkexec=privileged_program("/usr/bin/pkexec")?;
+            command.insert(0,native.to_str().ok_or("Unsupported system executable path.")?.to_owned());
+            return Ok((pkexec,command));
+        }
+        #[cfg(not(target_os="linux"))]{return Err("System mutation is unavailable on this platform.".into());}
+    }
+    Ok((exe.to_owned(),command))
 }
 fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<PackageOptions,String>{
     if read_pending(dir)?.is_some(){return Err("Reconcile the unfinished native package operation first.".into());}
@@ -148,6 +187,11 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
     match action{
         "install"=>{
             if a.observe.is_none(){return Err("New installations require exact installed identity detection.".into());}
+            if identity.manager=="apt"{
+                let version=apt::exact_candidate(identity)?.ok_or("Exact APT candidate is unavailable.")?;
+                apt::validate_new_install(identity,&version)?;
+                return Ok(Some(version));
+            }
             let search=a.search.ok_or("Installation requires exact remote lookup.")?;
             let rows=search(exe,&lookup_term(identity))?;
             let mut rows=rows.iter().filter(|row|remote_matches(&row.identity,identity));
@@ -161,7 +205,10 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
             if result.state!="available"||result.installed_version!=*from{return Err("No verified native update is available. Refresh installed state.".into());}
             Ok(result.candidate_version)
         },
-        "uninstall"=>Ok(None),
+        "uninstall"=>{
+            if identity.manager=="apt"{apt::protect_remove(exe,identity)?;}
+            Ok(None)
+        },
         _=>Err("Unsupported native action.".into())
     }
 }
@@ -186,15 +233,16 @@ fn revision_marker(exe:&Path,identity:&PackageIdentity)->Result<Option<String>,S
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
     let options=checked_source(dir,&identity,&action)?;
-    let command=operation_args(&identity,&action,&options)?;
-    let enabled=enabled_from_settings(dir)?;
+     let enabled=enabled_from_settings(dir)?;
     let from=observed(&identity,&enabled)?;
     if (action=="install"&&from.is_some())||(action!="install"&&from.is_none()){return Err("Package installation state does not match the requested action.".into());}
     let (a,exe)=active_adapter(&identity.manager,&enabled)?;
     let candidate=review_candidate(&a,&exe,&identity,&action,&from,&options)?;
+    let (program,command)=execution(&exe,&identity,&action,operation_args(&identity,&action,&options,from.as_deref(),candidate.as_deref())?)?;
+    let program=program.to_str().ok_or("Unsupported native executable path.")?.to_owned();
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
-    Ok(Plan{identity,action,from,candidate,command,token})
+    Ok(Plan{identity,action,from,candidate,program,command,token})
 }
 static PLAN_SEQUENCE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 #[tauri::command]
@@ -229,20 +277,20 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let from=observed(&p.identity,&enabled)?;
         if from!=p.from{return Err("Installed version changed. Review a new plan.".into());}
         let (a,exe)=active_adapter(&p.identity.manager,&enabled)?;
-        let args=operation_args(&p.identity,&p.action,&options)?;
-        if exe!=stored.executable||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
         let candidate=review_candidate(&a,&exe,&p.identity,&p.action,&from,&options)?;
         if candidate!=p.candidate{return Err("The native candidate changed. Review a new plan.".into());}
+        let (program,args)=execution(&exe,&p.identity,&p.action,operation_args(&p.identity,&p.action,&options,from.as_deref(),candidate.as_deref())?)?;
+        if exe!=stored.executable||program.to_str()!=Some(p.program.as_str())||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
         if let Some(commit)=&stored.commit{
             if revision_marker(&exe,&p.identity)?.as_ref()!=Some(commit){return Err("Installed native revision changed. Review a new plan.".into());}
         }
         // Failures after starting a mutating process are ambiguous until its installed state can be checked.
         begin_pending(&dir,&PendingNative::from_plan(&p))?;
-        let success=runner::mutate(&exe,&args);
+        let success=runner::mutate(&program,&args);
         let after=observed(&p.identity,&enabled);
         match (success,after){
             (Ok(true),Ok(after))=>{
-                let version_matches=options.version.as_ref().is_none_or(|version|after.as_ref()==Some(version));
+                let version_matches=!matches!(p.identity.manager.as_str(),"winget"|"apt")||candidate.as_ref().is_none_or(|version|after.as_ref()==Some(version));
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some()&&version_matches,
                     "update"=>after.is_some()&&version_matches&&(after!=from||stored.commit.as_ref().is_some_and(|before|revision_marker(&exe,&p.identity).is_ok_and(|after|after.is_some_and(|v|v!=*before)))),

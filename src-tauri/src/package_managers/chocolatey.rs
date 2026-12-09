@@ -1,10 +1,13 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{
+    Ok(parse(&local_output(exe)?))
+}
+fn local_output(exe:&Path)->Result<String,String>{
     let version=query(exe,&["--version"])?;
     let major=version.trim().split('.').next().and_then(|v|v.parse::<u32>().ok()).ok_or("Unknown Chocolatey version.")?;
     let output=if major>=2{query(exe,&["list","--limit-output"])?}else{query(exe,&["list","--local-only","--limit-output"])?};
-    Ok(parse(&output))
+    Ok(output)
 }
 fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let (id,v)=line.trim().split_once('|')?;package("chocolatey","local","system",id,v)}).collect()}
 #[cfg(test)]mod tests{use super::*;#[test]fn local_inventory(){assert_eq!(parse("foo|1.2\nbar|2.0\n2 packages installed").len(),2);}}
@@ -66,5 +69,35 @@ fn parse_search(output:&str)->Result<Vec<InstalledPackage>,String>{
         assert_ne!(result[0].identity,package("chocolatey","local","system","foo","2.0").unwrap().identity);
         assert!(parse_search("foo|2.0|extra").is_err());
         assert!(parse_search("unexpected diagnostic").is_err());
+    }
+}
+
+fn local_identity(p:&PackageIdentity)->bool{valid_identity(p)&&p.manager=="chocolatey"&&p.source=="local"&&p.scope=="system"&&p.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))}
+fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
+    if !local_identity(p){return Err("Chocolatey requires an exact local installation identity.".into());}
+    observe_rows(&local_output(exe)?,p)
+}
+fn observe_rows(output:&str,p:&PackageIdentity)->Result<Option<String>,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let (id,version)=line.trim().split_once('|').ok_or("Unexpected Chocolatey local inventory.")?;
+        if !id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||version.contains('|')||package("chocolatey","local","system",id,version).is_none(){return Err("Invalid Chocolatey local inventory.".into());}
+        if id.eq_ignore_ascii_case(&p.id)&&matched.replace(version.to_owned()).is_some(){return Err("Ambiguous Chocolatey installation.".into());}
+    }
+    Ok(matched)
+}
+fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
+    if !local_identity(p)||action!="uninstall"{return Err("Chocolatey native changes require exact local ownership; install/upgrade source cannot be established.".into());}
+    if p.id.eq_ignore_ascii_case("chocolatey"){return Err("Removing the package manager itself is not supported.".into());}
+    Ok(args(&["uninstall",&p.id,"--yes"]))
+}
+#[cfg(test)]mod mutation_tests{
+    use super::*;
+    #[test]fn removal_is_exact_and_no_dependency_cascade(){
+        let p=package("chocolatey","local","system","foo","1").unwrap().identity;
+        assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","foo","--yes"]));
+        assert!(mutation_args(&p,"update").is_err());
+        assert!(observe_rows("foo|1\nFoo|2",&p).is_err());
+        assert_eq!(observe_rows("bar|1",&p).unwrap(),None);
     }
 }

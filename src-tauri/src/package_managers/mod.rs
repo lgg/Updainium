@@ -147,7 +147,7 @@ pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->R
     let Ok((a,_))=active_adapter(&identity.manager,&enabled) else{return Ok(vec![])};
     let mut actions=vec![];
     if a.update_check.is_some(){actions.push("check-update".to_owned());}
-    if let Some(mutation)=a.mutation{
+    if let Some(mutation)=a.mutation.filter(|_|operations::mutation_environment_available(&identity)){
         actions.extend(["install","update","uninstall"].into_iter().filter(|action|mutation(&identity,action).is_ok()&&(*action!="install"||a.search.is_some()&&a.observe.is_some())).map(str::to_owned));
     }
     Ok(actions)
