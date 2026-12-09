@@ -20,7 +20,7 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
   const manager=row.manager as ManagerId;
   const descriptor=managerContract(manager);
   if(!descriptor.scopes.includes(row.scope)||descriptor.sources.length>0&&!descriptor.sources.includes(row.source))return;
-  if(manager==="flatpak" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","system"].includes(row.scope)||!/^([A-Za-z0-9_-]+\.)+[A-Za-z0-9_-]+$/.test(row.id)||typeof row.variant!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.variant)))return;
+  if(manager==="flatpak" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","system"].includes(row.scope)||!/^([A-Za-z0-9][A-Za-z0-9_-]*\.)+[A-Za-z0-9][A-Za-z0-9_-]*$/.test(row.id)||typeof row.variant!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.variant)))return;
   if(manager!=="flatpak"&&row.variant!==undefined)return;
   if((manager==="winget"||manager==="msstore")&&(row.source!==manager||!["user","machine"].includes(row.scope)||! /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(row.id)))return;
   if(manager==="scoop"&&(!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(row.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","machine"].includes(row.scope)))return;

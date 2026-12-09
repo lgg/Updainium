@@ -38,3 +38,12 @@ import {nativeLocationValid} from "../src/lib/packageIdentity.ts";
 test("WinGet locations are local drive paths, not command lines, device names or UNC paths",()=>{assert.equal(nativeLocationValid(String.raw`C:\Apps\Example Folder`),true);for(const path of ["C:\\","C:\\..\\Other","C:\\Apps\\CON","\\\\server\\share","C:\\Apps\\name:stream","C:\\Apps\\trail.","C:\\Apps\\COM1 .txt"])assert.equal(nativeLocationValid(path),false,path);});
 
 test("RPM and native removal capabilities are scoped",()=>{const dnf=identityFromRow("dnf",{id:"curl.x86_64",scope:"system",source:"rpm"})!;assert.equal(nativeActionSupported(dnf,"update"),true);assert.equal(nativeActionSupported(dnf,"install"),false);assert.equal(identityFromRow("dnf",{id:"curl",scope:"system",source:"rpm"}),undefined);const pacman=identityFromRow("pacman",{id:"curl",scope:"system",source:"pacman"})!;assert.equal(nativeActionSupported(pacman,"update"),false);assert.equal(nativeActionSupported(pacman,"uninstall"),true);const scoop=identityFromRow("scoop",{id:"curl",scope:"user",source:"main"})!;assert.equal(nativeActionSupported(scoop,"install"),true);assert.equal(nativeActionSupported({...scoop,scope:"machine"},"install"),false);});
+
+test("native identities reject paths, remote URLs and incomplete qualified names",()=>{
+assert.equal(packageIdentity({manager:"winget",id:"Vendor:App",source:"winget",scope:"user"}),undefined);
+assert.equal(packageIdentity({manager:"scoop",id:"main/curl",source:"main",scope:"user"}),undefined);
+assert.equal(packageIdentity({manager:"homebrew",id:"owner//formula",source:"formula",scope:"prefix"}),undefined);
+assert.equal(packageIdentity({manager:"flatpak",id:"org.example.App",source:"https:",scope:"user",variant:"x86_64/stable"}),undefined);
+assert.ok(packageIdentity({manager:"homebrew",id:"homebrew/core/python@3.12",source:"formula",scope:"prefix"}));
+assert.ok(packageIdentity({manager:"flatpak",id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable"}));
+});

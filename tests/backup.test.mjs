@@ -176,3 +176,11 @@ assert.deepEqual(restoreLibraryPreferences(input,local,preferences,"replace"),pr
 assert.deepEqual(restoreLibraryPreferences(input,local,preferences,"replace",true).updateChecks,{interval:"daily",prefetch:false,apps:{local:{notify:false,interval:"weekly"}}});});
 
 test("backup rejects coerced architecture or pattern fields",()=>{const value=fixture();assert.throws(()=>parseBackup(JSON.stringify({...value,sources:[{...value.sources[0],assetArchitecture:["auto"]}]})));assert.throws(()=>parseBackup(JSON.stringify({...value,sources:[{...value.sources[0],assetPatternMode:["exact"]}]})));});
+
+test("replacing a catalog cannot silently downgrade an existing private repository to public access",()=>{
+  const backup=parseBackup(JSON.stringify(fixture()));
+  const local={...backup.sources[0],id:"local-private",privateProvider:"github"};
+  const [restored]=restoreSources(backup,[local],"replace");
+  assert.equal(restored.id,"local-private");
+  assert.equal(restored.privateProvider,"github");
+});
