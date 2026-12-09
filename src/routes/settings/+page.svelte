@@ -15,23 +15,30 @@
 import { locale, locales, t } from "#lib/i18n";
 
   let portableRoot = $state("");
+  let portableRootBusy = $state(false);
   let defaultPortableRoot = $state("");
   let portableSupported = $state(false);
 
   async function choosePortableRoot(): Promise<void> {
+    if (portableRootBusy || !ready || busy) return;
+    portableRootBusy = true;
     try {
       const path = await openFolderDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
       if (typeof path !== "string") return;
       await updateSettings((current) => ({ ...current, portableRoot: path }));
       portableRoot = path;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+    finally { portableRootBusy = false; }
   }
 
   async function resetPortableRoot(): Promise<void> {
+    if (portableRootBusy || !ready || busy) return;
+    portableRootBusy = true;
     try {
       await updateSettings((current) => ({ ...current, portableRoot: undefined }));
       portableRoot = "";
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+    finally { portableRootBusy = false; }
   }
 
   let backgroundEnabled = $state(false);
@@ -802,10 +809,14 @@ import { locale, locales, t } from "#lib/i18n";
       {#if portableSupported}
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading" style="margin-top: 24px;">
         <h2 id="portable-root-heading">{t("portable.defaultRoot")}</h2>
-        <p>{portableRoot || defaultPortableRoot}</p>
-        <p>{t("portable.defaultRootHint")}</p>
-        <button type="button" onclick={choosePortableRoot}>{t("portable.chooseFolder")}</button>
-        <button type="button" onclick={resetPortableRoot} disabled={!portableRoot}>{t("portable.resetDefault")}</button>
+        <div class="group-body">
+          <p>{t("portable.defaultRootHint")}</p>
+          <div class="portable-root-path" title={portableRoot || defaultPortableRoot}>{portableRoot || defaultPortableRoot}</div>
+          <div class="actions">
+            <button type="button" onclick={choosePortableRoot} disabled={!ready || busy || portableRootBusy}>{t("portable.chooseFolder")}</button>
+            <button class="secondary" type="button" onclick={resetPortableRoot} disabled={!ready || busy || portableRootBusy || !portableRoot}>{t("portable.resetDefault")}</button>
+          </div>
+        </div>
       </section>
       {/if}
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading" style="margin-top: 24px;">
@@ -1030,6 +1041,7 @@ import { locale, locales, t } from "#lib/i18n";
   @media (prefers-reduced-motion: reduce) { .progress-track span { animation: none; width: 100%; } }
   .backup-group { margin-top: 24px; }
   .group-body { padding: 0 26px 24px; }
+  .portable-root-path { padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-raised); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
   .group-body p { color: var(--muted); line-height: 1.55; }
   .group-body .installer-cache-summary { margin: 12px 0 0; color: var(--text); font-weight: 500; }
   .group-body .installer-cache-path { margin: 6px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
@@ -1116,6 +1128,7 @@ import { locale, locales, t } from "#lib/i18n";
     h1 { font-size: 30px; }
     .settings-group { border-radius: 22px; }
     h2 { padding: 19px 20px 10px; }
+    .group-body { padding: 0 20px 20px; }
     .setting-row { min-height: 78px; gap: 14px; padding: 15px 20px; }
   }
   @media (max-width: 420px) {

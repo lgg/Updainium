@@ -271,6 +271,8 @@
     "updateCheckError": "Could not check for updates: {error}"
   },
   "snackbar": {
+    "appRunningNoFocus": "{appName} is already running. Its window could not be activated.",
+    "appFocused": "Switched to {appName}.",
     "updatesAvailable": "Updates available",
     "allUpToDate": "All your apps are up to date",
     "errorCopied": "Error copied to clipboard",
@@ -577,6 +579,7 @@
     "recoveredOriginal": "The original settings were preserved as {file}."
   },
   "detail": {
+    "releaseUnavailable": "Release unavailable",
     "latestRelease": "Latest release",
     "installedVersion": "Installed version",
     "releaseNotes": "Release notes",

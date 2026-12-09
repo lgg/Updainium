@@ -11,7 +11,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import { hasTrackedVersionUpdate } from "#lib/versionComparison";
+  import { hasTrackedVersionUpdate, isInstalledVersionCurrent } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
   import { selectCompatibleRelease } from "#lib/releaseCheck";
@@ -933,14 +933,18 @@ const downloadStatusLabel = $derived(
     }
   }
 
+  function canOpenInstalled(source: TrackedSource): boolean {
+    return isInstalled(source) && (!source.portableDirectory || Boolean(portableStates[source.id]?.executable))
+      && !updateAllInProgress && !anyOperationInFlight();
+  }
+
   async function launchInstalledApp(source: TrackedSource): Promise<void> {
-    if (!isInstalled(source) || launchingApp === source.id || operationInFlight(source)) return;
+    if (!canOpenInstalled(source)) return;
     launchingApp = source.id;
     try {
       if (source.portableDirectory) {
-        if (anyOperationInFlight()) return;
-        const launched = await invoke<boolean>("portable_launch", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, launchArguments: source.launchArguments ?? null, launchEnvironment: source.launchEnvironment ?? null });
-        showSnackbar(t(launched ? "snackbar.appLaunched" : "snackbar.appAlreadyRunning", { appName: appNameFor(source) }), 4000);
+        const result = await invoke<"launched" | "focused" | "running">("portable_launch", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, launchArguments: source.launchArguments ?? null, launchEnvironment: source.launchEnvironment ?? null });
+        showSnackbar(t(result === "launched" ? "snackbar.appLaunched" : result === "focused" ? "snackbar.appFocused" : "snackbar.appRunningNoFocus", { appName: appNameFor(source) }), 4000);
         return;
       }
       const launched = await invoke<boolean>("open_installed_app", {
@@ -1695,16 +1699,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedVersionIsCurrent(source: TrackedSource): boolean {
-    const installed = installedVersionForComparison(source);
-    if (!installed || !source.version) return false;
-    const installedParts = installed.match(/\d+/g)?.map(Number);
-    const latestParts = source.version.match(/\d+/g)?.map(Number);
-    return Boolean(
-      installedParts?.length && latestParts?.length &&
-      Array.from({ length: Math.max(installedParts.length, latestParts.length) }, (_, index) =>
-        (installedParts[index] ?? 0) === (latestParts[index] ?? 0),
-      ).every(Boolean),
-    );
+    return isInstalledVersionCurrent(installedVersionForComparison(source), source.version);
   }
 
   function markUpToDate(source: TrackedSource): void {
@@ -1722,7 +1717,7 @@ const downloadStatusLabel = $derived(
   }
 
   function anyOperationInFlight(): boolean {
-    return downloading !== null || uninstalling !== null || verifying !== null;
+    return downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
@@ -2747,9 +2742,16 @@ const downloadStatusLabel = $derived(
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
               <div class="detail-section-label">{t("detail.latestRelease")}</div>
-              <h2>{selectedSource.version || t("cards.releaseNotChecked")}</h2>
-              <div class="detail-asset">{selectedSource.assetName || (selectedSource.assetExtension ? t("cards.lookingForAsset", { extension: selectedSource.assetExtension }) : t("cards.lookingForAssetGeneric"))}</div>
-              <div class="release-published">{t("cards.releaseDateLabel", { date: releaseDateLabel(selectedSource.releaseDate) })}</div>
+              <h2>{selectedSource.version || (checking.includes(selectedSource.id) ? t("sourceStatus.checking") : selectedSource.releaseCheckSucceeded === false ? t("detail.releaseUnavailable") : t("cards.releaseNotChecked"))}</h2>
+              {#if selectedSource.error}
+                <p class="detail-error" role="status">{selectedSource.error}</p>
+              {/if}
+              {#if selectedSource.assetName || selectedSource.releaseCheckSucceeded !== false}
+                <div class="detail-asset">{selectedSource.assetName || (selectedSource.assetExtension ? t("cards.lookingForAsset", { extension: selectedSource.assetExtension }) : t("cards.lookingForAssetGeneric"))}</div>
+              {/if}
+              {#if selectedSource.releaseDate}
+                <div class="release-published">{t("cards.releaseDateLabel", { date: releaseDateLabel(selectedSource.releaseDate) })}</div>
+              {/if}
             </div>
             {#if isInstalled(selectedSource)}
             <div class="installed-version">
@@ -2796,11 +2798,11 @@ const downloadStatusLabel = $derived(
             {#if selectedSource.portableDirectory}
               <div class="detail-asset">{t("portable.folder")}: {selectedSource.portableDirectory}</div>
               {#if isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable}
-                <p class="app-file-hint">{t("portable.repairHint")}</p>
+                <p class="detail-hint">{t("portable.repairHint")}</p>
                 <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
               {/if}
               {#if isSelfPortable(selectedSource)}
-                <p class="app-file-hint">{t("portable.selfUpdateConfirm")}</p>
+                <p class="detail-hint">{t("portable.selfUpdateConfirm")}</p>
               {/if}
               {#if !isSelfPortable(selectedSource) && portableStates[selectedSource.id]?.rollback}
                 <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource)}>{t("portable.rollback")}</button>
@@ -2878,7 +2880,7 @@ const downloadStatusLabel = $derived(
               </strong>
             </div>
             {#if isInstalled(selectedSource)}
-            <button class="mark-current-button" type="button" title={t("actions.verifyChecksum")} disabled={verifying !== null} style={verifying !== null ? "opacity:0.6;pointer-events:none;cursor:not-allowed;" : ""} onclick={() => verifySource(selectedSource)}>
+            <button class="mark-current-button" type="button" title={t("actions.verifyChecksum")} disabled={!selectedSource.assetUrl || selectedSource.releaseCheckSucceeded === false || anyOperationInFlight() || updateAllInProgress} onclick={() => verifySource(selectedSource)}>
               {verifying === selectedSource.id ? t("actions.verifying") : t("actions.verifyChecksum")}
             </button>
             {/if}
@@ -2973,14 +2975,17 @@ const downloadStatusLabel = $derived(
             <button class="detail-icon-button" type="button" aria-label={t("cards.checkAgain")} data-tooltip={t("cards.checkAgain")} onclick={() => refreshSource(selectedSource)} disabled={checking.includes(selectedSource.id)}>
               <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" class:spinning={checking.includes(selectedSource.id)} aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
             </button>
-            {#if isInstalled(selectedSource)}
-              <button class="detail-icon-button" type="button" aria-label={t("dialogs.openAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.openApp")} onclick={() => void launchInstalledApp(selectedSource)} disabled={launchingApp === selectedSource.id || operationInFlight(selectedSource)}>
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="24px" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M5,21q-0.83,0-1.41-0.59T3,19V5Q3,4.17 3.59,3.59T5,3h7V5H5V19H19V12h2v7q0,0.82-0.59,1.41T19,21H5Zm4.7-5.3L8.3,14.3L17.6,5H14V3h7v7H19V6.4L9.7,15.7Z"/></svg>
-              </button>
-            {/if}
+
             <button class="detail-icon-button" type="button" aria-label={t("dialogs.removeAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.removeApp")} onclick={async () => { if (await removeSource(selectedSource)) selectedSourceId = null; }}>
               <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
             </button>
+            <div class="detail-primary-actions">
+              {#if isInstalled(selectedSource)}
+                <button class="detail-open-button" type="button" disabled={!canOpenInstalled(selectedSource)} onclick={() => void launchInstalledApp(selectedSource)}>
+                  {#if launchingApp === selectedSource.id}<span class="button-spinner"></span>{/if}
+                  {t("actions.open")}
+                </button>
+              {/if}
             <button
               class="detail-install-button"
               class:destructive={!isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
@@ -2991,6 +2996,7 @@ const downloadStatusLabel = $derived(
               {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
               {installActionLabel(selectedSource)}
             </button>
+            </div>
           </div>
         </section>
       {:else}
@@ -3221,7 +3227,7 @@ aria-label={t("dialogs.checkForUpdates")}
                     type="button"
                     aria-label={t("dialogs.openAppAria", { name: appNameFor(source) })}
                     data-tooltip={t("dialogs.openApp")}
-                    disabled={launchingApp === source.id || operationInFlight(source)}
+                    disabled={!canOpenInstalled(source)}
                     onclick={(event) => {
                       event.stopPropagation();
                       void launchInstalledApp(source);
@@ -3725,7 +3731,10 @@ aria-label={t("dialogs.checkForUpdates")}
   .identifier-field-row .add-field { min-width: 0; flex: 1; }
   :global(.identify-button) { flex: 0 0 auto; }
   .identifier-field-row.app-file-drag-over { outline: 2px solid var(--accent, #705394); outline-offset: 4px; }
-  .app-file-hint { margin: -8px 30px 0; color: var(--muted, #56515d); font-size: 12px; }
+  .app-file-hint { margin: 0 30px; color: var(--muted, #56515d); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .detail-hint, .detail-error { margin: 10px 0 0; color: var(--muted, #56515d); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+  .detail-error { color: var(--text); padding: 10px 12px; background: var(--surface-muted); border-radius: 10px; }
+  .mark-current-button:disabled { opacity: .5; cursor: not-allowed; }
   .pattern-preview-panel { display: flex; flex-direction: column; gap: 16px; padding: 22px 38px; border-radius: 32px; background: var(--surface-muted, #eee7f0); }
   .pattern-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .pattern-preview-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -3815,14 +3824,18 @@ aria-label={t("dialogs.checkForUpdates")}
   .download-controls :global(.detail-download):hover { background: var(--surface-muted, #eee7f0); color: var(--accent, #705394); }
   .download-controls :global(.detail-download svg) { width: 16px; height: 16px; }
   .download-controls :global(.detail-download:disabled) { opacity: .5; cursor: not-allowed; }
-  .detail-actions { display: flex; gap: 10px; margin-top: 18px; padding: 20px 22px; border-radius: 22px; background: var(--surface, #f7f0f8); }
-  .detail-install-button { min-width: 104px; margin-left: auto; padding: 0 22px; border: 0; border-radius: 22px; background: #e9dcff; color: #4e3973; font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; padding: 20px 22px; border-radius: 22px; background: var(--surface, #f7f0f8); }
+  .detail-primary-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; }
+  .detail-open-button { min-height: 44px; padding: 8px 20px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--border); border-radius: 22px; background: var(--surface-raised); color: var(--text); font: inherit; cursor: pointer; }
+  .detail-open-button:hover:not(:disabled) { background: var(--surface-muted); }
+  .detail-open-button:disabled { opacity: .48; cursor: not-allowed; }
+  .detail-install-button { min-height: 44px; min-width: 104px; max-width: 100%; padding: 8px 22px; border: 0; border-radius: 22px; background: #e9dcff; color: #4e3973; font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
   .detail-install-button:hover:not(:disabled) { background: #ddcaff; }
   .detail-install-button:disabled { opacity: .48; cursor: not-allowed; }
   .detail-install-button.destructive { background: #fbdcdc; color: #8a2b2b; }
   .detail-install-button.destructive:hover:not(:disabled) { background: #f6c9c9; }
   .detail-install-button .button-spinner { border-color: rgb(78 57 115 / 30%); border-top-color: #4e3973; }
-  .detail-icon-button { display: grid; width: 44px; height: 44px; place-items: center; border: 1px solid var(--border, #e9e0ec); border-radius: 50%; background: var(--surface-raised, #fffaff); color: var(--muted, #56515d); cursor: pointer; transition: background .16s ease, color .16s ease, transform .16s ease; }
+  .detail-icon-button { display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center; border: 1px solid var(--border, #e9e0ec); border-radius: 50%; background: var(--surface-raised, #fffaff); color: var(--muted, #56515d); cursor: pointer; transition: background .16s ease, color .16s ease, transform .16s ease; }
   .detail-icon-button:hover { background: var(--surface-muted, #eee7f0); color: var(--accent, #705394); }
   .detail-icon-button:active { transform: scale(.96); }
   .detail-icon-button:disabled { opacity: .5; cursor: wait; }
@@ -4173,7 +4186,8 @@ aria-label={t("dialogs.checkForUpdates")}
     .detail-repository { font-size: 14px; }
     :global(.detail-download) { width: calc(100% + 38px); min-height: 58px; margin-right: -19px; margin-left: -19px; font-size: 14px; }
     .detail-actions { gap: 8px; margin-top: 14px; padding: 17px 12px; border-radius: 22px; }
-    .detail-install-button { min-width: 82px; padding: 0 12px; font-size: 13px; }
+    .detail-primary-actions { flex: 1 1 100%; }
+    .detail-install-button { min-width: 82px; padding: 8px 12px; font-size: 13px; }
   }
 
   .search-and-controls {

@@ -187,9 +187,9 @@ function Choose-Executable([string]$root, [string]$requested, $old) {
     if (!$examples) { Fail 'No EXE found in the ZIP archive.' }
     Fail "No unique EXE found. Specify the executable path relative to the extracted folder. Candidates: $examples"
 }
-function Running-App([string]$root) {
+function Running-Processes([string]$root) {
     Add-Type -AssemblyName System.Management
-    $searcher = [System.Management.ManagementObjectSearcher]::new('SELECT Name, ExecutablePath FROM Win32_Process')
+    $searcher = [System.Management.ManagementObjectSearcher]::new('SELECT Name, ExecutablePath, ProcessId FROM Win32_Process')
     try {
         $processes = $searcher.Get()
         try {
@@ -197,17 +197,16 @@ function Running-App([string]$root) {
                 try {
                     $path = [string]$process['ExecutablePath']
                     if ($path -and $path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                        return [string]$process['Name']
+                        [PSCustomObject]@{ name = [string]$process['Name']; path = $path; id = [uint32]$process['ProcessId'] }
                     }
                 } finally { $process.Dispose() }
             }
         } finally { $processes.Dispose() }
     } finally { $searcher.Dispose() }
-    return $null
 }
 function Assert-Stopped([string]$root) {
-    $running = Running-App $root
-    if ($running) { Fail "Close the portable application before modifying it: $running" }
+    $running = @(Running-Processes $root)
+    if ($running.Count) { Fail "Close the portable application before modifying it: $($running[0].name)" }
 }
 function Remove-OwnedTree([string]$root) {
     if (Test-Path -LiteralPath $root) { $null = @(Safe-Entries $root); [IO.Directory]::Delete($root, $true) }
@@ -309,7 +308,9 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
 function Prepare-Launch([string]$root, [string]$backup) {
     $state = State $root $backup
     if (!$state.executable) { Fail 'Portable executable is missing. Reinstall the package to repair it.' }
-    $state.running = [bool](Running-App $root)
+    $running = @(Running-Processes $root)
+    $state.running = $running.Count -gt 0
+    $state.processIds = @($running | Where-Object { $_.path -ieq $state.executable } | ForEach-Object { $_.id })
     return $state
 }
 try {
