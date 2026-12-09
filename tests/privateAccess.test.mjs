@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { privateAssetUrl, privateArgs } from "../src/lib/privateAccess.ts";
+import { createBackup } from "../src/lib/backup.ts";
+import { resolveProvider } from "../src/lib/providers/registry.ts";
+
+test("private GitHub assets must use the exact repository's numeric API asset URL",()=>{
+  const source={url:"https://github.com/Owner/Repo",privateProvider:"github"};
+  const asset={browser_download_url:"https://github.com/Owner/Repo/releases/download/v1/app.zip",apiUrl:"https://api.github.com/repos/owner/repo/releases/assets/123"};
+  assert.equal(privateAssetUrl(source,asset),asset.apiUrl);
+  assert.equal(privateAssetUrl(source,{...asset,apiUrl:"https://api.github.com/repos/owner/other/releases/assets/123"}),undefined);
+  assert.equal(privateAssetUrl(source,{...asset,apiUrl:asset.apiUrl+"?token=secret"}),undefined);
+  assert.deepEqual(privateArgs({url:source.url}),{});
+});
+test("private GitLab and Gitea match exact origin, repository and binary paths",()=>{
+  const source={url:"https://git.example:8443/group/sub/repo",privateProvider:"gitlab"};
+  const url=source.url+"/-/releases/v1/downloads/app.zip";
+  assert.equal(privateAssetUrl(source,{browser_download_url:url}),url);
+  assert.equal(privateAssetUrl(source,{browser_download_url:url.replace(":8443","")}),undefined);
+  assert.equal(resolveProvider(source.url,"gitlab").reference.repositoryPath,"group/sub/repo");
+  const forge={url:"https://forge.example/owner/repo",privateProvider:"gitea"};
+  assert.equal(resolveProvider(forge.url,"gitea").provider.releaseApiUrls(resolveProvider(forge.url,"gitea").reference).length,1);
+});
+test("backup preserves private source type but not credential fields",()=>{
+  const backup=createBackup({sources:[{id:"a",repo:"a/b",url:"https://github.com/a/b",privateProvider:"github",token:"secret"}],backgroundEnabled:false});
+  assert.equal(backup.sources[0].privateProvider,"github");assert.ok(!JSON.stringify(backup).includes("secret"));
+});

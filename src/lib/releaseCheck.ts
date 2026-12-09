@@ -8,6 +8,7 @@ import {
   type ReleaseAsset,
 } from "./assets.ts";
 import { resolveProvider } from "./providers/registry.ts";
+import { privateAccess, privateAssetUrl, type PrivateAccess } from "./privateAccess.ts";
 import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
 import { getUpdateChannel } from "./updateChannels.ts";
@@ -18,8 +19,8 @@ import { t } from "./i18n.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 
 export type ReleaseCheckDependencies = {
-  fetchReleaseMetadata: (apiUrls: string[]) => Promise<unknown>;
-  fetchRepositoryIcon?: (apiUrl: string) => Promise<string | null | undefined>;
+  fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess) => Promise<unknown>;
+  fetchRepositoryIcon?: (apiUrl: string, access?:PrivateAccess) => Promise<string | null | undefined>;
   now?: () => string;
 };
 
@@ -46,6 +47,7 @@ export function selectReleaseAsset(
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
+  if(source.privateProvider)assets=assets.filter(asset=>Boolean(privateAssetUrl(source,asset)));
   if (source.portableDirectory) {
     if (platform.os !== "windows") return undefined;
     assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
@@ -145,10 +147,10 @@ export async function fetchReleaseNotesForVersion(
   dependencies: Pick<ReleaseCheckDependencies, "fetchReleaseMetadata">,
 ): Promise<string | undefined> {
   if (!version?.trim()) return undefined;
-  const { provider, reference } = resolveProvider(source.url);
+  const { provider, reference } = resolveProvider(source.url,source.privateProvider);
   if (!provider.releaseByTagApiUrls) return undefined;
   try {
-    const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version));
+    const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version),privateAccess(source));
     const candidates = Array.isArray(payload) ? payload : [payload];
     for (const candidate of candidates) {
       if (!isRecord(candidate) || isDraftRelease(candidate)) continue;
@@ -168,18 +170,18 @@ export async function checkSourceFlow(
 ): Promise<ReleaseCheckResult> {
   const now = dependencies.now ?? (() => new Date().toISOString());
   try {
-    const { provider, reference } = resolveProvider(source.url);
+    const { provider, reference } = resolveProvider(source.url,source.privateProvider);
     let iconUrl = source.iconUrl;
     if (!iconUrl && dependencies.fetchRepositoryIcon) {
       try {
-        const fetchedIcon = await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference));
+        const fetchedIcon = await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference),privateAccess(source));
         iconUrl = fetchedIcon ? fetchedIcon : undefined;
       } catch {
       }
     }
 
     const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(getUpdateChannel(source)));
-    const payload = await dependencies.fetchReleaseMetadata(apiUrls);
+    const payload = await dependencies.fetchReleaseMetadata(apiUrls,privateAccess(source));
     const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
     const assets = release.assets ?? [];
 
@@ -209,8 +211,10 @@ export async function checkSourceFlow(
       );
     }
 
+    const downloadUrl=privateAssetUrl(source,asset);
+    if(!downloadUrl)throw new Error("No supported authenticated asset endpoint.");
     const sameAsset =
-      source.assetUrl === asset.browser_download_url &&
+      source.assetUrl === downloadUrl &&
       (source.sha256 ?? undefined) === (asset.sha256 ?? undefined);
     const updated: TrackedSource = {
       ...source,
@@ -222,7 +226,7 @@ export async function checkSourceFlow(
       normalizedVersion,
       releaseNotes: release.body ?? undefined,
       assetName: asset.name,
-      assetUrl: asset.browser_download_url,
+      assetUrl: downloadUrl,
       sha256: asset.sha256 ?? undefined,
       checkedAt: now(),
       releaseCheckSucceeded: true,

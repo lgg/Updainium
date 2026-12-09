@@ -3,7 +3,7 @@ import { compileSafePattern, validSafePattern } from "./safePatterns.ts";
 export type Platform = { os: string; arch: string };
 export type Architecture = "auto" | "x86_64" | "aarch64" | "x86" | "arm";
 export type AssetPatternMode = "exact" | "regex";
-export type ReleaseAsset = { name: string; browser_download_url: string; sha256?: string | null };
+export type ReleaseAsset = { name: string; browser_download_url: string; sha256?: string | null; apiUrl?: string };
 
 export const formats: Record<string, string[]> = {
   windows: [".msi", ".exe", ".zip"],

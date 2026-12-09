@@ -3,6 +3,7 @@ import { assetMatchesArchitecture } from "./assets.ts";
 import type { TrackedSource } from "./catalog.ts";
 import type { Release } from "./providers/types.ts";
 import { resolveProvider } from "./providers/registry.ts";
+import { privateAssetUrl } from "./privateAccess.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 import { selectReleaseAsset } from "./releaseCheck.ts";
 import { isReleaseBlocked, validVersionIdentity } from "./versionComparison.ts";
@@ -71,7 +72,7 @@ export function compatibleHistoryAssets(source: TrackedSource, release: Release,
 export async function fetchHistoryPage(source: TrackedSource, platform: Platform, page: number,
   fetchPage: (urls: string[]) => Promise<ProviderPage>): Promise<HistoryPage> {
   if (!Number.isInteger(page) || page < 1 || page > 1000) throw new Error("Invalid release-history page.");
-  const {provider,reference} = resolveProvider(source.url);
+  const {provider,reference} = resolveProvider(source.url,source.privateProvider);
   if (!provider.releasePageApiUrls) throw new Error("This provider does not implement release history.");
   const pageSize = 20;
   const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));
@@ -96,9 +97,11 @@ export function historicalSource(source: TrackedSource, release: Release, asset:
   let normalizedVersion: string|undefined;
   try { normalizedVersion=normalizedReleaseVersion(source,release.tag_name,asset.name); } catch { return undefined; }
   if (source.versionExtractionPattern && !normalizedVersion) return undefined;
+  const downloadUrl=privateAssetUrl(source,asset);
+  if(!downloadUrl)return undefined;
   const candidate: TrackedSource = {...source,version:release.tag_name,releaseTag:release.tag_name,normalizedVersion,releasePrerelease:release.prerelease,
     releaseDate:release.published_at ?? undefined,releaseNotes:release.body ?? undefined,
-    assetName:asset.name,assetUrl:asset.browser_download_url,sha256:asset.sha256 ?? undefined,
+    assetName:asset.name,assetUrl:downloadUrl,sha256:asset.sha256 ?? undefined,
     releaseCheckSucceeded:true,error:"",downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,
     verificationStatus:asset.sha256 ? "pending" : "unavailable",signatureStatus:undefined,signatureIdentity:undefined};
   return isReleaseBlocked(candidate) ? undefined : candidate;

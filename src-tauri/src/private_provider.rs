@@ -122,7 +122,7 @@ impl Scope{
 pub fn apply(request:RequestBuilder,credential:&Credential)->RequestBuilder{
     match credential.provider{
         Provider::Github=>request.bearer_auth(&credential.token),
-        Provider::Gitlab=>request.header("PRIVATE-TOKEN",&credential.token),
+        Provider::Gitlab=>request.header("PRIVATE-TOKEN",credential.token.as_str()),
         Provider::Gitea=>request.header("Authorization",format!("token {}",credential.token)),
     }
 }
@@ -191,8 +191,8 @@ pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Opti
     for _ in 0..6{
         let mut request=client.get(url.clone()).header(ACCEPT,"application/octet-stream");
         if authenticate{request=apply(request,credential);}
-        if let Some(value)=&range{request=request.header(RANGE,value);}
-        if let Some(value)=&if_range{request=request.header(IF_RANGE,value);}
+        if let Some(value)=&range{request=request.header(RANGE,value.as_str());}
+        if let Some(value)=&if_range{request=request.header(IF_RANGE,value.as_str());}
         let response=request.send().await.map_err(|_|"Private asset download request failed.")?;
         if response.status().is_redirection(){
             let location=response.headers().get(LOCATION).and_then(|v|v.to_str().ok()).ok_or("Provider returned an invalid download redirect.")?;

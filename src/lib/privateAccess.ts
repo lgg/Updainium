@@ -1,0 +1,33 @@
+export type PrivateProvider="github"|"gitlab"|"gitea";
+export type PrivateAccess={provider:PrivateProvider;repositoryUrl:string};
+export type PrivateSource={url:string;privateProvider?:PrivateProvider};
+export function isPrivateProvider(value:unknown):value is PrivateProvider{return value==="github"||value==="gitlab"||value==="gitea";}
+export function privateAccess(source:PrivateSource):PrivateAccess|undefined{
+  return source.privateProvider?{provider:source.privateProvider,repositoryUrl:source.url}:undefined;
+}
+export function privateArgs(source:PrivateSource):{privateAccess?:PrivateAccess}{
+  const access=privateAccess(source);return access?{privateAccess:access}:{};
+}
+export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url:string;apiUrl?:string}):string|undefined{
+  if(!source.privateProvider)return asset.browser_download_url;
+  try{
+    const repo=new URL(source.url);
+    const target=new URL(source.privateProvider==="github"?asset.apiUrl??"":asset.browser_download_url);
+    if(target.protocol!=="https:"||target.username||target.password||target.search||target.hash)return undefined;
+    const path=repo.pathname.replace(/\/$/,"");
+    if(source.privateProvider==="github"){
+      if(repo.origin!=="https://github.com"||target.origin!=="https://api.github.com")return undefined;
+      const base="/repos"+path+"/releases/assets/";
+      if(!target.pathname.toLowerCase().startsWith(base.toLowerCase())||!/^\d+$/.test(target.pathname.slice(base.length)))return undefined;
+    }else{
+      if(target.origin!==repo.origin)return undefined;
+      if(source.privateProvider==="gitlab"){
+        const base=path+"/-/releases/";
+        const api="/api/v4/projects/"+encodeURIComponent(path.slice(1))+"/releases/";
+        const suffix=target.pathname.startsWith(base)?target.pathname.slice(base.length):target.pathname.replace(/%2f/g,"%2F").startsWith(api)?target.pathname.slice(api.length):"";
+        if(!/^[^/]+\/downloads\/.+/.test(suffix))return undefined;
+      }else if(!target.pathname.startsWith(path+"/releases/download/")||!/^.+\/.+/.test(target.pathname.slice((path+"/releases/download/").length)))return undefined;
+    }
+    return target.href;
+  }catch{return undefined;}
+}

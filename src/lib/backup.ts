@@ -1,5 +1,6 @@
 import { t } from "./i18n.ts";
 import { normalizeOrganization } from "./libraryOrganization.ts";
+import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
@@ -26,6 +27,7 @@ export type BackupSource = {
   id: string;
   repo: string;
   url: string;
+  privateProvider?: PrivateProvider;
   appIdentifier?: string;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
@@ -114,6 +116,10 @@ export function parseBackup(text: string): Backup {
     ids.add(source.id);
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
+    if (source.privateProvider !== undefined) {
+      if (!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
+      result.privateProvider=source.privateProvider;
+    }
     for (const key of ["appIdentifier", "assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));

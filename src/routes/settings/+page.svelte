@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
   import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUpload } from "#lib/gistSync.svelte";
   import { syncIntervals, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
@@ -993,6 +994,10 @@ import { locale, locales, t } from "#lib/i18n";
 
 <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="native-managers-heading">
   <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery /></div>
+</section>
+
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="private-provider-heading">
+  <h2 id="private-provider-heading">{t("privateProvider.settingsTitle")}</h2><div class="group-body"><PrivateProviderSettings /></div>
 </section>
 
 <section class="settings-group backup-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="api-token-heading">

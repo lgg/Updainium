@@ -3,6 +3,7 @@ import { giteaProvider } from "./gitea.ts";
 import { githubProvider } from "./github.ts";
 import { gitlabProvider } from "./gitlab.ts";
 import type { Provider, SourceReference } from "./types.ts";
+import type { PrivateProvider } from "../privateAccess.ts";
 
 const builtInProviders: Provider[] = [githubProvider, gitlabProvider, giteaProvider];
 let providers: Provider[] = [...builtInProviders];
@@ -33,7 +34,7 @@ export function isProvider(value: unknown): value is Provider {
   );
 }
 
-export function resolveProvider(input: string | URL): {
+export function resolveProvider(input: string | URL, privateProvider?:PrivateProvider): {
   provider: Provider;
   reference: SourceReference;
 } {
@@ -46,8 +47,14 @@ export function resolveProvider(input: string | URL): {
   if (url.protocol !== "https:" || url.username || url.password) {
     throw new Error(t("validation.httpsUrl"));
   }
-  const provider =
-    providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1];
+  if(privateProvider&&(url.search||url.hash))throw new Error("Private repository URLs cannot contain query parameters or fragments.");
+  if(privateProvider==="github"&&url.origin!=="https://github.com")throw new Error("GitHub private access currently supports github.com only.");
+  const selected = privateProvider ? builtInProviders.find(candidate=>candidate.id===privateProvider) : providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1];
+  if(!selected)throw new Error("Unsupported private provider.");
+  const provider=privateProvider==="gitea"?{...selected,
+    releaseApiUrls:(reference:SourceReference)=>selected.releaseApiUrls(reference).slice(0,1),
+    releasePageApiUrls:selected.releasePageApiUrls?(reference:SourceReference,page:number,size:number)=>selected.releasePageApiUrls!(reference,page,size).slice(0,1):undefined,
+    releaseByTagApiUrls:selected.releaseByTagApiUrls?(reference:SourceReference,tag:string)=>selected.releaseByTagApiUrls!(reference,tag).slice(0,1):undefined}:selected;
   const reference = provider.reference(url);
   if (reference.repositoryPath.split("/").length < 2) {
     throw new Error(t("validation.publicRepository"));

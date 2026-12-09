@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { privateArgs, privateAssetUrl, type PrivateProvider } from "#lib/privateAccess";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -91,6 +92,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let selectedSourceId = $state<string | null>(null);
   let editingSourceId = $state<string | null>(null);
   let sourceUrl = $state("");
+  let sourcePrivateProvider=$state<PrivateProvider|"">("");
   let sourceAppIdentifier = $state("");
   let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
@@ -616,6 +618,7 @@ const downloadStatusLabel = $derived(
     editIgnoreIndefinitely = false;
     editIgnoreDays = "";
     sourceUrl = url;
+    sourcePrivateProvider="";
     showAddSection = true;
   }
 
@@ -1077,7 +1080,7 @@ const downloadStatusLabel = $derived(
   }
 
   function releaseSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.assetExtension,
+    return JSON.stringify([source.url, source.privateProvider, source.portableDirectory, source.assetExtension,
       source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
       source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource]);
   }
@@ -1108,7 +1111,7 @@ const downloadStatusLabel = $derived(
   async function checkSourceImpl(source: TrackedSource, device: Platform, isCurrent: () => boolean): Promise<void> {
     const id = source.id;
     try {
-      const { provider, reference } = resolveProvider(source.url);
+      const { provider, reference } = resolveProvider(source.url,source.privateProvider);
       if (!source.appIdentifier && !source.portableDirectory) {
         try {
           const appName = reference.repositoryPath.split("/").at(-1) ?? "";
@@ -1133,6 +1136,7 @@ const downloadStatusLabel = $derived(
           iconUrl =
             (await invoke<string | null>("fetch_repository_icon", {
               apiUrl: repositoryApiUrl,
+              ...privateArgs(source),
             })) ?? undefined;
           if (iconUrl && isCurrent()) {
             sources = sources.map((item) =>
@@ -1144,7 +1148,7 @@ const downloadStatusLabel = $derived(
       }
       if (!isCurrent()) return;
       const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(getUpdateChannel(source)));
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
+      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(source) });
       if (!isCurrent()) return;
       const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, device);
       if (!asset) {
@@ -1183,6 +1187,8 @@ const downloadStatusLabel = $derived(
           t("errors.noAssetMatchedAutomatically", { os: device.os, arch: device.arch, supported }),
         );
       }
+      const downloadUrl=privateAssetUrl(source,asset);
+      if(!downloadUrl)throw new Error(t("privateProvider.noAsset"));
       sources = sources.map((item) =>
         item.id === id
           ? {
@@ -1195,16 +1201,16 @@ const downloadStatusLabel = $derived(
               normalizedVersion,
               releaseNotes: release.body ?? undefined,
               assetName: asset.name,
-              assetUrl: asset.browser_download_url,
+              assetUrl: downloadUrl,
               sha256: asset.sha256 ?? undefined,
               checkedAt: new Date().toISOString(),
               releaseCheckSucceeded: true,
               error: "",
               iconUrl: iconUrl ?? item.iconUrl,
-              downloadPath: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadPath : undefined,
-              downloadedSha256: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadedSha256 : undefined,
-              hashVerified: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.hashVerified : undefined,
-              verificationStatus: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.verificationStatus : asset.sha256 ? "pending" : "unavailable",
+              downloadPath: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadPath : undefined,
+              downloadedSha256: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadedSha256 : undefined,
+              hashVerified: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.hashVerified : undefined,
+              verificationStatus: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.verificationStatus : asset.sha256 ? "pending" : "unavailable",
             }
           : item,
       );
@@ -1222,6 +1228,7 @@ const downloadStatusLabel = $derived(
     if (operationInFlight(source)) return;
     editingSourceId = source.id;
     sourceUrl = source.url;
+    sourcePrivateProvider=source.privateProvider??"";
     sourceAppIdentifier = source.appIdentifier ?? "";
     sourcePortable = Boolean(source.portableDirectory);
     sourcePortableDirectory = source.portableDirectory ?? "";
@@ -1253,7 +1260,7 @@ const downloadStatusLabel = $derived(
   async function identifyAppIdentifier(): Promise<void> {
     identifyingAppIdentifier = true;
     try {
-      const repo = resolveProvider(sourceUrl.trim()).reference;
+      const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appName = repo.repositoryPath.split("/").at(-1) ?? "";
       const identifier = await invoke<string | null>("identify_installed_app_identifier", {
         appName,
@@ -1280,7 +1287,7 @@ const downloadStatusLabel = $derived(
     try {
       const url = sourceUrl.trim();
       const previousDirectory = sourcePortableDirectory;
-      const repo = resolveProvider(url).reference;
+      const repo = resolveProvider(url,sourcePrivateProvider||undefined).reference;
       const root = getSettings().portableRoot || await invoke<string>("portable_default_root");
       if (!sourcePortable || sourceUrl.trim() !== url || sourcePortableDirectory !== previousDirectory) return;
       const name = repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g, "-");
@@ -1309,6 +1316,7 @@ const downloadStatusLabel = $derived(
   function trackCurrentPortable(): void {
     if (!selfPortable) return;
     sourceUrl = selfPortable.sourceUrl;
+    sourcePrivateProvider="";
     sourcePortable = true;
     sourceAppIdentifier = "";
     sourcePortableDirectory = selfPortable.directory;
@@ -1380,7 +1388,7 @@ const downloadStatusLabel = $derived(
     adding = true;
     try {
       const currentSource = sources.find((source) => source.id === editingSourceId);
-      const repo = resolveProvider(sourceUrl.trim()).reference;
+      const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
       const sourceIdForSave = editingSourceId ?? crypto.randomUUID();
       if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
@@ -1435,6 +1443,7 @@ const downloadStatusLabel = $derived(
         id: sourceIdForSave,
         repo: repo.repo,
         url: repo.url,
+        privateProvider:sourcePrivateProvider||undefined,
         appIdentifier: appIdentifier || undefined,
         portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
         portableExecutable: sourcePortable ? sourcePortableExecutable.trim() || undefined : undefined,
@@ -1477,6 +1486,7 @@ const downloadStatusLabel = $derived(
       const sourceId = source.id;
       editingSourceId = null;
       sourceUrl = "";
+      sourcePrivateProvider="";
       sourceAppIdentifier = "";
       sourcePortable = false;
       sourcePortableDirectory = "";
@@ -1517,11 +1527,11 @@ const downloadStatusLabel = $derived(
       : "";
     patternPreviewLoading = true;
     try {
-      const { provider, reference } = resolveProvider(sourceUrl.trim());
+      const { provider, reference } = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined);
       const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(editUpdateChannel));
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
+      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs({url:reference.url,privateProvider:sourcePrivateProvider||undefined}) });
       const previewSource: TrackedSource = {
-        id: "preview", repo: reference.repo, url: reference.url, version: "", assetName: "", assetUrl: "",
+        id: "preview", repo: reference.repo, url: reference.url, privateProvider:sourcePrivateProvider||undefined, version: "", assetName: "", assetUrl: "",
         checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
         assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
         releaseTagPattern:releaseTagPattern.trim() || undefined,versionExtractionPattern:versionExtractionPattern.trim() || undefined,versionExtractionSource,
@@ -1605,7 +1615,7 @@ const downloadStatusLabel = $derived(
         if(pageDisposed || anyOperationInFlight())break;
         prefetching=true;
         try{
-          const asset=await operationCoordinator.run(source.id,"predownload",()=>invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id}));
+          const asset=await operationCoordinator.run(source.id,"predownload",()=>invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)}));
           if(asset.verified && !pageDisposed) sources=sources.map(item=>item.id===source.id&&item.assetUrl===source.assetUrl&&item.sha256===source.sha256?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
           await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
         }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
@@ -2805,7 +2815,7 @@ const downloadStatusLabel = $derived(
             </div>
           </div>
           {#if !editingSourceId && ready}
-            <RepositorySearch onSelect={(url) => { sourceUrl = url; }} />
+            <RepositorySearch onSelect={(url) => { sourceUrl = url; sourcePrivateProvider=""; }} />
           {/if}
           <form class="add-form" onsubmit={saveSource}>
             <label class="add-field">
@@ -2815,6 +2825,10 @@ const downloadStatusLabel = $derived(
                 <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor"><path d="M440-440H200v-80h240v-240h80v240h240v80H520v240h-80v-240Z"/></svg>
               </span>
             </label>
+            <label class="add-field"><span class="visually-hidden">{t("privateProvider.mode")}</span><select bind:value={sourcePrivateProvider}>
+              <option value="">{t("privateProvider.public")}</option><option value="github">{t("privateProvider.github")}</option><option value="gitlab">{t("privateProvider.gitlab")}</option><option value="gitea">{t("privateProvider.gitea")}</option>
+            </select></label>
+            {#if sourcePrivateProvider}<p class="app-file-hint">{t("privateProvider.sourceHint")}</p>{/if}
             {#if platform?.os === "windows"}
               {#if selfPortable && (!editingSourceId || sources.some((item) => item.id === editingSourceId && item.url.toLowerCase() === selfPortable?.sourceUrl.toLowerCase()))}
                 <Button class="primary-button" variant="unelevated" type="button" onclick={trackCurrentPortable}>{t("portable.trackSelf")}</Button>
@@ -3187,7 +3201,7 @@ const downloadStatusLabel = $derived(
           {/if}
           {#if platform}
             <section class="detail-card" aria-label={t("history.heading")}>
-              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource])}
+              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource])}
                 <ReleaseHistory source={selectedSource} {platform} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource)}
                   onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
               {/key}
@@ -3421,6 +3435,7 @@ aria-label={t("dialogs.checkForUpdates")}
               patternPreviewAssets = null;
               patternPreviewError = "";
               sourceUrl = "";
+      sourcePrivateProvider="";
               editUpdateChannel = "stable";
               releaseTagPattern = "";
               versionExtractionPattern = "";

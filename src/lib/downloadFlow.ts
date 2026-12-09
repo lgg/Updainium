@@ -1,4 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
+import { privateArgs } from "./privateAccess.ts";
 import { t } from "./i18n.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
@@ -229,6 +230,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           verified: boolean;
         }>("download_release_asset_resilient", {
           url: working.assetUrl,
+          ...privateArgs(working),
           fileName: working.assetName,
           expectedSha256: working.sha256 ?? null,
           downloadId: working.id,

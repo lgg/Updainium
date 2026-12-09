@@ -42,7 +42,8 @@ export function normalizeRelease(payload: unknown): Release {
       const assetName = stringField(item, "name");
       const url = stringField(item, "browser_download_url");
       if (assetName && url) {
-        assets.push({ name: assetName, browser_download_url: url, sha256: sha256Field(item) });
+        const apiUrl=stringField(item,"url");
+        assets.push({ name: assetName, browser_download_url: url, sha256: sha256Field(item), ...(apiUrl?{apiUrl}:{}) });
       }
     }
   } else if (isRecord(rawAssets) && Array.isArray(rawAssets.links)) {
