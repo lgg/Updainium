@@ -1,8 +1,5 @@
 name: CI
 
-# Temporary roadmap development mode: Windows x64 portable only.
-# Restore the full matrix from the parent commit when the roadmap batch is complete.
-# Verify and Publish release remain separate, manually dispatched release gates.
 on:
   pull_request:
     branches: [master]
@@ -16,20 +13,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-tauri:
-    name: Build Tauri (x86_64-pc-windows-msvc)
-    runs-on: windows-latest
-    env:
-      TARGET: x86_64-pc-windows-msvc
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
+  build-tauri:
+    name: Build and test (${{ matrix.target }})
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact-name: updainium-linux
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact-name: updainium-macos
+          - os: macos-15
+            target: aarch64-apple-darwin
+            artifact-name: updainium-macos-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact-name: updainium-windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev \
+            libayatana-appindicator3-dev libwebkit2gtk-4.1-dev patchelf rpm zip unzip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
       - name: Cache Rust dependencies
         uses: actions/cache@v4
         with:
@@ -38,29 +70,50 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: x86_64-pc-windows-msvc-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ matrix.target }}-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            x86_64-pc-windows-msvc-rust-
+            ${{ matrix.target }}-rust-
       - run: npm ci
-      - name: Typecheck frontend
-        run: npm run check
-      - name: Test frontend
-        run: npm test
-      - name: Test native Windows modules
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Test native modules
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+      - name: Build Tauri app
+        run: npm run tauri -- build --target ${{ matrix.target }}
+      - name: Verify native CLI
+        shell: bash
+        run: node scripts/verify-cli.mjs "src-tauri/target/${{ matrix.target }}/release/updainium-cli${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: Build and verify Windows portable distribution
+        if: runner.os == 'Windows'
         shell: powershell
-        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli
+        run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}" -VerifyCli
       - name: Test Windows portable transactions with native extractor
+        if: runner.os == 'Windows'
         shell: powershell
-        run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium.exe"
+        run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/${{ matrix.target }}/release/updainium.exe"
       - name: Test Windows CLI contract
+        if: runner.os == 'Windows'
         shell: powershell
-        run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium-cli.exe"
-      - name: Upload Windows portable artifact
+        run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+      - name: Package and verify Unix CLI companion
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          bash scripts/package-unix-cli.sh "$CLI_TARGET"
+          archive="src-tauri/target/$CLI_TARGET/release/bundle/cli/updainium-cli-$CLI_TARGET.zip"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          unzip -q "$archive" -d "$scratch"
+          node scripts/verify-cli.mjs "$scratch/updainium-cli"
+      - name: Verify build artifacts
+        shell: bash
+        run: |
+          test -d "src-tauri/target/${{ matrix.target }}/release/bundle"
+          test -n "$(find "src-tauri/target/${{ matrix.target }}/release/bundle" -type f -print -quit)"
+      - name: Upload candidate artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: updainium-windows-portable
-          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable/*.zip
+          name: ${{ matrix.artifact-name }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/**/*
           if-no-files-found: error
           retention-days: 7

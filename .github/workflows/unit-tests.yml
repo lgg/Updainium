@@ -1,7 +1,7 @@
 name: Unit tests
 
 on:
-  # Temporarily manual: routine tests run in the Windows portable CI job.
+  # Focused manual diagnostics; the main CI already runs the full frontend and platform-native suites.
   workflow_dispatch:
 
 permissions:
