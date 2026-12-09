@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list),search:None,observe:None,update_check:Some(check_update),mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{
     let version=query(exe,&["--version"])?;
     let major=version.trim().split('.').next().and_then(|v|v.parse::<u32>().ok()).ok_or("Unknown Chocolatey version.")?;
@@ -40,5 +40,31 @@ fn parse_outdated(output:&str,p:&PackageIdentity,installed:String)->Result<Updat
         assert_eq!(parse_outdated("foo|1|2|false",&p,"1".into()).unwrap().state,"available");
         assert_eq!(parse_outdated("foo|1|2|true",&p,"1".into()).unwrap().state,"unknown");
         assert!(parse_outdated("foo|0|2|false",&p,"1".into()).is_err());
+    }
+}
+
+fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
+    // Explicit public catalog only; never infer that a local package came from it.
+    let output=query(exe,&["search",term,"--limit-output","--source","https://community.chocolatey.org/api/v2/"])?;
+    parse_search(&output)
+}
+fn parse_search(output:&str)->Result<Vec<InstalledPackage>,String>{
+    let mut rows=Vec::new();
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let (id,version)=line.trim().split_once('|').ok_or("Unexpected Chocolatey search output.")?;
+        let row=package("chocolatey","community","system",id,version).filter(|r|!r.version.contains('|')).ok_or("Invalid Chocolatey search result.")?;
+        rows.push(row);
+        if rows.len()>500{return Err("Too many search results; narrow the query.".into());}
+    }
+    Ok(rows)
+}
+#[cfg(test)]mod search_tests{
+    use super::*;
+    #[test]fn community_source_is_not_local_ownership(){
+        let result=parse_search("foo|2.0\nbar|1.0").unwrap();
+        assert_eq!(result[0].identity.source,"community");
+        assert_ne!(result[0].identity,package("chocolatey","local","system","foo","2.0").unwrap().identity);
+        assert!(parse_search("foo|2.0|extra").is_err());
+        assert!(parse_search("unexpected diagnostic").is_err());
     }
 }
