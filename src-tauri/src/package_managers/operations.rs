@@ -81,7 +81,7 @@ fn valid_option_version(v:&str)->bool{
 fn valid_location(v:&str)->bool{
     let b=v.as_bytes();
     b.len()>=4&&b.len()<=512&&b[0].is_ascii_alphabetic()&&b[1]==b':'&&b[2]==b'\\'&&
-        !v.chars().any(|c|c.is_control()||matches!(c,'"'|'<'|'>'|'|'|'?'|'*'))&&
+        !v.chars().any(|c|c.is_control()||matches!(c,'"'|'<'|'>'|'|'|'?'|'*'|'/'))&&
         v[3..].split('\\').all(|part|!part.is_empty()&&part!="."&&part!=".."&&!part.ends_with('.')&&!part.ends_with(' ')&&!part.contains(':'))
 }
 fn options_from(source:&serde_json::Value,p:&PackageIdentity)->Result<PackageOptions,String>{

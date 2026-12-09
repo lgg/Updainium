@@ -1,0 +1,25 @@
+import type {TrackedSource} from "./catalog.ts";
+import type {PackageIdentity} from "./packageIdentity.ts";
+import {packageUrl} from "./packageIdentity.ts";
+
+function normalized(value:string):string{return value.toLowerCase().replace(/[^a-z0-9]/g,"");}
+function names(p:PackageIdentity):string[]{
+  const id=p.manager==="flatpak"?p.id.split("/")[1]??p.id:p.id;
+  const last=id.split("/").at(-1)??id;
+  return [id,last,last.split(".").at(-1)??last,last.split(":")[0]].map(normalized).filter(n=>n.length>=3);
+}
+export function packageMatches(identity:PackageIdentity,sources:TrackedSource[]):{source:TrackedSource;kind:"exact"|"possible"}[]{
+  const keys=new Set(names(identity));
+  return sources.flatMap(source=>{
+    if(source.package&&packageUrl(source.package)===packageUrl(identity))return [{source,kind:"exact" as const}];
+    const raw=source.package?names(source.package):[source.appIdentifier??"",source.repo.split("/").at(-1)??""].map(normalized);
+    return raw.some(n=>keys.has(n))?[{source,kind:"possible" as const}]:[];
+  });
+}
+/** Only the direct Linux dpkg identifier and an independently observed exact installed version establish ownership here. */
+export function canReplaceTracking(source:TrackedSource,p:PackageIdentity,os:string|undefined,directVersion:string|null|undefined,nativeVersion:string|null|undefined):boolean{
+  return os==="linux"&&p.manager==="apt"&&p.source==="dpkg"&&p.scope==="system"&&
+    !source.package&&!source.privateProvider&&!source.portableDirectory&&!source.managedPortable&&
+    source.installedVersionSource!=="manual"&&source.appIdentifier===p.id&&
+    typeof directVersion==="string"&&!!directVersion&&directVersion===nativeVersion;
+}

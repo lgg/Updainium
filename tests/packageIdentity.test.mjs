@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {validPackageIdentity,packageUrl,selectedPackages} from "../src/lib/packageIdentity.ts";
+import {validPackageIdentity,packageUrl,selectedPackages,validPackageOptions} from "../src/lib/packageIdentity.ts";
 import {parseBackup,createBackup} from "../src/lib/backup.ts";
 const p={manager:"flatpak",source:"flathub",scope:"user",id:"app/org.foo.App/x86_64/stable"};
 test("package identity includes scope and origin and rejects credentials",()=>{
@@ -13,4 +13,25 @@ test("backup preserves package identity but not local manager permission",()=>{
  const backup=createBackup({sources:[source],backgroundEnabled:false,plugins:{packageManagers:{enabled:["flatpak"]}}},false);
  assert.deepEqual(backup.sources[0].package,p);assert.equal(backup.settings.plugins?.packageManagers,undefined);
  assert.throws(()=>parseBackup(JSON.stringify({...backup,sources:[{...backup.sources[0],url:"https://github.com/x/y"}]})));
+});
+
+import {packageMatches,canReplaceTracking} from "../src/lib/packageMatches.ts";
+test("matching names are not ownership and the same exact installed dpkg identity can switch tracking",()=>{
+ const id={manager:"apt",source:"dpkg",scope:"system",id:"foo"};
+ const direct={id:"a",repo:"owner/foo",url:"https://github.com/owner/foo",appIdentifier:"foo"};
+ assert.equal(packageMatches(id,[direct])[0].kind,"possible");
+ assert.equal(canReplaceTracking(direct,id,"linux","1","1"),true);
+ assert.equal(canReplaceTracking({...direct,installedVersionSource:"manual"},id,"linux","1","1"),false);
+ assert.equal(canReplaceTracking({...direct,managedPortable:true},id,"linux","1","1"),false);
+ assert.equal(canReplaceTracking(direct,id,"linux","1","2"),false);
+ assert.equal(canReplaceTracking(direct,{...id,scope:"user"},"linux","1","1"),false);
+});
+test("WinGet options are validated and local directory is not backed up",()=>{
+ const identity={manager:"winget",source:"winget",scope:"user",id:"Vendor.App"};
+ const packageOptions={architecture:"x64",version:"1.2.3",location:"C:\\Apps\\Example"};
+ assert.equal(validPackageOptions(packageOptions,identity),true);
+ assert.equal(validPackageOptions({...packageOptions,location:"C:\\Apps/../Other"},identity),false);
+ assert.equal(validPackageOptions({...packageOptions,version:"--force"},identity),false);
+ const backup=createBackup({sources:[{id:"w",repo:"winget/Vendor.App",url:packageUrl(identity),package:identity,packageOptions}],backgroundEnabled:false},false);
+ assert.deepEqual(backup.sources[0].packageOptions,{architecture:"x64",version:"1.2.3"});
 });

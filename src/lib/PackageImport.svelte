@@ -4,7 +4,9 @@
   import {getSetting,setSetting} from "./settings.svelte";
   import {t} from "./i18n";
   import {packageUrl,selectedPackages,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
-  let {existing,onImport,disabled=false}:{existing:string[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
+  import {packageMatches} from "./packageMatches";
+  import type {TrackedSource} from "./catalog";
+  let {existing,catalog=[],onImport,disabled=false}:{existing:string[];catalog?:TrackedSource[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
   let managers=$state<ManagerInfo[]>([]);
   let items=$state<InstalledPackage[]>([]);
   let manager=$state<ManagerId|"all"|undefined>();
@@ -114,6 +116,9 @@
         <label><input type="checkbox" disabled={busy||disabled||existing.includes(key)} checked={existing.includes(key)||selected.has(key)} onchange={e=>select(key,e.currentTarget.checked)} />
           <span>{item.identity.id} — {item.version}<small>{item.identity.manager} · {item.identity.source} · {item.identity.scope}{existing.includes(key)?" · "+t("packageManagers.tracked"):""}</small></span>
         </label>
+        {#if packageMatches(item.identity,catalog).some(match=>match.kind==="possible")}
+          <small>{t("packageManagers.possibleMatch",{names:packageMatches(item.identity,catalog).filter(match=>match.kind==="possible").map(match=>match.source.repo).join(", ")})}</small>
+        {/if}
         {#if searching&&item.identity.manager==="winget"&&item.identity.scope==="unknown"&&selected.has(key)}
           <label>{t("packageManagers.installScope")}
             <select value={scopeChoices[key]??"unknown"} disabled={busy||disabled} onchange={e=>{scopeChoices={...scopeChoices,[key]:e.currentTarget.value as "user"|"system"|"unknown"};}}>
