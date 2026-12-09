@@ -32,3 +32,17 @@ export function availableUpdateSignature(updates: TrackedSource[]): string {
     .sort()
     .join("|");
 }
+
+export type AppUpdatePreference = { interval?: UpdateCheckInterval; notify?: boolean; prefetch?: boolean };
+export function appUpdatePreference(value: unknown): AppUpdatePreference {
+  const raw = value && typeof value === "object" ? value as Record<string,unknown> : {};
+  return { interval: raw.interval === undefined ? undefined : normalizeUpdateCheckInterval(raw.interval),
+    notify: typeof raw.notify === "boolean" ? raw.notify : undefined, prefetch:typeof raw.prefetch === "boolean" ? raw.prefetch : undefined };
+}
+export function scheduledSourceDue(source: TrackedSource, pref: AppUpdatePreference, global: UpdateCheckInterval, lastAttempt: unknown, now: number): boolean {
+  const previous = typeof lastAttempt === "number" && Number.isFinite(lastAttempt) ? lastAttempt : undefined;
+  return isUpdateCheckDue(pref.interval ?? global,previous,now);
+}
+export function newNotificationOffers(updates: TrackedSource[], previous: Record<string,string>): TrackedSource[] {
+  return updates.filter(source=>!Object.hasOwn(previous,source.id) || previous[source.id] !== (source.releaseTag || source.version));
+}

@@ -33,6 +33,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager } from "#lib/downloadFlow";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
+  import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   import { availableUpdateSignature, isUpdateCheckDue, normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -150,6 +151,21 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let resumeLaunching = $state(false);
   let launchingApp = $state<string | null>(null);
   let scheduledCheckRunning = false;
+  let prefetching = $state(false);
+  let updatePreferences = $state<Record<string,AppUpdatePreference>>({});
+  function appPreference(id:string): AppUpdatePreference {return Object.hasOwn(updatePreferences,id) ? updatePreferences[id] : {};}
+  async function saveAppPreference(id:string,patch:AppUpdatePreference) {
+    const next={...updatePreferences,[id]:{...appPreference(id),...patch}};
+    try{await setSetting("plugins.updateChecks.apps",next);updatePreferences=next;}catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  function dueSources(): TrackedSource[] {
+    const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
+    const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
+    return sources.filter(source=>!isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
+  }
+  async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
+    for(let i=0;i<targets.length;i+=3){if(pageDisposed)break;await Promise.allSettled(targets.slice(i,i+3).map(action));}
+  }
 
   let showFilterSheet = $state(false);
   let filterName = $state("");
@@ -504,6 +520,8 @@ const downloadStatusLabel = $derived(
       await loadSettings();
       sources = [...getSettings().sources];
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
+      const savedApps=getSetting("plugins.updateChecks.apps") as Record<string,unknown> | undefined;
+      updatePreferences=Object.fromEntries(sources.map(source=>[source.id,appUpdatePreference(savedApps?.[source.id])]));
       const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
       const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
       const bool = (key:string) => saved?.[key] === true;
@@ -547,10 +565,7 @@ const downloadStatusLabel = $derived(
     if (pageDisposed) return;
     ready = true;
     if (platform && isSettingsFileValid()) {
-      await Promise.all([
-        ...sources.map((source) => checkSource(source.id)),
-        ...sources.map((source) => checkInstalled(source)),
-      ]);
+      await checkInBatches(sources,source=>checkInstalled(source));
       await persistSources();
     }
   });
@@ -735,9 +750,7 @@ const downloadStatusLabel = $derived(
   onMount(() => {
     const timer = setInterval(() => {
       if (!ready) return;
-      const interval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
-      const lastCheckedAt = getSetting("plugins.updateChecks.lastCheckedAt") as number | undefined;
-      if (isUpdateCheckDue(interval, lastCheckedAt, Date.now())) void runUpdateCheck({ notify: false });
+      if (dueSources().length) void runUpdateCheck({ notify: false });
     }, 60_000);
     return () => clearInterval(timer);
   });
@@ -1510,10 +1523,9 @@ const downloadStatusLabel = $derived(
   }
 
   async function refreshAll(): Promise<void> {
-    await Promise.all([
-      ...sources.map((source) => checkSource(source.id)),
-      ...sources.map((source) => checkInstalled(source)),
-    ]);
+    if(scheduledCheckRunning || anyOperationInFlight())return;
+    scheduledCheckRunning=true;
+    try{await checkInBatches(sources,refreshSource);}finally{scheduledCheckRunning=false;}
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
     setTrayUpdateStatus(getEligibleUpdates(sources, installedVersions).length);
@@ -1527,16 +1539,18 @@ const downloadStatusLabel = $derived(
     });
   }
 
-  async function notifyUpdatesAvailable(count: number): Promise<void> {
+  async function notifyUpdatesAvailable(count: number, explicit = false): Promise<boolean> {
     try {
-      const granted = (await isPermissionGranted()) || (await requestPermission()) === "granted";
-      if (!granted) return;
+      const granted = (await isPermissionGranted()) || (explicit && (await requestPermission()) === "granted");
+      if (!granted) return false;
       sendNotification({
         title: t("snackbar.updatesAvailable"),
         body: t("snackbar.notificationBody", { count }),
       });
+      return true;
     } catch (error) {
       showSnackbar(t("errors.couldNotSendNotification", { error: messageOf(error) }), 6000, "error");
+      return false;
     }
   }
 
@@ -1544,17 +1558,31 @@ const downloadStatusLabel = $derived(
     if (scheduledCheckRunning || checking.length > 0 || anyOperationInFlight() || !sources.length) return;
     scheduledCheckRunning = true;
     try {
-      const targets = sources.filter((source) => !isIgnored(source));
-      await Promise.all(targets.map((source) => refreshSource(source)));
-      const updates = getEligibleUpdates(sources, installedVersions);
-      const signature = availableUpdateSignature(updates);
-      const previousSignature = getSetting("plugins.updateChecks.notifiedSignature");
+      const targets = options.notify ? sources.filter(source=>!isIgnored(source)) : dueSources();
+      if(!targets.length)return;
+      const previousAttempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
+      await setSetting("plugins.updateChecks.attempts",Object.fromEntries(sources.map(source=>[source.id,targets.some(target=>target.id===source.id)?Date.now():previousAttempts?.[source.id] ?? 0])));
+      await checkInBatches(targets,refreshSource);
+      const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
       setTrayUpdateStatus(updates.length);
-      if (updates.length > 0 && (options.notify || signature !== previousSignature)) {
-        await notifyUpdatesAvailable(updates.length);
+      const targetIds=new Set(targets.map(source=>source.id));
+      const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
+      const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
+      const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
+      if(notified.length && await notifyUpdatesAvailable(notified.length,options.notify)) {
+        await setSetting("plugins.updateChecks.notified",Object.fromEntries(sources.map(source=>[source.id,notified.some(item=>item.id===source.id)?source.releaseTag||source.version:previous[source.id] ?? ""])));
       }
-      await setSetting("plugins.updateChecks.notifiedSignature", updates.length > 0 ? signature : "");
-      await setSetting("plugins.updateChecks.lastCheckedAt", Date.now());
+      const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
+      for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&source.sha256&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
+        if(pageDisposed || anyOperationInFlight())break;
+        prefetching=true;
+        try{
+          const asset=await invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id});
+          if(asset.verified && !pageDisposed) sources=sources.map(item=>item.id===source.id&&item.assetUrl===source.assetUrl&&item.sha256===source.sha256?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
+        }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");}
+        finally{prefetching=false;}
+      }
+      await persistSources();
     } catch (error) {
       showSnackbar(t("errors.couldNotCompleteUpdateCheck", { error: messageOf(error) }), 6000, "error");
     } finally {
@@ -1817,7 +1845,7 @@ const downloadStatusLabel = $derived(
   }
 
   function anyOperationInFlight(): boolean {
-    return downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
@@ -3078,6 +3106,13 @@ const downloadStatusLabel = $derived(
               {/key}
             </section>
           {/if}
+          <section class="detail-card" aria-label={t("automation.title")}>
+            <strong>{t("automation.title")}</strong>
+            <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(selectedSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(selectedSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
+            {#each ["notify","prefetch"] as key}
+              <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(selectedSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(selectedSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(selectedSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
+            {/each}
+          </section>
           <section class="detail-card" aria-label={t("organization.title")}>
             <strong>{t("organization.title")}</strong>
             <button type="button" class="mark-current-button" aria-pressed={isFavorite(selectedSource.id)} onclick={()=>toggleFavorite(selectedSource.id)}>{isFavorite(selectedSource.id) ? t("organization.unfavorite") : t("organization.favorite")}</button>

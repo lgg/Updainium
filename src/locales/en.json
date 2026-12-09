@@ -875,5 +875,23 @@
     "tagsHint": "Tags (comma-separated)",
     "saveTags": "Save tags",
     "provider": "Provider"
+  },
+  "automation": {
+    "title": "Update automation",
+    "notify": "Update notifications",
+    "notifyHint": "Notify only once per eligible release. Grant notification permission via an explicit tray check.",
+    "prefetch": "Pre-download verified updates",
+    "prefetchHint": "Optional download only; never opens or installs anything. Maximum 256 MiB per asset and 1 GiB cache budget.",
+    "inherit": "Use global preference",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "prefetchFailed": "Pre-download for {name} failed: {error}",
+    "interval": {
+      "disabled": "Disabled",
+      "hourly": "Hourly",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "monthly": "Monthly"
+    }
   }
 }

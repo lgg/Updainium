@@ -89,6 +89,7 @@ struct DownloadControl {
 #[derive(Default)]
 struct DownloadsState {
     downloads: Mutex<HashMap<String, DownloadControl>>,
+    transfer: Mutex<()>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -323,6 +324,7 @@ pub fn run() {
             uninstall_app,
             download_release_asset,
             download_release_asset_resilient,
+            prefetch_release_asset,
             cancel_download,
             pause_download,
             resume_download,
@@ -587,9 +589,11 @@ fn set_background_mode(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
 
 fn https_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let url = attempt.url();
-            if url.scheme() == "https" && url.host_str().is_some() {
+            if attempt.previous().len() < 10 && url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none() {
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -1349,6 +1353,81 @@ fn cache_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
     Ok(directory)
 }
 
+fn verified_cache_name(url: &str, file_name: &str, digest: &str, source: Option<&str>) -> Result<String, String> {
+    let name = sanitize_download_file_name(file_name)?;
+    if name.len() > 160 { return Err("The installer file name is too long.".into()); }
+    let key = format!("{:x}", Sha256::digest(format!("{}\0{}\0{}",source.unwrap_or(""),url,digest).as_bytes()));
+    Ok(format!("asset-{key}-{name}"))
+}
+
+fn file_digest(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() { return Err("Invalid cached installer.".into()); }
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hash.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}",hash.finalize()))
+}
+
+fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option<DownloadedAsset> {
+    let path = directory.join(name);
+    if file_digest(&path).ok()?.as_str() != expected { return None; }
+    Some(DownloadedAsset { path: path.to_str()?.to_owned(), sha256: expected.to_owned(), verified: true })
+}
+
+#[tauri::command]
+async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String) -> Result<DownloadedAsset, String> {
+    const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
+    const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+    let state = app.state::<DownloadsState>();
+    let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
+    let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
+    let digest = normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
+    let name = verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
+    let directory = cache_directory(&app)?;
+    if let Some(asset) = cached_verified_asset(&directory,&name,&digest) { return Ok(asset); }
+    let mut used = 0u64;
+    for entry in fs::read_dir(&directory).map_err(|e|e.to_string())? {
+        let entry = entry.map_err(|e|e.to_string())?;
+        let meta = entry.metadata().map_err(|e|e.to_string())?;
+        if meta.is_file() { used = used.saturating_add(meta.len()); }
+    }
+    let limit = CACHE_LIMIT.saturating_sub(used).min(ASSET_LIMIT);
+    if limit == 0 { return Err("Automatic download cache budget is exhausted.".into()); }
+    let mut response = https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium")
+        .send().await.map_err(|e|e.without_url().to_string())?.error_for_status().map_err(|e|e.without_url().to_string())?;
+    if response.content_length().is_some_and(|size|size > limit) { return Err("Automatic download exceeds the cache budget.".into()); }
+    let destination = directory.join(&name);
+    let temporary = directory.join(format!(".{name}.download"));
+    if temporary.exists() { fs::remove_file(&temporary).map_err(|e|e.to_string())?; }
+    let result: Result<(),String> = async {
+        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temporary).map_err(|e|e.to_string())?;
+        let mut hash = Sha256::new();
+        let mut size = 0u64;
+        while let Some(chunk) = response.chunk().await.map_err(|e|e.without_url().to_string())? {
+            size = size.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
+            if size > limit { return Err("Automatic download exceeds the cache budget.".into()); }
+            file.write_all(&chunk).map_err(|e|e.to_string())?;
+            hash.update(&chunk);
+        }
+        if format!("{:x}",hash.finalize()) != digest { return Err("Automatic download failed published SHA-256 verification.".into()); }
+        file.sync_all().map_err(|e|e.to_string())?;
+        drop(file);
+        if destination.exists() { fs::remove_file(&destination).map_err(|e|e.to_string())?; }
+        fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
+        save_download_meta(&directory,&name,&DownloadMeta {etag:None,last_modified:None,received:size,source_id:Some(source_id.clone())})?;
+        Ok(())
+    }.await;
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result?;
+    Ok(DownloadedAsset {path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
+}
+
 #[tauri::command]
 async fn download_release_asset(
     app: tauri::AppHandle,
@@ -1359,77 +1438,7 @@ async fn download_release_asset(
     source_id: Option<String>,
     previous_path: Option<String>,
 ) -> Result<DownloadedAsset, String> {
-    let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
-    let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
-
-    let safe_name = sanitize_download_file_name(&file_name)?;
-
-    let client = https_client()?;
-    let mut response = client
-        .get(parsed_url)
-        .header(reqwest::header::USER_AGENT, "Updainium")
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
-
-    let directory = cache_directory(&app)?;
-    let destination = directory.join(&safe_name);
-    let temporary = destination.with_extension("download");
-    let mut file = fs::File::create(&temporary).map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    let total = response.content_length();
-    let mut received: u64 = 0;
-    let mut last_emit = std::time::Instant::now();
-    emit_download_progress(&app, &download_id, "downloading", received, total);
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|error| error.to_string())?;
-        received += chunk.len() as u64;
-        if last_emit.elapsed() >= std::time::Duration::from_millis(100) {
-            emit_download_progress(&app, &download_id, "downloading", received, total);
-            last_emit = std::time::Instant::now();
-        }
-    }
-    emit_download_progress(&app, &download_id, "downloading", received, total);
-    file.sync_all().map_err(|error| error.to_string())?;
-    emit_download_progress(&app, &download_id, "verifying", received, total);
-    let sha256 = format!("{:x}", hasher.finalize());
-    if let Some(expected_sha256) = expected_sha256.as_deref() {
-        if sha256 != expected_sha256 {
-            let _ = fs::remove_file(&temporary);
-            return Err(format!(
-                "The downloaded file failed SHA-256 verification. Expected {expected_sha256}, got {sha256}."
-            ));
-        }
-    }
-    if destination.exists() {
-        fs::remove_file(&destination).map_err(|error| error.to_string())?;
-    }
-    fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
-
-    #[cfg(unix)]
-    if has_appimage_extension(&destination) {
-        ensure_executable(&destination)?;
-    }
-
-    if let Some(previous_path) = previous_path.as_deref() {
-        cleanup_previous_installer_path(&directory, previous_path, &safe_name);
-    }
-    if let Some(source_id) = source_id.as_deref() {
-        cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
-    }
-
-    let path = destination
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "The local installer path is not valid.".to_owned())?;
-    Ok(DownloadedAsset {
-        path,
-        sha256,
-        verified: expected_sha256.is_some(),
-    })
+    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path).await
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
@@ -1503,12 +1512,21 @@ async fn download_release_asset_resilient(
     source_id: Option<String>,
     previous_path: Option<String>,
 ) -> Result<DownloadedAsset, String> {
-    let max_retries = max_retries.unwrap_or(5);
+    let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
-    let safe_name = sanitize_download_file_name(&file_name)?;
+    let safe_name = verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
 
     let state = app.state::<DownloadsState>();
+    let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
+    let directory = cache_directory(&app)?;
+    if let Some(expected) = expected_sha256.as_deref() {
+        if let Some(asset) = cached_verified_asset(&directory,&safe_name,expected) {
+            #[cfg(unix)]
+            if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
+            return Ok(asset);
+        }
+    }
 
     let control = {
         let mut downloads = state.downloads.lock().await;
@@ -1516,11 +1534,10 @@ async fn download_release_asset_resilient(
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
         };
+        downloads.clear();
         downloads.insert(download_id.clone(), new_control.clone());
         new_control
     };
-
-    let directory = cache_directory(&app)?;
 
     let destination = directory.join(&safe_name);
     let temporary = destination.with_extension("download");
@@ -1548,7 +1565,9 @@ async fn download_release_asset_resilient(
 
     let mut attempt = 0;
 
+    let result = async {
     loop {
+        if attempt >= max_retries { return Err("Download retry budget exhausted.".into()); }
         if control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
             return Err("Download cancelled".into());
@@ -1583,7 +1602,7 @@ async fn download_release_asset_resilient(
             Err(error) => {
                 if attempt >= max_retries {
                     return Err(format!(
-                        "Download failed after {max_retries} attempts: {error}"
+                        "Download failed after {max_retries} attempts: {}", error.without_url()
                     ));
                 }
                 let delay = backoff_delay(attempt);
@@ -1612,7 +1631,7 @@ async fn download_release_asset_resilient(
                     continue;
                 }
                 _ => {
-                    if attempt >= max_retries {
+                    if !status.is_server_error() || attempt >= max_retries {
                         return Err(format!(
                             "Download failed with status {status} after {max_retries} attempts"
                         ));
@@ -1634,6 +1653,13 @@ async fn download_release_asset_resilient(
             .get(reqwest::header::LAST_MODIFIED)
             .and_then(|v| v.to_str().ok().map(|s| s.to_owned()));
 
+        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let range = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok()).unwrap_or("");
+            if !range.starts_with(&format!("bytes {received}-")) || received == 0 {
+                cleanup_partial(&directory,&safe_name);
+                return Err("Server returned an invalid resume range.".into());
+            }
+        }
         let mut file: fs::File = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             fs::OpenOptions::new()
                 .append(true)
@@ -1653,7 +1679,9 @@ async fn download_release_asset_resilient(
         emit_download_progress(&app, &download_id, "downloading", start_received, total);
 
         let mut download_cancelled = false;
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        let mut interrupted = false;
+        loop {
+            let chunk = match response.chunk().await { Ok(Some(chunk))=>chunk, Ok(None)=>break, Err(_)=>{interrupted=true;break;} };
             if control.cancelled.load(Ordering::SeqCst) {
                 download_cancelled = true;
                 break;
@@ -1685,6 +1713,7 @@ async fn download_release_asset_resilient(
         }
 
         file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
 
         if download_cancelled {
             cleanup_partial(&directory, &safe_name);
@@ -1692,7 +1721,16 @@ async fn download_release_asset_resilient(
         }
 
         let final_received = start_received + chunk_received;
-
+        if interrupted {
+            if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
+            received = final_received;
+            etag = response_etag;
+            last_modified = response_last_modified;
+            if etag.is_none() && last_modified.is_none() { received = 0; }
+            save_download_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone()})?;
+            tokio::time::sleep(backoff_delay(attempt)).await;
+            continue;
+        }
         let mut file_hasher = Sha256::new();
         let mut hash_file = fs::File::open(&temporary).map_err(|error| error.to_string())?;
         let mut buffer = [0u8; 8192];
@@ -1705,6 +1743,7 @@ async fn download_release_asset_resilient(
             }
             file_hasher.update(&buffer[..read]);
         }
+        drop(hash_file);
         let sha256 = format!("{:x}", file_hasher.finalize());
 
         let meta = DownloadMeta {
@@ -1753,6 +1792,9 @@ async fn download_release_asset_resilient(
             verified: expected_sha256.is_some(),
         });
     }
+    }.await;
+    state.downloads.lock().await.remove(&download_id);
+    result
 }
 
 fn cleanup_partial(directory: &std::path::Path, safe_name: &str) {
@@ -1924,6 +1966,8 @@ fn get_installer_cache_info(app: tauri::AppHandle) -> Result<InstallerCacheInfo,
 
 #[tauri::command]
 fn clear_installer_cache(app: tauri::AppHandle) -> Result<InstallerCacheCleanup, String> {
+    let state = app.state::<DownloadsState>();
+    let _transfer = state.transfer.try_lock().map_err(|_| "A download is active; clear the cache after it finishes.")?;
     let directory = app
         .path()
         .app_cache_dir()
