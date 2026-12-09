@@ -25,6 +25,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
+  import ShortcutManager from "#lib/ShortcutManager.svelte";
   import {type ExistingInstallation} from "#lib/installationLink";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -3066,6 +3067,7 @@ const downloadStatusLabel = $derived(
 </script>
 
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
+          {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} beforeAction={()=>persistSources(true)}/>{/key}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
           <section class="detail-card" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>

@@ -1,0 +1,226 @@
+//! User-owned shortcuts to stable catalog IDs. Never rewrite unrecognized files.
+use serde::{Deserialize,Serialize};
+use serde_json::Value;
+use sha2::{Digest,Sha256};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf,Component},sync::Mutex,time::{SystemTime,UNIX_EPOCH}};
+use tauri::Manager;
+const LIMIT:u64=128*1024;
+static LOCK:Mutex<()>=Mutex::new(());
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ShortcutLocation{id:String,label:String}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ShortcutStatus{path:String,state:String,revision:Option<String>,reason:Option<String>}
+#[derive(Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>}
+fn hash(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
+fn nonce()->Result<u128,String>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_nanos()).map_err(|_|"Clock unavailable.".into())}
+fn exists(path:&Path)->Result<bool,String>{match fs::symlink_metadata(path){Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())}}
+fn safe_dir(path:&Path)->Result<(),String>{
+    if !path.is_absolute()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid shortcut folder.".into());}
+    for ancestor in path.ancestors(){let m=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink(){return Err("Unsafe shortcut folder.".into());}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("Linked shortcut folder is not supported.".into());}}
+    }Ok(())
+}
+fn read(path:&Path)->Result<Vec<u8>,String>{
+    let mut raw=vec![];crate::open_regular_file(path)?.take(LIMIT+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len() as u64>LIMIT{return Err("Shortcut metadata exceeds size limit.".into());}Ok(raw)
+}
+fn digest(path:&Path)->Result<String,String>{Ok(format!("{:x}",Sha256::digest(read(path)?)))}
+fn write_new(path:&Path,bytes:&[u8])->Result<(),String>{
+    let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(path).map_err(|e|e.to_string())?;
+    file.write_all(bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())
+}
+fn write_record(path:&Path,record:&Record)->Result<(),String>{
+    let temp=path.with_extension(format!("{}.{}.tmp",std::process::id(),nonce()?));
+    let bytes=serde_json::to_vec(record).map_err(|e|e.to_string())?;
+    let result=(||->Result<(),String>{write_new(&temp,&bytes)?;crate::external_store::replace_file(&temp,path).map_err(|e|e.to_string())?;Ok(())})();if result.is_err(){let _=fs::remove_file(temp);}result
+}
+fn config_records(app:&tauri::AppHandle,create:bool)->Result<PathBuf,String>{
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    safe_dir(&config)?;
+    let records=config.join("managed-shortcuts");
+    if !exists(&records)?&&create{fs::create_dir(&records).map_err(|e|e.to_string())?;}
+    if exists(&records)?{safe_dir(&records)?;}
+    Ok(records)
+}
+fn source(app:&tauri::AppHandle,id:&str,url:&str)->Result<Value,String>{
+    if !crate::external::valid_id(id){return Err("Invalid tracked application ID.".into());}
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+    let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    let mut matches=value["sources"].as_array().ok_or("Invalid catalog.")?.iter().filter(|s|s["id"].as_str()==Some(id));
+    let row=matches.next().filter(|s|s["url"].as_str()==Some(url)).ok_or("Tracked source changed or is unavailable.")?;
+    if matches.next().is_some(){return Err("Duplicate tracked source ID.".into());}Ok(row.clone())
+}
+fn label(source:&Value)->String{source["repo"].as_str().unwrap_or("Application").chars().filter(|c|!c.is_control()).take(120).collect()}
+fn action(source:&Value,id:&str)->Result<String,String>{
+    let launch=source["trackingOnly"].as_bool()!=Some(true)&&source["packageIdentity"].is_null()&&(!source["portableDirectory"].is_null()||!source["appIdentifier"].is_null());
+    crate::external::Action::new(if launch{crate::external::Kind::Launch}else{crate::external::Kind::Review},Some(id.into())).map(|a|a.to_uri())
+}
+#[cfg(windows)]
+fn powershell(script:&str)->Result<String,String>{
+    let root=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
+    let exe=root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    crate::package_managers::query::run(&exe,&["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-Command".into(),script.into()],std::time::Instant::now()+std::time::Duration::from_secs(15),false,None)
+}
+#[cfg(windows)]
+fn root(location:&str,_create:bool)->Result<PathBuf,String>{
+    let name=match location{"desktop"=>"DesktopDirectory","applications"=>"Programs",_=>return Err("Unsupported shortcut location.".into())};
+    let text=powershell(&format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);[Environment]::GetFolderPath('{}')",name))?;
+    let path=PathBuf::from(text.trim());safe_dir(&path)?;
+    use std::{path::Prefix,os::windows::ffi::OsStrExt};
+    let Some(Component::Prefix(prefix))=path.components().next()else{return Err("Local drive required.".into());};
+    let Prefix::Disk(letter)=prefix.kind()else{return Err("Local drive required.".into());};
+    let wide:Vec<u16>=std::ffi::OsStr::new(&format!("{}:\\",letter as char)).encode_wide().chain(Some(0)).collect();
+    if unsafe{windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr())}!=3{return Err("Only fixed local drives are supported.".into());}
+    Ok(path)
+}
+#[cfg(target_os="linux")]
+fn root(location:&str,create:bool)->Result<PathBuf,String>{
+    use std::os::unix::fs::MetadataExt;
+    if location!="applications"{return Err("Unsupported shortcut location.".into());}
+    let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;safe_dir(&home)?;
+    let root=std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||home.join(".local/share")).join("applications");
+    let relative=root.strip_prefix(&home).map_err(|_|"Applications folder must be below the local home directory.")?;
+    let meta=fs::metadata(&home).map_err(|e|e.to_string())?;
+    let uid=fs::metadata("/proc/self").map_err(|e|e.to_string())?.uid();
+    if meta.uid()!=uid{return Err("Home ownership could not be verified.".into());}
+    let mut current=home.clone();
+    for component in relative.components(){
+        if !matches!(component,Component::Normal(_)){return Err("Unsafe applications directory.".into());}
+        current.push(component.as_os_str());
+        if !exists(&current)?{if !create{continue;}fs::create_dir(&current).map_err(|e|e.to_string())?;}
+        safe_dir(&current)?;
+        let m=fs::metadata(&current).map_err(|e|e.to_string())?;
+        if m.uid()!=uid||m.dev()!=meta.dev()||m.mode()&0o022!=0{return Err("Unsafe or shared applications folder.".into());}
+    }Ok(root)
+}
+#[cfg(target_os="macos")]
+fn root(location:&str,_create:bool)->Result<PathBuf,String>{
+    if location!="desktop"{return Err("Unsupported shortcut location.".into());}
+    let path=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?.join("Desktop");safe_dir(&path)?;Ok(path)
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+fn root(_:&str,_:bool)->Result<PathBuf,String>{Err("Shortcuts unavailable.".into())}
+fn extension()->&'static str{if cfg!(windows){"lnk"}else if cfg!(target_os="macos"){"webloc"}else{"desktop"}}
+#[cfg(any(windows,target_os="linux"))]
+fn launcher()->Result<PathBuf,String>{
+    let executable=std::env::current_exe().map_err(|e|e.to_string())?;
+    #[cfg(target_os="linux")]
+    let executable=std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or(executable);
+    crate::check_regular_file(&executable)?;
+    let canonical=fs::canonicalize(executable).map_err(|e|e.to_string())?;
+    #[cfg(windows)]
+    let canonical=PathBuf::from(canonical.to_str().and_then(|p|p.strip_prefix(r"\\?\")).ok_or("Local launcher path unavailable.")?);
+    #[cfg(target_os="linux")]
+    if canonical.starts_with("/tmp")||canonical.starts_with("/run")||canonical.starts_with("/var/tmp")||canonical.starts_with("/dev"){return Err("A transient executable cannot be a shortcut target. Install the application first.".into());}
+    Ok(canonical)
+}
+#[cfg(target_os="linux")]
+fn desktop_arg(raw:&str)->Result<String,String>{
+    if raw.chars().any(|c|c.is_control()||c=='%'){return Err("Unsupported desktop Exec argument.".into());}
+    let escaped=raw.replace('\\',"\\\\\\\\").replace('"',"\\\\\"").replace('$',"\\\\$").replace(char::from(96),"\\\\\u{60}");
+    Ok(format!("\"{escaped}\""))
+}
+fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
+    #[cfg(windows)]{
+        let target=launcher()?;
+        let data=serde_json::json!({"path":path.to_str().ok_or("Invalid shortcut path.")?,"target":target.to_str().ok_or("Invalid launcher path.")?,"uri":uri,"description":name});
+        let json=serde_json::to_string(&data).map_err(|e|e.to_string())?.replace('\'',"''");
+        let script=format!(r#"$ErrorActionPreference='Stop';$d=ConvertFrom-Json '{}';if(Test-Path -LiteralPath $d.path){{throw 'Staging file already exists'}};$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut($d.path);$s.TargetPath=$d.target;$s.Arguments=$d.uri;$s.Description=$d.description;$s.Save();$v=$w.CreateShortcut($d.path);if($v.TargetPath -ne $d.target -or $v.Arguments -cne $d.uri){{throw 'Shortcut read-back failed'}}"#,json);
+        powershell(&script)?;Ok(())
+    }
+    #[cfg(target_os="linux")]{
+        let executable=launcher()?;let executable=desktop_arg(executable.to_str().ok_or("Invalid launcher path.")?)?;
+        let uri=desktop_arg(uri)?;
+        let name=name.replace('\\',"\\\\");
+        write_new(path,format!("[Desktop Entry]\nType=Application\nName=Updainium — {name}\nExec={executable} {uri}\nTerminal=false\nCategories=Utility;\n").as_bytes())
+    }
+    #[cfg(target_os="macos")]{
+        let _=name;let uri=uri.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;");
+        write_new(path,format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>URL</key><string>{uri}</string></dict></plist>\n").as_bytes())
+    }
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(path,name,uri);Err("Shortcuts unavailable.".into())}
+}
+fn record_path(app:&tauri::AppHandle,id:&str,location:&str,create:bool)->Result<PathBuf,String>{Ok(config_records(app,create)?.join(format!("{}.json",hash(&format!("{id}\0{location}")))))}
+fn path_text(path:&Path)->Result<String,String>{path.to_str().map(str::to_owned).ok_or("Shortcut path is not valid Unicode.".into())}
+fn get_record(path:&Path,id:&str,location:&str)->Result<Option<Record>,String>{
+    if !exists(path)?{return Ok(None);}
+    let record:Record=serde_json::from_slice(&read(path)?).map_err(|_|"Invalid shortcut ownership record.")?;
+    let valid=|s:&str|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit());
+    if record.schema!=1||record.id!=id||record.location!=location||!valid(&record.digest)||record.pending.as_ref().is_some_and(|v|!valid(v)){return Err("Invalid shortcut ownership record.".into());}Ok(Some(record))
+}
+fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<ShortcutStatus,String>{
+    if !crate::external::valid_id(id){return Err("Invalid application ID.".into());}
+    let folder=root(location,false)?;
+    let path=folder.join(format!("Updainium-{}.{}",&hash(id)[..24],extension()));
+    let record_path=record_path(app,id,location,false)?;
+    let record=get_record(&record_path,id,location)?;
+    let actual=if exists(&path)?{Some(digest(&path)?)}else{None};
+    let path_text=path_text(&path)?;
+    let (state,revision,reason)=match (record,actual){
+        (None,None)=>("absent",None,None),
+        (Some(r),None) if r.path==path_text=>("missing",None,Some("Previously managed shortcut is absent.".into())),
+        (Some(r),Some(d)) if r.path==path_text&&(r.digest==d||r.pending.as_deref()==Some(d.as_str()))=>{
+            ("owned",Some(d),if r.source_url!=url{Some("Catalog source changed; remove the previous shortcut before recreating it.".into())}else{None})
+        },
+        _=>("conflict",None,Some("Unrecognized, moved or externally modified shortcut. No write or deletion is allowed.".into()))
+    };Ok(ShortcutStatus{path:path_text,state:state.into(),revision,reason})
+}
+#[tauri::command]
+pub fn shortcut_locations()->Vec<ShortcutLocation>{
+    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu")]}else if cfg!(target_os="linux"){&[("applications","Applications menu")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)")]}else{&[]};
+    choices.iter().map(|(id,label)|ShortcutLocation{id:(*id).into(),label:(*label).into()}).collect()
+}
+#[tauri::command]
+pub async fn shortcut_status(app:tauri::AppHandle,source_id:String,source_url:String,location:String)->Result<ShortcutStatus,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
+        source(&app,&source_id,&source_url)?;status(&app,&source_id,&source_url,&location)
+    }).await.map_err(|_|"Shortcut inspection worker failed.".to_owned())?
+}
+#[tauri::command]
+pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:String,location:String,operation:String,expected_revision:Option<String>)->Result<ShortcutStatus,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
+        let row=source(&app,&source_id,&source_url)?;
+        let before=status(&app,&source_id,&source_url,&location)?;
+        if before.state=="conflict"||before.revision!=expected_revision{return Err("Shortcut changed; review its current state.".into());}
+        let path=PathBuf::from(&before.path);
+        let rec=record_path(&app,&source_id,&location,true)?;
+        if operation=="remove"{
+            if before.state!="owned"&&before.state!="missing"{return Err("No owned shortcut to remove.".into());}
+            if before.state=="owned"{
+                if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before removal.".into());}
+                fs::remove_file(&path).map_err(|e|e.to_string())?;
+            }
+            if exists(&rec)?{fs::remove_file(&rec).map_err(|e|e.to_string())?;}
+        }else if operation=="create"||operation=="refresh"{
+            if operation=="create"&&!matches!(before.state.as_str(),"absent"|"missing")||operation=="refresh"&&(before.state!="owned"||before.reason.is_some()){return Err("Invalid shortcut operation for this state.".into());}
+            let folder=root(&location,true)?;
+            if path.parent()!=Some(folder.as_path()){return Err("Shortcut location changed.".into());}
+            let temp=folder.join(format!(".updainium-shortcut-{}-{}.{}",std::process::id(),nonce()?,extension()));
+            let result=(||->Result<(),String>{
+                create_file(&temp,&label(&row),&action(&row,&source_id)?)?;
+                let next=digest(&temp)?;
+                let checked=status(&app,&source_id,&source_url,&location)?;
+                if checked.state=="conflict"||checked.revision!=expected_revision{return Err("Shortcut changed before commit.".into());}
+                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone())};
+                write_record(&rec,&record)?;
+                if expected_revision.is_some(){if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before replacement.".into());}crate::external_store::replace_file(&temp,&path).map_err(|e|e.to_string())?;}
+                else{fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;fs::remove_file(&temp).map_err(|e|e.to_string())?;}
+                if digest(&path)?!=next{return Err("Shortcut write requires reconciliation.".into());}
+                record.digest=next;record.pending=None;write_record(&rec,&record)?;
+                Ok(())
+            })();
+            if exists(&temp).unwrap_or(false){let _=fs::remove_file(temp);}result?;
+        }else{return Err("Unsupported shortcut operation.".into());}
+        status(&app,&source_id,&source_url,&location)
+    }).await.map_err(|_|"Shortcut mutation worker failed.".to_owned())?
+}
+#[cfg(test)]mod tests{use super::*;#[test]fn stable_id_not_package_path_selects_action(){let row=serde_json::json!({"portableDirectory":"C:\\Old","repo":"Owner/App"});let uri=action(&row,"app-id").unwrap();assert_eq!(uri,"updainium://action/launch?id=app-id");assert_eq!(uri,action(&serde_json::json!({"portableDirectory":"D:\\New"}),"app-id").unwrap());assert_eq!(action(&serde_json::json!({"trackingOnly":true,"appIdentifier":"abc"}),"app-id").unwrap(),"updainium://action/review?id=app-id");}}

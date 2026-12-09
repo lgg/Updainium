@@ -26,6 +26,7 @@ mod process;
 mod portable;
 mod installer_location;
 mod installation_link;
+mod shortcuts;
 mod startup;
 mod storage;
 pub mod self_update;
@@ -351,6 +352,9 @@ pub fn run() {
             fetch_repository_icon,
             open_cached_installer,
             installation_link::inspect_existing_installation,
+            shortcuts::shortcut_locations,
+            shortcuts::shortcut_status,
+            shortcuts::shortcut_apply,
             installer_location::inspect_installer_location,
             installer_location::open_msi_with_location,
             startup::startup_inventory,

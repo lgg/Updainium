@@ -1125,5 +1125,22 @@
     "invalidVersion": "Enter a valid installed version.",
     "duplicate": "This native application identifier is already linked to another catalog entry.",
     "downloaded": "Release asset downloaded; no installer was opened."
+  },
+  "shortcuts": {
+    "title": "Managed shortcuts",
+    "hint": "Create shortcuts to this catalog entry. Launchable applications use the existing confirmed launch action; other entries open their detail view. App relocation does not change the catalog ID. Existing unrelated shortcuts are never overwritten.",
+    "location": "Shortcut location",
+    "inspect": "Inspect shortcut",
+    "unavailable": "No supported shortcut location.",
+    "state": {
+      "absent": "No shortcut",
+      "missing": "Owned shortcut missing",
+      "owned": "Managed shortcut",
+      "conflict": "Ownership conflict"
+    },
+    "create": "Create shortcut",
+    "refresh": "Refresh shortcut",
+    "remove": "Remove shortcut",
+    "confirm": "Perform {operation} on this exact shortcut?\n{path}"
   }
 }
