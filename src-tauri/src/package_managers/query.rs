@@ -50,6 +50,7 @@ pub(super) enum Output {
     BrewInventory,
     BrewUpdates,
     AptInstalled,
+    RpmInventory,
     AptSearch,
     Flatpak,
     Macports,
@@ -178,13 +179,14 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
     let mut result=Vec::new();
     for line in text.lines() {
         let row=match plan.output {
-            Output::Tabs|Output::Pipe|Output::Flatpak|Output::AptInstalled => {
+            Output::Tabs|Output::Pipe|Output::Flatpak|Output::AptInstalled|Output::RpmInventory => {
                 let sep=if matches!(plan.output,Output::Pipe) {'|'} else {'\t'};
                 let fields:Vec<_>=line.split(sep).collect();
                 match (plan.output,fields.as_slice()) {
                     (Output::AptInstalled,[id,ver,state]) if state.starts_with("ii") => package(id,Some(ver),plan.source,plan.scope),
                     (Output::Flatpak,[reference,ver,remote]) => flatpak_package(reference,ver,remote,plan.scope),
                     (Output::Tabs|Output::Pipe,[id,ver]) => package(id,Some(ver),plan.source,plan.scope),
+                    (Output::RpmInventory,[id,ver]) => {let normalized=if ver.contains(':'){ver.to_string()}else{format!("0:{ver}")};package(id,Some(&normalized),plan.source,plan.scope)},
                     _=>None,
                 }
             },
@@ -271,20 +273,20 @@ fn flatpak_package(reference:&str,version:&str,remote:&str,scope:Option<&str>)->
     row.variant=Some(format!("{arch}/{branch}"));
     Some(row)
 }
-fn parse_brew(text:&str,updates:bool)->Result<Vec<Package>,String>{
+fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),String>{
     let json:serde_json::Value=serde_json::from_str(text).map_err(|_|"Homebrew did not return valid inventory JSON.")?;
-    let mut rows=Vec::new();
+    let mut rows=Vec::new();let mut partial=false;
     for (field,kind) in [("formulae","formula"),("casks","cask")]{
         let packages=json.get(field).and_then(|v|v.as_array()).ok_or("Homebrew inventory is incomplete.")?;
         for entry in packages{
-            if updates && entry.get("outdated").and_then(|v|v.as_bool())!=Some(true){continue;}
+            if updates {match entry.get("outdated").and_then(|v|v.as_bool()){Some(false)=>continue,Some(true)=>{},None=>{partial=true;continue;}}if entry.get("pinned").and_then(|v|v.as_bool())==Some(true){continue;}}
             let name=entry.get(if kind=="formula"{"name"}else{"token"}).and_then(|v|v.as_str());
             let tap=entry.get("tap").and_then(|v|v.as_str());
-            let Some((name,tap))=name.zip(tap)else{continue;};
-            if tap.split('/').count()!=2||name.contains('/'){continue;}
+            let Some((name,tap))=name.zip(tap)else{partial=true;continue;};
+            if tap.split('/').count()!=2||name.contains('/'){partial=true;continue;}
             let owned_version;
             let version=if updates && kind=="formula"{
-                let Some(stable)=entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())else{continue;};
+                let Some(stable)=entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())else{partial=true;continue;};
                 let revision=entry.get("revision").and_then(|v|v.as_u64()).unwrap_or(0);
                 owned_version=if revision>0{format!("{stable}_{revision}")}else{stable.to_owned()};
                 Some(owned_version.as_str())
@@ -295,11 +297,11 @@ fn parse_brew(text:&str,updates:bool)->Result<Vec<Package>,String>{
             }else{
                 entry.get("installed").and_then(|v|v.as_str().or_else(||v.as_array().filter(|a|a.len()==1).and_then(|a|a[0].as_str())))
             };
-            if let Some(row)=package(&format!("{tap}/{name}"),version,Some(kind),Some("prefix")){rows.push(row);}
-            if rows.len()>MAX_ROWS{return Ok(rows);}
+            if let Some(row)=package(&format!("{tap}/{name}"),version,Some(kind),Some("prefix")){if row.version.is_none(){partial=true;}rows.push(row);}else{partial=true;}
+            if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);return Ok((rows,true));}
         }
     }
-    Ok(rows)
+    Ok((rows,partial))
 }
 
 fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
@@ -334,19 +336,19 @@ fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
     Ok((rows,partial))
 }
 
-fn parse_scoop(text:&str)->Result<Vec<Package>,String>{
+fn parse_scoop(text:&str)->Result<(Vec<Package>,bool),String>{
     let value:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Scoop did not return valid export JSON.")?;
     let apps=value.get("apps").and_then(|v|v.as_array()).ok_or("Scoop export has no app array.")?;
-    let mut rows=Vec::new();
+    let mut rows=Vec::new();let mut partial=false;
     for app in apps{
-        let Some(id)=app.get("Name").and_then(|v|v.as_str())else{continue};
-        let Some(bucket)=app.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))else{continue};
+        let Some(id)=app.get("Name").and_then(|v|v.as_str())else{partial=true;continue};
+        let Some(bucket)=app.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))else{partial=true;continue};
         let info=app.get("Info").and_then(|v|v.as_str()).unwrap_or("");
         let scope=if info.contains("Global install"){"machine"}else{"user"};
-        if let Some(row)=package(id,app.get("Version").and_then(|v|v.as_str()),Some(bucket),Some(scope)){rows.push(row);}
-        if rows.len()>MAX_ROWS{break;}
+        if let Some(row)=package(id,app.get("Version").and_then(|v|v.as_str()),Some(bucket),Some(scope)){if row.version.is_none(){partial=true;}rows.push(row);}else{partial=true;}
+        if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);partial=true;break;}
     }
-    Ok(rows)
+    Ok((rows,partial))
 }
 
 fn scoop_structured(text:&str,baseline:Option<&[Package]>)->Result<(Vec<Package>,bool),String>{
@@ -396,18 +398,21 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
         } else {
             let rows=match plan.output {
                 Output::Winget|Output::WingetUpdates=>{let (rows,partial)=parse_winget(&output,&plan)?;truncated|=partial;rows},
-                Output::Scoop=>parse_scoop(&output)?,
-                Output::ScoopBaseline=>{scoop_baseline=parse_scoop(&output)?;continue;},
+                Output::Scoop=>{let (rows,partial)=parse_scoop(&output)?;truncated|=partial;rows},
+                Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
                 Output::ScoopUpdates|Output::ScoopSearch=>{let (rows,partial)=scoop_structured(&output,if matches!(plan.output,Output::ScoopUpdates){Some(&scoop_baseline)}else{None})?;truncated|=partial;rows},
-                Output::BrewInventory|Output::BrewUpdates=>parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?,
+                Output::BrewInventory|Output::BrewUpdates=>{let (rows,partial)=parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?;truncated|=partial;rows},
                 _=>parse(&output,&plan),
             };
-            if matches!(plan.output,Output::Scoop|Output::BrewInventory|Output::BrewUpdates|Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
-            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch){
+            if matches!(plan.output,Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
+            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::Macports|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch){
                 let non_data=|line:&str|line.trim().is_empty()||match plan.output {
                     Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
                     Output::AptUpdates=>line.trim()=="Listing...",
+                    Output::AptInstalled=>line.split('\t').nth(2).is_some_and(|state|!state.starts_with("ii")&&state.len()>=2),
+                    Output::Macports=>line.starts_with("The following ports")||line.trim()=="None of the specified ports are installed.",
+                    Output::ArrowUpdates=>line.starts_with("The following installed ports")||line.trim()=="No installed ports are outdated.",
                     _=>false,
                 };
                 if output.lines().filter(|line|!non_data(line)).count()>rows.len(){truncated=true;}
@@ -428,15 +433,21 @@ mod tests {
         assert!(parse_winget("localized output",&plan).is_err());
     }
     #[test] fn scoop_export_distinguishes_global_and_local(){
-        let rows=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main","Info":""},{"Name":"git","Version":"3","Source":"main","Info":"Global install"},{"Name":"unsafe","Source":"https://example.com/manifest.json"}]}"#).unwrap();
+        let (rows,partial)=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main","Info":""},{"Name":"git","Version":"3","Source":"main","Info":"Global install"},{"Name":"unsafe","Source":"https://example.com/manifest.json"}]}"#).unwrap();assert!(partial);
         assert_eq!(rows.len(),2);
         assert_eq!(rows[0].scope.as_deref(),Some("user"));
         assert_eq!(rows[1].scope.as_deref(),Some("machine"));
     }
     #[test] fn scoop_updates_require_unique_scope_and_skip_held(){
-        let baseline=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main"},{"Name":"git","Version":"2","Source":"main","Info":"Global install"},{"Name":"curl","Version":"1","Source":"main"}]}"#).unwrap();
+        let (baseline,partial)=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main"},{"Name":"git","Version":"2","Source":"main","Info":"Global install"},{"Name":"curl","Version":"1","Source":"main"}]}"#).unwrap();assert!(!partial);
         let (rows,partial)=scoop_structured(r#"[{"Name":"git","Installed Version":"2","Latest Version":"3"},{"Name":"curl","Installed Version":"1","Latest Version":"2"}]"#,Some(&baseline)).unwrap();
         assert!(partial);assert_eq!(rows.len(),1);assert_eq!(rows[0].id,"curl");
+    }
+    #[test] fn brew_complete_inventory_and_rpm_zero_epoch(){
+        let (rows,partial)=parse_brew(r#"{"formulae":[],"casks":[]}"#,false).unwrap();assert!(rows.is_empty()&&!partial);
+        let (_,partial)=parse_brew(r#"{"formulae":[{"name":"curl","installed":[]}],"casks":[]}"#,false).unwrap();assert!(partial);
+        let plan=Plan{executable:"dnf",args:vec![],output:Output::RpmInventory,source:Some("rpm"),scope:Some("system")};
+        let rows=parse("curl.x86_64\t8.1-1\ncurl.i686\t2:8.1-1",&plan);assert_eq!(rows[0].version.as_deref(),Some("0:8.1-1"));assert_eq!(rows[1].version.as_deref(),Some("2:8.1-1"));
     }
     #[test] fn snap_inventory_preserves_tracking_channel(){
         let plan=Plan{executable:"snap",args:vec![],output:Output::Snap,source:Some("snap"),scope:Some("system")};

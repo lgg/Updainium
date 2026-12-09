@@ -75,6 +75,7 @@
   }
   function candidates(source:string,row:NativePackage):PackageIdentity[]{
     if(row.scope){const id=identityFromRow(source,row);return id&&nativeActionSupported(id,"install")?[id]:[];}
+    if(source==="scoop") {const id=identityFromRow(source,{...row,scope:"user"});return id&&nativeActionSupported(id,"install")?[id]:[];}
     if(source==="winget"||source==="msstore")return ["user","machine"].flatMap(scope=>{const id=identityFromRow(source,{...row,scope});return id&&nativeActionSupported(id,"install")?[id]:[];});
     return [];
   }

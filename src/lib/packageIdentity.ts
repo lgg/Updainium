@@ -24,7 +24,7 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
   if(manager==="macports"&&(row.source!=="macports"||row.scope!=="prefix"))return;
   if(manager==="snap"&&(row.source!=="snap"||row.scope!=="system"))return;
   if(manager==="apt"&&(row.source!=="apt"||row.scope!=="system"||! /^[a-z0-9][a-z0-9+.-]*:[a-z0-9][a-z0-9-]*$/.test(row.id)))return;
-  if(manager==="dnf"&&(row.source!=="rpm"||row.scope!=="system"))return;
+  if(manager==="dnf"&&(row.source!=="rpm"||row.scope!=="system"||! /^[A-Za-z0-9][A-Za-z0-9._+-]*\.[A-Za-z0-9_]+$/.test(row.id)))return;
   if(manager==="aur")return;
   if(manager==="pacman"&&(row.source!=="pacman"||row.scope!=="system"))return;
   return {manager,id:row.id,source:row.source,scope:row.scope,...(typeof row.variant==="string"?{variant:row.variant}:{})};
@@ -73,9 +73,12 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(identity.manager==="winget")return true;
   if(identity.manager==="flatpak")return identity.scope==="user";
-  if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop"&&kind==="update";
+  if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop";
   if(identity.manager==="snap")return /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/.test(identity.id)&&identity.id.length<=40;
-  return kind==="update"&&(["apt","homebrew","macports"].includes(identity.manager)||identity.manager==="chocolatey"&&identity.id.toLowerCase()!=="chocolatey");
+  if(identity.manager==="homebrew")return true;
+  if(identity.manager==="chocolatey")return kind!=="install"&&identity.id.toLowerCase()!=="chocolatey";
+  if(identity.manager==="pacman")return kind==="uninstall";
+  return kind==="update"&&["apt","macports","dnf"].includes(identity.manager);
 }
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();

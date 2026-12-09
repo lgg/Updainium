@@ -15,7 +15,10 @@
   }
   type Result=NativeQueryResult;
   let selectedKeys=$state<string[]>([]);
-  const importable=$derived((result?.packages??[]).slice(0,250).map(row=>identityFromRow(result!.manager,row)).filter((row):row is PackageIdentity=>!!row));
+  let resultPage=$state(1);
+  const pageSize=100;
+  const visibleRows=$derived((result?.packages??[]).slice((resultPage-1)*pageSize,resultPage*pageSize));
+  const importable=$derived((result?.packages??[]).map(row=>identityFromRow(result!.manager,row)).filter((row):row is PackageIdentity=>!!row));
   async function importSelected(){
     if(!onImport||busy||!selectedKeys.length||(single&&selectedKeys.length!==1))return;
     busy=true;error="";
@@ -41,7 +44,7 @@
   }
   async function run(next:"version"|"installed"|"updates"|"search"){
     if(busy||!manager?.capabilities.includes(next)||!managerEnabled(enabled,selected))return;
-    busy=true;error="";result=null;selectedKeys=[];kind=next;
+    busy=true;error="";result=null;selectedKeys=[];resultPage=1;kind=next;
     const id=crypto.randomUUID();requestId=id;
     try{const response=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(requestId===id)result=response;}
     catch(cause){if(requestId===id)error=String(cause);}finally{if(requestId===id){requestId=null;busy=false;}}
@@ -83,9 +86,9 @@
     {#if kind==="version"}<p>{result.version}</p>
     {:else}
       <p>{t("nativeManagers.count",{count:result.packages.length})}{result.truncated?" — "+t("nativeManagers.truncated"):""}</p>
-      {#if result.packages.length>250}<p>{t("nativeManagers.previewLimit")}</p>{/if}
+      {#if result.packages.length>pageSize}<div class="controls"><button type="button" disabled={busy||resultPage<=1} onclick={()=>resultPage--}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page:resultPage})}</span><button type="button" disabled={busy||resultPage*pageSize>=result.packages.length} onclick={()=>resultPage++}>{t("repositorySearch.next")}</button></div>{/if}
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
-        {#each result.packages.slice(0,250) as pkg}
+        {#each visibleRows as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
           <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))||(single&&selectedKeys.length>0&&!selectedKeys.includes(packageUrl(identity)))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
         {/each}

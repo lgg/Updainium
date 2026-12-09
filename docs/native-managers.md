@@ -8,15 +8,15 @@ Native integration is optional per device and off by default. Updainium does not
 | --- | --- | --- |
 | WinGet | Version, scoped installed/update inventory, search | Install, exact-version upgrade, uninstall; user/machine scope; installer architecture and interaction; optional initial version and requested local installation directory |
 | Microsoft Store | Version, scoped inventory, search | Read-only |
-| Scoop | Version and installed inventory; structured search/update for supported PowerShell shim | User-scope update excluding Scoop itself |
-| Chocolatey | Version, inventory, updates, search | Exact-version update of existing packages excluding Chocolatey itself |
-| Homebrew | Version, formula/cask inventory, updates, search | Update qualified formula/cask |
+| Scoop | Version and installed inventory; structured search/update for supported PowerShell shim | User-scope install/update/uninstall excluding Scoop itself; ambiguous ownership blocks mutation |
+| Chocolatey | Version, inventory, updates, search | Exact-version update and uninstall of existing packages excluding Chocolatey itself |
+| Homebrew | Version, formula/cask inventory, updates, search | Install/update/uninstall qualified formula/cask |
 | MacPorts | Version, inventory, updates, search | Update qualified installed port |
 | Flatpak | Version, user/system inventory, updates, search | User-scope install/update/uninstall of exact app reference |
 | Snap | Version, inventory, updates, search, observed tracking channel | Install (optional channel), refresh, remove; no confinement override |
 | APT | Version, architecture-qualified inventory, updates, search | Exact-version upgrade with no package removals |
-| DNF | Version, RPM inventory, updates, search | Read-only |
-| Pacman | Version, inventory, updates, search | Read-only; no partial-system upgrade |
+| DNF | Version, RPM inventory, updates, search | Exact epoch/version/release/architecture upgrade |
+| Pacman | Version, inventory, updates, search | Remove exact installed package with native dependency checks; no partial-system upgrade |
 | AUR helper | Version, update/search queries where supported | Read-only; unknown ownership is not imported |
 
 Operations use the installed native manager and its own dependency, permission and repository policies. A successful process exit does not prove installation: check exact inventory before execution and reconcile after. Ambiguous or partial results block unsafe actions. Some localized or older manager output formats may not be recognized. The capability matrix is intentionally not a promise of successful execution for every version or OS.
