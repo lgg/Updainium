@@ -26,6 +26,8 @@ pub struct Package {
     pub scope: Option<String>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub variant: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,6 +52,12 @@ pub(super) enum Output {
     Flatpak,
     Macports,
     Snap,
+    SnapUpdates,
+    SnapSearch,
+    FlatpakSearch,
+    BrewSearch,
+    MacportsSearch,
+    AurUpdates,
     PacmanSearch,
     AptUpdates,
     ArrowUpdates,
@@ -145,7 +153,7 @@ pub(super) fn package(id: &str, version: Option<&str>, source: Option<&str>, sco
     let id=id.trim();
     if id.is_empty() || id.len()>256 || id.starts_with('-') || !id.bytes().all(|b|b.is_ascii_alphanumeric() || b"._+@:/-".contains(&b)) { return None; }
     let field=|value:Option<&str>|value.map(str::trim).filter(|v|!v.is_empty() && v.len()<=256 && !v.chars().any(char::is_control)).map(str::to_owned);
-    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None})
+    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None})
 }
 
 pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
@@ -172,7 +180,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     package(&format!("{name}:{arch}"),Some(version),plan.source,plan.scope)
                 })
             },
-            Output::ArrowUpdates => {
+            Output::ArrowUpdates|Output::AurUpdates => {
                 let fields:Vec<_>=line.split_whitespace().collect();
                 match fields.as_slice(){
                     [id,_old,"->",new,..]|[id,_old,"<",new,..]=>package(id,Some(new.trim_start_matches('@')),plan.source,plan.scope),
@@ -186,14 +194,38 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
+            Output::FlatpakSearch=>{
+                let fields:Vec<_>=line.split('\t').collect();
+                match fields.as_slice(){[id,version,branch,remotes] if !remotes.contains(',')&& !branch.is_empty()=>{
+                    let mut row=package(id,Some(version),Some(remotes),plan.scope);
+                    if let Some(row)=&mut row{row.channel=Some(branch.to_string());}
+                    row
+                },_=>None}
+            },
+            Output::BrewSearch=>{
+                let id=line.trim();
+                package(id,None,plan.source,plan.scope)
+            },
+            Output::MacportsSearch=>{
+                let fields:Vec<_>=line.split('\t').collect();
+                if fields.len()>=2{package(fields[0],Some(fields[1].trim_start_matches('@')),plan.source,plan.scope)}else{None}
+            },
             Output::AptSearch => line.split_once(" - ").and_then(|(id,_)|package(id,None,plan.source,plan.scope)),
-            Output::Words|Output::Macports|Output::Snap|Output::PacmanSearch => {
+            Output::Words|Output::Macports|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::PacmanSearch => {
                 let mut fields=line.split_whitespace();
                 let id=fields.next(); let ver=fields.next();
                 match plan.output {
                     Output::Words => id.zip(ver).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
                     Output::Macports => id.zip(ver).filter(|(_,ver)|ver.starts_with('@')).and_then(|(id,ver)|package(id,Some(ver.trim_start_matches('@')),plan.source,plan.scope)),
-                    Output::Snap => if line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet."{None}else{id.zip(ver).filter(|(id,_)|id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope))},
+                    Output::Snap|Output::SnapUpdates|Output::SnapSearch => {
+                        if line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet."{None}else{
+                            id.zip(ver).filter(|(id,_)|id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')&&id.len()>=2).and_then(|(id,ver)|{
+                                let mut row=package(id,Some(ver),plan.source,plan.scope)?;
+                                if matches!(plan.output,Output::Snap){fields.next();row.channel=fields.next().map(str::to_owned);}
+                                Some(row)
+                            })
+                        }
+                    },
                     Output::PacmanSearch => if line.starts_with(char::is_whitespace) { None } else {
                         id.zip(ver).and_then(|(id,ver)|id.split_once('/').and_then(|(repo,name)|package(name,Some(ver),Some(repo),plan.scope)))
                     },
@@ -308,7 +340,7 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;
     for plan in plans {
         let exe=find_executable(plan.executable,&dirs)?;
-        let output=run(&exe,&plan.args,deadline,manager=="pacman" && matches!(&request,ManagerQuery::Updates),cancel)?;
+        let output=run(&exe,&plan.args,deadline,matches!(manager,"pacman"|"aur") && matches!(&request,ManagerQuery::Updates),cancel)?;
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
@@ -321,11 +353,11 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
             };
             // WinGet's human-readable table may truncate or omit matches. An absent
             // row cannot prove that a package is not installed.
-            if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates){truncated=true;}
-            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::ArrowUpdates|Output::Snap|Output::AptUpdates){
+            if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates|Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
+            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch){
                 let non_data=|line:&str|line.trim().is_empty()||match plan.output {
                     Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
-                    Output::Snap=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
+                    Output::Snap|Output::SnapUpdates|Output::SnapSearch=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
                     Output::AptUpdates=>line.trim()=="Listing...",
                     _=>false,
                 };
@@ -346,6 +378,12 @@ mod tests {
         assert_eq!(rows.len(),2);
         assert_eq!(rows[0].scope.as_deref(),Some("user"));
         assert_eq!(rows[1].scope.as_deref(),Some("machine"));
+    }
+    #[test] fn snap_inventory_preserves_tracking_channel(){
+        let plan=Plan{executable:"snap",args:vec![],output:Output::Snap,source:Some("snap"),scope:Some("system")};
+        let rows=parse("Name Version Rev Tracking Publisher Notes\nfirefox 120.0 123 latest/stable mozilla -",&plan);
+        assert_eq!(rows.len(),1);assert_eq!(rows[0].channel.as_deref(),Some("latest/stable"));
+        assert!(parse("All snaps up to date.",&Plan{output:Output::SnapUpdates,..plan}).is_empty());
     }
     #[test] fn rejects_search_flags_and_shell_syntax() {
         for input in ["--help","-x","foo;bar","$(id)","x\n"," x","x|y","x\\y"] { assert!(!valid_search(input),"{input}"); }

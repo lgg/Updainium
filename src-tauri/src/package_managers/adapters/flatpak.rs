@@ -8,6 +8,6 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>["user","system"].iter().map(|scope|plan("flatpak",&["list","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
         ManagerQuery::Updates=>["user","system"].iter().map(|scope|plan("flatpak",&["remote-ls","--updates","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Search{query}=>["user","system"].iter().map(|scope|plan("flatpak",&["search",if *scope=="user"{"--user"}else{"--system"},"--columns=application:f,version:f,branch:f,remotes:f",query],Output::FlatpakSearch,None,Some(*scope))).collect(),
     })
 }

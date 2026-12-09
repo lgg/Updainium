@@ -18,14 +18,14 @@ const REGISTRY:&[Adapter]=&[
     Adapter{id:"msstore",capabilities:&["version","installed","updates","search"],planner:winget::plans},
     Adapter{id:"scoop",capabilities:&["version","installed"],planner:scoop::plans},
     Adapter{id:"chocolatey",capabilities:&["version","installed","updates","search"],planner:chocolatey::plans},
-    Adapter{id:"homebrew",capabilities:&["version","installed","updates"],planner:homebrew::plans},
-    Adapter{id:"flatpak",capabilities:&["version","installed","updates"],planner:flatpak::plans},
-    Adapter{id:"snap",capabilities:&["version","installed","updates"],planner:snap::plans},
+    Adapter{id:"homebrew",capabilities:&["version","installed","updates","search"],planner:homebrew::plans},
+    Adapter{id:"flatpak",capabilities:&["version","installed","updates","search"],planner:flatpak::plans},
+    Adapter{id:"snap",capabilities:&["version","installed","updates","search"],planner:snap::plans},
     Adapter{id:"apt",capabilities:&["version","installed","updates","search"],planner:apt::plans},
-    Adapter{id:"dnf",capabilities:&["version","installed","updates"],planner:dnf::plans},
+    Adapter{id:"dnf",capabilities:&["version","installed","updates","search"],planner:dnf::plans},
     Adapter{id:"pacman",capabilities:&["version","installed","updates","search"],planner:pacman::plans},
-    Adapter{id:"aur",capabilities:&["version"],planner:aur::plans},
-    Adapter{id:"macports",capabilities:&["version","installed","updates"],planner:macports::plans},
+    Adapter{id:"aur",capabilities:&["version","updates","search"],planner:aur::plans},
+    Adapter{id:"macports",capabilities:&["version","installed","updates","search"],planner:macports::plans},
 ];
 pub(super) fn capabilities(manager:&str)->Vec<&'static str>{
     REGISTRY.iter().find(|adapter|adapter.id==manager).map(|adapter|adapter.capabilities.to_vec()).unwrap_or_default()

@@ -7,7 +7,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     Ok(match request{
         ManagerQuery::Version=>vec![plan(executable,&["version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("snap",&["list","--color=never","--unicode=never"],Output::Snap,Some("snap"),Some("system"))],
-        ManagerQuery::Updates=>vec![plan("snap",&["refresh","--list"],Output::Snap,Some("snap"),Some("system"))],
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Updates=>vec![plan("snap",&["refresh","--list","--color=never","--unicode=never"],Output::SnapUpdates,Some("snap"),Some("system"))],
+        ManagerQuery::Search{query}=>vec![plan("snap",&["find","--color=never","--unicode=never",query],Output::SnapSearch,Some("snap"),Some("system"))],
     })
 }

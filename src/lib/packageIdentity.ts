@@ -7,7 +7,7 @@ export function managerEnabled(value:unknown,id:string):boolean{
   return enabledManagerIds(value).some(item=>item===id);
 }
 export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string;variant?:string};
-export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string};
+export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string;channel?:string};
 export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};
 const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
 export function packageIdentity(value:unknown):PackageIdentity|undefined{

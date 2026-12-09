@@ -8,6 +8,6 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("brew",&["info","--json=v2","--installed"],Output::BrewInventory,None,Some("prefix"))],
         ManagerQuery::Updates=>vec![plan("brew",&["info","--json=v2","--installed"],Output::BrewUpdates,None,Some("prefix"))],
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Search{query}=>vec![plan("brew",&["search","--formula",query],Output::BrewSearch,Some("formula"),Some("prefix")),plan("brew",&["search","--cask",query],Output::BrewSearch,Some("cask"),Some("prefix"))],
     })
 }

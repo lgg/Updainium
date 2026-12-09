@@ -87,7 +87,7 @@
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
         {#each result.packages.slice(0,250) as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))||(single&&selectedKeys.length>0&&!selectedKeys.includes(packageUrl(identity)))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))||(single&&selectedKeys.length>0&&!selectedKeys.includes(packageUrl(identity)))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
       {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}

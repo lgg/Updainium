@@ -108,7 +108,7 @@
       {:else}
         {#if outcome.value.partial}<p>{t("nativeManagers.truncated")}</p>{/if}
         {#if !outcome.value.rows.length}<p>{t("repositorySearch.noResults")}</p>{/if}
-        <ul>{#each outcome.value.rows as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t("unifiedSearch.trackScope",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
+        <ul>{#each outcome.value.rows as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t("unifiedSearch.trackScope",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
       {/if}</section>
     {/each}
   {/if}

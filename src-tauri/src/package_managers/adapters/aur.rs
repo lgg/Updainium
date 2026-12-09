@@ -7,7 +7,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     Ok(match request{
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>return Err("This manager does not support installed queries.".into()),
-        ManagerQuery::Updates=>return Err("This manager does not support updates queries.".into()),
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Updates=>vec![plan(executable,&["-Qu","--aur","--color","never"],Output::AurUpdates,Some("aur"),Some("system"))],
+        ManagerQuery::Search{query}=>vec![plan(executable,&["-Ss","--aur","--color","never",query],Output::PacmanSearch,None,Some("system"))],
     })
 }

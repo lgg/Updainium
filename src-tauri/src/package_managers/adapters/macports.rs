@@ -8,6 +8,6 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Version=>vec![plan(executable,&["version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("port",&["-q","installed","active"],Output::Macports,Some("macports"),Some("prefix"))],
         ManagerQuery::Updates=>vec![plan("port",&["-q","outdated"],Output::ArrowUpdates,Some("macports"),Some("prefix"))],
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Search{query}=>vec![plan("port",&["-q","search","--name","--line",query],Output::MacportsSearch,Some("macports"),Some("prefix"))],
     })
 }

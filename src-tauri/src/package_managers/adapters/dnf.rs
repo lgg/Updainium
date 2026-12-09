@@ -8,6 +8,6 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("rpm",&["-qa","--qf","%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"],Output::Tabs,Some("rpm"),Some("system"))],
         ManagerQuery::Updates=>vec![plan(executable,&["--cacheonly","repoquery","--upgrades","--queryformat","%{name}.%{arch}\t%{evr}"],Output::Tabs,Some("rpm"),Some("system"))],
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Search{query}=>vec![plan(executable,&["--cacheonly","repoquery","--available","--queryformat","%{name}.%{arch}\t%{evr}",&format!("*{query}*")],Output::Tabs,Some("rpm"),Some("system"))],
     })
 }
