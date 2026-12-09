@@ -181,7 +181,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     };
     dependencies.deleteResumeSession?.(source.id);
 
-    if (working.appIdentifier && !working.portableDirectory) {
+    if (working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
       try {
         const prepared = await prepareUpdateSession(working);
         if (!prepared.ok) {
@@ -294,7 +294,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
             setState(source.id, { status: "error", error: message });
             return { source: { ...working, error: message }, ok: false, error: message };
           }
-        } else {
+        } else if(!working.trackingOnly) {
           setState(source.id,{status:"installing"});
           await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256,working);
         }

@@ -25,6 +25,7 @@ mod gist_git;
 mod process;
 mod portable;
 mod installer_location;
+mod installation_link;
 mod startup;
 mod storage;
 pub mod self_update;
@@ -349,6 +350,7 @@ pub fn run() {
             provider_http::search_github_repositories,
             fetch_repository_icon,
             open_cached_installer,
+            installation_link::inspect_existing_installation,
             installer_location::inspect_installer_location,
             installer_location::open_msi_with_location,
             startup::startup_inventory,

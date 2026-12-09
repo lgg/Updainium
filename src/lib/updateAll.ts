@@ -136,7 +136,7 @@ export function isEligibleForUpdateAll(
   source: TrackedSource,
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
-  if (!source || source.packageIdentity || !source.assetUrl || source.releaseCheckSucceeded === false) return false;
+  if (!source || source.packageIdentity || source.trackingOnly || !source.assetUrl || source.releaseCheckSucceeded === false) return false;
   if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) return false;
   const hasPublishedPortableHash = Boolean(source.portableDirectory && /^[a-f0-9]{64}$/i.test(source.sha256 ?? ""));
   if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;

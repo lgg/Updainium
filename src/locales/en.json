@@ -1106,5 +1106,24 @@
     "fallback": "Cannot safely apply the preferred folder {location} for this package or installed state. Open the ordinary interactive installer instead?",
     "interactive": "Open interactive setup",
     "invalid": "Invalid preferred installer location."
+  },
+  "installationLink": {
+    "title": "Link existing installation",
+    "choose": "Select an existing installation",
+    "hint": "Select one file or app folder and review the native identity, version and current release. No files are adopted or modified.",
+    "active": "Tracking-only mode: download assets without opening installers; launch, uninstall and batch updates are disabled. The selected installation is never claimed.",
+    "file": "Choose executable",
+    "folder": "Choose app directory",
+    "repository": "Update source",
+    "asset": "Selected compatible release asset",
+    "identifier": "Native app ID",
+    "manual": "Installed version (manual)",
+    "link": "Link for tracking only",
+    "confirm": "Track {repo} at {version}? You confirm the selected repository is the correct update source. No package ownership or installer migration is granted.",
+    "trackingOnly": "Tracking only (no installer execution or uninstall)",
+    "changed": "Installation, catalog entry or selected release changed; review again.",
+    "invalidVersion": "Enter a valid installed version.",
+    "duplicate": "This native application identifier is already linked to another catalog entry.",
+    "downloaded": "Release asset downloaded; no installer was opened."
   }
 }
