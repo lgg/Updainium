@@ -1,6 +1,8 @@
 import { t } from "./i18n.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
-import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import {isValidAssetPattern,normalizeAssetPatternMode} from "./assets.ts";
+import {normalizeAppearance,portablePluginPreferences,type AppearanceBackup} from "./backupPreferences.ts";
 
 export const backupFileName = "updainium-settings.json";
 export const maxBackupBytes = 5 * 1024 * 1024;
@@ -26,10 +28,7 @@ export type BackupSource = {
   repo: string;
   url: string;
   appIdentifier?: string;
-  portableDirectory?: string;
-  portableExecutable?: string;
-  launchArguments?: string;
-  launchEnvironment?: string;
+  managedPortable?: boolean;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   assetPattern?: string;
@@ -47,18 +46,21 @@ export type BackupSource = {
 export type BackupSettings = {
   backgroundEnabled: boolean;
   startOnLogin: boolean;
-  mainBackups?: Record<string, string>;
+  portableRollbackRetention?: number;
+  appearance?: AppearanceBackup;
   plugins?: Record<string, unknown>;
 };
 export type BackupConfig = {
   sources: unknown;
   backgroundEnabled: boolean;
   mainBackups?: Record<string, string>;
+  portableRollbackRetention?: number;
+  appearance?: AppearanceBackup;
   plugins?: Record<string, unknown>;
 };
 export type Backup = {
   format: "updainium-backup";
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
   settings: BackupSettings;
   sources: BackupSource[];
@@ -71,23 +73,16 @@ function record(value: unknown): value is Record<string, unknown> {
 export function parseBackup(text: string): Backup {
   if (new TextEncoder().encode(text).length > maxBackupBytes) throw new Error(t("backup.exceedsLimit"));
   const value: unknown = JSON.parse(text);
-  if (!record(value) || value.format !== "updainium-backup" || value.version !== 1 ||
+  if (!record(value) || value.format !== "updainium-backup" || (value.version !== 1 && value.version !== 2) ||
       typeof value.exportedAt !== "string" || !record(value.settings) ||
       typeof value.settings.backgroundEnabled !== "boolean" || typeof value.settings.startOnLogin !== "boolean" ||
       !Array.isArray(value.sources)) throw new Error(t("backup.notSupportedBackup"));
   if (value.sources.length > maxBackupSources) {
     throw new Error(t("backup.tooManyApps", { max: maxBackupSources }));
   }
-  let mainBackups: Record<string, string> | undefined;
-  if (value.settings.mainBackups !== undefined) {
-    if (!record(value.settings.mainBackups)) throw new Error(t("backup.invalidMainBackups"));
-    mainBackups = {};
-    for (const [login, id] of Object.entries(value.settings.mainBackups)) {
-      if (typeof id !== "string") throw new Error(t("backup.invalidMainBackupId"));
-      mainBackups[login.toLowerCase()] = id;
-    }
-  }
-  const plugins = record(value.settings.plugins) ? value.settings.plugins : undefined;
+  const appearance=normalizeAppearance(value.settings.appearance);
+  const retention=value.settings.portableRollbackRetention;
+  if(retention!==undefined&&(typeof retention!=="number"||!Number.isInteger(retention)||retention<1||retention>5))throw new Error(t("backup.invalidField",{field:"portableRollbackRetention"}));
   const ids = new Set<string>();
   const urls = new Set<string>();
   const sources = value.sources.map((source: unknown): BackupSource => {
@@ -104,13 +99,14 @@ export function parseBackup(text: string): Backup {
     ids.add(source.id);
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
-    for (const key of ["appIdentifier", "portableDirectory", "portableExecutable", "launchArguments", "launchEnvironment", "assetExtension", "assetPattern"] as const) {
+    for (const key of ["appIdentifier", "assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
         result[key] = source[key];
       }
     }
-    if (result.portableDirectory !== undefined && !result.portableDirectory.trim()) throw new Error(t("backup.invalidField", { field: "portableDirectory" }));
+    if (source.managedPortable!==undefined && typeof source.managedPortable!=="boolean") throw new Error(t("backup.invalidField",{field:"managedPortable"}));
+    if(source.managedPortable===true || (value.version===1 && typeof source.portableDirectory==="string" && source.portableDirectory.trim()))result.managedPortable=true;
     if (source.assetArchitecture !== undefined) {
       if (!["auto", "x86_64", "aarch64", "x86", "arm"].includes(String(source.assetArchitecture))) {
         throw new Error(t("backup.invalidArchitecture"));
@@ -155,22 +151,26 @@ export function parseBackup(text: string): Backup {
       if (typeof source.ignoreIndefinitely !== "boolean") throw new Error(t("backup.invalidField", { field: "ignoreIndefinitely" }));
       result.ignoreIndefinitely = source.ignoreIndefinitely;
     }
+    if(!validReleasePreferences(result) || (result.assetPattern && !isValidAssetPattern(result.assetPattern,normalizeAssetPatternMode(result.assetPatternMode))))throw new Error(t("backup.invalidField",{field:"release pattern"}));
     return result;
   });
-  return { format: "updainium-backup", version: 1, exportedAt: value.exportedAt,
+  const plugins=portablePluginPreferences(value.settings.plugins,sources.map(source=>source.id));
+  return { format: "updainium-backup", version: value.version, exportedAt: value.exportedAt,
     settings: {
       backgroundEnabled: value.settings.backgroundEnabled, startOnLogin: value.settings.startOnLogin,
-      ...(mainBackups ? { mainBackups } : {}),
-      ...(plugins ? { plugins } : {}),
+      ...(retention!==undefined ? {portableRollbackRetention:retention} : {}),
+      ...(appearance ? {appearance} : {}),
+      ...(Object.keys(plugins).length ? { plugins } : {}),
     }, sources };
 }
 
 export function createBackup(config: BackupConfig, startOnLogin: boolean): Backup {
-  return parseBackup(JSON.stringify({ format: "updainium-backup", version: 1,
+  const sources=Array.isArray(config.sources)?config.sources.map(source=>record(source)?{...source,managedPortable:source.managedPortable===true||Boolean(source.portableDirectory)}:source):config.sources;
+  return parseBackup(JSON.stringify({ format: "updainium-backup", version: 2,
     exportedAt: new Date().toISOString(),
     settings: { backgroundEnabled: config.backgroundEnabled, startOnLogin,
-      mainBackups: config.mainBackups, plugins: config.plugins },
-    sources: config.sources }));
+      portableRollbackRetention:config.portableRollbackRetention,appearance:config.appearance,plugins: config.plugins },
+    sources }));
 }
 
 export function removeSourceFromCatalog(
@@ -190,7 +190,7 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 
 export function restoreSources(backup: Backup, current: unknown, mode: "merge" | "replace") {
   if (!Array.isArray(current)) throw new Error(t("backup.invalidCatalog"));
-  const restored = backup.sources.map((source) => ({ ...source, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" }));
+  const restored = backup.sources.map(({managedPortable,...source}) => ({ ...source, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "", ...(managedPortable?{assetExtension:".zip"}:{}) }));
   if (mode === "replace") return restored;
   if (!current.every((source) => record(source) && typeof source.id === "string" && typeof source.url === "string")) {
     throw new Error(t("backup.invalidCatalogExport"));

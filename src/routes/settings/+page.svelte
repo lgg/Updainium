@@ -6,6 +6,7 @@
   import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
+  import {collectAppearance,applyAppearanceBackup} from "#lib/backupAppearance";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
   import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
@@ -159,7 +160,8 @@ import { locale, locales, t } from "#lib/i18n";
   });
   let pendingBackup = $state<Backup | null>(null);
   let importMode = $state<"merge" | "replace">("merge");
-  let applyPreferences = $state(true);
+  let applyPreferences = $state(false);
+  let applyAppearance = $state(false);
   let login = $state("");
   let accessToken = $state("");
   let apiToken = $state("");
@@ -313,7 +315,8 @@ import { locale, locales, t } from "#lib/i18n";
     return JSON.stringify(createBackup({
       sources: getSettings().sources,
       backgroundEnabled: getSettings().backgroundEnabled,
-      mainBackups: getSettings().mainBackups,
+      portableRollbackRetention:getSettings().portableRollbackRetention,
+      appearance:await collectAppearance(),
       plugins: getSettings().plugins,
     }, await isEnabled()), null, 2);
   }
@@ -326,7 +329,8 @@ import { locale, locales, t } from "#lib/i18n";
   function previewImport(content: string, preferences = true): void {
     pendingBackup = parseBackup(content);
     importMode = isSettingsFileValid() ? "merge" : "replace";
-    applyPreferences = preferences;
+    applyPreferences = false;
+    applyAppearance = false;
     void tick().then(() => document.getElementById("preview-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
@@ -345,7 +349,9 @@ import { locale, locales, t } from "#lib/i18n";
     const previousBackground = getSettings().backgroundEnabled;
     const current = importMode === "merge" ? getSettings().sources : [];
     const nextSources = restoreSources(backup, current, importMode);
+    let undoAppearance:(()=>Promise<void>)|undefined;
     try {
+      if(applyAppearance && backup.settings.appearance)undoAppearance=await applyAppearanceBackup(backup.settings.appearance);
       if (applyPreferences) {
         if (backup.settings.startOnLogin) await enable(); else await disable();
         await invoke("set_background_mode", { enabled: backup.settings.backgroundEnabled });
@@ -355,8 +361,8 @@ import { locale, locales, t } from "#lib/i18n";
         sources: nextSources,
         backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
         startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
-        mainBackups: backup.settings.mainBackups ? { ...current.mainBackups, ...backup.settings.mainBackups } : current.mainBackups,
-        plugins: backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
+        portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
+        plugins: applyPreferences && backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
       });
       if (recovering) {
         const recovery = await restoreInvalidSettings(apply(oldSettings));
@@ -364,6 +370,7 @@ import { locale, locales, t } from "#lib/i18n";
       } else await updateSettings(apply);
     } catch (cause) {
       const rollbackErrors: string[] = [];
+      if(undoAppearance)try{await undoAppearance();}catch(error){rollbackErrors.push(messageOf(error));}
       if (applyPreferences) {
         for (const restore of [
           () => previousAutostart ? enable() : disable(),
@@ -894,6 +901,8 @@ import { locale, locales, t } from "#lib/i18n";
           </label>
           {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
+          {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy} />{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearancePreview",{count:Object.keys(pendingBackup.settings.appearance.themes??{}).length,locale:pendingBackup.settings.appearance.locale??"—"})}</p>{/if}
+          {#if pendingBackup.sources.some(source=>source.managedPortable)}<p class="warning">{t("settingsPage.portableRestoreNotice")}</p>{/if}
           <p>{t("settingsPage.backupPrefs", { background: pendingBackup.settings.backgroundEnabled ? "on" : "off", startOnLogin: pendingBackup.settings.startOnLogin ? "on" : "off" })}</p>
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">

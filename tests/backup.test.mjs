@@ -34,8 +34,8 @@ test("exports portable app preferences and omits credentials and local caches", 
   const text = JSON.stringify(backup);
   assert.equal(backup.settings.startOnLogin, true);
   assert.equal(backup.sources[0].appIdentifier, "org.app");
-  assert.equal(backup.sources[0].launchArguments, "--ozone-platform=wayland");
-  assert.equal(backup.sources[0].launchEnvironment, "ELECTRON_OZONE_PLATFORM_HINT=auto");
+  assert.equal(backup.sources[0].launchArguments, undefined);
+  assert.equal(backup.sources[0].launchEnvironment, undefined);
   assert.equal(backup.sources[0].assetExtension, ".dmg");
   assert.equal(backup.sources[0].assetPattern, "^app_.*\\.dmg$");
   assert.equal(backup.sources[0].assetPatternMode, "regex");
@@ -47,7 +47,7 @@ test("exports portable app preferences and omits credentials and local caches", 
 
 test("rejects unsupported, malformed, duplicate, and oversized backups", () => {
   const invalid = [
-    { ...fixture(), version: 2 },
+    { ...fixture(), version: 3 },
     { ...fixture(), format: "other" },
     { ...fixture(), settings: { backgroundEnabled: "true", startOnLogin: false } },
     { ...fixture(), sources: [null] },
@@ -55,7 +55,6 @@ test("rejects unsupported, malformed, duplicate, and oversized backups", () => {
     { ...fixture(), sources: [{ ...fixture().sources[0], url: "https://token@github.com/owner/app" }] },
     { ...fixture(), sources: [{ ...fixture().sources[0], assetArchitecture: "bad" }] },
     { ...fixture(), sources: [{ ...fixture().sources[0], appIdentifier: 42 }] },
-    { ...fixture(), sources: [{ ...fixture().sources[0], launchEnvironment: 42 }] },
     { ...fixture(), sources: [...fixture().sources, ...fixture().sources] },
     { ...fixture(), sources: Array.from({ length: maxBackupSources + 1 }, (_, i) => ({
       id: `app-${i}`, repo: `owner/app-${i}`, url: `https://github.com/owner/app-${i}`,
@@ -123,3 +122,5 @@ test("backup preserves release preferences and rejects credential-bearing URL pa
   assert.equal(restored.ignoreIndefinitely,false);
   assert.throws(() => parseBackup(JSON.stringify({...fixture(),sources:[{...source,url:source.url+"?token=private"}]})));
 });
+
+test("v2 filters local settings and imports only reviewed offline appearance",()=>{const backup=createBackup({sources:[{...fixture().sources[0],portableDirectory:"C:/private",launchEnvironment:"TOKEN=secret",launchArguments:"--token=secret"}],backgroundEnabled:false,plugins:{arbitrary:{token:"secret"},favorites:["app-1"],updateChecks:{prefetch:true,interval:"hourly"}},appearance:{locale:"en",themes:{"safe.css":":root { --up-bg: #000; }"},activeTheme:"safe.css"}},false);assert.equal(backup.version,2);assert.equal(backup.sources[0].managedPortable,true);assert.equal(backup.settings.plugins.updateChecks.interval,"disabled");assert.equal(backup.settings.plugins.updateChecks.prefetch,false);assert.equal(backup.settings.plugins.arbitrary,undefined);assert.ok(!JSON.stringify(backup).includes("secret"));assert.ok(!JSON.stringify(backup).includes("C:/private"));for(const css of ['@import "https://example.com/a";','a { background: u\\\\72l(https://example.com/a); }','a{background:url(https://example.com/a)}'])assert.throws(()=>createBackup({sources:[],backgroundEnabled:false,appearance:{customCss:css}},false));});

@@ -555,7 +555,10 @@
     "public": "Public",
     "secret": "Secret",
     "cancelledUpload": "Cancelled. An upload already received by GitHub may still have been saved.",
-    "cancelled": "Cancelled."
+    "cancelled": "Cancelled.",
+    "restoreAppearance": "Restore reviewed appearance and keyboard shortcuts (optional)",
+    "appearancePreview": "Locale: {locale}; {count} included theme files. This replaces matching local CSS files and keybindings; no scripts are imported.",
+    "portableRestoreNotice": "Managed portable applications require a local installation directory to be selected after restore. Existing files are not moved."
   },
   "status": {
     "upToDate": "Everything is up to date",

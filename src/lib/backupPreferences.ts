@@ -1,0 +1,60 @@
+import {normalizeOrganization} from "./libraryOrganization.ts";
+import {normalizeUpdateCheckInterval,appUpdatePreference} from "./updateSchedule.ts";
+
+function record(value:unknown):value is Record<string,unknown>{return Boolean(value && typeof value==="object"&&!Array.isArray(value));}
+function plain(value:unknown,max=256):value is string {
+  return typeof value==="string"&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value)&&!/(?:gh[pousr]_|github_pat_|Bearer\s|(?:token|secret|password)\s*[:=])/i.test(value);
+}
+export type AppearanceBackup={locale?:string;activeTheme?:string|null;themes?:Record<string,string>;customCss?:string;keymap?:Record<string,string>};
+export function validThemeName(value:unknown):value is string{return typeof value==="string"&&/^[a-z0-9][a-z0-9._ -]{0,80}\.css$/i.test(value)&&!value.includes("..");}
+// Conservative offline subset: no CSS escapes, imports, external URLs, or legacy executable syntax.
+// Reject rather than rewrite unsupported CSS; a user can install the original locally.
+export function safeBackupCss(value:unknown):value is string {
+  if(typeof value!=="string"||new TextEncoder().encode(value).length>256*1024)return false;
+  const content=value.replace(/\/\*[\s\S]*?\*\//g,"");
+  return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\\@]/.test(content)&&!/(?:url|src|image-set|expression|paint|element)\s*\(|(?:-moz-binding|behavior)\s*:|https?:|file:|data:|(?:gh[pousr]_|github_pat_|Bearer\s|(?:token|secret|password)\s*[:=])/i.test(content);
+}
+export function normalizeAppearance(value:unknown):AppearanceBackup|undefined{
+  if(value===undefined)return undefined;
+  if(!record(value))throw new Error("Invalid backup appearance.");
+  const output:AppearanceBackup={};
+  if(value.locale!==undefined){if(typeof value.locale!=="string"||!/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8}){0,2}$/i.test(value.locale))throw new Error("Invalid backup locale.");output.locale=value.locale;}
+  if(value.activeTheme!==undefined){if(value.activeTheme!==null&&!validThemeName(value.activeTheme))throw new Error("Invalid active theme.");output.activeTheme=value.activeTheme;}
+  if(value.themes!==undefined){
+    if(!record(value.themes)||Object.keys(value.themes).length>32)throw new Error("Invalid backup themes.");
+    const entries=Object.entries(value.themes);
+    if(entries.some(([name,css])=>!validThemeName(name)||!safeBackupCss(css))||new Set(entries.map(([name])=>name.toLowerCase())).size!==entries.length)throw new Error("Invalid or unsafe theme CSS.");
+    output.themes=Object.fromEntries(entries) as Record<string,string>;
+  }
+  if(value.customCss!==undefined){if(!safeBackupCss(value.customCss))throw new Error("Invalid or unsafe custom CSS.");output.customCss=value.customCss;}
+  if(value.keymap!==undefined){
+    if(!record(value.keymap)||Object.keys(value.keymap).length>256)throw new Error("Invalid backup keybindings.");
+    const entries=Object.entries(value.keymap);
+    if(entries.some(([key,binding])=>!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(key)||["constructor","prototype","__proto__"].includes(key)||typeof binding!=="string"||!/^(?:(?:mod|meta|cmd|command|ctrl|alt|shift)\+){0,5}[a-z0-9_.-]{1,32}$/i.test(binding)))throw new Error("Invalid backup keybinding.");
+    output.keymap=Object.fromEntries(entries) as Record<string,string>;
+  }
+  return output;
+}
+export function portablePluginPreferences(raw:unknown,ids:string[]):Record<string,unknown>{
+  if(!record(raw))return {};
+  const out:Record<string,unknown>={};
+  for(const key of ["favorites","pinned"]){const list=raw[key];if(Array.isArray(list))out[key]=[...new Set(list.filter((id):id is string=>typeof id==="string"&&ids.includes(id)))];}
+  if(raw.libraryOrganization!==undefined)out.libraryOrganization=normalizeOrganization(raw.libraryOrganization,ids);
+  if(record(raw.sort)&&["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(String(raw.sort.by))&&["asc","desc"].includes(String(raw.sort.direction)))out.sort={by:raw.sort.by,direction:raw.sort.direction};
+  if(typeof raw.applicationView==="string"&&["grid","list"].includes(raw.applicationView))out.applicationView=raw.applicationView;
+  if(record(raw.libraryFilters)){
+    const filters=raw.libraryFilters;
+    out.libraryFilters=Object.fromEntries(Object.entries(filters).filter(([k,v])=>["name","author","appId","source","category","tag"].includes(k)?plain(v):["updated","notInstalled","intel","discontinued","failures","favorites","recent"].includes(k)&&typeof v==="boolean"));
+  }
+  if(record(raw.releaseNotes)){
+    const n=raw.releaseNotes;out.releaseNotes={...(typeof n.language==="string"&&/^[a-z-]{2,12}$/i.test(n.language)?{language:n.language}:{}),enabled:false};
+  }
+  // The interval is a portable preference, not permission to start network jobs.
+  // Restores explicitly keep local automation switches disabled.
+  if(record(raw.updateChecks)){
+    const c=raw.updateChecks;
+    const apps=record(c.apps)?Object.fromEntries(ids.filter(id=>Object.hasOwn(c.apps as object,id)).map(id=>[id,{...appUpdatePreference((c.apps as Record<string,unknown>)[id]),interval:"disabled",notify:false,prefetch:false}])):{};
+    out.updateChecks={interval:"disabled",notifications:false,prefetch:false,apps};
+  }
+  return out;
+}
