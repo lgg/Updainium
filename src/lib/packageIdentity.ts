@@ -62,6 +62,7 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
   return Object.keys(row).every(key=>key==="architecture"||key==="interactive")&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean");
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
+  if(identity.manager==="winget")return true;
   if(identity.manager==="flatpak")return identity.scope==="user";
   if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop"&&kind==="update";
   if(identity.manager==="snap")return kind!=="install";

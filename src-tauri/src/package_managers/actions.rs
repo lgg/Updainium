@@ -65,10 +65,10 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
             if request.kind==Kind::Install{push(&id.source);}
             push(&reference);
         },
-        "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && request.kind==Kind::Update && id.variant.is_none() && !id.id.contains('/')=>{
-            push("upgrade");push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
-            push("--version");push(request.target.as_deref().ok_or("Missing target version.")?);
-            if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}
+        "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && id.variant.is_none() && !id.id.contains('/')=>{
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
+            if request.kind==Kind::Install{push("--no-upgrade");}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);}
+            if request.kind!=Kind::Uninstall{if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}}
             if request.options.as_ref().and_then(|v|v.interactive)==Some(true){push("--interactive");}else{push("--disable-interactivity");}
         },
         "scoop" if id.scope=="user" && id.variant.is_none() && !id.id.contains('/') && !id.source.contains('/') && !id.id.eq_ignore_ascii_case("scoop") && request.kind==Kind::Update=>{
@@ -89,6 +89,10 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
     Ok(out)
 }
 
+fn inventory(identity:&Identity,updates:bool)->Result<QueryResult,String>{
+    let request=if identity.manager=="winget"{ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates}}else if updates{ManagerQuery::Updates}else{ManagerQuery::Installed};
+    query::query(&identity.manager,request)
+}
 fn execute(request:NativeActionRequest)->Result<NativeActionResult,String>{
     let arguments=args(&request)?;
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
@@ -96,10 +100,10 @@ fn execute(request:NativeActionRequest)->Result<NativeActionResult,String>{
     let descriptor=MANAGERS.iter().find(|item|item.id==identity.manager&&item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
     let dirs=directories(std::env::var_os("PATH"),descriptor.platform);
     let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
-    let before=observed(&query::query(&identity.manager,ManagerQuery::Installed)?,identity)?;
+    let before=observed(&inventory(identity,false)?,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
     if request.kind==Kind::Update{
-        let offered=observed(&query::query(&identity.manager,ManagerQuery::Updates)?,identity)?;
+        let offered=observed(&inventory(identity,true)?,identity)?;
         if offered!=request.target{return Err("Available version changed. Refresh and review the operation again.".into());}
     }
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
@@ -109,7 +113,7 @@ fn execute(request:NativeActionRequest)->Result<NativeActionResult,String>{
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let exit=command.status().map_err(|_|"Could not start the native package manager.")?;
-    let after=match query::query(&identity.manager,ManagerQuery::Installed).and_then(|result|observed(&result,identity)){
+    let after=match inventory(identity,false).and_then(|result|observed(&result,identity)){
         Ok(version)=>version,
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
     };

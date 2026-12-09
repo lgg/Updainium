@@ -709,7 +709,12 @@ const downloadStatusLabel = $derived(
       }
       const result=await queryNative(identity.manager,"updates");
       if(!installedSourceIsCurrent(source))return;
-      const version=nativeUpdateVersion(result,identity);
+      let version=nativeUpdateVersion(result,identity);
+      if(version===undefined&&identity.manager==="winget"&&managerEnabled(getSettings().plugins.nativeManagers,"winget")){
+        const exact=await invoke<NativeQueryResult>("query_package_manager",{manager:"winget",request:{kind:"exact",id:identity.id,scope:identity.scope,updates:true}});
+        if(!installedSourceIsCurrent(source))return;
+        version=nativeUpdateVersion(exact,identity);
+      }
       if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
       sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseCheckSucceeded:true,checkedAt:new Date().toISOString(),error:""}:item);
     }catch(error){
@@ -1854,7 +1859,13 @@ const downloadStatusLabel = $derived(
       try{
         const result=await queryNative(source.packageIdentity.manager,"installed");
         if(!isCurrent())return;
-        const version=installedPackageVersion(result,source.packageIdentity);
+        let version=installedPackageVersion(result,source.packageIdentity);
+        if(version===undefined&&source.packageIdentity.manager==="winget"&&managerEnabled(getSettings().plugins.nativeManagers,"winget")){
+          const {id,scope}=source.packageIdentity;
+          const exact=await invoke<NativeQueryResult>("query_package_manager",{manager:"winget",request:{kind:"exact",id,scope,updates:false}});
+          if(!isCurrent())return;
+          version=installedPackageVersion(exact,source.packageIdentity);
+        }
         installedVersions[source.id]=version;
         if(version===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
         sources=sources.map(item=>item.id===source.id?{...item,lastKnownInstalledVersion:version??undefined,installedVersionSource:version?"detected":undefined,error:""}:item);

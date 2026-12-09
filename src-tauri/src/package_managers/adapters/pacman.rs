@@ -5,6 +5,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     let executable="pacman";
     let _=(primary_name,major);
     Ok(match request{
+        ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("pacman",&["-Qn"],Output::Words,Some("pacman"),Some("system"))],
         ManagerQuery::Updates=>vec![plan("pacman",&["-Qu","--color","never"],Output::ArrowUpdates,Some("pacman"),Some("system"))],

@@ -15,6 +15,8 @@ pub enum ManagerQuery {
     Installed,
     Updates,
     Search { query: String },
+    #[serde(rename_all="camelCase")]
+    Exact { id:String,scope:String,updates:bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -146,6 +148,7 @@ fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:boo
         let status=child.try_wait();
         match (exceeded,status) {
             (Ok(false),Ok(Some(status))) => {
+                if executable.file_name().and_then(|v|v.to_str())==Some("winget.exe")&&status.code().map(|v|v as u32)==Some(0x8A150014){return Ok("\0winget-no-applications".into());}
                 if !status.success() && !(empty_exit_one && status.code()==Some(1) && stdout.len()?==0 && stderr.len()?==0) { return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into()))); }
                 return stdout.read();
             }
@@ -298,7 +301,8 @@ fn parse_brew(text:&str,updates:bool)->Result<Vec<Package>,String>{
     Ok(rows)
 }
 
-fn parse_winget(text:&str,plan:&Plan)->Result<Vec<Package>,String>{
+fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
+    if text=="\0winget-no-applications"{return Ok((vec![],false));}
     let lines:Vec<_>=text.lines().collect();
     let header=lines.iter().position(|line|line.starts_with("Name ")&&line.contains(" Id ")&&line.contains(" Version")).ok_or("WinGet output is not an unambiguous English table.")?;
     let heading=lines[header];
@@ -308,22 +312,25 @@ fn parse_winget(text:&str,plan:&Plan)->Result<Vec<Package>,String>{
     let source=heading.find(" Source").map(|n|n+1);
     let end=available.or_else(||heading.find(" Match").map(|n|n+1)).or(source);
     if !lines.get(header+1).is_some_and(|line|line.trim().len()>10&&line.trim().bytes().all(|b|b==b'-')){return Err("WinGet table separator is missing.".into());}
-    let mut rows=Vec::new();
+    let mut rows=Vec::new();let mut partial=false;
     for line in lines.iter().skip(header+2){
-        if !line.is_ascii(){continue;}
-        let Some(id)=line.get(id_start..version_start).map(str::trim) else{continue};
-        if id.contains(' ')||id.ends_with("..."){continue;}
+        let trimmed=line.trim();
+        if trimmed.is_empty()||trimmed.strip_suffix(" upgrades available.").is_some_and(|v|v.parse::<usize>().is_ok()){continue;}
+        if !line.is_ascii(){partial=true;continue;}
+        let Some(id)=line.get(id_start..version_start).map(str::trim) else{partial=true;continue};
+        if id.is_empty()||id.contains(' ')||id.ends_with("..."){partial=true;continue;}
         let version=if matches!(plan.output,Output::WingetUpdates) {
             available.and_then(|start|line.get(start..source.unwrap_or(line.len())))
         }else{line.get(version_start..end.unwrap_or(line.len()))};
-        let Some(version)=version.map(str::trim).filter(|v|!v.is_empty()&&*v!="Unknown"&&!v.ends_with("..."))else{continue};
+        let Some(version)=version.map(str::trim).filter(|v|!v.is_empty()&&*v!="Unknown"&&!v.ends_with("..."))else{partial=true;continue};
         if let Some(start)=source{
-            if line.get(start..).map(str::trim)!=plan.source{continue;}
-        }else{continue;}
-        if let Some(row)=package(id,Some(version),plan.source,plan.scope){rows.push(row);}
-        if rows.len()>MAX_ROWS{break;}
+            if line.get(start..).map(str::trim)!=plan.source{partial=true;continue;}
+        }
+        if let Some(row)=package(id,Some(version),plan.source,plan.scope){rows.push(row);}else{partial=true;}
+        if rows.len()>MAX_ROWS{partial=true;break;}
     }
-    Ok(rows)
+    if rows.is_empty(){partial=true;}
+    Ok((rows,partial))
 }
 
 fn parse_scoop(text:&str)->Result<Vec<Package>,String>{
@@ -387,16 +394,14 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
             if version.is_none() {return Err("Package manager returned no version.".into());}
         } else {
             let rows=match plan.output {
-                Output::Winget|Output::WingetUpdates=>parse_winget(&output,&plan)?,
+                Output::Winget|Output::WingetUpdates=>{let (rows,partial)=parse_winget(&output,&plan)?;truncated|=partial;rows},
                 Output::Scoop=>parse_scoop(&output)?,
                 Output::ScoopBaseline=>{scoop_baseline=parse_scoop(&output)?;continue;},
                 Output::ScoopUpdates|Output::ScoopSearch=>{let (rows,partial)=scoop_structured(&output,if matches!(plan.output,Output::ScoopUpdates){Some(&scoop_baseline)}else{None})?;truncated|=partial;rows},
                 Output::BrewInventory|Output::BrewUpdates=>parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?,
                 _=>parse(&output,&plan),
             };
-            // WinGet's human-readable table may truncate or omit matches. An absent
-            // row cannot prove that a package is not installed.
-            if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates|Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
+            if matches!(plan.output,Output::Scoop|Output::BrewInventory|Output::BrewUpdates|Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
             if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch){
                 let non_data=|line:&str|line.trim().is_empty()||match plan.output {
                     Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
@@ -416,6 +421,11 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn winget_no_match_is_distinct_from_unparseable_output(){
+        let plan=Plan{executable:"winget.exe",args:vec![],output:Output::Winget,source:Some("winget"),scope:Some("user")};
+        assert_eq!(parse_winget("\0winget-no-applications",&plan).unwrap(),(vec![],false));
+        assert!(parse_winget("localized output",&plan).is_err());
+    }
     #[test] fn scoop_export_distinguishes_global_and_local(){
         let rows=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main","Info":""},{"Name":"git","Version":"3","Source":"main","Info":"Global install"},{"Name":"unsafe","Source":"https://example.com/manifest.json"}]}"#).unwrap();
         assert_eq!(rows.len(),2);
