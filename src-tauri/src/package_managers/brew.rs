@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:Some(search),observe:None,mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{parse(&query(exe,&["info","--json=v2","--installed"])? )}
 fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
     let root:serde_json::Value=serde_json::from_str(text).map_err(|_|"Invalid Homebrew inventory JSON.")?;
@@ -69,5 +69,46 @@ mod search_tests{
         assert_eq!(result.len(),2);assert_eq!(result[1].identity.source,"formula:acme/tools");
         assert!(parse_search_names("--help").is_err());
         assert_eq!(parse_search_names("foo\nacme/tools/foo\n").unwrap().len(),2);
+    }
+}
+
+fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
+    if p.manager!="brew"||p.scope!="unknown"{return Err("Invalid Homebrew identity.".into());}
+    let rows=list(exe)?;
+    let mut matched=rows.iter().filter(|r|r.identity==*p);
+    let installed=matched.next().ok_or("Homebrew installation is unknown.")?.version.clone();
+    if matched.next().is_some(){return Err("Ambiguous Homebrew installation.".into());}
+    let output=query(exe,&["outdated","--json=v2"])?;
+    outdated(&output,p,installed)
+}
+fn outdated(output:&str,p:&PackageIdentity,installed:String)->Result<UpdateCheck,String>{
+    let root:serde_json::Value=serde_json::from_str(output).map_err(|_|"Invalid Homebrew outdated JSON.")?;
+    let (kind,tap)=p.source.split_once(':').ok_or("Invalid Homebrew source.")?;
+    let key=match kind{"formula"=>"formulae","cask"=>"casks",_=>return Err("Unknown Homebrew package kind.".into())};
+    let rows=root[key].as_array().ok_or("Missing Homebrew outdated array.")?;
+    let short=p.id.rsplit('/').next().unwrap_or(&p.id);
+    let mut candidate=None;
+    let mut ambiguous=false;
+    for row in rows{
+        let name=row["name"].as_str().ok_or("Invalid Homebrew outdated identity.")?;
+        if name!=p.id&&name!=short{continue;}
+        let explicit_tap=row["tap"].as_str();
+        // Bare names in native output cannot establish ownership of a third-party tap.
+        if explicit_tap.is_some_and(|t|t!=tap)||(explicit_tap.is_none()&&!name.contains('/')&&tap!="homebrew/core"&&tap!="homebrew/cask"){ambiguous=true;continue;}
+        if candidate.is_some(){return Err("Ambiguous Homebrew update.".into());}
+        if row["pinned"].as_bool()==Some(true){return Ok(UpdateCheck{state:"unknown",installed_version:Some(installed),candidate_version:None});}
+        let version=row["current_version"].as_str().filter(|v|!v.is_empty()).ok_or("Missing Homebrew candidate version.")?;
+        candidate=Some(version.to_owned());
+    }
+    Ok(UpdateCheck{state:if candidate.is_some()&&!ambiguous{"available"}else{"unknown"},installed_version:Some(installed),candidate_version:if ambiguous{None}else{candidate}})
+}
+#[cfg(test)]mod update_tests{
+    use super::*;
+    #[test]fn ambiguous_tap_is_unknown(){
+        let p=package("brew","formula:other/tap","unknown","other/tap/foo","1").unwrap().identity;
+        let output=r#"{"formulae":[{"name":"foo","current_version":"2"}],"casks":[]}"#;
+        assert_eq!(outdated(output,&p,"1".into()).unwrap().state,"unknown");
+        let p=package("brew","formula:homebrew/core","unknown","foo","1").unwrap().identity;
+        assert_eq!(outdated(output,&p,"1".into()).unwrap().state,"available");
     }
 }

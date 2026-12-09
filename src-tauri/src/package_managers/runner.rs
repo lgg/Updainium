@@ -32,6 +32,10 @@ pub fn find(names:&[&str])->Option<PathBuf>{
     None
 }
 pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
+    let (_,out)=run_status(exe,args,timeout,&[0])?;
+    Ok(out)
+}
+pub fn run_status(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32])->Result<(i32,String),String>{
     let tmp=TempDir::new()?;
     let out=tmp.path().join("stdout");
     let err=tmp.path().join("stderr");
@@ -51,8 +55,10 @@ pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
     loop{
         match child.try_wait(){
             Ok(Some(status))=>{
-                if !status.success(){return Err(format!("Package manager exited unsuccessfully ({}).",status.code().map(|n|n.to_string()).unwrap_or_else(||"signal".into())));}
-                return bounded_read(&out);
+                let code=status.code().ok_or("Package manager was terminated.")?;
+                if !accepted.contains(&code){return Err(format!("Package manager exited unsuccessfully ({code})."));}
+                if code!=0&&!bounded_read(&err)?.trim().is_empty(){return Err("Package manager reported a query error.".into());}
+                return Ok((code,bounded_read(&out)?));
             }
             Ok(None)=>{},
             Err(_)=>{let _=child.kill();let _=child.wait();return Err("Could not observe package manager process.".into());}

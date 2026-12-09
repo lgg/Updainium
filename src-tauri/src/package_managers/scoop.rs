@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"scoop",name:"Scoop",os:"windows",executables:&["scoop.ps1"],inventory:Some(list),search:None,observe:None,mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"scoop",name:"Scoop",os:"windows",executables:&["scoop.ps1"],inventory:Some(list),search:None,observe:None,update_check:None,mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{parse(&query(exe,&["export"])? )}
 fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
     let root:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Invalid Scoop export JSON.")?;

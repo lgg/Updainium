@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"flatpak",name:"Flatpak",os:"linux",executables:&["flatpak"],inventory:Some(list),search:Some(search),observe:Some(observed),mutation:Some(mutation_args)};
+pub const ADAPTER:Adapter=Adapter{id:"flatpak",name:"Flatpak",os:"linux",executables:&["flatpak"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{
     let mut result=vec![];
     for scope in ["user","system"]{
@@ -70,3 +70,37 @@ fn parse_observed(output:&str,p:&PackageIdentity)->Result<Option<String>,String>
     Ok(matched)
 }
 #[cfg(test)]mod observed_tests{use super::*;#[test]fn no_cross_remote_migration(){let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;assert_eq!(parse_observed("org.foo.App/x86_64/stable\tflathub\t1",&p).unwrap(),Some("1".into()));assert!(parse_observed("org.foo.App/x86_64/stable\tother\t1",&p).is_err());assert!(parse_observed("org.foo.App/x86_64/stable\tflathub\t",&p).is_err());assert_eq!(parse_observed("",&p).unwrap(),None);}}
+
+fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
+    if !exact_ref(p){return Err("Invalid exact Flatpak identity.".into());}
+    let installed=observed(exe,p)?.ok_or("Flatpak installation could not be established.")?;
+    let flag=format!("--{}",p.scope);
+    let output=query(exe,&["remote-ls","--updates","--app",&flag,"--columns=ref:f,origin:f,version:f"])?;
+    update_from_rows(&output,p,installed)
+}
+fn update_from_rows(output:&str,p:&PackageIdentity,installed:String)->Result<UpdateCheck,String>{
+    let mut matched=None;
+    let mut foreign=false;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split('\t').collect();
+        if fields.len()!=3{return Err("Unexpected Flatpak update output.".into());}
+        let raw=fields[0].trim();
+        let id=if raw.starts_with("app/"){raw.to_owned()}else{format!("app/{raw}")};
+        if id!=p.id{continue;}
+        if fields[1].trim()!=p.source{foreign=true;continue;}
+        if matched.is_some(){return Err("Flatpak returned ambiguous update records.".into());}
+        let version=fields[2].trim();
+        matched=Some(if version.is_empty(){None}else{Some(version.to_owned())});
+    }
+    Ok(UpdateCheck{state:if matched.is_some(){"available"}else if foreign{"unknown"}else{"current"},installed_version:Some(installed),candidate_version:matched.flatten()})
+}
+#[cfg(test)]mod update_tests{
+    use super::*;
+    #[test]fn commit_updates_and_source_identity(){
+        let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;
+        let row="org.foo.App/x86_64/stable\tflathub\t1";
+        assert_eq!(update_from_rows(row,&p,"1".into()).unwrap().state,"available");
+        assert_eq!(update_from_rows("org.foo.App/x86_64/stable\tother\t2",&p,"1".into()).unwrap().state,"unknown");
+        assert!(update_from_rows(&format!("{row}\n{row}"),&p,"1".into()).is_err());
+    }
+}

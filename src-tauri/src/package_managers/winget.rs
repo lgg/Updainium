@@ -1,6 +1,6 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"winget",name:"WinGet",os:"windows",executables:&["winget.exe"],inventory:Some(list),search:None,observe:None,mutation:Some(mutation_args)};
-pub const STORE:Adapter=Adapter{id:"msstore",name:"Microsoft Store",os:"windows",executables:&["winget.exe"],inventory:Some(store),search:None,observe:None,mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"winget",name:"WinGet",os:"windows",executables:&["winget.exe"],inventory:Some(list),search:None,observe:None,update_check:None,mutation:Some(mutation_args)};
+pub const STORE:Adapter=Adapter{id:"msstore",name:"Microsoft Store",os:"windows",executables:&["winget.exe"],inventory:Some(store),search:None,observe:None,update_check:None,mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{read(exe,"winget")}
 fn store(exe:&Path)->Result<Vec<InstalledPackage>,String>{read(exe,"msstore")}
 fn read(exe:&Path,manager:&str)->Result<Vec<InstalledPackage>,String>{

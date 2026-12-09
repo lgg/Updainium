@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"apt",name:"APT / dpkg",os:"linux",executables:&["dpkg-query"],inventory:Some(list),search:Some(search),observe:None,mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"apt",name:"APT / dpkg",os:"linux",executables:&["dpkg-query"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{Ok(parse(&query(exe,&["-W","-f=${binary:Package}\t${Version}\t${db:Status-Abbrev}\n"])?))}
 fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let mut c=line.split('\t');let id=c.next()?;let v=c.next()?;let status=c.next()?;if !status.starts_with("ii"){return None;}package("apt","dpkg","system",id,v)}).collect()}
 #[cfg(test)]mod tests{use super::*;#[test]fn installed_only(){let a=parse("foo:amd64\t1:2.0\tii \nbar\t1\trc ");assert_eq!(a.len(),1);assert_eq!(a[0].identity.id,"foo:amd64");}}
@@ -68,5 +68,33 @@ mod search_tests{
         assert_eq!(results.len(),1);assert_eq!(results[0].version,"2:1.0-1");
         assert!(parse_candidates("other:\n  Candidate: 1\n",&names).is_err());
         assert!(parse_candidates("foo:\n  Candidate: 1\n  Candidate: 2\n",&names).is_err());
+    }
+}
+
+fn exact_identity(p:&PackageIdentity)->bool{
+    valid_identity(p)&&p.manager=="apt"&&p.source=="dpkg"&&p.scope=="system"&&p.id.split(':').count()<=2&&
+    p.id.split(':').all(|part|!part.is_empty()&&part.as_bytes()[0].is_ascii_alphanumeric()&&part.bytes().all(|b|b.is_ascii_alphanumeric()||b".+-".contains(&b)))
+}
+fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
+    if !exact_identity(p){return Err("APT update query requires an exact installed package identity.".into());}
+    let installed=list(exe)?.into_iter().filter(|row|row.identity==*p).map(|row|row.version).collect::<Vec<_>>();
+    if installed.len()!=1{return Err("APT installed version could not be established uniquely.".into());}
+    let installed=installed.into_iter().next().unwrap();
+    let cache=runner::find(&["apt-cache"]).ok_or("APT package cache is unavailable.")?;
+    let candidates=parse_candidates(&query(&cache,&["policy",&p.id])?,&[p.id.clone()])?;
+    if candidates.is_empty(){return Ok(UpdateCheck{state:"unknown",installed_version:Some(installed),candidate_version:None});}
+    let candidate=candidates.into_iter().next().unwrap().version;
+    let dpkg=runner::find(&["dpkg"]).ok_or("Native Debian version comparison is unavailable.")?;
+    let (code,_)=runner::run_status(&dpkg,&args(&["--compare-versions",&candidate,"gt",&installed]),Duration::from_secs(10),&[0,1])?;
+    let state=if code==0{"available"}else if candidate==installed{"current"}else{"unknown"};
+    Ok(UpdateCheck{state,installed_version:Some(installed),candidate_version:Some(candidate)})
+}
+#[cfg(test)]mod update_tests{
+    use super::*;
+    #[test]fn identity_is_exact(){
+        let p=package("apt","dpkg","system","libc6:amd64","1").unwrap().identity;
+        assert!(exact_identity(&p));
+        assert!(!exact_identity(&PackageIdentity{id:"foo/bar".into(),..p.clone()}));
+        assert!(!exact_identity(&PackageIdentity{scope:"user".into(),..p}));
     }
 }

@@ -24,12 +24,16 @@ pub struct PackageIdentity{pub manager:String,pub source:String,pub scope:String
 pub struct InstalledPackage{pub identity:PackageIdentity,pub version:String}
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub search:bool,pub contract_version:u32}
+pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub search:bool,pub update_check:bool,pub contract_version:u32}
 type InventoryFn=fn(&Path)->Result<Vec<InstalledPackage>,String>;
 type SearchFn=fn(&Path,&str)->Result<Vec<InstalledPackage>,String>;
 type ObserveFn=fn(&Path,&PackageIdentity)->Result<Option<String>,String>;
+type UpdateFn=fn(&Path,&PackageIdentity)->Result<UpdateCheck,String>;
+#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+#[serde(rename_all="camelCase")]
+pub struct UpdateCheck{pub state:&'static str,pub installed_version:Option<String>,pub candidate_version:Option<String>}
 type MutationFn=fn(&PackageIdentity,&str)->Result<Vec<String>,String>;
-pub struct Adapter{pub id:&'static str,pub name:&'static str,pub os:&'static str,pub executables:&'static [&'static str],pub inventory:Option<InventoryFn>,pub search:Option<SearchFn>,pub observe:Option<ObserveFn>,pub mutation:Option<MutationFn>}
+pub struct Adapter{pub id:&'static str,pub name:&'static str,pub os:&'static str,pub executables:&'static [&'static str],pub inventory:Option<InventoryFn>,pub search:Option<SearchFn>,pub observe:Option<ObserveFn>,pub update_check:Option<UpdateFn>,pub mutation:Option<MutationFn>}
 fn adapters()->Vec<Adapter>{vec![winget::ADAPTER,winget::STORE,scoop::ADAPTER,chocolatey::ADAPTER,brew::ADAPTER,flatpak::ADAPTER,snap::ADAPTER,apt::ADAPTER,dnf::ADAPTER,pacman::ADAPTER,aur::ADAPTER,macports::ADAPTER]}
 fn adapter(manager:&str)->Result<Adapter,String>{
     adapters().into_iter().find(|a|a.id==manager&&a.os==std::env::consts::OS).ok_or_else(||"Package manager is not supported on this platform.".into())
@@ -71,6 +75,18 @@ pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<Strin
     let enabled=enabled_from_settings(&dir)?;
     tauri::async_runtime::spawn_blocking(move||search_many(&managers,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
 }
+pub fn check_update(identity:&PackageIdentity,enabled:&[String])->Result<UpdateCheck,String>{
+    if !valid_identity(identity){return Err("Invalid package identity.".into());}
+    let (a,exe)=active_adapter(&identity.manager,enabled)?;
+    let check=a.update_check.ok_or("Reliable update detection is unavailable for this adapter.")?;
+    check(&exe,identity)
+}
+#[tauri::command]
+pub async fn package_manager_check_update(app:tauri::AppHandle,identity:PackageIdentity)->Result<UpdateCheck,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    let enabled=enabled_from_settings(&dir)?;
+    tauri::async_runtime::spawn_blocking(move||check_update(&identity,&enabled)).await.map_err(|_|"Package update query failed.")?
+}
 #[tauri::command]
 pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->Result<Vec<String>,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
@@ -78,8 +94,12 @@ pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->R
     if operations::read_pending(&dir)?.is_some(){return Ok(vec![]);}
     let enabled=enabled_from_settings(&dir)?;
     let Ok((a,_))=active_adapter(&identity.manager,&enabled) else{return Ok(vec![])};
-    let Some(mutation)=a.mutation else{return Ok(vec![])};
-    Ok(["install","update","uninstall"].into_iter().filter(|action|mutation(&identity,action).is_ok()&&(*action!="install"||a.search.is_some()&&a.observe.is_some())).map(str::to_owned).collect())
+    let mut actions=vec![];
+    if a.update_check.is_some(){actions.push("check-update".to_owned());}
+    if let Some(mutation)=a.mutation{
+        actions.extend(["install","update","uninstall"].into_iter().filter(|action|mutation(&identity,action).is_ok()&&(*action!="install"||a.search.is_some()&&a.observe.is_some())).map(str::to_owned));
+    }
+    Ok(actions)
 }
 fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+:/@".contains(&b))&&!s.contains("..")&&!s.contains("://")}
 pub fn valid_identity(p:&PackageIdentity)->bool{
@@ -98,7 +118,7 @@ pub fn enabled_from_settings(dir:&Path)->Result<Vec<String>,String>{
     Ok(root["plugins"]["packageManagers"]["enabled"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned)).collect())
 }
 pub fn discover(enabled:&[String])->Vec<ManagerInfo>{
-    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.search.is_some(),contract_version:CONTRACT_VERSION}).collect()
+    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.search.is_some(),update_check:a.update_check.is_some(),contract_version:CONTRACT_VERSION}).collect()
 }
 pub fn inventory(manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,String>{
     let (adapter,exe)=active_adapter(manager,enabled)?;
