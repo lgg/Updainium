@@ -2,6 +2,7 @@ import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "
 import { t } from "./i18n.ts";
 import { enabledManagerIds } from "./packageIdentity.ts";
 import { normalizeHistory, type HistoryEntry } from "./operationHistory.ts";
+import { normalizeOrganization } from "./libraryOrganization.ts";
 
 export type Settings = {
   version: 1;
@@ -58,3 +59,23 @@ export function parseSettings(input: unknown): Settings {
   };
 }
 
+
+/** Remove tracking and its live preferences in one settings transaction, keeping history. */
+export function removeTrackedSource(current:Settings,id:string,expectedUrl:string):Settings{
+  const source=current.sources.find(item=>item.id===id);
+  if(!source||source.url!==expectedUrl)throw new Error("The tracked source changed; reopen its details and try again.");
+  const sources=current.sources.filter(item=>item.id!==id);
+  const plugins={...current.plugins};
+  for(const key of ["pinned","favorites"]){
+    if(Array.isArray(plugins[key]))plugins[key]=(plugins[key] as unknown[]).filter(value=>value!==id);
+  }
+  plugins.libraryOrganization=normalizeOrganization(plugins.libraryOrganization,sources.map(item=>item.id));
+  if(record(plugins.updateChecks)){
+    const checks={...plugins.updateChecks};
+    for(const key of ["apps","attempts","notified"]){
+      if(record(checks[key])){const values={...checks[key]};delete values[id];checks[key]=values;}
+    }
+    plugins.updateChecks=checks;
+  }
+  return {...current,sources,plugins};
+}

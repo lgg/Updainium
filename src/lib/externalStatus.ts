@@ -1,6 +1,7 @@
 import type { TrackedSource, ExternalStatus } from "./catalog.ts";
 import { hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { comparableVersion, releaseMatchesPreferences } from "./releasePolicy.ts";
+import { nativeVersionState } from "./packageIdentity.ts";
 
 export function externalStatusFor(source: TrackedSource, observedAt: number | undefined,
   detected: string | null | undefined, now = Date.now()): ExternalStatus {
@@ -8,7 +9,8 @@ export function externalStatusFor(source: TrackedSource, observedAt: number | un
     const installedVersion=typeof detected==="string"?detected:undefined;
     const releaseSucceeded=source.releaseCheckSucceeded===true;
     const checked=Date.parse(source.checkedAt);
-    return {installedVersion,latestVersion:releaseSucceeded?source.version||undefined:undefined,releaseCheckedAt:Number.isFinite(checked)?checked:undefined,installedCheckedAt:observedAt,releaseSucceeded,updateState:observedAt===undefined?"unknown":detected===null?"not-installed":installedVersion&&releaseSucceeded&&source.version&&!isReleaseBlocked(source)?source.version===installedVersion?"up-to-date":"update-available":"unknown"};
+    const state=observedAt===undefined?"unknown":nativeVersionState(source,detected);
+    return {installedVersion,latestVersion:releaseSucceeded?source.version||undefined:undefined,releaseCheckedAt:Number.isFinite(checked)?checked:undefined,installedCheckedAt:observedAt,releaseSucceeded,updateState:state==="installed"||state==="blocked"?"unknown":state};
   }
   const manual = !source.portableDirectory && source.installedVersionSource === "manual" ? source.lastKnownInstalledVersion : undefined;
   const installedVersion = manual || (typeof detected === "string" && detected.trim() ? detected : undefined);

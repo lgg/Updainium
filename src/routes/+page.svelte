@@ -22,7 +22,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
-  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -32,6 +32,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
+  import { removeTrackedSource } from "#lib/settingsModel";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
   import { registerExternalHandler, notifyExternalReady, externalImportUrls, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
@@ -84,6 +85,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   };
 
   let sources = $state<TrackedSource[]>([]);
+  let catalogMutationInProgress = $state(false);
   let platform = $state<Platform | null>(null);
   let ready = $state(false);
   let pageDisposed = false;
@@ -147,9 +149,11 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     await recordOperation(source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
   }
   async function reconcileDetected(source:TrackedSource,detected:string) {
+    const reference=historySource(source);
+    if(!reference)return;
     const before=normalizeHistory(getSettings().operationHistory);
-    if(reconcileHistory(before,source.id,detected,historySource(source))===before)return;
-    try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,historySource(source))}));}
+    if(reconcileHistory(before,source.id,detected,reference)===before)return;
+    try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference)}));}
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
   const downloadManager = createDownloadManager({
@@ -265,7 +269,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     if (id !== tagDraftSource) { tagDraftSource = id; tagDraft = (organization.tags[id] ?? []).join(", "); }
   });
   async function saveOrganization(next: Organization) {
-    if (organizationBusy || !ready) throw new Error(t("operations.notCompleted"));
+    if (catalogMutationInProgress || organizationBusy || !ready) throw new Error(t("operations.notCompleted"));
     organizationBusy = true;
     try {
       await setSetting("plugins.libraryOrganization", next);
@@ -310,7 +314,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         if (filterUpdatedOnly && !hasUpdate(source)) {
           return false;
         }
-        if (filterNotInstalledOnly && isInstalled(source)) {
+        if (filterNotInstalledOnly && (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||installedVersions[source.id]!==null : isInstalled(source))) {
           return false;
         }
         if (filterSource && (()=>{try{return new URL(source.url).hostname!==filterSource;}catch{return true;}})()) {
@@ -620,13 +624,18 @@ const downloadStatusLabel = $derived(
     if(pageDisposed||anyOperationInFlight()||checking.includes(source.id)||!installedSourceIsCurrent(source))throw new Error(t("nativeManagers.migrationBlocked"));
     const verified=await observe();
     if(verified.installed!==preview.installed||verified.to!==preview.to||!installedSourceIsCurrent(source)||anyOperationInFlight())throw new Error(t("nativeManagers.migrationBlocked"));
-    await updateSettings(current=>{
+    await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
       const original=current.sources.find(item=>item.id===source.id);
       if(!original||migrationSourceSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity)))throw new Error(t("nativeManagers.migrationBlocked"));
       const replacement={...verified.replacement,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely};
       return {...current,sources:current.sources.map(item=>item.id===source.id?replacement:item)};
     });
-    sources=[...getSettings().sources];delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];installWatches.delete(source.id);deleteResumeSession(source.id);
+      const replacement=getSettings().sources.find(item=>item.id===source.id);
+      if(!replacement)throw new Error(t("nativeManagers.migrationBlocked"));
+      sources=sources.map(item=>item.id===source.id?replacement:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];installWatches.delete(source.id);deleteResumeSession(source.id);
+    });
     await checkSource(source.id);
     showSnackbar(t("nativeManagers.migrationDone"));
   }
@@ -651,14 +660,19 @@ const downloadStatusLabel = $derived(
     if(sources.length+additions.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
     if(!await requestConfirm(t("nativeManagers.confirmImport",{count:additions.length,duplicates:[...new Set(possible)].join(", ")||"—"}),{actionLabel:t("nativeManagers.importSelected",{count:additions.length})}))return;
     if(pageDisposed||anyOperationInFlight())return;
-    // Commit against the current settings so a concurrent import cannot replace the catalog.
-    await updateSettings(current=>{
+    let committed:TrackedSource[]=[];
+    await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
       const urls=new Set(current.sources.flatMap(source=>source.packageIdentity?[packageIdentityKey(source.packageIdentity)]:[]));
-      const next=additions.filter(source=>source.packageIdentity&&!urls.has(packageIdentityKey(source.packageIdentity))&&managerEnabled(current.plugins.nativeManagers,source.packageIdentity.manager));
+      if(additions.some(source=>source.packageIdentity&&!managerEnabled(current.plugins.nativeManagers,source.packageIdentity.manager)))throw new Error(t("nativeManagers.disabled"));
+      const next=additions.filter(source=>source.packageIdentity&&!urls.has(packageIdentityKey(source.packageIdentity)));
+      committed=next;
       if(current.sources.length+next.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
       return {...current,sources:[...current.sources,...next]};
     });
-    sources=[...getSettings().sources];
+      sources=[...sources,...committed];
+    });
+    if(!committed.length)return;
     showAddSection=false;
     showSnackbar(t("nativeManagers.imported"));
   }
@@ -676,7 +690,13 @@ const downloadStatusLabel = $derived(
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
     if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id))return;
     if(!validNativeOptions(options,source.packageIdentity)){showSnackbar(t("nativeManagers.invalidOptions"),6000,"error");return;}
-    try{await updateSettings(current=>({...current,sources:current.sources.map(item=>item.id===source.id&&item.url===source.url?{...item,nativeOptions:options}:item)}));sources=[...getSettings().sources];}
+    try{await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&item.url===source.url))throw new Error(t("external.unknownApp"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,nativeOptions:options}:item)};
+      });
+      sources=sources.map(item=>item.id===source.id?{...item,nativeOptions:options}:item);
+    });}
     catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
   async function performNativeAction(source:TrackedSource,kind:NativeActionKind):Promise<void>{
@@ -685,9 +705,9 @@ const downloadStatusLabel = $derived(
     const installed=installedVersions[source.id];
     const target=kind==="update"?source.version:undefined;
     const options=JSON.stringify(source.nativeOptions??{});
-    if(!nativeOperationReady(source,kind)||installed===undefined||kind==="install"&&(installed!==null||!nativeInstallAllowed(source))||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
+    if(!nativeOperationReady(source,kind)||installed===undefined||kind==="install"&&(installed!==null||!nativeInstallAllowed(source))||kind!=="install"&&!installed||kind==="update"&&!hasUpdate(source))return;
     if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,source:identity.source,scope:identity.scope,variant:identity.variant??"—",operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+source.nativeOptions.installLocation:"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")+(identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):""),{actionLabel:t("actions."+kind)}))return;
-    if(anyOperationInFlight()||scheduledCheckRunning||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||!nativeOperationReady(source,kind)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
+    if(anyOperationInFlight()||scheduledCheckRunning||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||!nativeOperationReady(source,kind)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!nativeVersionBlocked(item,item.version)))return;
     nativeActionId=source.id;
     try{
       await persistSources(true);
@@ -1069,7 +1089,7 @@ const downloadStatusLabel = $derived(
   }
 
   function scheduleStatusSave(): void {
-    if (!ready || pageDisposed || !isSettingsFileValid()) return;
+    if (!ready || pageDisposed || catalogMutationInProgress || !isSettingsFileValid()) return;
     if (statusSaveTimer) clearTimeout(statusSaveTimer);
     statusSaveTimer = setTimeout(() => {
       statusSaveTimer = undefined;
@@ -1078,6 +1098,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function persistSources(required=false): Promise<void> {
+    if(catalogMutationInProgress&&!required)return;
     if (pageDisposed || !isSettingsFileValid()) {
       if(required)throw new Error(t("external.invalidCatalog"));
       return;
@@ -1093,6 +1114,13 @@ const downloadStatusLabel = $derived(
       if(required)throw error;
       showSnackbar(t("errors.couldNotSaveCatalog", { error: messageOf(error) }), 6000, "error");
     }
+  }
+
+  async function withCatalogMutation<T>(mutate:()=>Promise<T>):Promise<T>{
+    if(pageDisposed||catalogMutationInProgress||adding||organizationBusy||anyOperationInFlight()||updateAllInProgress)throw new Error(t("operations.notCompleted"));
+    catalogMutationInProgress=true;
+    try{await persistSources(true);return await mutate();}
+    finally{catalogMutationInProgress=false;scheduleStatusSave();}
   }
 
   function setSourceError(sourceId: string, error: string): void {
@@ -1729,7 +1757,7 @@ const downloadStatusLabel = $derived(
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
     setTrayUpdateStatus(sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&hasUpdate(source)).length);
-    const incomplete = sources.some((source) => source.releaseCheckSucceeded === false || installedCheckErrors.includes(source.id));
+    const incomplete = !sources.length||sources.some(source=>installedCheckErrors.includes(source.id)|| (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||["unknown","installed"].includes(nativeVersionState(source,installedVersions[source.id])) : source.releaseCheckSucceeded!==true));
     showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
 
@@ -2095,11 +2123,11 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return nativeActionId!==null || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return catalogMutationInProgress || nativeActionId!==null || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
-    return nativeActionId!==null || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return catalogMutationInProgress || nativeActionId!==null || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
@@ -2243,7 +2271,7 @@ const downloadStatusLabel = $derived(
   }
 
   function hasUpdate(source: TrackedSource): boolean {
-    if(source.packageIdentity)return managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&source.releaseCheckSucceeded===true && !!installedVersions[source.id] && !!source.version && source.version!==installedVersions[source.id] && !isReleaseBlocked(source);
+    if(source.packageIdentity)return managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&nativeVersionState(source,installedVersions[source.id])==="update-available";
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
@@ -2430,31 +2458,36 @@ const downloadStatusLabel = $derived(
     } finally { downloading=null;await persistSources();const tracked=sources.find(item=>item.id===source.id);if(tracked)await maybeResumeApp(tracked); }
   }
 
-  async function removeSource(source: TrackedSource): Promise<boolean> {
+  async function removeSource(source: TrackedSource,confirmed=false): Promise<boolean> {
     if (operationInFlight(source)) return false;
-    if (!(await requestConfirm(t("dialogs.removeConfirm", { repo: source.repo })))) return false;
-    if (operationInFlight(source)) return false;
-    deleteResumeSession(source.id);
-    installWatches.delete(source.id);
-    sources = sources.filter((item) => item.id !== source.id);
-    delete portableStates[source.id];
-    delete installedVersions[source.id];
-    delete installedObservedAt[source.id];
-    const nextSelection = new Set(selectedAppIds);
-    nextSelection.delete(source.id);
-    selectedAppIds = nextSelection;
-    selectionMode = nextSelection.size > 0;
-    const wasPinned = appPinned.has(source.id);
-    const nextPinned = new Set(appPinned);
-    nextPinned.delete(source.id);
-    appPinned = nextPinned;
-    if (wasPinned) savePinned();
-    organization = normalizeOrganization(organization,sources.map(item=>item.id));
-    await setSetting("plugins.libraryOrganization",organization);
-    if (favoriteIds.has(source.id)) { favoriteIds = new Set([...favoriteIds].filter(id=>id!==source.id)); saveFavorites(); }
-    if (selectedSourceId === source.id) selectedSourceId = null;
-    await persistSources();
-    return true;
+    if (!confirmed&&!(await requestConfirm(t("dialogs.removeConfirm", { repo: source.repo })))) return false;
+    if (operationInFlight(source)||!installedSourceIsCurrent(source)) return false;
+    try {
+      await withCatalogMutation(async()=>{
+        await updateSettings(current=>removeTrackedSource(current,source.id,source.url));
+        deleteResumeSession(source.id);
+        installWatches.delete(source.id);
+        sources=sources.filter(item=>item.id!==source.id);
+        delete portableStates[source.id];
+        delete installedVersions[source.id];
+        delete installedObservedAt[source.id];
+        delete nativeInstalledComplete[source.id];
+        delete nativeUpdatesComplete[source.id];
+        installedCheckErrors=installedCheckErrors.filter(id=>id!==source.id);
+        const nextSelection=new Set(selectedAppIds);
+        nextSelection.delete(source.id);
+        selectedAppIds=nextSelection;
+        selectionMode=nextSelection.size>0;
+        appPinned=new Set([...appPinned].filter(id=>id!==source.id));
+        favoriteIds=new Set([...favoriteIds].filter(id=>id!==source.id));
+        organization=normalizeOrganization(organization,sources.map(item=>item.id));
+        if(selectedSourceId===source.id)selectedSourceId=null;
+      });
+      return true;
+    } catch(error) {
+      showSnackbar(t("errors.couldNotSaveCatalog",{error:messageOf(error)}),6000,"error");
+      return false;
+    }
   }
 
   async function openDetailLink(url: string): Promise<void> {
@@ -2480,7 +2513,10 @@ const downloadStatusLabel = $derived(
     if (checking.includes(source.id)) return t("sourceStatus.checking");
     if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return t("nativeManagers.disabled");
     if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
-    if(source.packageIdentity)return t(installedVersions[source.id]===undefined?"nativeManagers.unknownInstalled":installedVersions[source.id]===null?"sourceStatus.notInstalled":hasUpdate(source)?"sourceStatus.updateAvailable":source.releaseCheckSucceeded?"nativeManagers.noReportedUpdates":"nativeManagers.installed");
+    if(source.packageIdentity){
+      const labels={unknown:"nativeManagers.unknownInstalled","not-installed":"sourceStatus.notInstalled",installed:"nativeManagers.installedUnconfirmedUpdates","up-to-date":"nativeManagers.noReportedUpdates","update-available":"sourceStatus.updateAvailable",blocked:"detail.releaseBlocked"};
+      return t(labels[nativeVersionState(source,installedVersions[source.id])]);
+    }
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
     if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
     if (source.version && isInstalled(source) && !hasUpdate(source)) return t("sourceStatus.upToDate");
@@ -2538,6 +2574,7 @@ const downloadStatusLabel = $derived(
   }
 
   function toggleFavorite(sourceId: string): void {
+    if(catalogMutationInProgress)return;
     const next = new Set(favoriteIds);
     if (next.has(sourceId)) next.delete(sourceId);
     else next.add(sourceId);
@@ -2550,6 +2587,7 @@ const downloadStatusLabel = $derived(
   }
 
   function togglePin(sourceId: string): void {
+    if(catalogMutationInProgress)return;
     const newPinned = new Set(appPinned);
     if (newPinned.has(sourceId)) {
       newPinned.delete(sourceId);
@@ -2655,8 +2693,8 @@ const downloadStatusLabel = $derived(
           return { sourceId: id, ok: false, skipped: true, skipReason: t("batch.skipReason.notFound") };
         }
         try {
-          await removeSource(source);
-          return { sourceId: id, ok: true };
+          const removed=await removeSource(source,true);
+          return { sourceId: id, ok: removed, error: removed?undefined:t("operations.notCompleted") };
         } catch (error: unknown) {
           return {
             sourceId: id,
@@ -3295,7 +3333,7 @@ const downloadStatusLabel = $derived(
             {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"installVersion")}<label>{t("nativeManagers.installVersion")}<input type="text" maxlength="256" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.installVersion??""} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,installVersion:event.currentTarget.value.trim()||undefined})}/></label>{/if}
             {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"installLocation")}<label>{t("nativeManagers.installLocation")}<input type="text" maxlength="240" placeholder="C:\Apps\Example" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.installLocation??""} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,installLocation:event.currentTarget.value.trim()||undefined})}/></label>{/if}
             {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"channel")}<label>{t("nativeManagers.channel")}<input type="text" maxlength="128" placeholder="latest/stable" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.channel??""} onchange={event=>changeNativeOptions(selectedSource,{channel:event.currentTarget.value.trim()||undefined})}/></label>{/if}
-            {#if selectedSource.releaseCheckSucceeded&&selectedSource.version&&installedVersions[selectedSource.id]&&selectedSource.version!==installedVersions[selectedSource.id]}<p>{t("nativeManagers.availableVersion",{version:selectedSource.version})}</p>{#if isReleaseBlocked(selectedSource)}<p>{t("detail.releaseBlocked")}</p>{/if}{:else if selectedSource.releaseCheckSucceeded}<p>{t("nativeManagers.noReportedUpdates")}</p>{/if}
+            {#if selectedSource.releaseCheckSucceeded&&selectedSource.version&&installedVersions[selectedSource.id]&&selectedSource.version!==installedVersions[selectedSource.id]}<p>{t("nativeManagers.availableVersion",{version:selectedSource.version})}</p>{#if nativeVersionBlocked(selectedSource,selectedSource.version)}<p>{t("detail.releaseBlocked")}</p>{/if}{:else if nativeVersionState(selectedSource,installedVersions[selectedSource.id])==="up-to-date"}<p>{t("nativeManagers.noReportedUpdates")}</p>{/if}
             {#if installedVersions[selectedSource.id]||selectedSource.pinnedVersion}<button type="button" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)||(!nativeEnabled&&!selectedSource.pinnedVersion)} onclick={()=>setNativePin(selectedSource,!selectedSource.pinnedVersion)}>{t(selectedSource.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>{/if}
             {#if hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>skipThisVersion(selectedSource)}>{t("nativeManagers.skip")}</button>{/if}
             {#each skippedReleaseIdentities(selectedSource) as version}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>reconsiderSkippedVersion(selectedSource,version)}>{t("nativeManagers.unskip",{version})}</button>{/each}

@@ -83,3 +83,6 @@ test("partial native inventory can inform tracking but never authorize a mutatio
   assert.equal(nativeMutationReady("install",true,false),true);
   assert.equal(nativeMutationReady("uninstall",true,false),true);
 });
+
+import {nativeVersionState,nativeVersionBlocked} from "../src/lib/packageIdentity.ts";
+test("native update status preserves opaque version identity, absence and unknown states",()=>{const source={version:"1:8.0-2",releaseCheckSucceeded:true};assert.equal(nativeVersionState(source,null),"not-installed");assert.equal(nativeVersionState(source,undefined),"unknown");assert.equal(nativeVersionState({...source,releaseCheckSucceeded:false},"1:8.0-1"),"installed");assert.equal(nativeVersionState(source,"1:8.0-2"),"up-to-date");assert.equal(nativeVersionState(source,"1:8.0-1"),"update-available");assert.equal(nativeVersionState({...source,pinnedVersion:"1:8.0-1"},"1:8.0-1"),"blocked");assert.equal(nativeVersionBlocked({...source,skippedVersion:"8.0-2"},source.version),false);assert.equal(nativeVersionBlocked({...source,skippedVersion:source.version},source.version),true);});

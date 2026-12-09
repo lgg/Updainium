@@ -12,3 +12,5 @@ test("history preserves the source at execution and never reconciles it through 
   assert.equal(reconcileHistory([entry],"app","2.0",entry.sourceRef).length,2);
   assert.equal(normalizeHistory([{...entry,sourceRef:"https://example.com?token=secret"}])[0].sourceRef,undefined);
 });
+
+test("reconciliation requires the original source and distinguishes private providers and ports",()=>{const source={id:"app",repo:"git.example/team/app",url:"https://git.example:8443/team/app",privateProvider:"gitlab"} as TrackedSource;const entry=historyEntry(source,"update","installer-opened","1","2");assert.equal(entry.sourceRef,"gitlab / git.example:8443/team/app");assert.equal(reconcileHistory([entry],"app","2",undefined).length,1);assert.equal(reconcileHistory([{...entry,sourceRef:undefined}],"app","2",entry.sourceRef).length,1);assert.equal(reconcileHistory([entry],"app","2",entry.sourceRef).at(-1)?.outcome,"verified");});

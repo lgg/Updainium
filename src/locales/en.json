@@ -1002,7 +1002,8 @@
       "name-only": "similar name only"
     },
     "storeReview": "Microsoft Store may require account sign-in or license acceptance through its own interface. Updainium does not store your Store account or accept agreements automatically. Only an independently confirmed user-scope package is eligible for mutation.",
-    "aurForeignHint": "Foreign Arch packages are listed from pacman's local database. A matching AUR update is only a hint; foreign packages may have been built or installed elsewhere. Tracking is read-only and no AUR build or privilege prompt is launched."
+    "aurForeignHint": "Foreign Arch packages are listed from pacman's local database. A matching AUR update is only a hint; foreign packages may have been built or installed elsewhere. Tracking is read-only and no AUR build or privilege prompt is launched.",
+    "installedUnconfirmedUpdates": "Installed · updates not confirmed"
   },
   "gistSync": {
     "title": "Automatic Gist backup",

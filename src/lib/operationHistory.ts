@@ -7,14 +7,22 @@ const outcomes=["completed","installer-opened","verified","failed","cancelled","
 export type OperationOutcome=typeof outcomes[number];
 export type HistoryEntry={id:string;sourceId:string;sourceRef?:string;operation:OperationKind;outcome:OperationOutcome;at:number;from?:string;to?:string;errorCode?:string};
 const codes=["checksum","network","rate-limit","permission","conflict","running","unsupported","cancelled","other"] as const;
-function safeLabel(value:unknown):string|undefined{
-  if(typeof value!=="string"||!value||value.length>128||/[\u0000-\u001f\u007f]/.test(value)||/https?:|(?:gh[pousr]_|github_pat_|Bearer\s)|(?:token|secret|password)\s*[:=]/i.test(value))return undefined;
+function safeLabel(value:unknown,maxLength=128):string|undefined{
+  if(typeof value!=="string"||!value||value.length>maxLength||/[\u0000-\u001f\u007f]/.test(value)||/https?:|(?:gh[pousr]_|github_pat_|Bearer\s)|(?:token|secret|password)\s*[:=]/i.test(value))return undefined;
   return value;
 }
 export function historySource(source:TrackedSource):string|undefined{
   const identity=source.packageIdentity;
-  if(identity)return safeLabel([identity.manager,identity.source,identity.id,identity.scope,identity.variant].filter(Boolean).join(" / "));
-  return safeLabel(source.repo);
+  if(identity)return safeLabel([identity.manager,identity.source,identity.id,identity.scope,identity.variant].filter(Boolean).join(" / "),1024);
+  let name=source.repo;
+  if(source.url){
+    try{
+      const url=new URL(source.url);
+      if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash)return undefined;
+      name=url.host+url.pathname.replace(/\/$/,"");
+    }catch{return undefined;}
+  }
+  return safeLabel(source.privateProvider?source.privateProvider+" / "+name:name,1024);
 }
 export function historyError(error:unknown):string{
   const text=error instanceof Error?error.message:String(error);
@@ -32,7 +40,7 @@ export function normalizeHistory(input:unknown):HistoryEntry[]{
   if(!Array.isArray(input))return [];
   return input.slice(-historyLimit).flatMap(raw=>{
     if(!raw||typeof raw!=="object"||typeof raw.id!=="string"||!safeLabel(raw.id)||!safeLabel(raw.sourceId)||!kinds.includes(raw.operation)||!outcomes.includes(raw.outcome)||typeof raw.at!=="number"||!Number.isFinite(raw.at)||raw.at<0)return [];
-    return [{id:raw.id,sourceId:raw.sourceId,sourceRef:safeLabel(raw.sourceRef),operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from),to:safeLabel(raw.to),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
+    return [{id:raw.id,sourceId:raw.sourceId,sourceRef:safeLabel(raw.sourceRef,1024),operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from),to:safeLabel(raw.to),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
   });
 }
 export function historyEntry(source:TrackedSource,operation:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown):HistoryEntry{
@@ -40,6 +48,6 @@ export function historyEntry(source:TrackedSource,operation:OperationKind,outcom
 }
 export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected:string,sourceRef?:string):HistoryEntry[]{
   const last=[...entries].reverse().find(item=>item.sourceId===sourceId&&item.operation!=="predownload");
-  if(!last||(sourceRef&&last.sourceRef&&sourceRef!==last.sourceRef)||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
+  if(!last||sourceRef!==last.sourceRef||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
   return [...entries,{...last,id:crypto.randomUUID(),at:Date.now(),outcome:"verified" as const}].slice(-historyLimit);
 }
