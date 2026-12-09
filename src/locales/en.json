@@ -858,5 +858,22 @@
       "nightly": "Nightly / canary / development",
       "custom": "Custom tag filter"
     }
+  },
+  "organization": {
+    "title": "Library organization",
+    "favorite": "Add to favorites",
+    "unfavorite": "Remove from favorites",
+    "manageCategories": "Manage categories",
+    "newCategory": "New category",
+    "categoryName": "Category name",
+    "rename": "Rename category",
+    "create": "Create category",
+    "delete": "Delete category",
+    "deleteConfirm": "Delete category {name} and remove its assignments?",
+    "tags": "Tags",
+    "allTags": "All tags",
+    "tagsHint": "Tags (comma-separated)",
+    "saveTags": "Save tags",
+    "provider": "Provider"
   }
 }

@@ -32,6 +32,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager } from "#lib/downloadFlow";
+  import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   import { availableUpdateSignature, isUpdateCheckDue, normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -167,7 +168,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let filterFavorites = $state(false);
   let filterRecent = $state(false);
   let favoriteIds = $state<Set<string>>(new Set());
-  let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" = $state("name");
+  let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider" = $state("name");
   let sortDirection: "asc" | "desc" = $state("asc");
   let selectionMode = $state(false);
   let selectedAppIds = $state<Set<string>>(new Set());
@@ -196,7 +197,44 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     removeConfirmResolver = null;
   }
 
-  let appCategories = $state<Record<string, string[]>>({});
+  let organization = $state<Organization>({categories:[],assignments:{},tags:{}});
+  const appCategories = $derived(organization.assignments);
+  let filterTag = $state("");
+  let categoryDraft = $state("");
+  let categoryEditing = $state("");
+  let tagDraft = $state("");
+  let tagDraftSource = $state("");
+  let organizationBusy = $state(false);
+  $effect(() => {
+    const id = selectedSourceId ?? "";
+    if (id !== tagDraftSource) { tagDraftSource = id; tagDraft = (organization.tags[id] ?? []).join(", "); }
+  });
+  async function saveOrganization(next: Organization) {
+    if (organizationBusy || !ready) return;
+    organizationBusy = true;
+    try {
+      await setSetting("plugins.libraryOrganization", next);
+      organization = next;
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+    finally { organizationBusy = false; }
+  }
+  async function editCategory(remove = false) {
+    const old = categoryEditing || null;
+    if (remove && (!old || !(await requestConfirm(t("organization.deleteConfirm",{name:old}))))) return;
+    try {
+      const next = changeCategory(organization,old,remove ? null : categoryDraft);
+      await saveOrganization(next);
+      if (filterCategory === old) filterCategory = remove ? "" : categoryDraft.trim();
+      categoryDraft = ""; categoryEditing = "";
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
+  function toggleCategory(id: string,name: string) {
+    const current = organization.assignments[id] ?? [];
+    void saveOrganization(setAppLabels(organization,id,current.includes(name) ? current.filter(item=>item!==name) : [...current,name],organization.tags[id] ?? []));
+  }
+  function saveTags(id: string) {
+    void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],tagDraft.split(",")));
+  }
   let appPinned = $state<Set<string>>(new Set());
 
   const visibleSources = $derived(
@@ -212,7 +250,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         if (filterAuthor && !author.toLowerCase().includes(filterAuthor.toLowerCase())) {
           return false;
         }
-        if (filterAppId && source.appIdentifier && !source.appIdentifier.toLowerCase().includes(filterAppId.toLowerCase())) {
+        if (filterAppId && !(source.appIdentifier ?? "").toLowerCase().includes(filterAppId.toLowerCase())) {
           return false;
         }
         if (filterUpdatedOnly && !hasUpdate(source)) {
@@ -221,12 +259,13 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         if (filterNotInstalledOnly && isInstalled(source)) {
           return false;
         }
-        if (filterSource && !source.url.toLowerCase().includes(filterSource.toLowerCase())) {
+        if (filterSource && (()=>{try{return new URL(source.url).hostname!==filterSource;}catch{return true;}})()) {
           return false;
         }
         if (filterCategory && (!appCategories[source.id] || !appCategories[source.id].includes(filterCategory))) {
           return false;
         }
+        if (filterTag && !(organization.tags[source.id] ?? []).includes(filterTag)) return false;
         const ignored = isIgnored(source);
         if (primaryView === "ignored" && !ignored) return false;
         if (primaryView === "all") {
@@ -246,6 +285,12 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
 
         const aHasUpdate = hasUpdate(a);
         const bHasUpdate = hasUpdate(b);
+        if (sortBy === "favorites" && isFavorite(a.id) !== isFavorite(b.id)) return (isFavorite(a.id) ? -1 : 1) * (sortDirection === "asc" ? 1 : -1);
+        if (sortBy === "provider") {
+          const provider = (source:TrackedSource) => {try{return new URL(source.url).hostname;}catch{return "";}};
+          const order = provider(a).localeCompare(provider(b));
+          if (order) return sortDirection === "asc" ? order : -order;
+        }
         if (sortBy === "updateStatus") {
           if (aHasUpdate && !bHasUpdate) return sortDirection === "asc" ? -1 : 1;
           if (!aHasUpdate && bHasUpdate) return sortDirection === "asc" ? 1 : -1;
@@ -458,9 +503,16 @@ const downloadStatusLabel = $derived(
     try {
       await loadSettings();
       sources = [...getSettings().sources];
+      organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
+      const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
+      const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
+      const bool = (key:string) => saved?.[key] === true;
+      filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
+      filterCategory=str("category"); filterTag=str("tag"); filterUpdatedOnly=bool("updated"); filterNotInstalledOnly=bool("notInstalled");
+      filterIntelOnly=bool("intel"); filterDiscontinued=bool("discontinued"); filterCheckFailures=bool("failures"); filterFavorites=bool("favorites"); filterRecent=bool("recent");
       if (!isSettingsFileValid()) showSnackbar(t("external.invalidCatalog"), 10000, "error");
       const savedSort = getSetting("plugins.sort") as { sortBy?: string; sortDirection?: string } | undefined;
-      if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned"].includes(savedSort.sortBy)) {
+      if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned", "favorites", "provider"].includes(savedSort.sortBy)) {
         sortBy = savedSort.sortBy as typeof sortBy;
       }
       if (savedSort?.sortDirection === "asc" || savedSort?.sortDirection === "desc") {
@@ -2056,8 +2108,9 @@ const downloadStatusLabel = $derived(
     nextPinned.delete(source.id);
     appPinned = nextPinned;
     if (wasPinned) savePinned();
-    const { [source.id]: _removedCategories, ...nextCategories } = appCategories;
-    appCategories = nextCategories;
+    organization = normalizeOrganization(organization,sources.map(item=>item.id));
+    await setSetting("plugins.libraryOrganization",organization);
+    if (favoriteIds.has(source.id)) { favoriteIds = new Set([...favoriteIds].filter(id=>id!==source.id)); saveFavorites(); }
     if (selectedSourceId === source.id) selectedSourceId = null;
     await persistSources();
     return true;
@@ -2514,7 +2567,7 @@ const downloadStatusLabel = $derived(
     filterUpdatedOnly = false;
     filterNotInstalledOnly = false;
     filterSource = "";
-    filterCategory = "";
+    filterCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
     closeFilterSheet();
   }
 
@@ -2527,7 +2580,7 @@ const downloadStatusLabel = $derived(
         filterUpdatedOnly ||
         filterNotInstalledOnly ||
         filterSource ||
-        filterCategory ||
+        filterCategory || filterTag ||
         primaryView !== "all" ||
         filterIntelOnly ||
         filterDiscontinued ||
@@ -2554,22 +2607,29 @@ const downloadStatusLabel = $derived(
     persistSort();
   }
 
-  const sortOptions: { value: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned"; label: string }[] = [
+  const sortOptions: { value: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider"; label: string }[] = [
     { value: "name", label: t("menus.sortByName") },
     { value: "author", label: t("menus.sortByAuthor") },
     { value: "lastUpdated", label: t("menus.sortByLastUpdated") },
     { value: "updateStatus", label: t("menus.sortByUpdateStatus") },
     { value: "pinned", label: t("menus.sortByPinned") },
+    { value: "favorites", label: t("menus.favorites") },
+    { value: "provider", label: t("organization.provider") },
   ];
 
 
   const allCategories = $derived(
-    [...new Set(Object.values(appCategories).flat())].sort(),
+    [...organization.categories].sort(),
   );
 
-  const allSources = $derived(
-    [...new Set(sources.map((s) => s.url))].sort(),
-  );
+  const allSources = $derived([...new Set(sources.flatMap(s=>{try{return [new URL(s.url).hostname];}catch{return [];}}))].sort());
+  const allTags = $derived([...new Set(Object.values(organization.tags).flat())].sort());
+  $effect(() => {
+    if (!ready || !isSettingsFileValid()) return;
+    const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
+    const timer=setTimeout(()=>void setSetting("plugins.libraryFilters",preferences).catch(error=>showSnackbar(messageOf(error),6000,"error")),250);
+    return ()=>clearTimeout(timer);
+  });
 
 </script>
 
@@ -3018,6 +3078,17 @@ const downloadStatusLabel = $derived(
               {/key}
             </section>
           {/if}
+          <section class="detail-card" aria-label={t("organization.title")}>
+            <strong>{t("organization.title")}</strong>
+            <button type="button" class="mark-current-button" aria-pressed={isFavorite(selectedSource.id)} onclick={()=>toggleFavorite(selectedSource.id)}>{isFavorite(selectedSource.id) ? t("organization.unfavorite") : t("organization.favorite")}</button>
+            <div class="category-chips">{#each allCategories as name}<button type="button" class="category-chip" class:active={hasCategory(selectedSource.id,name)} disabled={organizationBusy} onclick={()=>toggleCategory(selectedSource.id,name)}>{name}</button>{/each}</div>
+            <label class="filter-field"><span>{t("organization.manageCategories")}</span><select bind:value={categoryEditing} onchange={()=>{categoryDraft=categoryEditing;}}><option value="">{t("organization.newCategory")}</option>{#each allCategories as name}<option value={name}>{name}</option>{/each}</select></label>
+            <label class="filter-field"><span>{t("organization.categoryName")}</span><input bind:value={categoryDraft} maxlength="64" /></label>
+            <button class="mark-current-button" type="button" disabled={organizationBusy || !categoryDraft.trim()} onclick={()=>editCategory()}>{categoryEditing ? t("organization.rename") : t("organization.create")}</button>
+            {#if categoryEditing}<button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>editCategory(true)}>{t("organization.delete")}</button>{/if}
+            <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1920" /></label>
+            <button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>saveTags(selectedSource.id)}>{t("organization.saveTags")}</button>
+          </section>
           <section class="detail-card hash-card" aria-label={t("detail.hashCertificate")}>
             <div class="detail-section-label">{t("detail.hashCertificate")}</div>
             {#if selectedSource.sha256}
@@ -3459,11 +3530,11 @@ aria-label={t("dialogs.checkForUpdates")}
         <div class="filter-section">
           <h3>{t("filters.status")}</h3>
           <label class="filter-toggle">
-            <input type="checkbox" bind:value={filterUpdatedOnly} />
+            <input type="checkbox" bind:checked={filterUpdatedOnly} />
             <span>{t("filters.updatedApps")}</span>
           </label>
           <label class="filter-toggle">
-            <input type="checkbox" bind:value={filterNotInstalledOnly} />
+            <input type="checkbox" bind:checked={filterNotInstalledOnly} />
             <span>{t("filters.notInstalled")}</span>
           </label>
         </div>
@@ -3490,6 +3561,7 @@ aria-label={t("dialogs.checkForUpdates")}
               {/each}
             </select>
           </label>
+          <label class="filter-field"><span class="filter-label">{t("organization.tags")}</span><select bind:value={filterTag}><option value="">{t("organization.allTags")}</option>{#each allTags as tag}<option value={tag}>{tag}</option>{/each}</select></label>
           <div class="category-chips">
             {#each allCategories as cat}
               <button class="category-chip" class:active={filterCategory === cat} type="button" onclick={() => { filterCategory = filterCategory === cat ? "" : cat; }}>
