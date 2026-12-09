@@ -104,6 +104,13 @@ pub(super) fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Opti
     inventory(&identity.manager,enabled)?.into_iter().find(|row|row.identity==*identity).map(|row|Some(row.version))
         .ok_or_else(||"Package identity was not found in the partial inventory; installed state is unknown.".into())
 }
+fn remote_matches(candidate:&PackageIdentity,requested:&PackageIdentity)->bool{
+    if candidate==requested{return true;}
+    // A remote WinGet catalog does not declare the installed scope. The requested scope
+    // is explicit, and the native installer must accept it; the source and exact ID cannot change.
+    requested.manager=="winget"&&candidate.manager==requested.manager&&candidate.source==requested.source&&
+        candidate.id.eq_ignore_ascii_case(&requested.id)&&candidate.scope=="unknown"&&matches!(requested.scope.as_str(),"user"|"system")
+}
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
     checked_source(dir,&identity,&action)?;
@@ -115,7 +122,7 @@ fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,Strin
         let (a,exe)=active_adapter(&identity.manager,&enabled)?;
         if a.observe.is_none(){return Err("New installations require exact installed identity detection.".into());}
         let search=a.search.ok_or("Installation requires exact remote lookup.")?;
-        if !search(&exe,&identity.id.to_ascii_lowercase())?.iter().any(|row|row.identity==identity){return Err("Exact package not found in the selected remote and scope.".into());}
+        if !search(&exe,&identity.id.to_ascii_lowercase())?.iter().any(|row|remote_matches(&row.identity,&identity)){return Err("Exact package not found in the selected remote and scope.".into());}
     }
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
@@ -157,7 +164,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         if exe!=stored.executable||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
         if p.action=="install"{
             let search=a.search.ok_or("Installation requires exact remote lookup.")?;
-            if !search(&exe,&p.identity.id.to_ascii_lowercase())?.iter().any(|row|row.identity==p.identity){
+            if !search(&exe,&p.identity.id.to_ascii_lowercase())?.iter().any(|row|remote_matches(&row.identity,&p.identity)){
                 return Err("Exact package is no longer available from the selected source.".into());
             }
         }

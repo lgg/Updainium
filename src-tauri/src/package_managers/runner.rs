@@ -31,6 +31,22 @@ pub fn find(names:&[&str])->Option<PathBuf>{
     }
     None
 }
+fn command_for(exe:&Path)->Result<Command,String>{
+    if exe.extension().is_some_and(|x|x.eq_ignore_ascii_case("ps1")){
+        let system=env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Cannot find Windows PowerShell.")?;
+        let mut c=Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        c.args(["-NoLogo","-NoProfile","-NonInteractive","-File"]).arg(exe);
+        Ok(c)
+    }else{Ok(Command::new(exe))}
+}
+// Static, application-owned query script. Data is passed as separate positional
+// arguments, never inserted into script source or shell command text.
+pub fn powershell_query(script:&str,arguments:&[String])->Result<String,String>{
+    let dir=TempDir::new()?;
+    let path=dir.path().join("query.ps1");
+    fs::write(&path,script).map_err(|_|"Cannot write native query helper.")?;
+    run(&path,arguments,Duration::from_secs(90))
+}
 pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
     let (_,out)=run_status(exe,args,timeout,&[0])?;
     Ok(out)
@@ -39,11 +55,7 @@ pub fn run_status(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32])->Re
     let tmp=TempDir::new()?;
     let out=tmp.path().join("stdout");
     let err=tmp.path().join("stderr");
-    let mut command=if exe.extension().is_some_and(|x|x.eq_ignore_ascii_case("ps1")){
-        let system=env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Cannot find Windows PowerShell.")?;
-        let mut c=Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
-        c.args(["-NoLogo","-NoProfile","-NonInteractive","-File"]).arg(exe);c
-    }else{Command::new(exe)};
+    let mut command=command_for(exe)?;
     command.args(args).stdin(Stdio::null())
         .stdout(fs::File::create(&out).map_err(|_|"Cannot capture package output.")?)
         .stderr(fs::File::create(&err).map_err(|_|"Cannot capture package output.")?)
@@ -76,7 +88,7 @@ pub fn run_status(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32])->Re
 // and are never automatically repeated. Native prompts and dependency safeguards
 // remain in the manager. No elevated shell or arbitrary command strings.
 pub fn mutate(exe:&Path,args:&[String])->Result<bool,String>{
-    let mut command=Command::new(exe);
+    let mut command=command_for(exe)?;
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .env("LC_ALL","C").env("LANG","C").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     let status=command.status().map_err(|_|"Could not execute the native package manager.")?;

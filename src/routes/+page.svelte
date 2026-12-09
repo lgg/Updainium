@@ -794,7 +794,7 @@ const downloadStatusLabel = $derived(
           break;
         case "app":
         case "apps": {
-          const references = externalImportUrls(action).map((url) => resolveProvider(url,sourcePrivateProvider||undefined).reference);
+          const references = externalImportUrls(action).map((url) => resolveProvider(url).reference);
           const unique = [...new Map(references.map((ref) => [ref.url.toLowerCase(), ref])).values()]
             .filter((ref) => !sources.some((item) => item.url.toLowerCase() === ref.url.toLowerCase()));
           if (!unique.length) { showSnackbar(t("external.noNewApps")); break; }
