@@ -84,3 +84,12 @@ test("native search scopes stay independent",async()=>{
   assert.deepEqual(importScopes(p,false),["user"]);
   assert.deepEqual(importScopes({...p,manager:"msstore",scope:"unknown"},true),["unknown","user"]);
 });
+
+test("Chocolatey search explicitly targets local inventory, never fabricated historical provenance",async()=>{
+ const {importTarget}=await import("../src/lib/packageIdentity.ts");
+ const remote={manager:"chocolatey",source:"community",scope:"system",id:"example"};
+ assert.equal(importTarget(remote,false).source,"community");
+ assert.equal(importTarget(remote,true).source,"local");
+ assert.equal(remote.source,"community");
+ assert.deepEqual(importTarget({...remote,manager:"winget"},true),{...remote,manager:"winget"});
+});

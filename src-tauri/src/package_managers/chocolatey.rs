@@ -1,4 +1,5 @@
 use super::*;
+const COMMUNITY:&str="https://community.chocolatey.org/api/v2/";
 pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{
     Ok(parse(&local_output(exe)?))
@@ -46,8 +47,18 @@ fn parse_outdated(output:&str,p:&PackageIdentity,installed:String)->Result<Updat
 
 fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
     // Explicit public catalog only; never infer that a local package came from it.
-    let output=query(exe,&["search",term,"--limit-output","--source","https://community.chocolatey.org/api/v2/"])?;
+    let output=query(exe,&["search",term,"--limit-output","--source",COMMUNITY])?;
     parse_search(&output)
+}
+pub(super) fn exact_install_candidate(exe:&Path,p:&PackageIdentity)->Result<String,String>{
+    if !local_identity(p)||reserved(&p.id){return Err("Invalid exact Chocolatey installation target.".into());}
+    let output=query(exe,&["search",&p.id,"--exact","--limit-output","--source",COMMUNITY])?;
+    exact_community_candidate(&output,p)
+}
+fn exact_community_candidate(output:&str,p:&PackageIdentity)->Result<String,String>{
+    let rows=parse_search(output)?;
+    if rows.len()!=1||!rows[0].identity.id.eq_ignore_ascii_case(&p.id){return Err("Exact community catalog candidate is absent or ambiguous.".into());}
+    Ok(rows[0].version.clone())
 }
 fn parse_search(output:&str)->Result<Vec<InstalledPackage>,String>{
     let mut rows=Vec::new();
@@ -84,11 +95,17 @@ fn observe_rows(output:&str,p:&PackageIdentity)->Result<Option<String>,String>{
     }
     Ok(matched)
 }
+fn reserved(id:&str)->bool{
+    id.eq_ignore_ascii_case("all")||id.eq_ignore_ascii_case("chocolatey")
+}
 fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    if !local_identity(p)||!matches!(action,"update"|"uninstall"){return Err("Chocolatey native changes require exact local ownership.".into());}
-    if p.id.eq_ignore_ascii_case("chocolatey"){return Err("Removing the package manager itself is not supported.".into());}
-    if action=="update"{return Ok(args(&["upgrade",&p.id,"--yes","--fail-on-unfound","--fail-on-not-installed"]));}
-    Ok(args(&["uninstall",&p.id,"--yes"]))
+    if !local_identity(p)||reserved(&p.id){return Err("Chocolatey requires an exact local package ID; bulk and manager-self operations are unavailable.".into());}
+    match action{
+        "install"=>Ok(args(&["install",&p.id,"--yes","--source",COMMUNITY])),
+        "update"=>Ok(args(&["upgrade",&p.id,"--yes","--fail-on-unfound","--fail-on-not-installed"])),
+        "uninstall"=>Ok(args(&["uninstall",&p.id,"--yes"])),
+        _=>Err("Unsupported Chocolatey action.".into())
+    }
 }
 #[cfg(test)]mod mutation_tests{
     use super::*;
@@ -96,7 +113,14 @@ fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
         let p=package("chocolatey","local","system","foo","1").unwrap().identity;
         assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","foo","--yes"]));
         assert_eq!(mutation_args(&p,"update").unwrap(),args(&["upgrade","foo","--yes","--fail-on-unfound","--fail-on-not-installed"]));
-        assert!(mutation_args(&p,"install").is_err());
+        assert_eq!(mutation_args(&p,"install").unwrap(),args(&["install","foo","--yes","--source",COMMUNITY]));
+        for name in ["all","ALL","chocolatey"]{
+            let reserved=PackageIdentity{id:name.into(),..p.clone()};
+            for action in ["install","update","uninstall"]{assert!(mutation_args(&reserved,action).is_err());}
+        }
+        assert_eq!(exact_community_candidate("Foo|2",&p).unwrap(),"2");
+        assert!(exact_community_candidate("foo|2\nfoo|3",&p).is_err());
+        assert!(exact_community_candidate("other|2",&p).is_err());
         assert!(observe_rows("foo|1\nFoo|2",&p).is_err());
         assert_eq!(observe_rows("bar|1",&p).unwrap(),None);
     }

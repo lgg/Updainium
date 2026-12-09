@@ -39,6 +39,10 @@ export function selectedPackages(items:InstalledPackage[],selected:Set<string>,e
   });
 }
 
+export function importTarget(p:PackageIdentity,searching:boolean):PackageIdentity{
+  if(searching&&p.manager==="chocolatey"&&p.source==="community"&&p.scope==="system")return {...p,source:"local"};
+  return p;
+}
 export function importScopes(p:PackageIdentity,searching:boolean):PackageIdentity["scope"][]{
   if(!searching)return [p.scope];
   if(p.manager==="scoop")return ["user","system"];

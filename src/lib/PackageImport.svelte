@@ -4,7 +4,7 @@
   import {open} from "@tauri-apps/plugin-dialog";
   import {getSetting,setSetting} from "./settings.svelte";
   import {t} from "./i18n";
-  import {packageUrl,packageIdentityKey,packageUrlKey,selectedPackages,importScopes,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
+  import {packageUrl,packageIdentityKey,packageUrlKey,selectedPackages,importScopes,importTarget,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
   import {packageMatches} from "./packageMatches";
   import type {TrackedSource} from "./catalog";
   let {existing,catalog=[],onImport,disabled=false}:{existing:string[];catalog?:TrackedSource[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
@@ -51,7 +51,7 @@
   let visible=$derived(filtered.slice((page-1)*pageSize,page*pageSize));
   let existingKeys=$derived(new Set(existing.map(packageUrlKey)));
   let chosen=$derived(selectedPackages(items,selected,searching?new Set():new Set(existing)));
-  function allScopesTracked(item:InstalledPackage){return importScopes(item.identity,searching).every(scope=>existingKeys.has(packageIdentityKey({...item.identity,scope})));}
+  function allScopesTracked(item:InstalledPackage){return importScopes(item.identity,searching).every(scope=>existingKeys.has(packageIdentityKey(importTarget({...item.identity,scope},searching))));}
   function chosenIdentity(item:InstalledPackage){
     const scope=scopeChoices[packageUrl(item.identity)]??item.identity.scope;
     return {...item.identity,scope};
@@ -59,7 +59,7 @@
   let importable=$derived.by(()=>{
     const seen=new Set(existing.map(packageUrlKey));
     return chosen.flatMap(item=>{
-      const identity=chosenIdentity(item),key=packageIdentityKey(identity);
+      const identity=chosenIdentity(item),key=packageIdentityKey(importTarget(identity,searching));
       if(seen.has(key))return [];
       seen.add(key);
       return [{identity,version:searching?"":item.version}];
@@ -153,11 +153,14 @@
     <input type="search" bind:value={filter} oninput={()=>page=1} placeholder={t("packageManagers.filter")} aria-label={t("packageManagers.filter")} />
     {#each visible as item (packageUrl(item.identity))}
       {@const key=packageUrl(item.identity)}
-      {@const tracked=existingKeys.has(packageIdentityKey(chosenIdentity(item)))}
+      {@const tracked=existingKeys.has(packageIdentityKey(importTarget(chosenIdentity(item),searching)))}
       <div class="package">
         <label><input type="checkbox" disabled={busy||disabled||allScopesTracked(item)} checked={allScopesTracked(item)||selected.has(key)} onchange={e=>select(key,e.currentTarget.checked)} />
           <span>{item.identity.id} — {item.version}<small>{item.identity.manager} · {item.identity.source} · {item.identity.scope}{tracked?" · "+t("packageManagers.tracked"):""}</small></span>
         </label>
+        {#if searching&&item.identity.manager==="chocolatey"&&item.identity.source==="community"}
+          <small>{t("packageManagers.chocolateyImportHint")}</small>
+        {/if}
         {#if packageMatches(item.identity,catalog).some(match=>match.kind==="possible")}
           <small>{t("packageManagers.possibleMatch",{names:packageMatches(item.identity,catalog).filter(match=>match.kind==="possible").map(match=>match.source.repo).join(", ")})}</small>
         {/if}

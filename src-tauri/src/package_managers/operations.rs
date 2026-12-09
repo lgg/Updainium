@@ -154,7 +154,7 @@ fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Op
         let version=from.filter(|v|macports::version_base(v).is_some()).ok_or("Exact MacPorts installed version is required.")?;
         result.push(format!("@{version}"));
     }
-    if p.manager=="chocolatey"&&matches!(action,"update"|"uninstall"){
+    if p.manager=="chocolatey"&&matches!(action,"install"|"update"|"uninstall"){
         let version=(if action=="uninstall"{from}else{candidate}).filter(|v|valid_option_version(v)).ok_or("An exact Chocolatey version is required.")?;
         result.extend(["--version".into(),version.into()]);
     }
@@ -291,6 +291,7 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
                 apt::validate_new_install(identity,&version)?;
                 return Ok(Some(version));
             }
+            if identity.manager=="chocolatey"{return Ok(Some(chocolatey::exact_install_candidate(exe,identity)?));}
             if identity.manager=="dnf"{return Ok(Some(dnf::install_candidate(exe,identity)?));}
             if identity.manager=="macports"{return Ok(Some(macports::exact_candidate(exe,identity)?));}
             if matches!(identity.manager.as_str(),"winget"|"msstore"){return Ok(Some(winget::exact_candidate(identity)?));}

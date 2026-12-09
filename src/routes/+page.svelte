@@ -21,7 +21,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import PackageImport from "#lib/PackageImport.svelte";
   import PrivateRepositoryAccess from "#lib/PrivateRepositoryAccess.svelte";
   import {metadataRequest,privateAccess,type PrivateProvider} from "#lib/privateRepositories";
-  import {packageUrl,packageIdentityKey,packageUrlKey,validPackageOptions,type PackageOptions,type InstalledPackage} from "#lib/packageIdentity";
+  import {packageUrl,packageIdentityKey,packageUrlKey,importTarget,validPackageOptions,type PackageOptions,type InstalledPackage} from "#lib/packageIdentity";
   import {packageMatches,canRequestTrackingMigration} from "#lib/packageMatches";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
@@ -661,8 +661,12 @@ const downloadStatusLabel = $derived(
       function nativeRecord(item:InstalledPackage,id:string):TrackedSource{
         return {id,repo:item.identity.manager+"/"+item.identity.id,url:packageUrl(item.identity),package:item.identity,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};
       }
-      for(const item of items){
-        const key=packageIdentityKey(item.identity);if(seen.has(key))continue;seen.add(key);
+      for(const selected of items){
+        const identity=importTarget(selected.identity,!selected.version);
+        const item={...selected,identity};
+        const key=packageIdentityKey(identity);if(seen.has(key))continue;
+        if(identity.source!==selected.identity.source&&!(await requestConfirm(t("packageManagers.chocolateyImportConfirm",{id:identity.id}),{actionLabel:t("packageManagers.trackSeparately")})))continue;
+        seen.add(key);
         const possible=packageMatches(item.identity,sources).filter(match=>match.kind==="possible");
         let replaced=false;
         if(item.version&&platform?.os==="linux"&&possible.length===1){
@@ -756,7 +760,8 @@ const downloadStatusLabel = $derived(
     nativeBusy=true;
     try{
       const plan=await invoke<NativePlan>("package_manager_plan",{identity:source.package,action});
-      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:[plan.program,...plan.command].map(arg=>JSON.stringify(arg)).join(" ")+(plan.candidate?" — "+plan.candidate:"")}),{actionLabel:action==="install"?t("actions.install"):action==="update"?t("actions.update"):t("actions.uninstall")})))return;
+      const sourceNotice=source.package.manager==="chocolatey"?(action==="install"?t("packageManagers.chocolateyInstallHint"):action==="update"?t("packageManagers.chocolateySourcePolicy"):""):"";
+      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:[plan.program,...plan.command].map(arg=>JSON.stringify(arg)).join(" ")+(plan.candidate?" — "+plan.candidate:"")})+(sourceNotice?"\n\n"+sourceNotice:""),{actionLabel:action==="install"?t("actions.install"):action==="update"?t("actions.update"):t("actions.uninstall")})))return;
       if(unresolvedInstaller()||!sources.some(item=>item.id===source.id&&item.url===source.url))return;
       const result=await operationCoordinator.run(source.id,action,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("package_manager_apply",{token:plan.token}));
       installedVersions[source.id]=result.outcome==="completed"?result.installedVersion:undefined;
