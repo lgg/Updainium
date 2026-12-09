@@ -932,6 +932,12 @@
       "cancelled": "Cancelled",
       "other": "Other error (see current error details)"
     },
-    "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again."
+    "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again.",
+    "confirmInstall": "Install or update {name} to {version} using {asset}?",
+    "confirmBatch": "Start the eligible verified updates? The queue pauses after opening an external installer until its outcome is reconciled.",
+    "pendingInstaller": "An external installer was opened. Verify its result or explicitly confirm that the installer has closed before starting another operation.",
+    "resolveInstaller": "Reconcile installer",
+    "resolveConfirm": "Confirm that the external installer has closed. Its intended version was not verified; record an unresolved result and allow another operation?",
+    "localIntegrity": "The file matches its original local hash. The publisher has not supplied a checksum."
   }
 }

@@ -33,7 +33,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
-  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome } from "#lib/operationHistory";
+  import { pendingExternalInstall, historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome } from "#lib/operationHistory";
+  import { assessCachedIntegrity } from "#lib/cachedIntegrity";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
@@ -1620,12 +1621,15 @@ const downloadStatusLabel = $derived(
   }
 
   async function updateAllApps(): Promise<void> {
-    if (updateAllInProgress || anyOperationInFlight()) return;
+    if (updateAllInProgress || anyOperationInFlight() || unresolvedInstaller()) return;
+    if (!(await requestConfirm(t("operations.confirmBatch")))) return;
+    if (updateAllInProgress || anyOperationInFlight() || unresolvedInstaller()) return;
     updateAllInProgress = true;
     downloading = "__update_all__";
     updateAllProgress = null;
     try {
       const manager = createUpdateAllManager({
+        canStartNext:()=>!unresolvedInstaller(),
         installedVersion:installedVersionForComparison,
         onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
@@ -1878,8 +1882,20 @@ const downloadStatusLabel = $derived(
     return Boolean(installedVersionForComparison(source));
   }
 
+  function unresolvedInstaller() { return pendingExternalInstall(normalizeHistory(getSettings().operationHistory)); }
+  async function reconcileExternalInstaller(source:TrackedSource) {
+    const pending=unresolvedInstaller();
+    if(!pending || pending.sourceId!==source.id || anyOperationInFlight())return;
+    await checkInstalled(source);
+    if(unresolvedInstaller()?.id!==pending.id)return;
+    if(!(await requestConfirm(t("operations.resolveConfirm"))))return;
+    if(unresolvedInstaller()?.id!==pending.id || anyOperationInFlight())return;
+    installWatches.delete(source.id);
+    deleteResumeSession(source.id);
+    await recordOperation(source,pending.operation,"reconciliation-required",pending.from,pending.to);
+  }
   function operationInFlight(source: TrackedSource): boolean {
-    return prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return Boolean(pendingExternalInstall(normalizeHistory(getSettings().operationHistory),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
@@ -1906,7 +1922,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (!isSettingsFileValid() || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (
@@ -1918,7 +1934,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canUninstall(source: TrackedSource): boolean {
-    if ((!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (unresolvedInstaller() || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory) return !isSelfPortable(source) && Boolean(installedVersions[source.id]);
     if (installedCheckErrors.includes(source.id)) return isInstalled(source);
     if (installedVersions[source.id] === undefined) {
@@ -1949,19 +1965,19 @@ const downloadStatusLabel = $derived(
     try {
       if (source.downloadPath) {
         const actual = await invoke<string>("hash_file", { path: source.downloadPath });
-        const verified = Boolean(source.sha256) && actual.toLowerCase() === source.sha256?.toLowerCase();
+        const assessment=assessCachedIntegrity(source,actual);
         sources = sources.map((item) =>
           item.id === source.id
             ? {
                 ...item,
-                downloadedSha256: actual,
-                hashVerified: verified,
-                verificationStatus: verified ? "verified" : source.sha256 ? "failed" : "unavailable",
+                downloadedSha256: assessment.downloadedSha256,
+                hashVerified: assessment.hashVerified,
+                verificationStatus: assessment.verificationStatus,
               }
             : item,
         );
         await persistSources();
-        showSnackbar(verified ? t("snackbar.checksumVerified") : t("snackbar.checksumVerificationFailed"), 6000, verified ? "info" : "error");
+        showSnackbar(assessment.matches ? (source.sha256 ? t("snackbar.checksumVerified") : t("operations.localIntegrity")) : t("snackbar.checksumVerificationFailed"), 6000, assessment.matches ? "info" : "error");
       } else {
         const downloaded = await invoke<{ path: string; sha256: string; verified: boolean }>("download_release_asset", {
           url: source.assetUrl,
@@ -2028,7 +2044,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset): Promise<void> {
-    if (!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source)) return;
+    if (!platform || !isSettingsFileValid() || unresolvedInstaller() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source)) return;
     const candidate = historicalSource(source,release,asset,platform);
     if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
     if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
@@ -2036,7 +2052,7 @@ const downloadStatusLabel = $derived(
       t("history.confirmInstaller",{version:candidate.version,asset:candidate.assetName});
     if (!(await requestConfirm(description,{title:t("history.heading"),actionLabel:t("history.install")}))) return;
     const current = sources.find(item => item.id === source.id);
-    if (!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
+    if (!current || !platform || unresolvedInstaller() || anyOperationInFlight() || checking.includes(source.id) ||
         installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source)) return;
     const target = historicalSource(current,release,asset,platform);
     if (!target || isSelfPortable(current)) return;
@@ -2065,13 +2081,14 @@ const downloadStatusLabel = $derived(
   }
 
   async function downloadAndOpen(source: TrackedSource): Promise<boolean> {
-    if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+    if (!isSettingsFileValid() || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     const wasInstalled = Boolean(installedVersionForComparison(source));
     const selfUpdate = isSelfPortable(source);
     const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
     if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
-    if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
+    if (!selfUpdate && !(await requestConfirm(t("operations.confirmInstall",{name:appNameFor(source),version:source.version,asset:source.assetName})))) return false;
+    if (unresolvedInstaller() || anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
         installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return false;
     installWatches.delete(source.id);
     downloading = source.id;
@@ -2179,7 +2196,9 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
+    if (unresolvedInstaller() || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
+    if (!(await requestConfirm(t("operations.confirmInstall",{name:appNameFor(source),version:source.version,asset:source.assetName})))) return;
+    if(unresolvedInstaller() || anyOperationInFlight())return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
@@ -3194,6 +3213,10 @@ const downloadStatusLabel = $derived(
             </section>
           {/if}
           <section class="detail-card" aria-label={t("operations.title")}>
+            {#if unresolvedInstaller()?.sourceId===selectedSource.id}
+              <p role="status">{t("operations.pendingInstaller")}</p>
+              <button type="button" class="mark-current-button" disabled={anyOperationInFlight()} onclick={()=>reconcileExternalInstaller(selectedSource)}>{t("operations.resolveInstaller")}</button>
+            {/if}
             <strong>{t("operations.title")}</strong>
             <div class="detail-section-label">{t("operations.localOnly")}</div>
             {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===selectedSource.id).reverse().slice(0,20) as entry (entry.id)}

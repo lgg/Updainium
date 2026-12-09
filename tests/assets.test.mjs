@@ -192,3 +192,11 @@ test("ambiguous filename patterns never automatically pick an asset", () => {
   assert.equal(assetForPattern(assets, "app.*zip$", "regex", "x86_64", linux), undefined);
   assert.equal(assetForPattern(assets, "app-x64.zip", "exact", "x86_64", linux), assets[0]);
 });
+
+test("automatic selection rejects equal-ranked alternatives and non-executable sidecars",()=>{
+ const choices=[asset("app-win-x64-setup.exe"),asset("app-win-x64-full.exe")];
+ assert.equal(assetForPlatform(choices,windows),undefined);
+ assert.equal(assetForExtension(choices,".exe","auto",windows),undefined);
+ assert.equal(assetForPlatform([asset("app-linux-x64.sha256")],linux),undefined);
+ assert.equal(assetForPlatform([asset("app-win-x64.msi"),...choices],windows)?.name,"app-win-x64.msi");
+});

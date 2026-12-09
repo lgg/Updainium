@@ -38,3 +38,15 @@ export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected
   if(!last||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
   return [...entries,{...last,id:crypto.randomUUID(),at:Date.now(),outcome:"verified" as const}].slice(-historyLimit);
 }
+
+// An external installer is not a completed native operation. Keep its unresolved
+// state across restarts until version detection or an explicit user reconciliation.
+export function pendingExternalInstall(entries:HistoryEntry[],sourceId?:string):HistoryEntry|undefined{
+  const seen=new Set<string>();
+  for(const entry of [...entries].reverse()){
+    if(entry.operation==="predownload" || seen.has(entry.sourceId))continue;
+    seen.add(entry.sourceId);
+    if((!sourceId || entry.sourceId===sourceId) && entry.outcome==="installer-opened" && (entry.operation==="install" || entry.operation==="update"))return entry;
+  }
+  return undefined;
+}

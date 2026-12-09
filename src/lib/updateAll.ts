@@ -53,6 +53,7 @@ export type UpdateAllDependencies = Partial<DownloadDependencies> & {
   confirmMajor?: (majorUpdates: UpdateAllMajorUpdate[]) => boolean | Promise<boolean>;
   requestConfirm?: (majorUpdates: UpdateAllMajorUpdate[]) => boolean | Promise<boolean>;
   isCancelled?: () => boolean;
+  canStartNext?: () => boolean;
   cancelled?: boolean;
   signal?: { aborted?: boolean };
   onProgress?: (progress: UpdateAllProgress) => void;
@@ -303,6 +304,11 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
+      if (deps.canStartNext && !deps.canStartNext()) {
+        statuses[source.id]="skipped"; skipped++;
+        results.push({source,ok:false,skipped:true,skipReason:"An external installer requires reconciliation before the next operation."});
+        continue;
+      }
       statuses[source.id] = "downloading";
       currentId = source.id;
       emitProgress({

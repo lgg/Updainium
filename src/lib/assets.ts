@@ -126,19 +126,21 @@ export function assetForPlatform(assets: ReleaseAsset[], platform: Platform): Re
       (left, right) =>
         left.extensionRank - right.extensionRank || left.specificity - right.specificity,
     );
-    return extensionCandidates[0].asset;
+    const best=extensionCandidates[0];
+    return extensionCandidates.filter(item=>item.extensionRank===best.extensionRank && item.specificity===best.specificity).length===1 ? best.asset : undefined;
   }
 
   const platformKeyword = wordBoundaryRegExp(osKeywordSets[platform.os] ?? []);
   const keywordCandidates = assets.flatMap((asset) => {
     const name = asset.name.toLowerCase();
-    if (!platformKeyword.test(name) || foreignKeyword.test(name)) return [];
+    if (/\.[^./]+$/.test(name) || !platformKeyword.test(name) || foreignKeyword.test(name)) return [];
     if (!architectureMatches(name, aliases)) return [];
     return [{ asset, specificity: mentions(name, allArchitectureAliases).length ? 0 : 1 }];
   });
   if (keywordCandidates.length) {
     keywordCandidates.sort((left, right) => left.specificity - right.specificity);
-    return keywordCandidates[0].asset;
+    const best=keywordCandidates[0];
+    return keywordCandidates.filter(item=>item.specificity===best.specificity).length===1 ? best.asset : undefined;
   }
 
   const loneAsset = assets.length === 1 ? assets[0] : undefined;
@@ -179,7 +181,8 @@ export function assetForExtension(
     return [{ asset, specificity: matchesArchitecture ? 0 : universal ? 1 : 2 }];
   });
   candidates.sort((left, right) => left.specificity - right.specificity);
-  return candidates[0]?.asset;
+  const best=candidates[0];
+  return best && candidates.filter(item=>item.specificity===best.specificity).length===1 ? best.asset : undefined;
 }
 
 export function assetForPattern(
