@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os="linux")]
+mod appimage;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +16,8 @@ pub struct PortableState {
     running: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     process_ids: Vec<u32>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    cleanup_pending: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,7 +152,7 @@ fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<Po
                 return Err("The running portable package was built from a different repository.".into());
             }
             return Ok(Some(PortableState { version: Some(info.version), executable: Some(info.executable), rollback: false, snapshots: Vec::new(),
-                is_self: Some(true), running: Some(true), process_ids: Vec::new() }));
+                is_self: Some(true), running: Some(true), process_ids: Vec::new(), cleanup_pending: None }));
         }
     }
     #[cfg(not(windows))]
@@ -158,7 +162,10 @@ fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<Po
 
 pub(crate) fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, String> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Weak<DirectoryLock>>>> = OnceLock::new();
+    #[cfg(windows)]
     let key = directory.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    #[cfg(not(windows))]
+    let key = directory.trim().trim_end_matches('/').to_owned();
     let mut locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock()
         .map_err(|_| "Portable lock registry is poisoned.")?;
     locks.retain(|_, entry| entry.strong_count() > 0);
@@ -196,7 +203,10 @@ fn run_locked(input: serde_json::Value) -> Result<PortableState, String> {
     serde_json::from_slice(&output.stdout).map_err(|error| format!("Invalid portable operation response: {error}"))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os="linux")]
+fn run_locked(input:serde_json::Value)->Result<PortableState,String>{appimage::run(input)}
+
+#[cfg(not(any(target_os = "windows",target_os="linux")))]
 fn run_locked(_: serde_json::Value) -> Result<PortableState, String> {
     Err("Portable ZIP management is currently supported on Windows only.".into())
 }
@@ -204,7 +214,7 @@ fn run_locked(_: serde_json::Value) -> Result<PortableState, String> {
 #[tauri::command]
 pub async fn portable_default_root(app: tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
-    if !cfg!(target_os = "windows") { return Err("Portable ZIP management is Windows only.".into()); }
+    if !cfg!(any(target_os = "windows",target_os="linux")) { return Err("Managed portable installation is unavailable on this platform.".into()); }
     #[cfg(windows)]
     if let Some(directory) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)).filter(|dir| dir.join("updainium.portable").is_file()) {
         if let Some(parent) = directory.parent() {
@@ -237,10 +247,14 @@ pub async fn portable_install(
         use tauri::Manager;
         ensure_not_current_directory(&directory)?;
         let cache = std::fs::canonicalize(app.path().app_cache_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-        if !archive.starts_with(&cache) || !archive.is_file() || archive.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("zip")) {
-            return Err("Portable installation requires a downloaded ZIP in the application cache.".into());
+        let extension=if cfg!(target_os="linux"){"appimage"}else{"zip"};
+        if archive.parent()!=Some(cache.as_path()) || !archive.is_file() || archive.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case(extension)) {
+            return Err("Portable installation requires a supported downloaded package in the application cache.".into());
         }
+        #[cfg(not(windows))]
+        let path=archive.to_str().ok_or("Invalid cached package path.")?.to_owned();
         #[cfg(windows)]
         let path = archive.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
             .filter(|p| p.as_bytes().get(1) == Some(&b':'))
@@ -293,8 +307,10 @@ pub async fn portable_validate_root(directory: String) -> Result<String, String>
             Ok(path.to_string_lossy().into_owned())
         }).await.map_err(|e| e.to_string())?
     }
-    #[cfg(not(windows))]
-    { let _ = directory; Err("Portable ZIP management is supported on Windows only.".into()) }
+    #[cfg(target_os="linux")]
+    { tauri::async_runtime::spawn_blocking(move||appimage::validate_root(&directory)).await.map_err(|_|"Root validation worker failed.".to_owned())? }
+    #[cfg(not(any(windows,target_os="linux")))]
+    { let _ = directory; Err("Managed portable installation is unavailable on this platform.".into()) }
 }
 
 #[tauri::command]
@@ -318,10 +334,18 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
                 .map_err(|error| error.to_string())
         }).await.map_err(|error| error.to_string())?
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os="linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move||{
+            let state=run(serde_json::json!({"operation":"open-folder","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
+            if state.version.is_none(){return Err("No managed AppImage installed.".into());}
+            tauri_plugin_opener::open_path(directory,None::<&str>).map_err(|e|e.to_string())
+        }).await.map_err(|_|"Could not open managed directory.".to_owned())?
+    }
+    #[cfg(not(any(windows,target_os="linux")))]
     {
         let _ = (directory, source_id, source_url);
-        Err("Portable ZIP management is currently supported on Windows only.".into())
+        Err("Managed portable installation is unavailable on this platform.".into())
     }
 }
 
@@ -399,6 +423,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn equivalent_windows_path_spellings_share_a_lock() {
         let first = directory_lock("D:\\Apps\\Test").unwrap();

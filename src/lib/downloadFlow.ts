@@ -159,8 +159,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) {
       return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
     }
-    if (source.portableDirectory && !/\.zip$/i.test(source.assetName)) {
-      return { source, ok: false, error: "Portable installation requires a ZIP release." };
+    if (source.portableDirectory && !/\.(zip|appimage)$/i.test(source.assetName)) {
+      return { source, ok: false, error: "Managed portable installation requires a supported ZIP or AppImage package." };
     }
 
     const existing = getState(source.id).status;

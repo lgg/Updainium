@@ -46,7 +46,10 @@
     "retentionHint": "Keep one to five previous verified packages. Older snapshots are removed after the next successful package operation. Current user files are preserved, not replaced by snapshot data.",
     "selfApply": "Update and restart Updainium",
     "selfApplyConfirm": "Download and verify the official release for this portable distribution, close Updainium including its tray, replace its package files, and restart? Your app-data directory is not changed.",
-    "selfNeedsChecksum": "A published, verified checksum is required for automatic self-update."
+    "selfNeedsChecksum": "A published, verified checksum is required for automatic self-update.",
+    "appimage": "Managed Linux AppImage",
+    "appimageHint": "Choose an empty app-specific local directory under your home folder. Packages are verified and retained separately; unrelated files are never deleted.",
+    "cleanupPending": "Retired AppImage files awaiting safe cleanup: {count}."
   },
   "app": {
     "name": "Updainium",

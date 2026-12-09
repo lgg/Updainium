@@ -48,7 +48,10 @@ export function selectReleaseAsset(
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
   assets=assets.filter(asset=>Boolean(privateAssetUrl(source,asset)));
-  if (source.portableDirectory) {
+  if (source.portableDirectory && platform.os==="linux") {
+    assets=assets.filter(asset=>/\.appimage$/i.test(asset.name));
+    source={...source,assetExtension:".appimage"};
+  } else if (source.portableDirectory) {
     if (platform.os !== "windows") return undefined;
     assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
     if (!source.assetPattern) {
