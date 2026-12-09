@@ -72,12 +72,42 @@ pub fn package_manager_acknowledge(app:tauri::AppHandle,token:String)->Result<()
     // Acknowledgment only removes the interlock; it is not evidence of success.
     clear_pending(&dir,&token)
 }
-fn operation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
+#[derive(Clone,Debug,Default,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct PackageOptions{architecture:Option<String>,version:Option<String>,location:Option<String>}
+fn valid_option_version(v:&str)->bool{
+    !v.is_empty()&&v.len()<=128&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+:-~".contains(&b))
+}
+fn valid_location(v:&str)->bool{
+    let b=v.as_bytes();
+    b.len()>=4&&b.len()<=512&&b[0].is_ascii_alphabetic()&&b[1]==b':'&&b[2]==b'\\'&&
+        !v.chars().any(|c|c.is_control()||matches!(c,'"'|'<'|'>'|'|'|'?'|'*'))&&
+        v[3..].split('\\').all(|part|!part.is_empty()&&part!="."&&part!=".."&&!part.ends_with('.')&&!part.ends_with(' ')&&!part.contains(':'))
+}
+fn options_from(source:&serde_json::Value,p:&PackageIdentity)->Result<PackageOptions,String>{
+    let value=&source["packageOptions"];
+    if value.is_null(){return Ok(PackageOptions::default());}
+    if p.manager!="winget"||p.source!="winget"||p.scope=="unknown"{return Err("Installer options are unsupported for this identity.".into());}
+    let options:PackageOptions=serde_json::from_value(value.clone()).map_err(|_|"Invalid package options.")?;
+    if options.architecture.as_deref().is_some_and(|a|!matches!(a,"x86"|"x64"|"arm64"))||
+        options.version.as_deref().is_some_and(|v|!valid_option_version(v))||
+        options.location.as_deref().is_some_and(|v|!valid_location(v)){
+        return Err("Invalid package architecture, version or local installation path.".into());
+    }
+    Ok(options)
+}
+fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions)->Result<Vec<String>,String>{
     let a=adapter(&p.manager)?;
     let mutation=a.mutation.ok_or("Native changes are unavailable for this adapter.")?;
-    mutation(p,action)
+    let mut result=mutation(p,action)?;
+    if action!="uninstall"&&p.manager=="winget"{
+        if let Some(architecture)=&options.architecture{result.extend(["--architecture".into(),architecture.clone()]);}
+        if let Some(version)=&options.version{result.extend(["--version".into(),version.clone()]);}
+        if action=="install"{if let Some(location)=&options.location{result.extend(["--location".into(),location.clone()]);}}
+    }
+    Ok(result)
 }
-fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),String>{
+fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<PackageOptions,String>{
     if read_pending(dir)?.is_some(){return Err("Reconcile the unfinished native package operation first.".into());}
     let text=crate::external_store::read_settings(dir)?.ok_or("Library unavailable.")?;
     let root:serde_json::Value=serde_json::from_str(&text).map_err(|_|"Invalid library.")?;
@@ -96,7 +126,7 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),St
             return Err("Reconcile the unfinished external installer first.".into());
         }
     }
-    Ok(())
+    options_from(source,identity)
 }
 pub(super) fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
     let (a,exe)=active_adapter(&identity.manager,enabled)?;
@@ -135,15 +165,33 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
         _=>Err("Unsupported native action.".into())
     }
 }
+fn review_candidate(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from:&Option<String>,options:&PackageOptions)->Result<Option<String>,String>{
+    let candidate=candidate_for(a,exe,identity,action,from)?;
+    if action!="uninstall"{
+        if let Some(version)=&options.version{
+            // Selecting a non-latest release is explicit; WinGet must resolve that exact manifest.
+            runner::run(exe,&args(&["show","--id",&identity.id,"--exact","--source","winget","--version",version,"--disable-interactivity"]),Duration::from_secs(60))?;
+            return Ok(Some(version.clone()));
+        }
+    }
+    Ok(candidate)
+}
+fn revision_marker(exe:&Path,identity:&PackageIdentity)->Result<Option<String>,String>{
+    match identity.manager.as_str(){
+        "flatpak"=>Ok(Some(flatpak::installed_commit(exe,identity)?)),
+        "snap"=>Ok(Some(snap::installed_revision(exe,identity)?)),
+        _=>Ok(None)
+    }
+}
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
-    checked_source(dir,&identity,&action)?;
-    let command=operation_args(&identity,&action)?;
+    let options=checked_source(dir,&identity,&action)?;
+    let command=operation_args(&identity,&action,&options)?;
     let enabled=enabled_from_settings(dir)?;
     let from=observed(&identity,&enabled)?;
     if (action=="install"&&from.is_some())||(action!="install"&&from.is_none()){return Err("Package installation state does not match the requested action.".into());}
     let (a,exe)=active_adapter(&identity.manager,&enabled)?;
-    let candidate=candidate_for(&a,&exe,&identity,&action,&from)?;
+    let candidate=review_candidate(&a,&exe,&identity,&action,&from,&options)?;
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
     Ok(Plan{identity,action,from,candidate,command,token})
@@ -158,7 +206,7 @@ pub async fn package_manager_plan(app:tauri::AppHandle,identity:PackageIdentity,
         let enabled=enabled_from_settings(&dir)?;
         let (_,executable)=active_adapter(&identity.manager,&enabled)?;
         let plan=plan_for(&dir,identity,action)?;
-        let commit=if plan.identity.manager=="flatpak"&&plan.action=="update"{Some(flatpak::installed_commit(&executable,&plan.identity)?)}else{None};
+        let commit=if plan.action=="update"{revision_marker(&executable,&plan.identity)?}else{None};
         *state.plan.lock().map_err(|_|"Cannot store package plan.")?=Some(StoredPlan{plan:plan.clone(),created:Instant::now(),executable,commit});
         Ok(plan)
     }).await.map_err(|_|"Could not prepare package operation.")?
@@ -176,17 +224,17 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
             slot.take().ok_or("No pending native plan.")?
         };
         let p=stored.plan;
-        checked_source(&dir,&p.identity,&p.action)?;
+        let options=checked_source(&dir,&p.identity,&p.action)?;
         let enabled=enabled_from_settings(&dir)?;
         let from=observed(&p.identity,&enabled)?;
         if from!=p.from{return Err("Installed version changed. Review a new plan.".into());}
         let (a,exe)=active_adapter(&p.identity.manager,&enabled)?;
-        let args=operation_args(&p.identity,&p.action)?;
+        let args=operation_args(&p.identity,&p.action,&options)?;
         if exe!=stored.executable||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
-        let candidate=candidate_for(&a,&exe,&p.identity,&p.action,&from)?;
+        let candidate=review_candidate(&a,&exe,&p.identity,&p.action,&from,&options)?;
         if candidate!=p.candidate{return Err("The native candidate changed. Review a new plan.".into());}
         if let Some(commit)=&stored.commit{
-            if flatpak::installed_commit(&exe,&p.identity)?!=*commit{return Err("Installed Flatpak commit changed. Review a new plan.".into());}
+            if revision_marker(&exe,&p.identity)?.as_ref()!=Some(commit){return Err("Installed native revision changed. Review a new plan.".into());}
         }
         // Failures after starting a mutating process are ambiguous until its installed state can be checked.
         begin_pending(&dir,&PendingNative::from_plan(&p))?;
@@ -194,9 +242,10 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let after=observed(&p.identity,&enabled);
         match (success,after){
             (Ok(true),Ok(after))=>{
+                let version_matches=options.version.as_ref().is_none_or(|version|after.as_ref()==Some(version));
                 let verified=match p.action.as_str(){
-                    "install"=>after.is_some(),
-                    "update"=>after.is_some()&&(after!=from||stored.commit.as_ref().is_some_and(|before|flatpak::installed_commit(&exe,&p.identity).is_ok_and(|after|after!=*before))),
+                    "install"=>after.is_some()&&version_matches,
+                    "update"=>after.is_some()&&version_matches&&(after!=from||stored.commit.as_ref().is_some_and(|before|revision_marker(&exe,&p.identity).is_ok_and(|after|after.is_some_and(|v|v!=*before)))),
                     "uninstall"=>a.observe.is_some()&&after.is_none(),
                     _=>false
                 };
@@ -222,6 +271,10 @@ mod journal_tests{
         assert!(checked_source(dir.path(),&p.identity,"update").unwrap_err().contains("Reconcile"));
         clear_pending(dir.path(),&p.token).unwrap();
         assert_eq!(read_pending(dir.path()).unwrap(),None);
+    }
+    #[test]fn installer_options_reject_argument_and_path_injection(){
+        assert!(valid_location(r"C:\Program Files\Example"));assert!(!valid_location(r"C:\..\Example"));assert!(!valid_location(r"\\server\share"));
+        assert!(valid_option_version("1.2.3-beta"));assert!(!valid_option_version("--force"));
     }
     #[test]fn corrupt_journal_fails_closed(){
         let dir=runner::TempDir::new().unwrap();

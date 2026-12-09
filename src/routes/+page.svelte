@@ -21,7 +21,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import PackageImport from "#lib/PackageImport.svelte";
   import PrivateRepositoryAccess from "#lib/PrivateRepositoryAccess.svelte";
   import {metadataRequest,privateAccess,type PrivateProvider} from "#lib/privateRepositories";
-  import {packageUrl,type InstalledPackage} from "#lib/packageIdentity";
+  import {packageUrl,validPackageOptions,type PackageOptions,type InstalledPackage} from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -664,7 +664,28 @@ const downloadStatusLabel = $derived(
       await persistSources();showLibrary();showSnackbar(t("packageManagers.imported",{count:added.length}));
     }finally{adding=false;}
   }
-  type NativePlan={identity:InstalledPackage["identity"];action:string;from:string|null;command:string[];token:string};
+  type NativePlan={identity:InstalledPackage["identity"];action:string;from:string|null;candidate:string|null;command:string[];token:string};
+  let nativeArchitecture=$state("");
+  let nativeVersion=$state("");
+  let nativeLocation=$state("");
+  $effect(()=>{
+    const source=selectedSource;
+    nativeArchitecture=source?.packageOptions?.architecture??"";
+    nativeVersion=source?.packageOptions?.version??"";
+    nativeLocation=source?.packageOptions?.location??"";
+  });
+  async function saveNativeOptions(source:TrackedSource){
+    if(operationInFlight(source)||!source.package)return;
+    const options:PackageOptions={
+      ...(nativeArchitecture?{architecture:nativeArchitecture as PackageOptions["architecture"]}:{}),
+      ...(nativeVersion.trim()?{version:nativeVersion.trim()}:{}),
+      ...(nativeLocation.trim()?{location:nativeLocation.trim()}:{}),
+    };
+    if(!validPackageOptions(options,source.package)){showSnackbar(t("packageManagers.invalidOptions"),6000,"error");return;}
+    const next=sources.map(item=>item.id===source.id?{...item,packageOptions:Object.keys(options).length?options:undefined}:item);
+    try{await updateSettings(current=>({...current,sources:next}));sources=next;showSnackbar(t("packageManagers.optionsSaved"));}
+    catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
   let nativeBusy=$state(false);
   type PendingNative={identity:InstalledPackage["identity"];action:string;from:string|null;token:string};
   let nativePending=$state<PendingNative|null>(null);
@@ -690,7 +711,7 @@ const downloadStatusLabel = $derived(
     nativeBusy=true;
     try{
       const plan=await invoke<NativePlan>("package_manager_plan",{identity:source.package,action});
-      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:plan.command.join(" ")}))))return;
+      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:plan.command.map(arg=>JSON.stringify(arg)).join(" ")+(plan.candidate?" — "+plan.candidate:"")}))))return;
       if(unresolvedInstaller()||!sources.some(item=>item.id===source.id&&item.url===source.url))return;
       const result=await operationCoordinator.run(source.id,action,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("package_manager_apply",{token:plan.token}));
       installedVersions[source.id]=result.outcome==="completed"?result.installedVersion:undefined;
@@ -3202,6 +3223,15 @@ const downloadStatusLabel = $derived(
             {#if nativeUpdateChecks[selectedSource.id]}
               <p>{t("packageManagers.updateState."+nativeUpdateChecks[selectedSource.id].state)} {nativeUpdateChecks[selectedSource.id].candidateVersion??""}</p>
             {/if}
+          {/if}
+          {#if selectedSource.package?.manager==="winget"&&selectedSource.package.scope!=="unknown"}
+            <fieldset disabled={anyOperationInFlight()||updateAllInProgress}>
+              <legend>{t("packageManagers.options")}</legend>
+              <label>{t("packageManagers.architecture")} <select bind:value={nativeArchitecture}><option value="">Auto</option><option value="x64">x64</option><option value="x86">x86</option><option value="arm64">ARM64</option></select></label>
+              <label>{t("packageManagers.version")} <input bind:value={nativeVersion} maxlength="128" placeholder={t("packageManagers.latestVersion")}/></label>
+              <label>{t("packageManagers.location")} <input bind:value={nativeLocation} maxlength="512" placeholder="C:\\Apps\\Example"/></label>
+              <button type="button" onclick={()=>saveNativeOptions(selectedSource!)}>{t("packageManagers.saveOptions")}</button>
+            </fieldset>
           {/if}
           {#if nativeActions.some(action=>action!=="check-update")}
             {#if installedVersions[selectedSource.id]}

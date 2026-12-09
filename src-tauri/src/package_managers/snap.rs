@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"snap",name:"Snap",os:"linux",executables:&["snap"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"snap",name:"Snap",os:"linux",executables:&["snap"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{Ok(parse(&query(exe,&["list"])?))}
 fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let mut c=line.split_whitespace();let id=c.next()?;let version=c.next()?;let _revision=c.next()?;let channel=c.next()?;let _publisher=c.next()?;if id=="Name"||channel=="-" {return None;}package("snap",&format!("store:{channel}"),"system",id,version)}).collect()}
 #[cfg(test)]mod tests{use super::*;#[test]fn channel(){let p=parse("Name Version Rev Tracking Publisher Notes\nfoo 1.0 12 latest/stable foo -");assert_eq!(p[0].identity.source,"store:latest/stable");}}
@@ -47,5 +47,51 @@ fn update_listing(output:&str,p:&PackageIdentity,installed:String)->Result<Updat
         let p=package("snap","store:latest/stable","system","foo","1").unwrap().identity;
         assert_eq!(update_listing("Name Version Rev Size Publisher Notes\nfoo 2 14 2MB example -",&p,"1".into()).unwrap().state,"available");
         assert!(update_listing("foo 2 14 2MB example -\nfoo 2 15 2MB example -",&p,"1".into()).is_err());
+    }
+}
+
+fn exact_identity(p:&PackageIdentity)->bool{
+    valid_identity(p)&&p.manager=="snap"&&p.scope=="system"&&name_valid(&p.id)&&
+    p.source.strip_prefix("store:").is_some_and(|c|!c.is_empty()&&c.split('/').count()<=3&&c.split('/').all(|part|atom(part)&&part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))))
+}
+fn installed_record(output:&str,p:&PackageIdentity)->Result<Option<(String,String)>,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split_whitespace().collect();
+        if fields.first()==Some(&"Name")||line.starts_with("No snaps are installed"){continue;}
+        if fields.len()<6{return Err("Unexpected Snap installed inventory.".into());}
+        if fields[0]!=p.id{continue;}
+        let channel=fields[3];
+        let source=format!("store:{channel}");
+        if source!=p.source||matched.is_some(){return Err("Snap installation channel or identity is ambiguous.".into());}
+        if !fields[2].bytes().all(|b|b.is_ascii_digit()){return Err("Snap revision is not a store revision.".into());}
+        matched=Some((fields[1].to_owned(),fields[2].to_owned()));
+    }
+    Ok(matched)
+}
+fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
+    if !exact_identity(p){return Err("Invalid Snap identity.".into());}
+    Ok(installed_record(&query(exe,&["list"])?,p)?.map(|(version,_)|version))
+}
+pub(super) fn installed_revision(exe:&Path,p:&PackageIdentity)->Result<String,String>{
+    if !exact_identity(p){return Err("Invalid Snap identity.".into());}
+    installed_record(&query(exe,&["list"])?,p)?.map(|(_,revision)|revision).ok_or("Snap installed revision is unavailable.".into())
+}
+fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
+    if !exact_identity(p){return Err("Invalid Snap identity.".into());}
+    match action{
+        "install" if p.source=="store:latest/stable"=>Ok(args(&["install",&p.id,"--channel=latest/stable"])),
+        "update"=>Ok(args(&["refresh",&p.id])),
+        "uninstall"=>Ok(args(&["remove",&p.id])),
+        _=>Err("Unsupported Snap action or channel.".into())
+    }
+}
+#[cfg(test)]mod mutation_tests{
+    use super::*;
+    #[test]fn exact_channel_and_no_purge(){
+        let p=package("snap","store:latest/stable","system","foo","1").unwrap().identity;
+        assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["remove","foo"]));
+        assert_eq!(installed_record("Name Version Rev Tracking Publisher Notes\nfoo 1 123 latest/stable publisher -",&p).unwrap(),Some(("1".into(),"123".into())));
+        assert!(installed_record("foo 1 123 latest/edge publisher -",&p).is_err());
     }
 }

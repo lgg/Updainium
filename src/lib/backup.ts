@@ -4,7 +4,7 @@ import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type Vers
 import {isValidAssetPattern,normalizeAssetPatternMode} from "./assets.ts";
 import {normalizeAppearance,portablePluginPreferences,remapBackupPreferences,type AppearanceBackup} from "./backupPreferences.ts";
 
-import {validPackageIdentity,packageUrl,type PackageIdentity} from "./packageIdentity.ts";
+import {validPackageIdentity,packageUrl,validPackageOptions,type PackageOptions,type PackageIdentity} from "./packageIdentity.ts";
 import {validPrivateProvider,type PrivateProvider} from "./privateRepositories.ts";
 
 export const backupFileName = "updainium-settings.json";
@@ -33,6 +33,7 @@ export type BackupSource = {
   appIdentifier?: string;
   managedPortable?: boolean;
   package?: PackageIdentity;
+  packageOptions?: Omit<PackageOptions,"location">;
   privateProvider?: PrivateProvider;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
@@ -107,6 +108,13 @@ export function parseBackup(text: string): Backup {
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
     if(validPackageIdentity(pkg)){result.package=pkg;}
+    if(source.packageOptions!==undefined){
+      if(!record(source.packageOptions))throw new Error(t("backup.invalidApp"));
+      const {architecture,version}=source.packageOptions;
+      const portable={...(architecture!==undefined?{architecture}:{}),...(version!==undefined?{version}:{})};
+      if(!validPackageOptions(portable,pkg))throw new Error(t("backup.invalidApp"));
+      if(Object.keys(portable).length)result.packageOptions=portable;
+    }
     if(source.privateProvider!==undefined){
       if(result.package||!validPrivateProvider(source.privateProvider))throw new Error(t("backup.invalidApp"));
       result.privateProvider=source.privateProvider;

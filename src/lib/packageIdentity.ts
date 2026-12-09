@@ -22,3 +22,13 @@ export function selectedPackages(items:InstalledPackage[],selected:Set<string>,e
     seen.add(key);return true;
   });
 }
+
+export type PackageOptions={architecture?:"x86"|"x64"|"arm64";version?:string;location?:string};
+export function validPackageOptions(value:unknown,identity:unknown):value is PackageOptions{
+  if(!validPackageIdentity(identity)||identity.manager!=="winget"||identity.source!=="winget"||identity.scope==="unknown"||!value||typeof value!=="object"||Array.isArray(value))return false;
+  const o=value as Record<string,unknown>;
+  return Object.keys(o).every(k=>["architecture","version","location"].includes(k))&&
+    (o.architecture===undefined||["x86","x64","arm64"].includes(String(o.architecture)))&&
+    (o.version===undefined||(typeof o.version==="string"&&/^[a-z0-9][a-z0-9._+\-:~]{0,127}$/i.test(o.version)))&&
+    (o.location===undefined||(typeof o.location==="string"&&o.location.length<=512&&/^[a-z]:\\[^<>:"|?*\x00-\x1f]+$/i.test(o.location)&&o.location.slice(3).split("\\").every(p=>!!p&&p!=="."&&p!==".."&&!/[. ]$/.test(p))));
+}
