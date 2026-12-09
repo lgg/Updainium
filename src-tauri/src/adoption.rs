@@ -1,0 +1,190 @@
+//! Adopt only an exact verified ZIP package in a user-selected Windows directory.
+use serde::{Serialize,Deserialize};
+use std::sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}};
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct AdoptionPreview{directory:String,version:String,owned_count:usize,extra_count:usize,owned_sample:Vec<String>,extra_sample:Vec<String>,executables:Vec<String>,revision:String}
+static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
+fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
+struct Lease{flag:Arc<AtomicBool>}
+impl Lease{
+    fn acquire(id:String)->Result<Self,String>{
+        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid adoption request identifier.".into());}
+        let mut a=active().lock().map_err(|_|"Adoption registry unavailable.")?;
+        if a.is_some(){return Err("Another adoption operation is active.".into());}
+        let flag=Arc::new(AtomicBool::new(false));*a=Some((id,flag.clone()));Ok(Self{flag})
+    }
+}
+impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+#[tauri::command]
+pub fn cancel_portable_adoption(request_id:String)->Result<bool,String>{
+    let a=active().lock().map_err(|_|"Adoption registry unavailable.")?;
+    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+}
+#[cfg(windows)]
+mod windows{
+    use super::*;
+    use std::{fs,io::{Read,Write},path::{Path,PathBuf,Component,Prefix},time::{Instant,Duration,SystemTime,UNIX_EPOCH},collections::{BTreeMap,BTreeSet},os::windows::fs::MetadataExt};
+    use sha2::{Sha256,Digest};
+    use serde_json::Value;
+    use tauri::Manager;
+    const MARKER:&str=".updainium-portable.json";
+    const MAX_ENTRIES:usize=100_000;
+    const MAX_HASH:u64=8*1024*1024*1024;
+    struct Budget<'a>{cancel:&'a AtomicBool,deadline:Instant,count:usize,bytes:u64}
+    impl Budget<'_>{
+        fn check(&self)->Result<(),String>{if self.cancel.load(Ordering::Acquire){Err("Adoption cancelled.".into())}else if Instant::now()>=self.deadline{Err("Adoption time budget exceeded.".into())}else{Ok(())}}
+        fn entry(&mut self)->Result<(),String>{self.check()?;self.count+=1;if self.count>MAX_ENTRIES{return Err("Adoption entry budget exceeded.".into());}Ok(())}
+    }
+    #[derive(Serialize,Deserialize)]
+    struct Owned{path:String,sha256:String}
+    #[derive(Serialize)]
+    #[serde(rename_all="camelCase")]
+    struct Manifest{schema:u32,source_id:String,source_url:String,directory_key:String,version:String,executable:String,files:Vec<Owned>}
+    struct FileEntry{relative:String,path:PathBuf,size:u64,modified:u64}
+    fn path_string(path:&Path)->Result<String,String>{path.to_str().map(str::to_owned).ok_or("Non-Unicode path.".into())}
+    fn safe_name(name:&str)->bool{
+        !name.is_empty()&&!name.starts_with(".updainium-")&&!name.eq_ignore_ascii_case(MARKER)&&!name.ends_with(['.',' '])&&!name.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))
+    }
+    fn relative_key(path:&str)->String{path.replace('/',"\\").to_uppercase()}
+    fn walk(root:&Path,budget:&mut Budget<'_>)->Result<BTreeMap<String,FileEntry>,String>{
+        let mut entries=BTreeMap::new();let mut directories=vec![(root.to_path_buf(),String::new(),0usize)];let mut names=BTreeSet::new();
+        while let Some((dir,prefix,depth))=directories.pop(){
+            budget.check()?;if depth>32{return Err("Directory depth exceeds adoption limit.".into());}
+            crate::portable::checked_folder(&path_string(&dir)?)?;
+            for item in fs::read_dir(&dir).map_err(|e|e.to_string())?{
+                budget.entry()?;let item=item.map_err(|e|e.to_string())?;let name=item.file_name().into_string().map_err(|_|"Non-Unicode filename.")?;
+                if !safe_name(&name){return Err("Reserved or unsafe path in selected directory.".into());}
+                let path=item.path();let relative=if prefix.is_empty(){name}else{format!("{prefix}\\{name}")};
+                let key=relative_key(&relative);if !names.insert(key.clone()){return Err("Ambiguous directory spelling.".into());}
+                let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+                if m.file_attributes()&0x400!=0||m.file_type().is_symlink(){return Err("Linked files or mount points are not eligible for adoption.".into());}
+                if m.is_dir(){directories.push((path,relative,depth+1));}
+                else if m.is_file(){entries.insert(key,FileEntry{relative,path,size:m.len(),modified:m.last_write_time()});}
+                else{return Err("Special file in selected directory.".into());}
+            }
+        }Ok(entries)
+    }
+    fn hash(file:&FileEntry,budget:&mut Budget<'_>)->Result<String,String>{
+        budget.check()?;if budget.bytes.saturating_add(file.size)>MAX_HASH{return Err("Adoption hash budget exceeded.".into());}
+        let mut reader=crate::open_regular_file(&file.path)?;let mut digest=Sha256::new();let mut count=0u64;let mut buffer=[0;65536];
+        loop{budget.check()?;let n=reader.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}count+=n as u64;budget.bytes+=n as u64;if count>file.size||budget.bytes>MAX_HASH{return Err("File changed during adoption inspection.".into());}digest.update(&buffer[..n]);}
+        let meta=reader.metadata().map_err(|e|e.to_string())?;
+        if count!=file.size||meta.last_write_time()!=file.modified{return Err("File changed during adoption inspection.".into());}Ok(format!("{:x}",digest.finalize()))
+    }
+    fn root(raw:&str)->Result<PathBuf,String>{
+        crate::portable::ensure_not_current_directory(raw)?;
+        let path=crate::portable::checked_folder(raw)?;
+        crate::storage::fixed_drive(&path)?;
+        if path.file_name().is_none()||!matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_))){return Err("Choose an app-specific local directory.".into());}
+        let canonical=fs::canonicalize(&path).map_err(|e|e.to_string())?;
+        let dos=canonical.to_str().and_then(|s|s.strip_prefix(r"\\?\")).ok_or("Local DOS path unavailable.")?;
+        let root=PathBuf::from(dos);let normalized=relative_key(dos);
+        for var in ["SystemRoot","ProgramFiles","ProgramFiles(x86)","ProgramData","USERPROFILE","LOCALAPPDATA","APPDATA"]{
+            if let Some(raw)=std::env::var_os(var){let p=relative_key(&raw.to_string_lossy());if normalized==p||p.starts_with(&(normalized.clone()+"\\"))||matches!(var,"SystemRoot"|"ProgramFiles"|"ProgramFiles(x86)"|"ProgramData")&&normalized.starts_with(&(p+"\\")){return Err("Choose a dedicated portable application directory, not a system or shared root.".into());}}
+        }
+        for ancestor in root.ancestors(){if fs::symlink_metadata(ancestor.join(MARKER)).is_ok(){return Err("An existing managed installation owns this path.".into());}}
+        for component in root.components(){if let Component::Normal(name)=component{if !safe_name(&name.to_string_lossy()){return Err("Reserved adoption directory.".into());}}}
+        Ok(root)
+    }
+    struct Stage(PathBuf);
+    impl Drop for Stage{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn stage(cache:&Path)->Result<Stage,String>{
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
+        let path=cache.join(format!(".updainium-adoption-{}-{nonce}",std::process::id()));
+        fs::create_dir(&path).map_err(|e|e.to_string())?;Ok(Stage(path))
+    }
+    fn catalog(app:&tauri::AppHandle,id:&str,url:&str,root:&Path)->Result<Value,String>{
+        if !crate::external::valid_id(id){return Err("Invalid tracked application ID.".into());}
+        crate::external::repository_url(url)?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+        let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
+        let mut found=None;
+        let target=relative_key(&path_string(root)?);
+        for row in rows{
+            if row["id"].as_str()==Some(id){
+                if found.is_some()||row["url"].as_str()!=Some(url)||row["trackingOnly"].as_bool()!=Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||!row["appIdentifier"].is_null(){return Err("Adoption requires an unregistered tracking-only source.".into());}
+                found=Some(row.clone());
+            }
+            if let Some(path)=row["portableDirectory"].as_str(){
+                let other=relative_key(path.trim_end_matches(['\\','/']));
+                if other==target||other.starts_with(&(target.clone()+"\\"))||target.starts_with(&(other+"\\")){return Err("Selected directory overlaps another managed installation.".into());}
+            }
+        }
+        found.ok_or("Tracked source unavailable.".into())
+    }
+    pub(super) fn inspect(app:&tauri::AppHandle,id:&str,url:&str,raw:&str,expected:Option<(&str,&str)>,cancel:&AtomicBool)->Result<AdoptionPreview,String>{
+        let mut budget=Budget{cancel,deadline:Instant::now()+Duration::from_secs(120),count:0,bytes:0};
+        let root=root(raw)?;let root_text=path_string(&root)?;
+        let lock=crate::portable::directory_lock(&root_text)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+        let state=app.state::<crate::DownloadsState>();let _transfer=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+        let row=catalog(app,id,url,&root)?;
+        let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or("A downloaded, verified ZIP release is required.");
+        let version=field("version")?;
+        if version.len()>256||version.chars().any(char::is_control)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||row["hashVerified"].as_bool()!=Some(true){return Err("A downloaded release with confirmed published checksum is required.".into());}
+        let asset=field("assetName")?;
+        if !asset.to_ascii_lowercase().ends_with(".zip"){return Err("Windows adoption requires a compatible ZIP release.".into());}
+        let checksum=crate::normalize_expected_sha256(Some(field("sha256")?.to_owned()))?.ok_or("Missing published checksum.")?;
+        let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let archive=crate::cached_installer_path(&cache,Path::new(field("downloadPath")?))?;
+        let expected_name=crate::verified_cache_name(field("assetUrl")?,asset,&checksum,Some(id))?;
+        if archive.file_name().and_then(|s|s.to_str())!=Some(expected_name.as_str()){return Err("Downloaded archive does not match the saved release identity.".into());}
+        let stage=stage(&cache)?;
+        crate::archive::extract_verified_control(&archive,&stage.0,&checksum,&||budget.check().map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
+        let top=fs::read_dir(&stage.0).map_err(|e|e.to_string())?.take(2).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        let package_root=if top.len()==1&&top[0].file_type().map_err(|e|e.to_string())?.is_dir(){top[0].path()}else{stage.0.clone()};
+        let files=walk(&package_root,&mut budget)?;
+        let actual=walk(&root,&mut budget)?;
+        if files.is_empty(){return Err("ZIP package is empty.".into());}
+        let mut owned=Vec::new();let mut executables=Vec::new();
+        for (key,file) in &files{
+            let target=actual.get(key).ok_or_else(||format!("Missing package file: {}",file.relative))?;
+            if target.size!=file.size{return Err(format!("Package file size differs: {}",file.relative));}
+            let digest=hash(file,&mut budget)?;
+            if hash(target,&mut budget)?!=digest{return Err(format!("Package file differs: {}. Leave the existing installation tracking-only.",file.relative));}
+            if file.relative.to_ascii_lowercase().ends_with(".exe"){executables.push(target.relative.clone());}
+            owned.push(Owned{path:target.relative.clone(),sha256:digest});
+        }
+        if executables.is_empty()||executables.len()>100{return Err("Package executable list is missing or ambiguous.".into());}
+        let extra:Vec<_>=actual.iter().filter(|(key,_)|!files.contains_key(*key)).map(|(_,f)|(&f.relative,f.size,f.modified)).collect();
+        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,&root_text,version,&checksum,&owned,&extra)).map_err(|e|e.to_string())?));
+        if let Some((expected_revision,executable))=expected{
+            if revision!=expected_revision||!executables.iter().any(|v|v==executable){return Err("Installation or release changed; review again.".into());}
+            if catalog(app,id,url,&root)?!=row{return Err("Catalog changed during adoption; review again.".into());}
+            budget.check()?;
+            let key=format!("{:X}",Sha256::digest(root_text.to_uppercase().as_bytes()));
+            let manifest=Manifest{schema:1,source_id:id.into(),source_url:url.into(),directory_key:key,version:version.into(),executable:executable.into(),files:owned};
+            let bytes=serde_json::to_vec(&manifest).map_err(|e|e.to_string())?;
+            if bytes.len()>8*1024*1024{return Err("Adoption manifest exceeds the supported size.".into());}
+            let marker=root.join(MARKER);
+            let temp=root.join(format!(".updainium-adoption-{}-{}.tmp",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
+            let result=(||->Result<(),String>{
+                let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e|e.to_string())?;
+                file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;drop(file);budget.check()?;
+                fs::hard_link(&temp,&marker).map_err(|e|e.to_string())?;
+                if crate::file_digest(&marker)?!=format!("{:x}",Sha256::digest(&bytes)){return Err("Adoption manifest requires reconciliation.".into());}
+                Ok(())
+            })();
+            let _=fs::remove_file(&temp);result?;
+        }
+        Ok(AdoptionPreview{directory:root_text,version:version.into(),owned_count:files.len(),extra_count:extra.len(),owned_sample:files.values().take(100).map(|f|f.relative.clone()).collect(),extra_sample:extra.into_iter().take(100).map(|(p,_,_)|p.clone()).collect(),executables,revision})
+    }
+}
+#[tauri::command]
+pub async fn portable_adoption_preview(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String)->Result<AdoptionPreview,String>{
+    #[cfg(windows)]{
+        let lease=Lease::acquire(request_id)?;
+        tauri::async_runtime::spawn_blocking(move||windows::inspect(&app,&source_id,&source_url,&directory,None,&lease.flag)).await.map_err(|_|"Adoption worker failed.".to_owned())?
+    }
+    #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory);Err("Managed ZIP adoption is currently Windows-only.".into())}
+}
+#[tauri::command]
+pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String,revision:String,executable:String)->Result<AdoptionPreview,String>{
+    #[cfg(windows)]{
+        let lease=Lease::acquire(request_id)?;
+        tauri::async_runtime::spawn_blocking(move||windows::inspect(&app,&source_id,&source_url,&directory,Some((&revision,&executable)),&lease.flag)).await.map_err(|_|"Adoption worker failed.".to_owned())?
+    }
+    #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory,revision,executable);Err("Managed ZIP adoption is currently Windows-only.".into())}
+}

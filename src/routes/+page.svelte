@@ -25,6 +25,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
+  import PortableAdoption from "#lib/PortableAdoption.svelte";
+  import type {AdoptionPreview} from "#lib/portableAdoption";
   import ShortcutManager from "#lib/ShortcutManager.svelte";
   import {type ExistingInstallation} from "#lib/installationLink";
   import type { Release } from "#lib/providers/types";
@@ -2038,6 +2040,22 @@ const downloadStatusLabel = $derived(
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
 
+  async function adoptPortable(source:TrackedSource,preview:AdoptionPreview,executable:string,requestId:string):Promise<void>{
+    if(!source.trackingOnly||source.appIdentifier||platform?.os!=="windows"||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
+    await withCatalogMutation(async()=>{
+      if(portablePathConflicts(preview.directory,source.id))throw Error(t("portable.folderConflict"));
+      const actual=await invoke<AdoptionPreview>("portable_adoption_commit",{requestId,sourceId:source.id,sourceUrl:source.url,directory:preview.directory,revision:preview.revision,executable});
+      const patch={portableDirectory:actual.directory,portableExecutable:executable,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:".zip",lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
+      try{await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&item.url===source.url&&item.trackingOnly&&!item.appIdentifier))throw Error(t("adoption.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
+      });}catch(e){throw Error(t("adoption.reconcile",{directory:actual.directory,error:messageOf(e)}));}
+      sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
+  }
+
   function rememberInstalledVersion(
     sourceId: string,
     version: string,
@@ -3079,6 +3097,7 @@ const downloadStatusLabel = $derived(
 
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} beforeAction={()=>persistSources(true)}/>{/key}
+          {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforePreview={()=>persistSources(true)} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
           <section class="detail-card" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>

@@ -116,7 +116,7 @@ impl Paths {
 
 fn copy_checked(
     reader: &mut impl Read, writer: &mut impl Write, expected: u64, crc: u32,
-    total: &mut u64, limit: u64,
+    total: &mut u64, limit: u64, check:&impl Fn()->io::Result<()>,
 ) -> io::Result<()> {
     if expected > limit.saturating_sub(*total) {
         return Err(failure("ZIP exceeds the extraction size limit."));
@@ -125,6 +125,7 @@ fn copy_checked(
     let mut written = 0u64;
     let mut hasher = crc32fast::Hasher::new();
     loop {
+        check()?;
         let count = reader.read(&mut buffer)?;
         if count == 0 { break; }
         let count64 = count as u64;
@@ -142,7 +143,10 @@ fn copy_checked(
     Ok(())
 }
 
-fn extract_into<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, limit: u64) -> io::Result<()> {
+#[cfg(test)]
+fn extract_into<R:Read+Seek>(reader:R,stage:&Path,max_entries:usize,limit:u64)->io::Result<()>{extract_into_control(reader,stage,max_entries,limit,&||Ok(()))}
+fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, limit: u64, check:&impl Fn()->io::Result<()>) -> io::Result<()> {
+    check()?;
     check_stage(stage)?;
     let mut zip = ZipArchive::new(reader).map_err(|e| failure(format!("Invalid ZIP archive: {e}")))?;
     if zip.len() > max_entries { return Err(failure("ZIP has too many entries.")); }
@@ -151,6 +155,7 @@ fn extract_into<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, lim
     let mut paths = Paths::default();
     let mut total = 0u64;
     for index in 0..zip.len() {
+        check()?;
         let entry = zip.by_index_data(index).map_err(|e| failure(e.to_string()))?;
         let name = entry.name().map_err(|e| failure(e.to_string()))?.into_owned();
         let directory = name.ends_with('/') || name.ends_with('\\');
@@ -194,10 +199,10 @@ fn extract_into<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, lim
             let raw = zip.by_index_raw(index).map_err(|e| failure(e.to_string()))?;
             let mut decoder = zstd::stream::read::Decoder::new(raw)?;
             decoder.window_log_max(27)?;
-            copy_checked(&mut decoder, &mut output, size, crc, &mut total, limit)
+            copy_checked(&mut decoder, &mut output, size, crc, &mut total, limit, check)
         } else {
             let mut reader = zip.by_index(index).map_err(|e| failure(e.to_string()))?;
-            copy_checked(&mut reader, &mut output, size, crc, &mut total, limit)
+            copy_checked(&mut reader, &mut output, size, crc, &mut total, limit, check)
         };
         result.map_err(|e| failure(format!("Could not extract {name:?}: {e}")))?;
         output.flush()?;
@@ -205,7 +210,9 @@ fn extract_into<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, lim
     Ok(())
 }
 
-pub fn extract_verified(archive: &Path, stage: &Path, expected_hash: &str) -> io::Result<()> {
+pub fn extract_verified(archive: &Path, stage: &Path, expected_hash: &str) -> io::Result<()> {extract_verified_control(archive,stage,expected_hash,&||Ok(()))}
+pub(crate) fn extract_verified_control(archive: &Path, stage: &Path, expected_hash: &str, check:&impl Fn()->io::Result<()>) -> io::Result<()> {
+    check()?;
     if expected_hash.len() != 64 || !expected_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(failure("Invalid ZIP checksum."));
     }
@@ -221,12 +228,12 @@ pub fn extract_verified(archive: &Path, stage: &Path, expected_hash: &str) -> io
     let mut reader = BufReader::new(file);
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
-    loop { let count = reader.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
+    loop { check()?; let count = reader.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
     if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected_hash) {
         return Err(failure("Downloaded ZIP checksum changed."));
     }
     reader.seek(SeekFrom::Start(0))?;
-    extract_into(reader, stage, MAX_ENTRIES, MAX_BYTES)
+    extract_into_control(reader, stage, MAX_ENTRIES, MAX_BYTES,check)
 }
 
 pub fn extract_from_environment() -> io::Result<()> {

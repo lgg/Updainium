@@ -56,7 +56,7 @@ fn safe_dir(path:&Path)->Result<(),String>{
     Ok(())
 }
 #[cfg(windows)]
-fn fixed_drive(path:&Path)->Result<String,String>{
+pub(crate) fn fixed_drive(path:&Path)->Result<String,String>{
     use std::{path::Prefix,os::windows::ffi::OsStrExt};
     let Some(Component::Prefix(prefix))=path.components().next() else{return Err("Local drive required.".into());};
     let Prefix::Disk(letter)=prefix.kind()else{return Err("Local drive required.".into());};

@@ -99,7 +99,7 @@ fn current_directory_relation(directory: &str) -> Result<(bool, bool), String> {
     Ok((target == own, own == target || own.starts_with(&(target.clone() + "\\")) || target.starts_with(&(own + "\\"))))
 }
 
-fn ensure_not_current_directory(directory: &str) -> Result<(), String> {
+pub(crate) fn ensure_not_current_directory(directory: &str) -> Result<(), String> {
     #[cfg(windows)]
     if current_directory_relation(directory)?.1 {
         return Err("Cannot modify a directory overlapping the running Updainium installation. Download its portable update and quit before replacing the package files.".into());
@@ -268,7 +268,7 @@ pub async fn portable_install(
 }
 
 #[cfg(windows)]
-fn checked_folder(directory: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn checked_folder(directory: &str) -> Result<std::path::PathBuf, String> {
     use std::{os::windows::fs::MetadataExt, path::{Component, Path}};
     let path = Path::new(directory);
     if !path.is_absolute() || path.parent().is_none() ||

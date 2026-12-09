@@ -1145,5 +1145,21 @@
     "refresh": "Refresh shortcut",
     "remove": "Remove shortcut",
     "confirm": "Perform {operation} on this exact shortcut?\n{path}"
+  },
+  "adoption": {
+    "title": "Adopt verified portable installation",
+    "hint": "Select one existing Windows portable app folder. Every package-owned file must match the verified ZIP exactly. Extra files remain user data; nothing is overwritten.",
+    "choose": "Choose existing portable application folder",
+    "inspect": "Preview verified adoption",
+    "needsZip": "Select a compatible ZIP release with a published checksum and download it in tracking-only mode first.",
+    "working": "Inspecting verified package and selected directory…",
+    "count": "Package files: {owned} · Extra user files: {extra}",
+    "owned": "Package-owned paths (first 100)",
+    "extra": "User data / extra paths (first 100)",
+    "select": "Choose executable",
+    "apply": "Adopt this verified installation",
+    "confirm": "Adopt version {version} at {directory}? Only {owned} exactly matching package files will become managed. {extra} extra files remain user data. Close the application first.",
+    "changed": "The installation or catalog source changed; review again.",
+    "reconcile": "The ownership manifest was written at {directory}, but catalog save failed. No package files were changed. Reattach this existing managed folder for the same repository. {error}"
   }
 }

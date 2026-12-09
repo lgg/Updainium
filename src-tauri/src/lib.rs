@@ -26,6 +26,7 @@ mod process;
 mod portable;
 mod installer_location;
 mod installation_link;
+mod adoption;
 mod shortcuts;
 mod startup;
 mod storage;
@@ -352,6 +353,9 @@ pub fn run() {
             fetch_repository_icon,
             open_cached_installer,
             installation_link::inspect_existing_installation,
+            adoption::portable_adoption_preview,
+            adoption::portable_adoption_commit,
+            adoption::cancel_portable_adoption,
             shortcuts::shortcut_locations,
             shortcuts::shortcut_status,
             shortcuts::shortcut_apply,
