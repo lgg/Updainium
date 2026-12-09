@@ -1031,7 +1031,8 @@
     "storeAuthorization": "Microsoft Store actions are limited to verified user-scope packages. Account sign-in or source agreements must be resolved in the native Microsoft Store or WinGet first.",
     "aurReview": "Review package on AUR",
     "aurReviewHint": "AUR packages contain community-maintained build scripts. Review them using your native helper; installed foreign packages do not establish AUR provenance and automatic execution is unavailable.",
-    "chocolateySourcePolicy": "Chocolatey resolves upgrades using its configured sources. The original download source cannot be established from the local inventory. Review the exact version and your native source configuration before upgrading."
+    "chocolateySourcePolicy": "Chocolatey resolves upgrades using its configured sources. The original download source cannot be established from the local inventory. Review the exact version and your native source configuration before upgrading.",
+    "rpmRepositoryHint": "Repository-specific RPM records require DNF to confirm the installed origin. If ownership changes or is unknown, the operation is blocked. Remove duplicate records for the same native installation before changing it."
   },
   "privateRepository": {
     "mode": "Repository access",

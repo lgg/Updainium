@@ -56,6 +56,9 @@ fn identity_key(p:&PackageIdentity)->(String,String,String,String){
     (p.manager.clone(),if windows{p.source.to_ascii_lowercase()}else{p.source.clone()},p.scope.clone(),if windows{p.id.to_ascii_lowercase()}else{p.id.clone()})
 }
 fn same_identity(a:&PackageIdentity,b:&PackageIdentity)->bool{identity_key(a)==identity_key(b)}
+fn same_installation_slot(a:&PackageIdentity,b:&PackageIdentity)->bool{
+    same_identity(a,b)||(a.manager=="dnf"&&b.manager=="dnf"&&a.scope==b.scope&&a.id==b.id)
+}
 fn normalize_rows(mut rows:Vec<InstalledPackage>,manager:&str,limit:usize)->Result<Vec<InstalledPackage>,String>{
     if rows.len()>limit{return Err("Package results exceed the limit; narrow the query.".into());}
     if rows.iter().any(|row|row.identity.manager!=manager||!valid_identity(&row.identity)||row.version.is_empty()||row.version.len()>256||row.version.chars().any(char::is_control)){return Err("Adapter returned an invalid package identity or version.".into());}

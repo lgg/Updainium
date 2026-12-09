@@ -8,13 +8,22 @@ fn unambiguous_rows(rows:Vec<InstalledPackage>)->Vec<InstalledPackage>{
 }
 
 pub(super) fn safe_name(value:&str)->bool{atom(value)&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b))}
-fn repoquery(exe:&Path,extra:&[&str])->Result<Vec<InstalledPackage>,String>{
+fn query_rows(exe:&Path,extra:&[&str],repository:Option<&str>,installed_origin:bool)->Result<Vec<InstalledPackage>,String>{
     let version=runner::run(exe,&args(&["--version"]),Duration::from_secs(15))?;
     let format=repo_format(&version)?;
-    let mut command=args(&["-C","-q","repoquery","--queryformat",format]);
+    let format=if installed_origin{format.replace("%{repoid}","%{from_repo}")}else{format.to_owned()};
+    let mut command=args(&["-C","-q"]);
+    if let Some(repo)=repository{
+        if !safe_name(repo){return Err("Invalid RPM repository.".into());}
+        command.push(format!("--repo={repo}"));
+    }
+    command.extend(args(&["repoquery","--queryformat",&format]));
     command.extend(args(extra));
     let output=runner::run(exe,&command,Duration::from_secs(90))?;
-    parse_repoquery(&output)
+    parse_query_rows(&output,installed_origin)
+}
+fn repoquery(exe:&Path,extra:&[&str])->Result<Vec<InstalledPackage>,String>{
+    query_rows(exe,extra,None,false)
 }
 fn repo_format(version:&str)->Result<&'static str,String>{
     const FORMAT:&str="%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}";
@@ -26,13 +35,18 @@ fn repo_format(version:&str)->Result<&'static str,String>{
     }
     Err("Unsupported DNF version.".into())
 }
-fn parse_repoquery(output:&str)->Result<Vec<InstalledPackage>,String>{
+#[cfg(test)]
+fn parse_repoquery(output:&str)->Result<Vec<InstalledPackage>,String>{parse_query_rows(output,false)}
+fn parse_query_rows(output:&str,installed_origin:bool)->Result<Vec<InstalledPackage>,String>{
     let mut result=vec![];
     for line in output.lines().filter(|l|!l.trim().is_empty()){
         let fields:Vec<_>=line.split('\t').collect();
-        if fields.len()!=4||!safe_name(fields[0])||!safe_name(fields[2])||!safe_name(fields[3]){return Err("Unexpected DNF query output.".into());}
+        if fields.len()!=4||!safe_name(fields[0])||!safe_name(fields[2]){return Err("Unexpected DNF query output.".into());}
+        let source=if safe_name(fields[3]){format!("repo:{}",fields[3])}
+            else if installed_origin&&matches!(fields[3],""|"@System"|"(none)"|"<unknown>"|"@commandline"){ "rpmdb".to_owned() }
+            else{return Err("Unexpected DNF repository identity.".into());};
         let version=fields[1].replace("(none):","0:");
-        let row=package("dnf",&format!("repo:{}",fields[3]),"system",&format!("{}.{}",fields[0],fields[2]),&version).ok_or("Invalid DNF package row.")?;
+        let row=package("dnf",&source,"system",&format!("{}.{}",fields[0],fields[2]),&version).ok_or("Invalid DNF package row.")?;
         result.push(row);
         if result.len()>20_000{return Err("DNF query exceeds its result limit.".into());}
     }
@@ -45,17 +59,19 @@ fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
     Ok(rows.into_iter().filter(|r|r.identity.id.to_ascii_lowercase().contains(term)).collect())
 }
 fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
-    if p.manager!="dnf"||p.source!="rpmdb"||p.scope!="system"||!safe_name(&p.id){return Err("Invalid RPM package identity.".into());}
+    if !exact_identity(p){return Err("Invalid RPM package identity.".into());}
     let installed=observed(exe,p)?.ok_or("RPM installation is unknown.")?;
-    let mut candidates=repoquery(exe,&["--upgrades","--latest-limit","1",&p.id])?.into_iter().filter(|r|r.identity.id==p.id);
+    let mut candidates=query_rows(exe,&["--upgrades","--latest-limit","1",&p.id],repo_id(p),false)?.into_iter().filter(|r|r.identity.id==p.id&&repo_id(p).is_none_or(|repo|r.identity.source==format!("repo:{repo}")));
     let candidate=candidates.next().map(|r|r.version);
     if candidates.any(|r|Some(r.version)!=candidate){return Err("DNF returned conflicting upgrade candidates.".into());}
     Ok(UpdateCheck{state:if candidate.is_some(){"available"}else{"unknown"},installed_version:Some(installed),candidate_version:candidate})
 }
 
-fn exact_local(p:&PackageIdentity)->bool{
-    p.manager=="dnf"&&p.source=="rpmdb"&&p.scope=="system"&&p.id.rsplit_once('.').is_some_and(|(name,arch)|safe_name(name)&&safe_name(arch))
+fn repo_id(p:&PackageIdentity)->Option<&str>{p.source.strip_prefix("repo:").filter(|repo|safe_name(repo))}
+fn exact_identity(p:&PackageIdentity)->bool{
+    valid_identity(p)&&p.manager=="dnf"&&(p.source=="rpmdb"||repo_id(p).is_some())&&p.scope=="system"&&p.id.rsplit_once('.').is_some_and(|(name,arch)|safe_name(name)&&safe_name(arch))
 }
+fn exact_local(p:&PackageIdentity)->bool{exact_identity(p)&&p.source=="rpmdb"}
 fn strict_rows(text:&str)->Result<Vec<InstalledPackage>,String>{
     let mut rows=Vec::new();
     for line in text.lines(){
@@ -79,9 +95,32 @@ fn exact_observation(rows:Vec<InstalledPackage>,p:&PackageIdentity)->Result<Opti
     if matches.next().is_some(){return Err("Multiple installed RPM versions are ambiguous.".into());}
     Ok(version)
 }
-fn observed(_exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
-    if !exact_local(p){return Err("Only exact installed RPM identities can be observed.".into());}
-    exact_observation(installed_rows()?,p)
+fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
+    if !exact_identity(p){return Err("Only exact RPM identities can be observed.".into());}
+    let local=PackageIdentity{source:"rpmdb".into(),..p.clone()};
+    let version=exact_observation(installed_rows()?,&local)?;
+    let Some(version)=version else{return Ok(None);};
+    if repo_id(p).is_some(){
+        verify_origin(query_rows(exe,&["--installed",&p.id],None,true)?,p,&version)?;
+    }
+    Ok(Some(version))
+}
+fn verify_origin(rows:Vec<InstalledPackage>,p:&PackageIdentity,version:&str)->Result<(),String>{
+    let mut found=rows.into_iter().filter(|row|row.identity.id==p.id);
+    let row=found.next().ok_or("DNF installed repository ownership is unavailable.")?;
+    if found.next().is_some()||row.identity!=*p||row.version!=version{
+        return Err("The installed RPM belongs to another or unknown repository. Source switching is blocked.".into());
+    }
+    Ok(())
+}
+pub(super) fn install_candidate(exe:&Path,p:&PackageIdentity)->Result<String,String>{
+    let repo=repo_id(p).filter(|_|exact_identity(p)).ok_or("Select an exact RPM repository for installation.")?;
+    let rows=query_rows(exe,&["--available","--latest-limit","1",&p.id],Some(repo),false)?;
+    let mut matching=rows.into_iter().filter(|row|row.identity==*p);
+    let row=matching.next().ok_or("Exact RPM candidate not found in the selected repository.")?;
+    if matching.next().is_some(){return Err("Ambiguous RPM candidate.".into());}
+    version_target(p,&row.version)?;
+    Ok(row.version)
 }
 pub(super) fn migration_version(p:&PackageIdentity,identifier:&str)->Result<Option<String>,String>{
     if !exact_local(p)||p.id.rsplit_once('.').map(|(name,_)|name)!=Some(identifier){return Ok(None);}
@@ -114,16 +153,16 @@ pub(super) fn migration_version(p:&PackageIdentity,identifier:&str)->Result<Opti
 }
 
 fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    if !exact_local(p)||!matches!(action,"update"|"uninstall"){return Err("Only exact installed RPM upgrades or removals are supported.".into());}
+    if !exact_identity(p)||!matches!(action,"install"|"update"|"uninstall")||action=="install"&&repo_id(p).is_none(){return Err("RPM operations require exact identity; new installations require a selected repository.".into());}
     let name=p.id.rsplit_once('.').unwrap().0;
     if name=="kernel"||name.starts_with("kernel-")||matches!(name,"dnf"|"dnf5"|"rpm"|"glibc"|"systemd"){
         return Err("Update core system packages through the native system update workflow.".into());
     }
     if action=="uninstall"{return Ok(args(&["-e",&p.id]));}
-    Ok(args(&["--assumeyes","--setopt=allow_vendor_change=False","--setopt=obsoletes=False","upgrade",&p.id]))
+    Ok(args(&["--assumeyes","--setopt=allow_vendor_change=False","--setopt=obsoletes=False",if action=="install"{"install"}else{"upgrade"},&p.id]))
 }
 pub(super) fn version_target(p:&PackageIdentity,version:&str)->Result<String,String>{
-    if !exact_local(p){return Err("Invalid RPM upgrade identity.".into());}
+    if !exact_identity(p){return Err("Invalid RPM operation identity.".into());}
     let (name,arch)=p.id.rsplit_once('.').unwrap();
     let (epoch,vr)=version.split_once(':').ok_or("RPM candidate epoch is missing.")?;
     let (v,release)=vr.rsplit_once('-').ok_or("RPM candidate release is missing.")?;
@@ -144,7 +183,17 @@ fn unique_repository(rows:Vec<InstalledPackage>,p:&PackageIdentity,version:&str)
     Ok(repos.into_iter().next().unwrap())
 }
 pub(super) fn upgrade_repository(exe:&Path,p:&PackageIdentity,version:&str)->Result<String,String>{
-    unique_repository(repoquery(exe,&["--upgrades","--latest-limit","1",&p.id])?,p,version)
+    let repo=unique_repository(query_rows(exe,&["--upgrades","--latest-limit","1",&p.id],repo_id(p),false)?,p,version)?;
+    if repo_id(p).is_some_and(|id|id!=repo){return Err("The selected RPM repository changed.".into());}
+    Ok(repo)
+}
+pub(super) fn mutation_repository(exe:&Path,p:&PackageIdentity,action:&str,version:&str)->Result<String,String>{
+    if action=="install"{
+        let repo=repo_id(p).ok_or("Select an RPM repository.")?;
+        if install_candidate(exe,p)?!=version{return Err("RPM install candidate changed.".into());}
+        return Ok(repo.to_owned());
+    }
+    upgrade_repository(exe,p,version)
 }
 #[cfg(test)]mod mutation_tests{
     use super::*;
@@ -161,5 +210,21 @@ pub(super) fn upgrade_repository(exe:&Path,p:&PackageIdentity,version:&str)->Res
         assert_eq!(unique_repository(rows,&p,"2:1-2").unwrap(),"updates");
         let rows=parse_repoquery("example\t2:1-2\tx86_64\tupdates\nexample\t2:1-2\tx86_64\tthirdparty\n").unwrap();
         assert!(unique_repository(rows,&p,"2:1-2").is_err());
+    }
+}
+
+#[cfg(test)]mod origin_tests{
+    use super::*;
+    #[test]fn catalog_and_local_origin_are_not_interchangeable(){
+        let p=package("dnf","repo:updates","system","example.x86_64","1").unwrap().identity;
+        let local=PackageIdentity{source:"rpmdb".into(),..p.clone()};
+        assert!(mutation_args(&local,"install").is_err());
+        assert!(mutation_args(&p,"install").is_ok());
+        let installed=parse_query_rows("example\t0:1-1\tx86_64\tupdates\n",true).unwrap();
+        assert!(verify_origin(installed,&p,"0:1-1").is_ok());
+        let unknown=parse_query_rows("example\t0:1-1\tx86_64\t\n",true).unwrap();
+        assert!(verify_origin(unknown,&p,"0:1-1").is_err());
+        let other=parse_query_rows("example\t0:1-1\tx86_64\tthirdparty\n",true).unwrap();
+        assert!(verify_origin(other,&p,"0:1-1").is_err());
     }
 }

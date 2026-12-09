@@ -146,7 +146,7 @@ fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Op
         let version=candidate.filter(|v|valid_option_version(v)).ok_or("An exact APT candidate is required.")?;
         *result.last_mut().ok_or("Missing APT target.")?=format!("{}={version}",p.id);
     }
-    if p.manager=="dnf"&&matches!(action,"update"|"uninstall"){
+    if p.manager=="dnf"&&matches!(action,"install"|"update"|"uninstall"){
         let version=if action=="uninstall"{from}else{candidate}.ok_or("An exact RPM version is required.")?;
         *result.last_mut().ok_or("Missing RPM target.")?=dnf::version_target(p,version)?;
     }
@@ -187,7 +187,7 @@ fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>,ca
                 "dnf"=>{
                     let detected=std::fs::canonicalize(exe).map_err(|_|"Cannot resolve DNF executable.")?;
                     let native=["/usr/bin/dnf5","/usr/bin/dnf"].iter().filter_map(|path|privileged_program(path).ok()).find(|path|*path==detected).ok_or("DNF must resolve to a protected system executable.")?;
-                    let repo=dnf::upgrade_repository(&native,p,candidate.ok_or("Missing exact RPM candidate.")?)?;
+                    let repo=dnf::mutation_repository(&native,p,action,candidate.ok_or("Missing exact RPM candidate.")?)?;
                     command.insert(0,format!("--repo={repo}"));
                     native
                 },
@@ -247,6 +247,9 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,_action:&str)->Result<Sour
     let mut tracked=sources.iter().filter(|s|serde_json::from_value::<PackageIdentity>(s["package"].clone()).ok().is_some_and(|p|same_identity(&p,identity)));
     let source=tracked.next().ok_or("Package is not tracked.")?;
     if tracked.next().is_some(){return Err("Multiple tracked records have the same native package identity.".into());}
+    if sources.iter().filter(|s|serde_json::from_value::<PackageIdentity>(s["package"].clone()).ok().is_some_and(|p|same_installation_slot(&p,identity))).count()!=1{
+        return Err("Multiple tracked sources share this installation slot. Review duplicate records before changing packages.".into());
+    }
     if serde_json::from_value::<PackageIdentity>(source["package"].clone()).ok().as_ref()!=Some(identity){return Err("Use the exact tracked package identity.".into());}
     let pinned=source["pinnedVersion"].as_str().is_some_and(|s|!s.is_empty());
     let mut skipped:Vec<String>=source["skippedVersions"].as_array().into_iter().flatten().map(|v|v.as_str().map(str::to_owned).ok_or("Invalid skipped native version.")).collect::<Result<_,_>>()?;
@@ -288,6 +291,7 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
                 apt::validate_new_install(identity,&version)?;
                 return Ok(Some(version));
             }
+            if identity.manager=="dnf"{return Ok(Some(dnf::install_candidate(exe,identity)?));}
             if identity.manager=="macports"{return Ok(Some(macports::exact_candidate(exe,identity)?));}
             if matches!(identity.manager.as_str(),"winget"|"msstore"){return Ok(Some(winget::exact_candidate(identity)?));}
             let search=a.search.ok_or("Installation requires exact remote lookup.")?;
