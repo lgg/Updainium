@@ -31,7 +31,7 @@ fn css_valid(css:&str)->bool{
         let Some((_,tail))=after.split_once("*/")else{return false;};rest=tail;
     }
     compact.extend(rest.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase));
-    !["@","url(","image(","image-set(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(needle))
+    !["@","url(","image(","image-set(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(*needle))
 }
 fn key_valid(command:&str,binding:&str)->bool{
     if command.is_empty()||command.len()>128||!command.as_bytes()[0].is_ascii_alphanumeric()||!command.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||matches!(command,"__proto__"|"constructor"|"prototype"){return false;}

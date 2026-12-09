@@ -13,6 +13,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub enum ManagerQuery {
     Version,
     Installed,
+    Updates,
     Search { query: String },
 }
 
@@ -47,6 +48,9 @@ pub(super) enum Output {
     Macports,
     Snap,
     PacmanSearch,
+    AptUpdates,
+    ArrowUpdates,
+    ChocolateyUpdates,
 }
 
 pub(super) struct Plan {
@@ -88,7 +92,7 @@ impl Capture {
 }
 impl Drop for Capture { fn drop(&mut self) { let _=fs::remove_file(&self.path); } }
 
-fn run(executable: &Path, args: &[String], deadline: Instant) -> Result<String,String> {
+fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool) -> Result<String,String> {
     if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
     let (stderr, err)=Capture::new()?;
@@ -102,7 +106,7 @@ fn run(executable: &Path, args: &[String], deadline: Instant) -> Result<String,S
         let status=child.try_wait();
         match (exceeded,status) {
             (Ok(false),Ok(Some(status))) => {
-                if !status.success() { return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into()))); }
+                if !status.success() && !(empty_exit_one && status.code()==Some(1) && stdout.len()?==0 && stderr.len()?==0) { return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into()))); }
                 return stdout.read();
             }
             (Ok(false),Ok(None)) if Instant::now()<deadline => std::thread::sleep(Duration::from_millis(40)),
@@ -141,6 +145,30 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
+            Output::AptUpdates => {
+                let mut fields=line.split_whitespace();
+                let name=fields.next().and_then(|part|part.split_once('/')).map(|(name,_)|name);
+                let version=fields.next();
+                let arch=fields.next();
+                name.zip(version).zip(arch).and_then(|((name,version),arch)|{
+                    if !line.contains("[upgradable from:"){return None;}
+                    package(&format!("{name}:{arch}"),Some(version),plan.source,plan.scope)
+                })
+            },
+            Output::ArrowUpdates => {
+                let fields:Vec<_>=line.split_whitespace().collect();
+                match fields.as_slice(){
+                    [id,_old,"->",new,..]|[id,_old,"<",new,..]=>package(id,Some(new.trim_start_matches('@')),plan.source,plan.scope),
+                    _=>None,
+                }
+            },
+            Output::ChocolateyUpdates => {
+                let fields:Vec<_>=line.split('|').collect();
+                match fields.as_slice(){
+                    [id,_current,new,pinned] if pinned.eq_ignore_ascii_case("false")=>package(id,Some(new),plan.source,plan.scope),
+                    _=>None,
+                }
+            },
             Output::AptSearch => line.split_once(" - ").and_then(|(id,_)|package(id,None,plan.source,plan.scope)),
             Output::Words|Output::Brew(_)|Output::Macports|Output::Snap|Output::PacmanSearch => {
                 let mut fields=line.split_whitespace();
@@ -172,7 +200,7 @@ pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String>
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;
     for plan in plans {
         let exe=find_executable(plan.executable,&dirs)?;
-        let output=run(&exe,&plan.args,deadline)?;
+        let output=run(&exe,&plan.args,deadline,manager=="pacman" && matches!(&request,ManagerQuery::Updates))?;
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}

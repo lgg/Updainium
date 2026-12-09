@@ -10,6 +10,9 @@ pub(super) fn capabilities(manager:&str)->Vec<&'static str> {
         "homebrew"|"flatpak"|"snap"|"apt"|"dnf"|"pacman"|"macports" => vec!["version","installed"],
         _=>vec![],
     }.into_iter().chain(match manager {
+        "apt"|"pacman"|"macports"|"snap"|"chocolatey" => Some("updates"),
+        _=>None,
+    }).chain(match manager {
         "chocolatey"|"apt"|"pacman" => Some("search"),
         _=>None,
     }).collect()
@@ -48,11 +51,19 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
             "snap"=>vec![plan("snap",&["list","--color=never","--unicode=never"],Output::Snap,Some("snap"),Some("system"))],
             "apt"=>vec![plan("dpkg-query",&["-W","-f=${binary:Package}\t${Version}\t${db:Status-Abbrev}\n"],Output::AptInstalled,Some("apt"),Some("system"))],
             "dnf"=>vec![plan("rpm",&["-qa","--qf","%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n"],Output::Tabs,Some("rpm"),Some("system"))],
-            "pacman"=>vec![plan("pacman",&["-Q"],Output::Words,Some("pacman"),Some("system"))],
+            "pacman"=>vec![plan("pacman",&["-Qn"],Output::Words,Some("pacman"),Some("system"))],
             // Foreign pacman packages are not necessarily AUR packages. Do not assign AUR ownership.
             "aur"=>return Err("Cannot establish AUR ownership from the foreign-package list.".into()),
             "macports"=>vec![plan("port",&["-q","installed","active"],Output::Macports,Some("macports"),Some("prefix"))],
             _=>return Err("Installed-package enumeration is not implemented for this manager.".into()),
+        },
+        ManagerQuery::Updates=>match manager {
+            "apt"=>vec![plan("apt",&["list","--upgradable"],Output::AptUpdates,Some("apt"),Some("system"))],
+            "pacman"=>vec![plan("pacman",&["-Qu","--color","never"],Output::ArrowUpdates,Some("pacman"),Some("system"))],
+            "macports"=>vec![plan("port",&["-q","outdated"],Output::ArrowUpdates,Some("macports"),Some("prefix"))],
+            "snap"=>vec![plan("snap",&["refresh","--list"],Output::Snap,Some("snap"),Some("system"))],
+            "chocolatey"=>vec![plan("choco.exe",&["outdated","--limit-output","--no-progress"],Output::ChocolateyUpdates,Some("local"),Some("prefix"))],
+            _=>return Err("Update enumeration is not implemented for this manager.".into()),
         },
         ManagerQuery::Search{query}=>{
             if !valid_search(query){return Err("Enter a package name of up to 128 ASCII letters, numbers, spaces or ._+-.".into());}
