@@ -4,7 +4,7 @@ import { selectReleaseAsset } from "../src/lib/releaseCheck.ts";
 import { createDownloadManager } from "../src/lib/downloadFlow.ts";
 import { isValidTrackedSource } from "../src/lib/catalog.ts";
 import { createBackup, restoreSources } from "../src/lib/backup.ts";
-import { resolveInstalledForSource } from "../src/lib/updateAll.ts";
+import { resolveInstalledForSource, isEligibleForUpdateAll } from "../src/lib/updateAll.ts";
 
 const directory = "D:\\Portable\\WebTorrent";
 const source = { id: "portable-1", repo: "webtorrent/webtorrent-desktop", url: "https://github.com/webtorrent/webtorrent-desktop",
@@ -37,7 +37,7 @@ test("portable downloads use the install command, not the system archive opener"
   assert.equal(result.ok, true);
   assert.equal(manager.getState(source.id).status, "completed");
   assert.deepEqual(calls.map(c => c[0]), ["download_release_asset_resilient", "portable_install"]);
-  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe" });
+  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe" });
 });
 
 test("portable install errors fail without retrying extraction or opening archive", async () => {
@@ -71,4 +71,72 @@ test("portable fields survive validation and backup restore; versions are local"
   assert.equal(restored.portableExecutable, source.portableExecutable);
   assert.equal(resolveInstalledForSource({ ...source, lastKnownInstalledVersion: "v0.1.0", installedVersionSource: "manual" }, {}), null);
   assert.equal(resolveInstalledForSource(source, { [source.id]: "v0.2.0" }), "v0.2.0");
+});
+
+test("portable asset selection rejects ambiguous and auxiliary ZIP files", () => {
+  const zip = name => ({ name, browser_download_url: "https://example.com/" + name });
+  assert.equal(selectReleaseAsset(source, [zip("app-linux.zip"), zip("source.zip"), zip("app-symbols-win.zip")], platform), undefined);
+  assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("another.zip")], platform), undefined);
+  assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-win-arm64.zip")], platform), undefined);
+  assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-symbols.zip")], platform)?.name, "app.zip");
+});
+
+test("published hashes permit portable batch updates but failed checks do not", () => {
+  const installed = { [source.id]: "v0.1.0" };
+  const pending = { ...source, sha256: "a".repeat(64), verificationStatus: "pending" };
+  assert.equal(isEligibleForUpdateAll(pending, installed), true);
+  assert.equal(isEligibleForUpdateAll({ ...pending, hashVerified: false }, installed), false);
+  assert.equal(isEligibleForUpdateAll({ ...pending, verificationStatus: "failed" }, installed), false);
+  assert.equal(isEligibleForUpdateAll(source, installed), false);
+});
+
+test("a failed published checksum cannot reach portable installation", async () => {
+  const manager = createDownloadManager({
+    invoke: async command => {
+      if (command === "download_release_asset_resilient") return { path: "app.zip", sha256: "b".repeat(64), verified: false };
+      assert.fail("unexpected " + command);
+    },
+    openPath: async () => assert.fail(),
+  });
+  const result = await manager.downloadAndOpen({ ...source, sha256: "a".repeat(64) });
+  assert.equal(result.ok, false);
+  assert.equal(result.source.verificationStatus, "failed");
+});
+
+test("cancelled download does not install a late-arriving ZIP", async () => {
+  let finish;
+  const manager = createDownloadManager({
+    invoke: async command => {
+      if (command === "download_release_asset_resilient") return new Promise(resolve => { finish = resolve; });
+      if (command === "cancel_download") return;
+      assert.fail("unexpected " + command);
+    },
+    openPath: async () => assert.fail(),
+  });
+  const pending = manager.downloadAndOpen(source);
+  await manager.cancel(source.id);
+  finish({ path: "app.zip", sha256: "a".repeat(64), verified: false });
+  assert.equal((await pending).ok, false);
+  assert.equal(manager.getState(source.id).status, "idle");
+});
+
+test("installation cannot be cancelled or restarted during the directory swap", async () => {
+  let finish, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const manager = createDownloadManager({
+    invoke: async command => {
+      if (command === "download_release_asset_resilient") return { path: "app.zip", sha256: "a".repeat(64), verified: false };
+      if (command === "portable_install") return new Promise(resolve => { finish = resolve; started(); });
+      assert.fail("unexpected " + command);
+    },
+    openPath: async () => assert.fail(),
+  });
+  const pending = manager.downloadAndOpen(source);
+  await ready;
+  await manager.cancel(source.id);
+  await manager.pause(source.id);
+  assert.equal(manager.getState(source.id).status, "installing");
+  assert.equal((await manager.downloadAndOpen(source)).ok, false);
+  finish({ version: source.version });
+  assert.equal((await pending).ok, true);
 });

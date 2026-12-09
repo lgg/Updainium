@@ -11,6 +11,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
+  import { hasUpdate as hasVersionUpdate } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
   import { pickRelease, selectReleaseAsset } from "#lib/releaseCheck";
@@ -31,7 +32,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   import Dialog, { Title as DialogTitle, Content as DialogContent, Actions as DialogActions } from "@smui/dialog";
 
   type Architecture = "auto" | "x86_64" | "aarch64" | "x86" | "arm";
-  type DownloadPhase = "closing" | "downloading" | "verifying" | "opening";
+  type DownloadPhase = "closing" | "downloading" | "verifying" | "opening" | "installing";
   type DownloadProgressEvent = {
     downloadId: string;
     phase: DownloadPhase;
@@ -107,6 +108,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let uninstalling = $state<string | null>(null);
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
   let downloadPaused = $state(false);
+  let downloadCancelling = $state(false);
   const openInstaller = (path: string) => invoke<void>("open_cached_installer", { path });
   const downloadManager = createDownloadManager({
     invoke,
@@ -354,6 +356,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   );
   const downloadPercent = $derived.by(() => {
     if (!downloadProgress) return null;
+    if (downloadProgress.phase === "installing") return null;
     if (downloadProgress.phase !== "downloading") return 100;
     if (downloadProgress.total && downloadProgress.total > 0) {
       return Math.min(100, Math.round((downloadProgress.received / downloadProgress.total) * 100));
@@ -365,7 +368,9 @@ const downloadStatusLabel = $derived(
       ? t("detail.downloadStatusClosing")
       : downloadProgress?.phase === "verifying"
         ? t("detail.downloadStatusVerifying")
-        : downloadProgress?.phase === "opening"
+        : downloadProgress?.phase === "installing"
+          ? t("portable.installing")
+          : downloadProgress?.phase === "opening"
           ? t("detail.downloadStatusOpening")
           : downloadPercent !== null
             ? t("detail.downloadStatusDownloading")
@@ -376,6 +381,7 @@ const downloadStatusLabel = $derived(
     if (downloadProgress.phase === "verifying") {
       return t("detail.downloadDetailVerifying");
     }
+    if (downloadProgress.phase === "installing") return t("portable.installingHint");
     if (downloadProgress.phase === "opening") {
       return t("detail.downloadDetailOpening");
     }
@@ -544,7 +550,7 @@ const downloadStatusLabel = $derived(
     let disposed = false;
     void listen("download-progress", (event) => {
       const progress = event.payload as DownloadProgressEvent;
-      if (progress.downloadId !== downloading) return;
+      if (progress.downloadId !== downloading || downloadManager.getState(progress.downloadId).status === "installing") return;
       downloadProgress = progress;
     }).then((stopListening) => {
       if (disposed) stopListening();
@@ -830,8 +836,8 @@ const downloadStatusLabel = $derived(
     try {
       if (source.portableDirectory) {
         if (anyOperationInFlight()) return;
-        await invoke("portable_launch", { directory: source.portableDirectory, sourceId: source.id, launchArguments: source.launchArguments ?? null, launchEnvironment: source.launchEnvironment ?? null });
-        showSnackbar(t("snackbar.appLaunched", { appName: appNameFor(source) }), 4000);
+        const launched = await invoke<boolean>("portable_launch", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, launchArguments: source.launchArguments ?? null, launchEnvironment: source.launchEnvironment ?? null });
+        showSnackbar(t(launched ? "snackbar.appLaunched" : "snackbar.appAlreadyRunning", { appName: appNameFor(source) }), 4000);
         return;
       }
       const launched = await invoke<boolean>("open_installed_app", {
@@ -862,7 +868,7 @@ const downloadStatusLabel = $derived(
 
   async function checkSource(id: string): Promise<void> {
     const source = sources.find((item) => item.id === id);
-    if (!source || !platform || checking.includes(id)) return;
+    if (!source || !platform || checking.includes(id) || (source.portableDirectory && anyOperationInFlight())) return;
     checking = [...checking, id];
     try {
       const { provider, reference } = resolveProvider(source.url);
@@ -950,9 +956,10 @@ const downloadStatusLabel = $derived(
               checkedAt: new Date().toISOString(),
               error: "",
               iconUrl: iconUrl ?? item.iconUrl,
-              downloadPath: undefined,
-              downloadedSha256: undefined,
-              hashVerified: undefined,
+              downloadPath: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadPath : undefined,
+              downloadedSha256: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadedSha256 : undefined,
+              hashVerified: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.hashVerified : undefined,
+              verificationStatus: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.verificationStatus : asset.sha256 ? "pending" : "unavailable",
             }
           : item,
       );
@@ -968,6 +975,7 @@ const downloadStatusLabel = $derived(
   }
 
   function editSource(source: TrackedSource): void {
+    if (operationInFlight(source)) return;
     editingSourceId = source.id;
     sourceUrl = source.url;
     sourceAppIdentifier = source.appIdentifier ?? "";
@@ -1033,6 +1041,19 @@ const downloadStatusLabel = $derived(
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
   }
 
+  function normalizedPortablePath(path: string): string {
+    return path.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  }
+
+  function portablePathConflicts(path: string, id: string): boolean {
+    const target = normalizedPortablePath(path);
+    return sources.some((source) => {
+      if (source.id === id || !source.portableDirectory) return false;
+      const other = normalizedPortablePath(source.portableDirectory);
+      return target === other || target.startsWith(other + "\\") || other.startsWith(target + "\\");
+    });
+  }
+
   function changeInstallMode(): void {
     if (sourcePortable) {
       sourceExtension = ".zip";
@@ -1050,7 +1071,7 @@ const downloadStatusLabel = $derived(
     if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
     downloading = source.id;
     try {
-      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id });
+      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
       await checkInstalled(source);
       await persistSources();
     } catch (error) { setSourceError(source.id, messageOf(error)); }
@@ -1083,6 +1104,7 @@ const downloadStatusLabel = $derived(
 
   async function saveSource(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    if (adding || anyOperationInFlight()) return;
     adding = true;
     try {
       const currentSource = sources.find((source) => source.id === editingSourceId);
@@ -1090,18 +1112,19 @@ const downloadStatusLabel = $derived(
       const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
       const sourceIdForSave = editingSourceId ?? crypto.randomUUID();
       if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
-        const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id });
+        const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
       if (sourcePortable) {
         if (platform?.os !== "windows" || !sourcePortableDirectory.trim()) throw new Error(t("portable.folderRequired"));
-        if (currentSource?.portableDirectory && currentSource.portableDirectory.toLowerCase() !== sourcePortableDirectory.trim().toLowerCase()) {
-          const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id });
+        if (portablePathConflicts(sourcePortableDirectory, sourceIdForSave)) throw new Error(t("portable.folderConflict"));
+        if (currentSource?.portableDirectory && normalizedPortablePath(currentSource.portableDirectory) !== normalizedPortablePath(sourcePortableDirectory)) {
+          const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
           if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
         }
-        await invoke<PortableState>("portable_state", { directory: sourcePortableDirectory.trim(), sourceId: sourceIdForSave });
+        await invoke<PortableState>("portable_state", { directory: sourcePortableDirectory.trim(), sourceId: sourceIdForSave, sourceUrl: repo.url });
       } else if (currentSource?.portableDirectory) {
-        const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id });
+        const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
       const extensionInput = sourcePortable ? ".zip" : sourceExtension.trim();
@@ -1309,7 +1332,7 @@ const downloadStatusLabel = $derived(
           updateAllProgress = progress;
         },
       });
-      const result = await manager.run(sources);
+      const result = await manager.run(sources.filter((source) => !checking.includes(source.id)));
       for (const item of result.results.filter((item) => item.ok && item.source.portableDirectory)) {
         sources = sources.map((source) => source.id === item.source.id ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus } : source);
         await checkInstalled(item.source);
@@ -1341,12 +1364,19 @@ const downloadStatusLabel = $derived(
   async function checkInstalled(source: TrackedSource): Promise<void> {
     installedCheckErrors = installedCheckErrors.filter((id) => id !== source.id);
     if (source.portableDirectory) {
+      if (platform?.os !== "windows") {
+        installedVersions[source.id] = null;
+        delete portableStates[source.id];
+        return;
+      }
       installedVersions[source.id] = undefined;
       try {
-        const state = await invoke<PortableState>("portable_state", { directory: source.portableDirectory, sourceId: source.id });
+        const state = await invoke<PortableState>("portable_state", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
+        if (!sources.some((item) => item.id === source.id && item.portableDirectory === source.portableDirectory && item.url === source.url)) return;
         portableStates[source.id] = state;
         installedVersions[source.id] = state.version;
       } catch (error) {
+        if (!sources.some((item) => item.id === source.id && item.portableDirectory === source.portableDirectory && item.url === source.url)) return;
         delete portableStates[source.id];
         installedCheckErrors = [...installedCheckErrors, source.id];
         showSnackbar(messageOf(error), 6000, "error");
@@ -1489,15 +1519,17 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return downloading === source.id || uninstalling === source.id;
+    return updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id;
   }
 
   function anyOperationInFlight(): boolean {
-    return downloading !== null || uninstalling !== null;
+    return downloading !== null || uninstalling !== null || verifying !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
     if (uninstalling === source.id) return t("installAction.uninstalling");
+    if (source.portableDirectory && installedVersions[source.id] === undefined && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
+    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
     if (downloading === source.id) return hasUpdate(source) ? t("installAction.updating") : t("installAction.installing");
     if (installedCheckErrors.includes(source.id)) {
       if (hasUpdate(source)) return t("actions.update");
@@ -1514,11 +1546,12 @@ const downloadStatusLabel = $derived(
   function canInstallOrUpdate(source: TrackedSource): boolean {
     if (!source.assetUrl || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
-    if (source.verificationStatus === "failed" || source.hashVerified === false) return false;
+    if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (
       source.appIdentifier && installedVersions[source.id] === undefined &&
       !source.lastKnownInstalledVersion && !installedCheckErrors.includes(source.id)
     ) return false;
+    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return true;
     return !(isInstalled(source) && !hasUpdate(source));
   }
 
@@ -1533,15 +1566,17 @@ const downloadStatusLabel = $derived(
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
-    if (isInstalled(source) && !hasUpdate(source)) {
+    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) {
+      if (canInstallOrUpdate(source)) await downloadAndOpen(source);
+    } else if (isInstalled(source) && !hasUpdate(source)) {
       await uninstallApp(source);
-    } else {
+    } else if (canInstallOrUpdate(source)) {
       await downloadAndOpen(source);
     }
   }
 
   async function verifySource(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || verifying === source.id) return;
+    if (!source.assetUrl || anyOperationInFlight()) return;
     verifying = source.id;
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
@@ -1597,7 +1632,7 @@ const downloadStatusLabel = $derived(
     uninstalling = source.id;
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
-      if (source.portableDirectory) await invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id });
+      if (source.portableDirectory) await invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
       else await invoke("uninstall_app", { identifier: source.appIdentifier });
       deleteResumeSession(source.id);
       sources = sources.map((item) =>
@@ -1618,6 +1653,7 @@ const downloadStatusLabel = $derived(
 
   function hasUpdate(source: TrackedSource): boolean {
     const installedVersion = installedVersionForComparison(source);
+    if (source.portableDirectory) return hasVersionUpdate(installedVersion, source.version);
     if (!installedVersion || !source.version) return false;
     const installedParts = installedVersion.match(/\d+/g)?.map(Number);
     const latestParts = source.version.match(/\d+/g)?.map(Number);
@@ -1631,9 +1667,11 @@ const downloadStatusLabel = $derived(
   }
 
   async function downloadAndOpen(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || downloading || uninstalling) return;
+    if (!source.assetUrl || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+        (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
     downloading = source.id;
     downloadPaused = false;
+    downloadCancelling = false;
     downloadProgress = null;
     sources = sources.map((item) =>
       item.id === source.id
@@ -1642,12 +1680,8 @@ const downloadStatusLabel = $derived(
     );
     try {
       const result = await downloadManager.downloadAndOpen(source);
-      if (!result.ok && result.error !== t("download.cancelled")) {
-        setSourceError(source.id, result.error ?? t("errors.downloadFailed"));
-        return;
-      }
       sources = sources.map((item) =>
-        item.id === source.id
+        item.id === source.id && item.assetUrl === source.assetUrl && item.sha256 === source.sha256
           ? {
               ...item,
               downloadPath: result.source.downloadPath,
@@ -1658,6 +1692,11 @@ const downloadStatusLabel = $derived(
           : item,
       );
       await persistSources();
+      if (!result.ok) {
+        if (result.error !== t("download.cancelled")) setSourceError(source.id, result.error ?? t("errors.downloadFailed"));
+        if (source.portableDirectory) await checkInstalled(source);
+        return;
+      }
       await checkInstalled(source);
       if (!source.portableDirectory) void watchForInstallCompletion(source);
     } catch (error) {
@@ -1668,6 +1707,7 @@ const downloadStatusLabel = $derived(
     } finally {
       downloading = null;
       downloadPaused = false;
+      downloadCancelling = false;
       downloadProgress = null;
     }
   }
@@ -1690,25 +1730,22 @@ const downloadStatusLabel = $derived(
   }
 
   async function pauseDownload(source: TrackedSource): Promise<void> {
+    if (downloadCancelling || downloadManager.getState(source.id).status !== "downloading") return;
     await downloadManager.pause(source.id);
-    downloadPaused = true;
+    downloadPaused = downloadManager.getState(source.id).status === "paused";
   }
 
   async function resumeDownload(source: TrackedSource): Promise<void> {
+    if (downloadCancelling || downloadManager.getState(source.id).status !== "paused") return;
     await downloadManager.resume(source.id);
     downloadPaused = false;
   }
 
   async function cancelDownload(source: TrackedSource): Promise<void> {
+    if (downloadCancelling || !["downloading", "paused"].includes(downloadManager.getState(source.id).status)) return;
+    downloadCancelling = true;
     await downloadManager.cancel(source.id);
     downloadPaused = false;
-    downloading = null;
-    downloadProgress = null;
-    sources = sources.map((item) =>
-      item.id === source.id
-        ? { ...item, downloadPath: undefined, downloadedSha256: undefined, hashVerified: undefined }
-        : item,
-    );
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
@@ -1723,9 +1760,13 @@ const downloadStatusLabel = $derived(
   }
 
   async function removeSource(source: TrackedSource): Promise<boolean> {
+    if (operationInFlight(source)) return false;
     if (!(await requestConfirm(t("dialogs.removeConfirm", { repo: source.repo })))) return false;
+    if (operationInFlight(source)) return false;
     deleteResumeSession(source.id);
     sources = sources.filter((item) => item.id !== source.id);
+    delete portableStates[source.id];
+    delete installedVersions[source.id];
     const nextSelection = new Set(selectedAppIds);
     nextSelection.delete(source.id);
     selectedAppIds = nextSelection;
@@ -1752,6 +1793,7 @@ const downloadStatusLabel = $derived(
   function sourceStatusLabel(source: TrackedSource): string {
     if (checking.includes(source.id)) return t("sourceStatus.checking");
     if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
+    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
     if (source.version && isInstalled(source) && !hasUpdate(source)) return t("sourceStatus.upToDate");
     if (source.version && hasUpdate(source)) return t("sourceStatus.updateAvailable");
     if (source.version) return t("sourceStatus.notInstalled");
@@ -2549,6 +2591,10 @@ const downloadStatusLabel = $derived(
             {/if}
             {#if selectedSource.portableDirectory}
               <div class="detail-asset">{t("portable.folder")}: {selectedSource.portableDirectory}</div>
+              {#if isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable}
+                <p class="app-file-hint">{t("portable.repairHint")}</p>
+                <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
+              {/if}
               {#if portableStates[selectedSource.id]?.rollback}
                 <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource)}>{t("portable.rollback")}</button>
               {/if}
@@ -2668,7 +2714,7 @@ const downloadStatusLabel = $derived(
                   {/if}
                 </div>
               {/if}
-              {#if downloading === selectedSource.id}
+              {#if downloading === selectedSource.id && downloadProgress && downloadProgress.phase !== "installing" && downloadProgress.phase !== "opening"}
                 <div class="download-controls">
                   {#if downloadPaused}
                     <Button
@@ -2676,7 +2722,7 @@ const downloadStatusLabel = $derived(
                       variant="text"
                       type="button"
                       onclick={() => resumeDownload(selectedSource)}
-                      disabled={uninstalling !== null}
+                      disabled={uninstalling !== null || downloadCancelling}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M8,19V5l11,7L8,19Zm2-7Zm0,3.35L15.25,12L10,8.65v6.7Z"/></svg>
                       {t("actions.resume")}
@@ -2687,7 +2733,7 @@ const downloadStatusLabel = $derived(
                       variant="text"
                       type="button"
                       onclick={() => pauseDownload(selectedSource)}
-                      disabled={uninstalling !== null}
+                      disabled={uninstalling !== null || downloadCancelling}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M13,19V5h6V19H13ZM5,19V5h6V19H5Zm10-2h2V7H15V17ZM7,17H9V7H7V17ZM7,7V17V7Zm8,0V17V7Z"/></svg>
                       {t("actions.pause")}
@@ -2698,16 +2744,16 @@ const downloadStatusLabel = $derived(
                     variant="text"
                     type="button"
                     onclick={() => cancelDownload(selectedSource)}
-                    disabled={uninstalling !== null}
+                    disabled={uninstalling !== null || downloadCancelling}
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#b00020" aria-hidden="true"><path d="M8,8v8V8ZM6,18V6H18V18H6Zm2-2h8V8H8v8Z"/></svg>
                     {t("actions.cancel")}
                   </Button>
                 </div>
-              {:else}
-                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={downloading !== null || uninstalling !== null}>
+              {:else if downloading !== selectedSource.id}
+                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || platform?.os !== "windows"))}>
                   <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
-                  {t("actions.downloadAsset")}
+                  {selectedSource.portableDirectory ? t("portable.installPackage") : t("actions.downloadAsset")}
                 </Button>
               {/if}
             {/if}
@@ -2730,10 +2776,10 @@ const downloadStatusLabel = $derived(
             </button>
             <button
               class="detail-install-button"
-              class:destructive={isInstalled(selectedSource) && !hasUpdate(selectedSource)}
+              class:destructive={isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
               type="button"
               onclick={() => runPrimaryAction(selectedSource)}
-              disabled={!canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource)}
+              disabled={selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource)}
             >
               {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
               {installActionLabel(selectedSource)}

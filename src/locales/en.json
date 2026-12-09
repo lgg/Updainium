@@ -14,7 +14,13 @@
     "rollbackConfirm": "Restore the previous managed version? Current user-created and modified files will be preserved when possible; conflicts will stop the operation.",
     "defaultRoot": "Default portable applications folder",
     "defaultRootHint": "Used for new portable apps only. Existing applications retain their selected folders.",
-    "resetDefault": "Reset to default"
+    "resetDefault": "Reset to default",
+    "installing": "Installing portable package",
+    "installingHint": "Preparing files and switching versions. Do not close the app.",
+    "folderConflict": "Choose a separate folder for every portable app; nested or shared folders are not supported.",
+    "repair": "Repair",
+    "repairHint": "The installed executable is missing. Reinstall the package to repair it.",
+    "installPackage": "Install / reinstall portable package"
   },
   "app": {
     "name": "Updainium",

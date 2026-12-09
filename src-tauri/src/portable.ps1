@@ -6,7 +6,7 @@ $marker = '.updainium-portable.json'
 function Fail([string]$message) { throw $message }
 function Check-Name([string]$name) {
     if (!$name -or $name -match '[<>:"/\\|?*\x00-\x1f]' -or $name -match '[ .]$' -or
-        $name -match '^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(\.|$)' -or $name -in @('.', '..')) {
+        $name -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])(\.|$)' -or $name -in @('.', '..')) {
         Fail "Unsafe Windows path component: $name"
     }
 }
@@ -17,11 +17,10 @@ function Relative-Path([string]$value) {
     return $value
 }
 function Check-Item([string]$path) {
-    if (Test-Path -LiteralPath $path) {
-        $item = Get-Item -LiteralPath $path -Force
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "Reparse points are not supported: $path" }
-        return $item
-    }
+    try { $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return $null }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "Reparse points are not supported: $path" }
+    return $item
 }
 function Check-Ancestors([string]$path) {
     $current = $path
@@ -46,8 +45,8 @@ function Safe-Tree([string]$root) { Safe-Entries $root | Where-Object { !$_.PSIs
 function Hash([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
 function Rel([string]$root, [string]$path) { $path.Substring($root.Length + 1) }
 function Read-Manifest([string]$root) {
-    if (!(Test-Path -LiteralPath $root)) { return $null }
     $item = Check-Item $root
+    if (!$item) { return $null }
     if (!$item.PSIsContainer) { Fail 'The installation path is not a folder.' }
     $file = Join-Path $root $marker
     if (!(Test-Path -LiteralPath $file)) {
@@ -57,7 +56,11 @@ function Read-Manifest([string]$root) {
     $manifestItem = Check-Item $file
     if ($manifestItem.PSIsContainer) { Fail 'Invalid portable manifest.' }
     $m = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($m.schema -ne 1 -or $m.sourceId -cne $inputData.sourceId) { Fail 'The folder belongs to a different portable application.' }
+    $sameSource = if ($m.sourceUrl) { $m.sourceUrl -ceq $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
+    if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $key)) {
+        Fail 'The folder belongs to a different portable application or installation path.'
+    }
+    if ([bool]$m.version -ne [bool]$m.executable) { Fail 'Invalid portable manifest version.' }
     $seen = @{}
     foreach ($f in $m.files) {
         $relative = Relative-Path ([string]$f.path)
@@ -101,13 +104,22 @@ function Preserve-Data([string]$old, $manifest, [string]$stage) {
         } else { Copy-Safe $f.FullName $target }
     }
 }
-function Extract-Zip([string]$archive, [string]$stage) {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+function Extract-Zip([string]$archive, [string]$stage, [string]$expectedHash) {
+    if ($expectedHash -notmatch '^[a-fA-F0-9]{64}$') { Fail 'Invalid ZIP checksum.' }
+    Add-Type -AssemblyName System.IO.Compression
+    if (![IO.Compression.ZipArchiveEntry].GetProperty('ExternalAttributes')) { Fail 'Portable ZIP extraction requires .NET Framework 4.7.2 or newer.' }
+    $stream = [IO.File]::Open($archive, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') } finally { $sha.Dispose() }
+        if ($digest -ne $expectedHash) { Fail 'Downloaded ZIP checksum changed.' }
+        $stream.Position = 0
+        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
         if ($zip.Entries.Count -gt 100000) { Fail 'ZIP has too many entries.' }
         $total = [long]0
         $names = @{}
+        $buffer = New-Object byte[] 65536
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName.Replace('/', '\')
             $isDir = $name.EndsWith('\')
@@ -124,7 +136,6 @@ function Extract-Zip([string]$archive, [string]$stage) {
             try {
                 $dst = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                 try {
-                    $buffer = New-Object byte[] 65536
                     $written = [long]0
                     while (($n = $src.Read($buffer, 0, $buffer.Length)) -gt 0) {
                         $written += $n
@@ -136,7 +147,8 @@ function Extract-Zip([string]$archive, [string]$stage) {
                 } finally { $dst.Dispose() }
             } finally { $src.Dispose() }
         }
-    } finally { $zip.Dispose() }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
 }
 function Choose-Executable([string]$root, [string]$requested, $old) {
     if (!$requested -and $old -and $old.executable -and (Test-Path -LiteralPath (Join-Path $root $old.executable) -PathType Leaf)) { $requested = $old.executable }
@@ -151,12 +163,17 @@ function Choose-Executable([string]$root, [string]$requested, $old) {
     if ($all.Count -eq 1) { return (Rel $root $all[0].FullName) }
     Fail 'No unique EXE found. Specify the executable path relative to the extracted folder.'
 }
-function Assert-Stopped([string]$root) {
+function Running-App([string]$root) {
     foreach ($process in Get-CimInstance Win32_Process -ErrorAction Stop) {
         if ($process.ExecutablePath -and $process.ExecutablePath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            Fail "Close the portable application before modifying it: $($process.Name)"
+            return $process.Name
         }
     }
+    return $null
+}
+function Assert-Stopped([string]$root) {
+    $running = Running-App $root
+    if ($running) { Fail "Close the portable application before modifying it: $running" }
 }
 function Remove-OwnedTree([string]$root) {
     if (Test-Path -LiteralPath $root) { $null = @(Safe-Entries $root); [IO.Directory]::Delete($root, $true) }
@@ -167,13 +184,94 @@ function State([string]$root, [string]$backup) {
     $executable = $null
     $version = $null
     if ($m -and $m.version -and $m.executable) {
+        $version = [string]$m.version
         $path = Join-Path $root (Relative-Path $m.executable)
         # Reject reparse points along the actual launch path, not just its root.
         Check-Ancestors ([IO.Path]::GetDirectoryName($path))
         $item = Check-Item $path
-        if ($item -and !$item.PSIsContainer) { $executable = $path; $version = [string]$m.version }
+        if ($item -and !$item.PSIsContainer) { $executable = $path }
     }
     return @{ version = $version; executable = $executable; rollback = [bool]($previous -and $previous.version) }
+}
+function Test-PackageIntact([string]$root, $manifest) {
+    if (!$manifest -or !$manifest.version -or !$manifest.executable) { return $false }
+    $null = @(Safe-Entries $root)
+    foreach ($f in $manifest.files) {
+        $path = Join-Path $root (Relative-Path $f.path)
+        if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Hash $path) -ne $f.sha256) { return $false }
+    }
+    return $true
+}
+function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
+    $transaction = Check-Item $txn
+    if (!$transaction) { return }
+    if (!$transaction.PSIsContainer) { Fail 'Invalid portable transaction directory.' }
+    $journalPath = Join-Path $txn 'transaction.json'
+    $journalItem = Check-Item $journalPath
+    if (!$journalItem) {
+        if (@(Get-ChildItem -LiteralPath $txn -Force).Count) { Fail 'Unrecognized portable transaction directory.' }
+        [IO.Directory]::Delete($txn)
+        return
+    }
+    if ($journalItem.PSIsContainer) { Fail 'Invalid portable transaction journal.' }
+    $journal = Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $sameSource = if ($journal.sourceUrl) { $journal.sourceUrl -ceq $inputData.sourceUrl } else { $journal.sourceId -ceq $inputData.sourceId }
+    if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key) {
+        Fail 'Portable transaction belongs to a different application.'
+    }
+    foreach ($child in Get-ChildItem -LiteralPath $txn -Force) {
+        if ($child.Name -notin @('transaction.json', 'stage', 'current', 'retired', 'discarded')) { Fail 'Unexpected file in portable transaction.' }
+    }
+    $stage = Join-Path $txn 'stage'
+    $current = Join-Path $txn 'current'
+    $retired = Join-Path $txn 'retired'
+    $discarded = Join-Path $txn 'discarded'
+    $stageItem = Check-Item $stage
+    $currentItem = Check-Item $current
+    $retiredItem = Check-Item $retired
+    $rootItem = Check-Item $root
+    foreach ($item in @($stageItem, $currentItem, $retiredItem)) {
+        if ($item -and !$item.PSIsContainer) { Fail 'Invalid portable transaction layout.' }
+    }
+    if ($stageItem -or !$rootItem) {
+        # The staged tree was not promoted. Restore the original installation.
+        if ($currentItem) {
+            if ($rootItem) { Fail 'Ambiguous portable recovery: both current and original directories exist.' }
+            $null = Read-Manifest $current
+            [IO.Directory]::Move($current, $root)
+        }
+        if ($retiredItem) {
+            if (Check-Item $backup) { Fail 'Ambiguous portable backup recovery.' }
+            $null = Read-Manifest $retired
+            [IO.Directory]::Move($retired, $backup)
+        }
+    } else {
+        # The stage was promoted; finish rotating the previous version before cleanup.
+        $null = Read-Manifest $root
+        if ($currentItem) {
+            $oldManifest = Read-Manifest $current
+            if (Test-PackageIntact $current $oldManifest) {
+                if (Check-Item $backup) {
+                    if ($retiredItem) { Fail 'Ambiguous portable backup rotation.' }
+                    $null = Read-Manifest $backup
+                    [IO.Directory]::Move($backup, $retired)
+                }
+                [IO.Directory]::Move($current, $backup)
+            } else {
+                if (Check-Item $discarded) { Fail 'Ambiguous portable cleanup.' }
+                [IO.Directory]::Move($current, $discarded)
+            }
+        }
+    }
+    foreach ($path in @($stage, $retired, $discarded)) { Remove-OwnedTree $path }
+    [IO.File]::Delete($journalPath)
+    [IO.Directory]::Delete($txn)
+}
+function Prepare-Launch([string]$root, [string]$backup) {
+    $state = State $root $backup
+    if (!$state.executable) { Fail 'Portable executable is missing. Reinstall the package to repair it.' }
+    $state.running = [bool](Running-App $root)
+    return $state
 }
 try {
     if ($inputData.sourceId -notmatch '^[a-zA-Z0-9_-]{1,80}$') { Fail 'Invalid portable source ID.' }
@@ -192,24 +290,28 @@ try {
         if (Test-Path -LiteralPath (Join-Path $ancestor $marker)) { Fail 'Choose a folder outside other managed applications.' }
         $ancestor = [IO.Path]::GetDirectoryName($ancestor)
     }
-    $backup = Join-Path $parent ('.updainium-previous-' + $inputData.sourceId)
-    if ($root -ieq $backup -or $root.StartsWith($backup + '\', [StringComparison]::OrdinalIgnoreCase)) { Fail 'Invalid installation directory.' }
+    if (!$inputData.sourceUrl -or $inputData.sourceUrl -notmatch '^https://[^/\s]+/.+') { Fail 'Invalid portable source URL.' }
     $algorithm = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToUpperInvariant()))).Replace('-', '') } finally { $algorithm.Dispose() }
+    $backup = Join-Path $parent ('.updainium-previous-' + $key)
+    $legacyBackup = Join-Path $parent ('.updainium-previous-' + $inputData.sourceId)
+    $txn = Join-Path $parent ('.updainium-txn-' + $key)
     $mutex = [Threading.Mutex]::new($false, "Local\UpdainiumPortable-$key")
     $locked = $false
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { Fail 'Another portable operation is in progress.' }
+        if (Check-Item $legacyBackup) {
+            if (Check-Item $backup) { Fail 'Two portable backup locations exist; resolve them before continuing.' }
+            $legacy = Read-Manifest $legacyBackup
+            if (!$legacy) { Fail 'Unrecognized legacy backup folder.' }
+            [IO.Directory]::Move($legacyBackup, $backup)
+        }
+        Recover-Transaction $txn $root $backup
         $old = Read-Manifest $root
         $previous = Read-Manifest $backup
-        if (!(Test-Path -LiteralPath $root) -and $previous) {
-            # Recover a directory swap interrupted after the old version was moved.
-            [IO.Directory]::Move($backup, $root)
-            $old = Read-Manifest $root
-            $previous = $null
-        }
         if ($inputData.operation -eq 'status') { State $root $backup | ConvertTo-Json -Compress; exit 0 }
+        if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }
         Assert-Stopped $root
         if ($old) { $null = @(Safe-Entries $root) }
@@ -218,18 +320,17 @@ try {
         if ($inputData.operation -eq 'uninstall' -and (!$old -or !$old.version)) { Fail 'No managed portable version is installed.' }
         if ((Test-Path -LiteralPath $backup) -and !$previous) { Fail 'Backup location is already occupied.' }
         [IO.Directory]::CreateDirectory($parent) | Out-Null
-        $stage = Join-Path $parent ('.updainium-stage-' + [Guid]::NewGuid().ToString('N'))
-        $retired = Join-Path $parent ('.updainium-retired-' + [Guid]::NewGuid().ToString('N'))
-        [IO.Directory]::CreateDirectory($stage) | Out-Null
-        $committed = $false
-        $oldMoved = $false
-        $backupMoved = $false
+        [IO.Directory]::CreateDirectory($txn) | Out-Null
+        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $txn 'transaction.json'), $journal, [Text.UTF8Encoding]::new($false))
+        $stage = Join-Path $txn 'stage'
+        $current = Join-Path $txn 'current'
         try {
-            $manifest = @{ schema = 1; sourceId = $inputData.sourceId; version = $null; executable = $null; files = @() }
+            [IO.Directory]::CreateDirectory($stage) | Out-Null
+            $manifest = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; version = $null; executable = $null; files = @() }
             if ($inputData.operation -eq 'install') {
                 if (!$inputData.version -or $inputData.archive -notmatch '\.zip$') { Fail 'A versioned ZIP release is required.' }
-                if ((Hash $inputData.archive) -ne $inputData.sha256) { Fail 'Downloaded ZIP checksum changed.' }
-                Extract-Zip $inputData.archive $stage
+                Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
                 $top = @(Get-ChildItem -LiteralPath $stage -Force)
                 if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
                     $wrapped = $top[0].FullName
@@ -259,19 +360,10 @@ try {
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
             Assert-Stopped $root
-            if ($previous) { [IO.Directory]::Move($backup, $retired); $backupMoved = $true }
-            if (Test-Path -LiteralPath $root) { [IO.Directory]::Move($root, $backup); $oldMoved = $true }
+            if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
             [IO.Directory]::Move($stage, $root)
-            $committed = $true
         } finally {
-            if (!$committed) {
-                if ($oldMoved -and !(Test-Path -LiteralPath $root)) { [IO.Directory]::Move($backup, $root) }
-                if ($backupMoved -and !(Test-Path -LiteralPath $backup)) { [IO.Directory]::Move($retired, $backup) }
-                Remove-OwnedTree $stage
-            } else {
-                if ($backupMoved) { try { Remove-OwnedTree $retired } catch { [Console]::Error.WriteLine($_.Exception.Message) } }
-                if ($oldMoved -and !$old) { try { Remove-OwnedTree $backup } catch { [Console]::Error.WriteLine($_.Exception.Message) } }
-            }
+            Recover-Transaction $txn $root $backup
         }
         State $root $backup | ConvertTo-Json -Compress
     } finally {

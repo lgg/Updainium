@@ -137,7 +137,9 @@ export function isEligibleForUpdateAll(
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
   if (!source || !source.assetUrl) return false;
-  if (!isVerifiedSource(source)) return false;
+  if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) return false;
+  const hasPublishedPortableHash = Boolean(source.portableDirectory && /^[a-f0-9]{64}$/i.test(source.sha256 ?? ""));
+  if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;
   if (isIgnored(source)) return false;
   if (source.skippedVersion && isSkippedVersion(source, source.version)) return false;
   const channel = source.updateChannel === "pre-release" ? "pre-release" : "stable";

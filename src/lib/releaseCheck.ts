@@ -68,10 +68,15 @@ export function selectReleaseAsset(
     if (platform.os !== "windows") return undefined;
     assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
     if (!source.assetPattern) {
-      const windows = assets.filter((asset) => /(?:^|[^a-z0-9])win(?:dows|32|64)?(?:$|[^a-z0-9])/i.test(asset.name));
-      const generic = assets.filter((asset) => !/(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios)(?:$|[^a-z0-9])/i.test(asset.name));
-      return assetForExtension(windows, ".zip", source.assetArchitecture ?? "auto", platform)
-        ?? assetForExtension(generic, ".zip", source.assetArchitecture ?? "auto", platform);
+      const foreign = /(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios|freebsd|openbsd|netbsd)(?:$|[^a-z0-9])/i;
+      const auxiliary = /(?:^|[^a-z0-9])(?:source|sources|src|debug|symbols|pdb|sdk|checksums)(?:$|[^a-z0-9])/i;
+      const windowsMarker = /(?:^|[^a-z0-9])win(?:dows|32|64)?(?:$|[^a-z0-9])/i;
+      const candidates = assets.filter((asset) => !foreign.test(asset.name) && !auxiliary.test(asset.name));
+      const windows = candidates.filter((asset) => windowsMarker.test(asset.name));
+      if (windows.length) return assetForExtension(windows, ".zip", source.assetArchitecture ?? "auto", platform);
+      // A generic ZIP may be a binary release, but multiple unlabelled ZIPs are ambiguous.
+      const compatible = candidates.filter((asset) => assetForExtension([asset], ".zip", source.assetArchitecture ?? "auto", platform));
+      return compatible.length === 1 ? compatible[0] : undefined;
     }
     source = { ...source, assetExtension: ".zip" };
   }
