@@ -75,6 +75,7 @@ pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<Strin
 pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->Result<Vec<String>,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    if operations::read_pending(&dir)?.is_some(){return Ok(vec![]);}
     let enabled=enabled_from_settings(&dir)?;
     let Ok((a,_))=active_adapter(&identity.manager,&enabled) else{return Ok(vec![])};
     let Some(mutation)=a.mutation else{return Ok(vec![])};

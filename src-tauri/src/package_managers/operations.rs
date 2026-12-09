@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::{time::Instant,fs,io::{Read,Write}};
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub command:Vec<String>,pub token:String}
@@ -10,12 +10,75 @@ pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ResultState{pub outcome:&'static str,pub installed_version:Option<String>,pub message:&'static str}
+// Device-local interlock. It is intentionally not part of portable settings or backups.
+const PENDING_FILE:&str="native-package-pending.json";
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PendingNative{
+    pub identity:PackageIdentity,
+    pub action:String,
+    pub from:Option<String>,
+    pub token:String,
+}
+impl PendingNative{
+    fn from_plan(p:&Plan)->Self{Self{identity:p.identity.clone(),action:p.action.clone(),from:p.from.clone(),token:p.token.clone()}}
+    fn valid(&self)->bool{valid_identity(&self.identity)&&matches!(self.action.as_str(),"install"|"update"|"uninstall")&&
+        !self.token.is_empty()&&self.token.len()<=128&&self.token.bytes().all(|b|b.is_ascii_digit()||b==b'-')&&
+        self.from.as_ref().is_none_or(|v|!v.is_empty()&&v.len()<=256&&!v.chars().any(char::is_control))}
+}
+pub(super) fn read_pending(dir:&Path)->Result<Option<PendingNative>,String>{
+    let path=dir.join(PENDING_FILE);
+    let meta=match fs::symlink_metadata(&path){Ok(meta)=>meta,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(_)=>return Err("Cannot inspect the pending native operation.".into())};
+    if !meta.file_type().is_file()||meta.len()>16*1024{return Err("Invalid pending native operation file. Inspect local recovery state.".into());}
+    let mut bytes=vec![];
+    fs::File::open(&path).map_err(|_|"Cannot read the pending native operation.")?.take(16*1024+1).read_to_end(&mut bytes).map_err(|_|"Cannot read the pending native operation.")?;
+    if bytes.len()>16*1024{return Err("Pending native operation exceeds its size limit.".into());}
+    let record:PendingNative=serde_json::from_slice(&bytes).map_err(|_|"Pending native operation is damaged. Inspect local recovery state.")?;
+    if !record.valid(){return Err("Pending native operation is invalid. Inspect local recovery state.".into());}
+    Ok(Some(record))
+}
+fn sync_directory(dir:&Path)->Result<(),String>{
+    #[cfg(unix)] {fs::File::open(dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot persist the native operation journal.")?;}
+    #[cfg(not(unix))] {let _=dir;}
+    Ok(())
+}
+fn begin_pending(dir:&Path,record:&PendingNative)->Result<(),String>{
+    if !record.valid(){return Err("Invalid native operation journal entry.".into());}
+    let data=serde_json::to_vec(record).map_err(|_|"Cannot encode the native operation journal.")?;
+    let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
+    #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(dir.join(PENDING_FILE)).map_err(|_|"Cannot create the native operation journal; reconcile any pending operation first.")?;
+    file.write_all(&data).and_then(|_|file.sync_all()).map_err(|_|"Cannot persist the native operation journal.")?;
+    drop(file);
+    sync_directory(dir)
+}
+fn clear_pending(dir:&Path,token:&str)->Result<(),String>{
+    let pending=read_pending(dir)?.ok_or("No pending native operation.")?;
+    if pending.token!=token{return Err("Pending native operation changed. Review it again.".into());}
+    fs::remove_file(dir.join(PENDING_FILE)).map_err(|_|"Cannot clear the native operation journal.")?;
+    sync_directory(dir)
+}
+#[tauri::command]
+pub fn package_manager_pending(app:tauri::AppHandle)->Result<Option<PendingNative>,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    read_pending(&dir)
+}
+#[tauri::command]
+pub fn package_manager_acknowledge(app:tauri::AppHandle,token:String)->Result<(),String>{
+    let state=app.state::<PackageOperations>();
+    let _guard=state.operation.try_lock().map_err(|_|"A native package operation is still active.")?;
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    // The UI obtains explicit confirmation that the external process has stopped.
+    // Acknowledgment only removes the interlock; it is not evidence of success.
+    clear_pending(&dir,&token)
+}
 fn operation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
     let a=adapter(&p.manager)?;
     let mutation=a.mutation.ok_or("Native changes are unavailable for this adapter.")?;
     mutation(p,action)
 }
 fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),String>{
+    if read_pending(dir)?.is_some(){return Err("Reconcile the unfinished native package operation first.".into());}
     let text=crate::external_store::read_settings(dir)?.ok_or("Library unavailable.")?;
     let root:serde_json::Value=serde_json::from_str(&text).map_err(|_|"Invalid library.")?;
     let source=root["sources"].as_array().and_then(|sources|sources.iter().find(|s|
@@ -99,6 +162,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
             }
         }
         // Failures after starting a mutating process are ambiguous until its installed state can be checked.
+        begin_pending(&dir,&PendingNative::from_plan(&p))?;
         let success=runner::mutate(&exe,&args);
         let after=observed(&p.identity,&enabled);
         match (success,after){
@@ -109,9 +173,33 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
                     "uninstall"=>a.observe.is_some()&&after.is_none(),
                     _=>false
                 };
+                if verified{clear_pending(&dir,&p.token)?;}
                 Ok(ResultState{outcome:if verified{"completed"}else{"reconciliation-required"},installed_version:after,message:if verified{"Native operation verified."}else{"Native process exited, but the expected package state was not verified."}})
             }
             (_,after)=>Ok(ResultState{outcome:"reconciliation-required",installed_version:after.ok().flatten(),message:"Native operation did not return a verified result. Review installed state before retrying."})
         }
     }).await.map_err(|_|"Package operation task failed; inspect native state before retrying.")?
+}
+
+#[cfg(test)]
+mod journal_tests{
+    use super::*;
+    #[test]fn pending_survives_restart_and_requires_exact_acknowledgment(){
+        let dir=runner::TempDir::new().unwrap();
+        let p=PendingNative{identity:package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity,action:"update".into(),from:Some("1".into()),token:"1-2-3".into()};
+        assert_eq!(read_pending(dir.path()).unwrap(),None);
+        begin_pending(dir.path(),&p).unwrap();
+        assert_eq!(read_pending(dir.path()).unwrap(),Some(p.clone()));
+        assert!(begin_pending(dir.path(),&p).is_err());
+        assert!(clear_pending(dir.path(),"1-2-4").is_err());
+        assert!(checked_source(dir.path(),&p.identity,"update").unwrap_err().contains("Reconcile"));
+        clear_pending(dir.path(),&p.token).unwrap();
+        assert_eq!(read_pending(dir.path()).unwrap(),None);
+    }
+    #[test]fn corrupt_journal_fails_closed(){
+        let dir=runner::TempDir::new().unwrap();
+        fs::write(dir.path().join(PENDING_FILE),b"{incomplete").unwrap();
+        assert!(read_pending(dir.path()).is_err());
+        assert!(clear_pending(dir.path(),"1").is_err());
+    }
 }

@@ -323,6 +323,8 @@ pub fn run() {
             package_managers::package_manager_actions,
             package_managers::operations::package_manager_plan,
             package_managers::operations::package_manager_apply,
+            package_managers::operations::package_manager_pending,
+            package_managers::operations::package_manager_acknowledge,
             get_platform,
             set_background_mode,
             set_tray_update_status,

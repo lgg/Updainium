@@ -371,8 +371,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let nativeActions=$state<string[]>([]);
   $effect(()=>{
     const identity=selectedSource?.package;
+    const blocked=nativePending!==null||nativeJournalError!==""||nativeBusy;
     nativeActions=[];
-    if(!identity)return;
+    if(!identity||blocked)return;
     let active=true;
     void invoke<string[]>("package_manager_actions",{identity}).then(actions=>{if(active)nativeActions=actions;}).catch(()=>{});
     return ()=>{active=false;};
@@ -554,6 +555,7 @@ const downloadStatusLabel = $derived(
   });
 
   onMount(async () => {
+    await refreshNativePending();
     try {
       await loadUserPlugins();
     } catch (error) {
@@ -637,8 +639,27 @@ const downloadStatusLabel = $derived(
   }
   type NativePlan={identity:InstalledPackage["identity"];action:string;from:string|null;command:string[];token:string};
   let nativeBusy=$state(false);
+  type PendingNative={identity:InstalledPackage["identity"];action:string;from:string|null;token:string};
+  let nativePending=$state<PendingNative|null>(null);
+  let nativeJournalError=$state("");
+  async function refreshNativePending(){
+    try{nativePending=await invoke<PendingNative|null>("package_manager_pending");nativeJournalError="";}
+    catch(error){nativeJournalError=messageOf(error);}
+  }
+  async function acknowledgeNative(){
+    const pending=nativePending;
+    if(!pending||nativeBusy||anyOperationInFlight()||updateAllInProgress)return;
+    nativeBusy=true;
+    try{
+      if(!(await requestConfirm(t("packageManagers.acknowledgeConfirm",{id:pending.identity.id,manager:pending.identity.manager}))))return;
+      await invoke("package_manager_acknowledge",{token:pending.token});
+      const source=sources.find(s=>s.package&&packageUrl(s.package)===packageUrl(pending.identity));
+      if(source)await checkInstalled(source);
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{await refreshNativePending();nativeBusy=false;}
+  }
   async function nativePackageAction(source:TrackedSource,action:"install"|"update"|"uninstall"){
-    if(!source.package||nativeBusy||anyOperationInFlight()||unresolvedInstaller()||!isSettingsFileValid())return;
+    if(!source.package||nativeBusy||nativePending||nativeJournalError||anyOperationInFlight()||unresolvedInstaller()||!isSettingsFileValid())return;
     nativeBusy=true;
     try{
       const plan=await invoke<NativePlan>("package_manager_plan",{identity:source.package,action});
@@ -651,7 +672,7 @@ const downloadStatusLabel = $derived(
       await persistSources();
       showSnackbar(result.message,6000,result.outcome==="completed"?"info":"error");
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
-    finally{nativeBusy=false;}
+    finally{await refreshNativePending();nativeBusy=false;}
   }
   function startAdd(url = ""): void {
     editingSourceId = null;
@@ -2870,6 +2891,13 @@ const downloadStatusLabel = $derived(
   </aside>
 
   <main class="main-content">
+    {#if nativePending||nativeJournalError}
+      <section role="alert" class="native-recovery">
+        <p>{nativeJournalError||t("packageManagers.pending",{id:nativePending?.identity.id??"",manager:nativePending?.identity.manager??""})}</p>
+        {#if nativePending&&!nativeJournalError}<button type="button" disabled={nativeBusy||anyOperationInFlight()||updateAllInProgress} onclick={()=>acknowledgeNative()}>{t("packageManagers.acknowledge")}</button>{/if}
+        {#if nativeJournalError}<button type="button" disabled={nativeBusy} onclick={()=>refreshNativePending()}>{t("packageManagers.retryJournal")}</button>{/if}
+      </section>
+    {/if}
     <header class="topbar" aria-label={t("status.syncStatus")}>
       <div class="sync-indicator" class:checking={checking.length > 0} aria-live="polite" aria-atomic="true">
         <span class="sync-dot" aria-hidden="true"></span>
@@ -3871,6 +3899,8 @@ aria-label={t("dialogs.checkForUpdates")}
 </div>
 
 <style>
+  .native-recovery { margin: 12px 16px; padding: 12px; border: 1px solid currentColor; border-radius: 8px; }
+  .native-recovery p { margin: 0 0 8px; }
   .detail-external-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
   .detail-external-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
   .portable-folder-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
