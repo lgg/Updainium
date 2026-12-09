@@ -370,3 +370,6 @@ and confirm the plugin command appears.
 - `src/lib/CommandPalette.svelte`
 - `src/lib/assets.ts`
 - `src-tauri/src/lib.rs`
+
+
+The runtime and release-check flow share one provider registry. Registering a plugin provider affects both paths; resetting the registry restores the built-in providers. Installed-version release notes require an exact tag match and are not substituted with the latest release's notes.

@@ -247,3 +247,39 @@ test("stable release discovery falls back only to a compatible non-draft stable 
   assert.equal(result.ok,true);
   assert.equal(result.source.version,"v1");
 });
+
+test("release flow uses the same registered provider as the application", async () => {
+  const { registerProvider, resolveProvider, resetProviders } = await import("../src/lib/providers/registry.ts");
+  const provider = {
+    id: "fixture",
+    match: url => url.hostname === "fixture.example",
+    reference: url => ({ repo: "fixture.example/a/b", url: "https://fixture.example/a/b", repositoryPath: "a/b", provider: "fixture" }),
+    repoApiUrl: () => "https://fixture.example/api/repo",
+    releaseApiUrls: () => ["https://fixture.example/api/releases"],
+    normalize: payload => payload,
+  };
+  registerProvider(provider);
+  try {
+    const customSource = {...source,url:"https://fixture.example/a/b"};
+    assert.equal(resolveProvider(customSource.url).provider,provider);
+    const result = await checkSourceFlow(customSource,platform,{
+      fetchReleaseMetadata: async urls => {
+        assert.deepEqual(urls,["https://fixture.example/api/releases"]);
+        return {tag_name:"v1", assets:[{name:"app-linux-x64.AppImage",browser_download_url:"https://fixture.example/app"}]};
+      },
+    });
+    assert.equal(result.ok,true);
+    assert.equal(result.source.version,"v1");
+  } finally { resetProviders(); }
+});
+
+test("installed notes only come from the requested non-draft release tag", async () => {
+  const { fetchReleaseNotesForVersion } = await import("../src/lib/releaseCheck.ts");
+  const load = payload => ({ fetchReleaseMetadata: async urls => {
+    assert.match(urls[0], /releases\/tags\/v1$/);
+    return payload;
+  }});
+  assert.equal(await fetchReleaseNotesForVersion(source,"v1",load({tag_name:"v2",body:"Wrong"})),undefined);
+  assert.equal(await fetchReleaseNotesForVersion(source,"v1",load({tag_name:"v1",body:"Draft",draft:true})),undefined);
+  assert.equal(await fetchReleaseNotesForVersion(source,"v1",load([{tag_name:"v2",body:"Wrong"},{tag_name:"v1",body:"Correct"}])),"Correct");
+});

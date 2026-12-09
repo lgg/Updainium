@@ -7,9 +7,7 @@ import {
   type Platform,
   type ReleaseAsset,
 } from "./assets.ts";
-import { giteaProvider } from "./providers/gitea.ts";
-import { githubProvider } from "./providers/github.ts";
-import { gitlabProvider } from "./providers/gitlab.ts";
+import { resolveProvider } from "./providers/registry.ts";
 import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
 import { getUpdateChannel } from "./updateChannels.ts";
@@ -27,27 +25,6 @@ export type ReleaseCheckResult = {
   ok: boolean;
   error?: string;
 };
-
-const providers = [githubProvider, gitlabProvider, giteaProvider];
-
-function resolveProvider(input: string | URL): { provider: (typeof providers)[number]; reference: import("./providers/types.ts").SourceReference } {
-  let url: URL;
-  try {
-    url = typeof input === "string" ? new URL(input) : input;
-  } catch {
-    throw new Error(t("validation.enterValidUrl"));
-  }
-  if (url.protocol !== "https:" || url.username || url.password) {
-    throw new Error(t("validation.httpsUrl"));
-  }
-  const provider =
-    providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1];
-  const reference = provider.reference(url);
-  if (reference.repositoryPath.split("/").length < 2) {
-    throw new Error(t("validation.publicRepository"));
-  }
-  return { provider, reference };
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -149,13 +126,16 @@ export async function fetchReleaseNotesForVersion(
 ): Promise<string | undefined> {
   if (!version?.trim()) return undefined;
   const { provider, reference } = resolveProvider(source.url);
-  const apiUrls = provider.releaseByTagApiUrls
-    ? provider.releaseByTagApiUrls(reference, version)
-    : provider.releaseApiUrls(reference);
+  if (!provider.releaseByTagApiUrls) return undefined;
   try {
-    const payload = await dependencies.fetchReleaseMetadata(apiUrls);
-    const release = provider.normalize(payload) as Release;
-    return release.body ?? undefined;
+    const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version));
+    const candidates = Array.isArray(payload) ? payload : [payload];
+    for (const candidate of candidates) {
+      if (!isRecord(candidate) || isDraftRelease(candidate)) continue;
+      const release = provider.normalize(candidate);
+      if (release.tag_name === version) return release.body ?? undefined;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
