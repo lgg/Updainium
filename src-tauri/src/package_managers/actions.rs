@@ -1,0 +1,133 @@
+//! Explicit native operations. A manager's success exit alone does not establish package state.
+use super::{directories,query::{self,ManagerQuery,QueryResult},MANAGERS};
+use serde::{Deserialize,Serialize};
+use std::{process::{Command,Stdio},sync::Mutex};
+
+static ACTION:Mutex<()>=Mutex::new(());
+#[derive(Debug,Clone,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Identity {manager:String,id:String,source:String,scope:String,variant:Option<String>}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub enum Kind {Install,Update,Uninstall}
+#[derive(Debug,Clone,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct NativeActionRequest {
+    identity:Identity,
+    kind:Kind,
+    expected_installed:Option<String>,
+    target:Option<String>,
+}
+#[derive(Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
+
+fn safe(value:&str)->bool{
+    !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&
+        value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&
+        !value.split('/').any(|p|p=="."||p=="..")
+}
+fn version_safe(value:&str)->bool{
+    !value.is_empty()&&value.len()<=256&&!value.starts_with('-')&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
+}
+fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+    let mut matched=result.packages.iter().filter(|row|row.id==identity.id&&row.source.as_deref()==Some(identity.source.as_str())&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
+    let Some(row)=matched.next()else{
+        return if result.truncated{Err("Package inventory is incomplete; absence cannot be verified.".into())}else{Ok(None)};
+    };
+    if matched.next().is_some(){return Err("Package identity is ambiguous.".into());}
+    row.version.clone().map(Some).ok_or("Package version is unavailable.".into())
+}
+fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    if !safe(&id.id)||!safe(&id.source)||!safe(&id.scope)||id.variant.as_deref().is_some_and(|v|!safe(v))||
+        request.expected_installed.as_deref().is_some_and(|v|!version_safe(v))||request.target.as_deref().is_some_and(|v|!version_safe(v)){return Err("Invalid native package identity or version.".into());}
+    if request.kind==Kind::Install && request.expected_installed.is_some() ||
+        request.kind!=Kind::Install && request.expected_installed.is_none() ||
+        request.kind==Kind::Update && request.target.is_none() ||
+        request.kind!=Kind::Update && request.target.is_some(){return Err("Invalid native operation state.".into());}
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "flatpak" if id.scope=="user" && id.id.contains('.') && !id.id.contains('/') && !id.source.contains('/') => {
+            let variant=id.variant.as_deref().ok_or("Flatpak requires exact architecture and branch.")?;
+            if variant.split('/').count()!=2{return Err("Invalid Flatpak reference.".into());}
+            let reference=format!("app/{}/{}",id.id,variant);
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"update",Kind::Uninstall=>"uninstall"});
+            push("--user");push("--noninteractive");push("--assumeyes");
+            if request.kind==Kind::Install{push(&id.source);}
+            push(&reference);
+        },
+        "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && request.kind==Kind::Update && id.variant.is_none() && !id.id.contains('/')=>{
+            push("upgrade");push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
+            push("--version");push(request.target.as_deref().ok_or("Missing target version.")?);push("--disable-interactivity");
+        },
+        "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && request.kind!=Kind::Install=>{
+            push(if request.kind==Kind::Update{"refresh"}else{"remove"});push(&id.id);
+        },
+        "apt" if id.source=="apt" && id.scope=="system" && id.variant.is_none() && id.id.split(':').count()==2 && !id.id.contains('/') && request.kind==Kind::Update=>{
+            push("--assume-yes");push("--no-remove");push("install");push("--only-upgrade");
+            push(&format!("{}={}",id.id,request.target.as_deref().ok_or("Missing target version.")?));
+        },
+        "homebrew" if matches!(id.source.as_str(),"formula"|"cask") && id.scope=="prefix" && id.variant.is_none() && id.id.split('/').count()==3 && request.kind==Kind::Update=>{
+            push("upgrade");push(if id.source=="formula"{"--formula"}else{"--cask"});push(&id.id);
+        },
+        _=>return Err("This package manager, scope or operation does not support verified native execution.".into()),
+    }
+    Ok(out)
+}
+
+fn execute(request:NativeActionRequest)->Result<NativeActionResult,String>{
+    let arguments=args(&request)?;
+    let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
+    let identity=&request.identity;
+    let descriptor=MANAGERS.iter().find(|item|item.id==identity.manager&&item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
+    let dirs=directories(std::env::var_os("PATH"),descriptor.platform);
+    let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
+    let before=observed(&query::query(&identity.manager,ManagerQuery::Installed)?,identity)?;
+    if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
+    if request.kind==Kind::Update{
+        let offered=observed(&query::query(&identity.manager,ManagerQuery::Updates)?,identity)?;
+        if offered!=request.target{return Err("Available version changed. Refresh and review the operation again.".into());}
+    }
+    // Never auto-elevate, execute shell strings, or kill a running installer midway.
+    // The blocking worker waits for the manager; the GUI remains responsive.
+    let mut command=Command::new(executable);
+    command.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
+    #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+    let exit=command.status().map_err(|_|"Could not start the native package manager.")?;
+    let after=match query::query(&identity.manager,ManagerQuery::Installed).and_then(|result|observed(&result,identity)){
+        Ok(version)=>version,
+        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
+    };
+    let matches=match request.kind{
+        Kind::Install=>after.is_some(),
+        Kind::Update=>after==request.target,
+        Kind::Uninstall=>after.is_none(),
+    };
+    if exit.success()&&matches{
+        Ok(NativeActionResult{outcome:"completed",installed_version:after,message:"Native operation completed and package state was verified.".into()})
+    }else{
+        let message=if exit.success(){"Native command exited successfully but the resulting package version differs from the approved operation."}else{"Native command reported a failure. Review the resulting package state and native manager permissions before retrying."};
+        Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:message.into()})
+    }
+}
+#[tauri::command]
+pub async fn execute_package_action(request:NativeActionRequest)->Result<NativeActionResult,String>{
+    tauri::async_runtime::spawn_blocking(move||execute(request)).await.map_err(|_|"Native package operation worker failed.".to_owned())?
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn request()->NativeActionRequest{NativeActionRequest{identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into())}}
+    #[test]fn exact_user_flatpak_reference(){
+        assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
+        let mut r=request();r.identity.scope="system".into();assert!(args(&r).is_err());
+    }
+    #[test]fn denies_flags_and_partial_pacman_upgrade(){
+        let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());
+        let mut r=request();r.identity.manager="pacman".into();assert!(args(&r).is_err());
+    }
+}

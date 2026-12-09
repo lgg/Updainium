@@ -67,7 +67,7 @@ pub(super) struct Plan {
     pub scope: Option<&'static str>,
 }
 
-fn find_executable(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, String> {
+pub(super) fn find_executable(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, String> {
     dirs.iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join(name))
         .find(|path| is_candidate(path)).ok_or_else(|| format!("Required local executable {name} was not found."))
 }

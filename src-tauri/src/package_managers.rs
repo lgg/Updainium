@@ -2,6 +2,8 @@
 use serde::Serialize;
 mod query;
 mod adapters;
+mod actions;
+pub use actions::{execute_package_action,NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
 use std::{path::{Path, PathBuf}, ffi::OsString};
 

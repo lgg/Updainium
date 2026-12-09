@@ -46,6 +46,12 @@ export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","choc
 export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   return installedPackageVersion(result,identity);
 }
+export type NativeActionKind="install"|"update"|"uninstall";
+export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
+  if(identity.manager==="flatpak")return identity.scope==="user";
+  if(identity.manager==="snap")return kind!=="install";
+  return ["winget","apt","homebrew"].includes(identity.manager)&&kind==="update";
+}
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();
   return sources.filter(source=>(source.packageIdentity?.id.split("/").at(-1)??source.repo.split("/").at(-1))?.toLowerCase()===name).map(source=>source.repo);
