@@ -109,6 +109,11 @@ mod windows {
         Ok(())
     }
     fn clean_completed(txn:&Path)->Result<(),String>{
+        fn check_tree(path:&Path)->Result<(),String>{
+            for entry in fs::read_dir(path).map_err(err)?{let entry=entry.map_err(err)?;let meta=fs::symlink_metadata(entry.path()).map_err(err)?;if meta.file_attributes()&0x400!=0{return Err("Unexpected reparse point in self-update transaction.".into());}if meta.is_dir(){check_tree(&entry.path())?;}else if !meta.is_file(){return Err("Unexpected special file in self-update transaction.".into());}}
+            Ok(())
+        }
+        check_tree(txn)?;
         // The helper may still hold its own executable open. In that case leave the
         // complete journal and both packages intact for the next launch.
         let helper=txn.join("helper.exe");
@@ -124,6 +129,13 @@ mod windows {
         if !txn.exists(){return Ok(());}
         checked_dir(&txn)?;
         let guard=lock_wait(&txn)?;
+        if !txn.join("plan.json").exists() && !txn.join("helper.exe").exists(){
+            // No journal or executable helper means no replacement could have started.
+            let allowed=["lock","old","new","plan.pending"];
+            for entry in fs::read_dir(&txn).map_err(err)?{let entry=entry.map_err(err)?;if !allowed.contains(&entry.file_name().to_string_lossy().as_ref()){return Err("Unexpected unfinished self-update files.".into());}}
+            marker(&root.join("updainium.portable"))?;
+            drop(guard);return clean_completed(&txn);
+        }
         let plan=load_plan(&txn)?;
         if !process_exited(plan.parent_pid,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
         recover(root,&txn,&plan)?;
@@ -147,8 +159,9 @@ mod windows {
             let new_hash=exact_package(&new,repo)?;
             if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
             let plan=Plan{schema:1,repository:repo.to_owned(),parent_pid:std::process::id(),old:old_hash,new:new_hash};
-            let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.json")).map_err(err)?;
+            let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.pending")).map_err(err)?;
             journal.write_all(&serde_json::to_vec(&plan).map_err(err)?).map_err(err)?;journal.sync_all().map_err(err)?;drop(journal);
+            fs::rename(txn.join("plan.pending"),txn.join("plan.json")).map_err(err)?;
             let helper=txn.join("helper.exe");
             fs::copy(root.join("updainium.exe"),&helper).map_err(err)?;
             if crate::file_digest(&helper)?!=plan.old[2]{return Err("Self-update helper verification failed.".into());}

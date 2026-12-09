@@ -11,10 +11,8 @@ export class OperationCoordinator {
     return new Promise<T>((resolve,reject)=>{
       const start=()=>{
         this.active={id,kind};
-        void Promise.resolve().then(operation).then(resolve,reject).finally(()=>{
-          this.active=null;
-          this.pending.shift()?.start();
-        });
+        const release=()=>{this.active=null;this.pending.shift()?.start();};
+        void Promise.resolve().then(operation).then(value=>{release();resolve(value);},error=>{release();reject(error);});
       };
       if(this.active)this.pending.push({id,kind,start,reject});else start();
     });

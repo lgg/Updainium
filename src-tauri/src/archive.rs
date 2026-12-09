@@ -220,7 +220,8 @@ pub fn extract_verified(archive: &Path, stage: &Path, expected_hash: &str) -> io
     if !file.metadata()?.is_file() { return Err(failure("ZIP archive is not a regular file.")); }
     let mut reader = BufReader::new(file);
     let mut digest = Sha256::new();
-    io::copy(&mut reader, &mut digest)?;
+    let mut buffer = [0u8; 64 * 1024];
+    loop { let count = reader.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
     if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected_hash) {
         return Err(failure("Downloaded ZIP checksum changed."));
     }

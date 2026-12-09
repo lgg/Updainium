@@ -205,9 +205,14 @@ function Prune-Snapshots([int]$retention, [string]$backup) {
     $primary = Read-Manifest $backup
     $keep = $retention - [int][bool]($primary -and $primary.version)
     $snapshots = @(Snapshot-List)
-    foreach ($entry in @($snapshots | Select-Object -Skip $keep)) {
+    $bytes = 0L
+    $count = 0
+    foreach ($entry in $snapshots) {
         $null = Read-Manifest $entry.path
-        Remove-OwnedTree $entry.path
+        $size = 0L
+        foreach ($file in @(Safe-Tree $entry.path)) { $size += [long]$file.Length }
+        if ($count -ge $keep -or ($bytes + $size) -gt 16GB) { Remove-OwnedTree $entry.path }
+        else { $count++; $bytes += $size }
     }
 }
 function State([string]$root, [string]$backup) {
@@ -260,7 +265,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
         Fail 'Portable transaction belongs to a different application.'
     }
     foreach ($child in Get-ChildItem -LiteralPath $txn -Force) {
-        if ($child.Name -notin @('transaction.json', 'stage', 'current', 'retired', 'discarded')) { Fail 'Unexpected file in portable transaction.' }
+        if ($child.Name -notin @('transaction.json', 'stage', 'current', 'retired', 'discarded', 'ready')) { Fail 'Unexpected file in portable transaction.' }
     }
     $stage = Join-Path $txn 'stage'
     $current = Join-Path $txn 'current'
@@ -270,6 +275,10 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     $currentItem = Check-Item $current
     $retiredItem = Check-Item $retired
     $rootItem = Check-Item $root
+    $readyPath = Join-Path $txn 'ready'
+    $readyItem = Check-Item $readyPath
+    if ($readyItem -and $readyItem.PSIsContainer) { Fail 'Invalid portable ready marker.' }
+    if ($journal.snapshotId -and !$readyItem -and $currentItem) { Fail 'Portable transaction is missing its ready marker.' }
     foreach ($item in @($stageItem, $currentItem, $retiredItem)) {
         if ($item -and !$item.PSIsContainer) { Fail 'Invalid portable transaction layout.' }
     }
@@ -303,7 +312,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
             }
         }
     }
-    if (!$stageItem -and $rootItem -and $journal.snapshotId) {
+    if (!$stageItem -and $rootItem -and $journal.snapshotId -and $readyItem) {
         $retention = [int]$journal.retention
         if ($retention -lt 1 -or $retention -gt 5) { Fail 'Invalid rollback retention in portable journal.' }
         $archived = Snapshot-Path ([string]$journal.snapshotId)
@@ -324,6 +333,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
         Prune-Snapshots $retention $backup
     }
     foreach ($path in @($stage, $retired, $discarded)) { Remove-OwnedTree $path }
+    if ($readyItem) { [IO.File]::Delete($readyPath) }
     [IO.File]::Delete($journalPath)
     [IO.Directory]::Delete($txn)
 }
@@ -379,8 +389,8 @@ try {
         Recover-Transaction $txn $root $backup
         $old = Read-Manifest $root
         $previous = Read-Manifest $backup
-        if ($inputData.operation -eq 'status') { State $root $backup | ConvertTo-Json -Compress; exit 0 }
-        if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Compress; exit 0 }
+        if ($inputData.operation -eq 'status') { State $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
+        if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }
         Assert-Stopped $root
         if ($old) { $null = @(Safe-Entries $root) }
@@ -449,12 +459,14 @@ try {
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
             Assert-Stopped $root
+            $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
             if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
             [IO.Directory]::Move($stage, $root)
         } finally {
             Recover-Transaction $txn $root $backup
         }
-        State $root $backup | ConvertTo-Json -Compress
+        State $root $backup | ConvertTo-Json -Depth 5 -Compress
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()

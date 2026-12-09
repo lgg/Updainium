@@ -193,9 +193,10 @@ export function assetForPattern(
   const expression = buildAssetPattern(pattern, mode);
   if (!expression) return undefined;
   const normalizedExtension = extension?.toLowerCase();
-  return assets.find((asset) => {
+  const matches = assets.filter((asset) => {
     const name = asset.name.toLowerCase();
     if (normalizedExtension && !name.endsWith(normalizedExtension)) return false;
     return expression.test(asset.name) && assetMatchesArchitecture(asset.name, architecture, platform);
   });
+  return matches.length === 1 ? matches[0] : undefined;
 }

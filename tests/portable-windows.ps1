@@ -24,14 +24,14 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '') {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId } | ConvertTo-Json -Compress
     $env:UPDAINIUM_PORTABLE_SCRIPT = $script
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -156,6 +156,30 @@ try {
     }
     $state = Run-Operation launch '' '' $launchDirectory
     Assert (!$state.running -and @($state.processIds).Count -eq 0) 'Exited executable still detected'
+    $sourceUrl = 'https://github.com/example/snapshot-test'
+    $sourceId = 'snapshot-test'
+    $snapDir = Join-Path $root 'Snapshots'
+    $v3 = New-Zip 'v3.zip' @{ 'App.exe' = 'version 3'; 'config.ini' = 'default' }
+    $v4 = New-Zip 'v4.zip' @{ 'App.exe' = 'version 4'; 'config.ini' = 'default' }
+    $null = Run-Operation install $v1 'v1' $snapDir $false '' 'App.exe' '' 3
+    $null = Run-Operation install $v2 'v2' $snapDir $false '' 'App.exe' '' 3
+    $null = Run-Operation install $v3 'v3' $snapDir $false '' 'App.exe' '' 3
+    $state = Run-Operation install $v4 'v4' $snapDir $false '' 'App.exe' '' 3
+    Assert (@($state.snapshots).Count -eq 3) 'Three retained versions were not listed'
+    $selected = @($state.snapshots | Where-Object { $_.version -eq 'v1' })[0]
+    Assert ($selected.id -and $selected.id -ne 'previous') 'Old snapshot has no stable identifier'
+    $snapManifest = Get-Content -LiteralPath (Join-Path $snapDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $snapTxn = Join-Path $root ('.updainium-txn-' + $snapManifest.directoryKey)
+    [IO.Directory]::CreateDirectory($snapTxn) | Out-Null
+    @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $snapManifest.directoryKey; retention = 1; snapshotId = ([DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')); selectedSnapshot = $selected.id } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $snapTxn 'transaction.json') -Encoding UTF8
+    $state = Run-Operation status '' '' $snapDir
+    Assert ($state.version -eq 'v4' -and @($state.snapshots).Count -eq 3) 'Unprepared transaction consumed retained snapshots'
+    Set-Content -LiteralPath (Join-Path $snapDir 'user.txt') -Value 'preserve'
+    $state = Run-Operation rollback '' '' $snapDir $false '' 'App.exe' '' 1 $selected.id
+    Assert ($state.version -eq 'v1') 'Selected older snapshot was not restored'
+    Assert (@($state.snapshots).Count -eq 1) 'Retention reduction was not applied'
+    Assert ((Get-Content -LiteralPath (Join-Path $snapDir 'user.txt')) -eq 'preserve') 'Rollback lost live user data'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

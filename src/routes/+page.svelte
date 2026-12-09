@@ -139,8 +139,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
   async function reconcileDetected(source:TrackedSource,detected:string) {
     const before=normalizeHistory(getSettings().operationHistory);
-    if(reconcileHistory(before,source.id,detected).length===before.length && !before.some(item=>item.sourceId===source.id&&item.outcome==="installer-opened"))return;
-    if(JSON.stringify(reconcileHistory(before,source.id,detected).map(item=>item.outcome))===JSON.stringify(before.map(item=>item.outcome)))return;
+    if(reconcileHistory(before,source.id,detected)===before)return;
     try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected)}));}
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
