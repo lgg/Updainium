@@ -3,10 +3,9 @@ use std::path::Path;
 
 pub(super) fn capabilities(manager:&str)->Vec<&'static str> {
     match manager {
-        "winget"|"msstore" => vec!["version"],
-        // Scoop's script wrappers need a separately verified execution path.
-        "scoop" => vec![],
-        "chocolatey"|"aur" => vec!["version"],
+        "winget"|"msstore" => vec!["version","installed","updates","search"],
+        "scoop"|"chocolatey" => vec!["version","installed"],
+        "aur" => vec!["version"],
         "homebrew"|"flatpak"|"snap"|"apt"|"dnf"|"pacman"|"macports" => vec!["version","installed"],
         _=>vec![],
     }.into_iter().chain(match manager {
@@ -22,11 +21,13 @@ fn plan(executable:&'static str,args:&[&str],output:Output,source:Option<&'stati
     Plan{executable,args:args.iter().map(|arg|(*arg).into()).collect(),output,source,scope}
 }
 
-pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Vec<Plan>,String>{
+pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery, major:Option<u32>)->Result<Vec<Plan>,String>{
     let primary_name=primary.file_name().and_then(|name|name.to_str()).ok_or("Invalid manager executable.")?;
     let executable=match manager {
         "winget"|"msstore"=>"winget.exe",
         "chocolatey"=>"choco.exe",
+        "scoop" if primary_name=="scoop.ps1"=>"scoop.ps1",
+        "scoop"=>"scoop.exe",
         "homebrew"=>"brew",
         "flatpak"=>"flatpak",
         "snap"=>"snap",
@@ -45,7 +46,12 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
             vec![plan(executable,&[arg],Output::Version,None,None)]
         },
         ManagerQuery::Installed => match manager {
-            "chocolatey"=>return Err("Chocolatey installed-list requires native major-version detection before execution.".into()),
+            "winget"|"msstore"=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--source",if manager=="winget"{"winget"}else{"msstore"},"--scope",scope,"--disable-interactivity"],Output::Winget,Some(if manager=="winget"{"winget"}else{"msstore"}),Some(*scope))).collect(),
+            "scoop"=>vec![plan(executable,&["export"],Output::Scoop, None,None)],
+            "chocolatey" => {
+                let args=match major {Some(1)=>vec!["list","--local-only","--limit-output","--no-progress"],Some(2)=>vec!["list","--limit-output","--no-progress"],_=>return Err("Unsupported Chocolatey major version.".into())};
+                vec![plan(executable,&args,Output::Pipe,Some("local"),Some("prefix"))]
+            },
             "homebrew"=>vec![plan("brew",&["list","--formula","--versions"],Output::Brew("formula"),Some("formula"),Some("prefix")),plan("brew",&["list","--cask","--versions"],Output::Brew("cask"),Some("cask"),Some("prefix"))],
             "flatpak"=>vec![plan("flatpak",&["list","--app","--columns=application,version,origin,installation"],Output::Flatpak,None,None)],
             "snap"=>vec![plan("snap",&["list","--color=never","--unicode=never"],Output::Snap,Some("snap"),Some("system"))],
@@ -58,6 +64,7 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
             _=>return Err("Installed-package enumeration is not implemented for this manager.".into()),
         },
         ManagerQuery::Updates=>match manager {
+            "winget"|"msstore"=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--upgrade-available","--source",if manager=="winget"{"winget"}else{"msstore"},"--scope",scope,"--disable-interactivity"],Output::WingetUpdates,Some(if manager=="winget"{"winget"}else{"msstore"}),Some(*scope))).collect(),
             "apt"=>vec![plan("apt",&["list","--upgradable"],Output::AptUpdates,Some("apt"),Some("system"))],
             "pacman"=>vec![plan("pacman",&["-Qu","--color","never"],Output::ArrowUpdates,Some("pacman"),Some("system"))],
             "macports"=>vec![plan("port",&["-q","outdated"],Output::ArrowUpdates,Some("macports"),Some("prefix"))],
@@ -68,6 +75,7 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
         ManagerQuery::Search{query}=>{
             if !valid_search(query){return Err("Enter a package name of up to 128 ASCII letters, numbers, spaces or ._+-.".into());}
             match manager {
+                "winget"|"msstore"=>vec![plan("winget.exe",&["search","--query",query,"--source",if manager=="winget"{"winget"}else{"msstore"},"--disable-interactivity"],Output::Winget,Some(if manager=="winget"{"winget"}else{"msstore"}),None)],
                 "chocolatey"=>vec![plan("choco.exe",&["search",query,"--limit-output","--no-progress"],Output::Pipe,None,None)],
                 "apt"=>{
                     let pattern=query.replace('.',"\\.").replace('+',"\\+");
@@ -88,12 +96,14 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery)->Result<Ve
 mod tests {
     use super::*;
     #[test] fn search_is_structured_and_regex_literal(){
-        let p=plans("apt",Path::new("apt-get"),&ManagerQuery::Search{query:"libstdc++".into()}).unwrap();
+        let p=plans("apt",Path::new("apt-get"),&ManagerQuery::Search{query:"libstdc++".into()},None).unwrap();
         assert_eq!(p[0].args,["search","--names-only","libstdc\\+\\+"]);
-        assert!(plans("apt",Path::new("apt-get"),&ManagerQuery::Search{query:"--help".into()}).is_err());
+        assert!(plans("apt",Path::new("apt-get"),&ManagerQuery::Search{query:"--help".into()},None).is_err());
     }
-    #[test] fn no_misleading_aur_ownership_or_winget_table(){
-        assert!(plans("aur",Path::new("yay"),&ManagerQuery::Installed).is_err());
-        assert!(plans("winget",Path::new("winget.exe"),&ManagerQuery::Installed).is_err());
+    #[test] fn no_misleading_aur_ownership_and_scoped_winget(){
+        assert!(plans("aur",Path::new("yay"),&ManagerQuery::Installed,None).is_err());
+        let plans=plans("winget",Path::new("winget.exe"),&ManagerQuery::Installed,None).unwrap();
+        assert_eq!(plans.len(),2);
+        assert_eq!(plans[0].scope,Some("user")); assert_eq!(plans[1].scope,Some("machine"));
     }
 }

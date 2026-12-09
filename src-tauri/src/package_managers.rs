@@ -17,7 +17,7 @@ struct Manager {
 const MANAGERS: &[Manager] = &[
     Manager { id: "winget", platform: "windows", executables: &["winget.exe"] },
     Manager { id: "msstore", platform: "windows", executables: &["winget.exe"] },
-    Manager { id: "scoop", platform: "windows", executables: &["scoop.exe", "scoop.cmd", "scoop.ps1"] },
+    Manager { id: "scoop", platform: "windows", executables: &["scoop.exe", "scoop.ps1"] },
     Manager { id: "chocolatey", platform: "windows", executables: &["choco.exe"] },
     Manager { id: "homebrew", platform: "macos", executables: &["brew"] },
     Manager { id: "macports", platform: "macos", executables: &["port"] },

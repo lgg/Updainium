@@ -10,6 +10,9 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
   if(!managerIds.includes(row.manager as ManagerId)||!component(row.id)||!component(row.source)||!component(row.scope))return;
   const manager=row.manager as ManagerId;
   if(manager==="flatpak" && (!["user","system"].includes(row.scope)||!/^([A-Za-z0-9_-]+\.)+[A-Za-z0-9_-]+$/.test(row.id)))return;
+  if((manager==="winget"||manager==="msstore")&&(row.source!==manager||!["user","machine"].includes(row.scope)))return;
+  if(manager==="scoop"&&(!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","machine"].includes(row.scope)))return;
+  if(manager==="chocolatey"&&(row.source!=="local"||row.scope!=="prefix"))return;
   if(manager==="homebrew"&&(!["formula","cask"].includes(row.source)||row.scope!=="prefix"))return;
   if(manager==="macports"&&(row.source!=="macports"||row.scope!=="prefix"))return;
   if(manager==="snap"&&(row.source!=="snap"||row.scope!=="system"))return;

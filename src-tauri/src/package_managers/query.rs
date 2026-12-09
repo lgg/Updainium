@@ -51,6 +51,9 @@ pub(super) enum Output {
     AptUpdates,
     ArrowUpdates,
     ChocolateyUpdates,
+    Winget,
+    WingetUpdates,
+    Scoop,
 }
 
 pub(super) struct Plan {
@@ -96,7 +99,14 @@ fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:boo
     if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
     let (stderr, err)=Capture::new()?;
-    let mut command=Command::new(executable);
+    let mut command=if executable.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("ps1")) {
+        let root=std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows system directory is unavailable.")?;
+        let powershell=root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        if !cfg!(windows)||!is_candidate(&powershell){return Err("Windows PowerShell is unavailable.".into());}
+        let mut command=Command::new(powershell);
+        command.args(["-NoLogo","-NoProfile","-NonInteractive","-File"]).arg(executable);
+        command
+    }else{Command::new(executable)};
     command.args(args).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err))
         .env("LC_ALL","C").env("LANG","C").env("NO_COLOR","1").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
@@ -184,19 +194,66 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
-            Output::Version=>None,
+            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop=>None,
         };
         if let Some(row)=row { result.push(row); if result.len()>MAX_ROWS {break;} }
     }
     result
 }
 
+fn parse_winget(text:&str,plan:&Plan)->Result<Vec<Package>,String>{
+    let lines:Vec<_>=text.lines().collect();
+    let header=lines.iter().position(|line|line.starts_with("Name ")&&line.contains(" Id ")&&line.contains(" Version")).ok_or("WinGet output is not an unambiguous English table.")?;
+    let heading=lines[header];
+    let id_start=heading.find(" Id ").ok_or("Missing WinGet ID column.")?+1;
+    let version_start=heading.find(" Version").ok_or("Missing WinGet version column.")?+1;
+    let available=heading.find(" Available").map(|n|n+1);
+    let source=heading.find(" Source").map(|n|n+1);
+    let end=available.or_else(||heading.find(" Match").map(|n|n+1)).or(source);
+    if !lines.get(header+1).is_some_and(|line|line.trim().len()>10&&line.trim().bytes().all(|b|b==b'-')){return Err("WinGet table separator is missing.".into());}
+    let mut rows=Vec::new();
+    for line in lines.iter().skip(header+2){
+        if !line.is_ascii(){continue;}
+        let Some(id)=line.get(id_start..version_start).map(str::trim) else{continue};
+        if id.contains(' ')||id.ends_with("..."){continue;}
+        let version=if matches!(plan.output,Output::WingetUpdates) {
+            available.and_then(|start|line.get(start..source.unwrap_or(line.len())))
+        }else{line.get(version_start..end.unwrap_or(line.len()))};
+        let Some(version)=version.map(str::trim).filter(|v|!v.is_empty()&&*v!="Unknown"&&!v.ends_with("..."))else{continue};
+        if let Some(start)=source{
+            if line.get(start..).map(str::trim)!=plan.source{continue;}
+        }else{continue;}
+        if let Some(row)=package(id,Some(version),plan.source,plan.scope){rows.push(row);}
+        if rows.len()>MAX_ROWS{break;}
+    }
+    Ok(rows)
+}
+
+fn parse_scoop(text:&str)->Result<Vec<Package>,String>{
+    let value:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Scoop did not return valid export JSON.")?;
+    let apps=value.get("apps").and_then(|v|v.as_array()).ok_or("Scoop export has no app array.")?;
+    let mut rows=Vec::new();
+    for app in apps{
+        let Some(id)=app.get("Name").and_then(|v|v.as_str())else{continue};
+        let Some(bucket)=app.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))else{continue};
+        let info=app.get("Info").and_then(|v|v.as_str()).unwrap_or("");
+        let scope=if info.contains("Global install"){"machine"}else{"user"};
+        if let Some(row)=package(id,app.get("Version").and_then(|v|v.as_str()),Some(bucket),Some(scope)){rows.push(row);}
+        if rows.len()>MAX_ROWS{break;}
+    }
+    Ok(rows)
+}
+
 pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {
     let descriptor=MANAGERS.iter().find(|item|item.id==manager && item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
     let dirs=directories(std::env::var_os("PATH"),descriptor.platform);
     let primary=descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?;
-    let plans=adapters::plans(manager,&primary,&request)?;
     let deadline=Instant::now()+TIMEOUT;
+    let major=if manager=="chocolatey" && matches!(&request,ManagerQuery::Installed) {
+        let output=run(&primary,&["--version".into()],deadline,false)?;
+        output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
+    }else{None};
+    let plans=adapters::plans(manager,&primary,&request,major)?;
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;
     for plan in plans {
         let exe=find_executable(plan.executable,&dirs)?;
@@ -205,7 +262,15 @@ pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String>
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
         } else {
-            packages.extend(parse(&output,&plan));
+            let rows=match plan.output {
+                Output::Winget|Output::WingetUpdates=>parse_winget(&output,&plan)?,
+                Output::Scoop=>parse_scoop(&output)?,
+                _=>parse(&output,&plan),
+            };
+            // WinGet's human-readable table may truncate or omit matches. An absent
+            // row cannot prove that a package is not installed.
+            if matches!(plan.output,Output::Winget|Output::WingetUpdates|Output::Scoop){truncated=true;}
+            packages.extend(rows);
             if packages.len()>MAX_ROWS {packages.truncate(MAX_ROWS);truncated=true;break;}
         }
     }
@@ -215,6 +280,12 @@ pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn scoop_export_distinguishes_global_and_local(){
+        let rows=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main","Info":""},{"Name":"git","Version":"3","Source":"main","Info":"Global install"},{"Name":"unsafe","Source":"https://example.com/manifest.json"}]}"#).unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0].scope.as_deref(),Some("user"));
+        assert_eq!(rows[1].scope.as_deref(),Some("machine"));
+    }
     #[test] fn rejects_search_flags_and_shell_syntax() {
         for input in ["--help","-x","foo;bar","$(id)","x\n"," x","x|y","x\\y"] { assert!(!valid_search(input),"{input}"); }
         assert!(valid_search("visual-studio code"));
