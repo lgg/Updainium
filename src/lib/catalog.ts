@@ -2,6 +2,8 @@ import type { Architecture, AssetPatternMode } from "./assets";
 import { validVersionIdentity, validSkippedVersions, type InstalledNormalization } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
+import {validPackageIdentity,packageUrl,type PackageIdentity} from "./packageIdentity.ts";
+
 export type ExternalStatus = {
   installedVersion?: string;
   latestVersion?: string;
@@ -18,6 +20,7 @@ export type TrackedSource = {
   appIdentifier?: string;
   portableDirectory?: string;
   managedPortable?: boolean;
+  package?: PackageIdentity;
   portableExecutable?: string;
   releaseCheckSucceeded?: boolean;
   externalStatus?: ExternalStatus;
@@ -155,6 +158,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     typeof source.id === "string" &&
     typeof source.repo === "string" &&
     typeof source.url === "string" &&
+    (source.package===undefined ? !source.url.startsWith("updainium-package:") : validPackageIdentity(source.package)&&packageUrl(source.package)===source.url&&!source.portableDirectory&&!source.managedPortable&&!source.appIdentifier) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&
     (source.managedPortable===undefined || typeof source.managedPortable==="boolean") &&

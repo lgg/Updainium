@@ -951,5 +951,28 @@
     "resolveInstaller": "Reconcile installer",
     "resolveConfirm": "Confirm that the external installer has closed. Its intended version was not verified; record an unresolved result and allow another operation?",
     "localIntegrity": "The file matches its original local hash. The publisher has not supplied a checksum."
+  },
+  "packageManagers": {
+    "title": "Package managers",
+    "intro": "Discover local managers without running them. Enable a manager and request an inventory to review installed packages. Nothing is installed by import.",
+    "discover": "Discover managers",
+    "available": "Available",
+    "unavailable": "Not detected",
+    "enable": "Enable on this device",
+    "inventory": "Review installed packages",
+    "noInventory": "No reliable inventory adapter yet",
+    "preview": "{manager}: {count} packages",
+    "partial": "Only identities that can be resolved reliably are shown. Absence from this list is not proof of uninstallation.",
+    "filter": "Filter packages",
+    "tracked": "Tracked",
+    "limit": "Showing the first 500 matches. Narrow the filter for more.",
+    "import": "Track {count} selected",
+    "imported": "Added {count} package records.",
+    "working": "Working…",
+    "installed": "Observed installed version",
+    "unknown": "Unknown or not in inventory",
+    "inventoryOnly": "This adapter currently tracks inventory only. Package modifications and update availability are not implemented.",
+    "refresh": "Refresh observed version",
+    "removeTracking": "Remove tracking (keep package)"
   }
 }

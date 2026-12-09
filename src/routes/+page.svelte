@@ -18,6 +18,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
+  import PackageImport from "#lib/PackageImport.svelte";
+  import {packageUrl,type InstalledPackage} from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -186,7 +188,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   function dueSources(): TrackedSource[] {
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
-    return sources.filter(source=>!isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
+    return sources.filter(source=>!source.package && !isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
   }
   async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
     for(let i=0;i<targets.length;i+=3){if(pageDisposed)break;await Promise.allSettled(targets.slice(i,i+3).map(action));}
@@ -589,11 +591,33 @@ const downloadStatusLabel = $derived(
     if (pageDisposed) return;
     ready = true;
     if (platform && isSettingsFileValid()) {
-      await checkInBatches(sources,source=>checkInstalled(source));
+      await checkInBatches(sources.filter(source=>!source.package),source=>checkInstalled(source));
       await persistSources();
     }
   });
 
+  async function importPackages(items:InstalledPackage[]):Promise<void>{
+    if(adding||anyOperationInFlight()||!isSettingsFileValid())throw new Error(t("packageManagers.working"));
+    adding=true;
+    try{
+      const seen=new Set(sources.map(s=>s.url));
+      const added:TrackedSource[]=[];
+      for(const item of items){
+        const url=packageUrl(item.identity);if(seen.has(url))continue;seen.add(url);
+        const id=crypto.randomUUID();
+        added.push({id,repo:item.identity.manager+"/"+item.identity.id,url,package:item.identity,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""});
+      }
+      if(!added.length)return;
+      if(sources.length+added.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
+      await updateSettings(current=>({...current,sources:[...sources,...added]}));
+      sources=[...sources,...added];
+      for(const source of added){
+        installedVersions[source.id]=items.find(item=>packageUrl(item.identity)===source.url)?.version;
+        installedObservedAt[source.id]=Date.now();
+      }
+      await persistSources();showLibrary();showSnackbar(t("packageManagers.imported",{count:added.length}));
+    }finally{adding=false;}
+  }
   function startAdd(url = ""): void {
     editingSourceId = null;
     sourceAppIdentifier = "";
@@ -1038,7 +1062,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canOpenInstalled(source: TrackedSource): boolean {
-    return isInstalled(source) && (!source.portableDirectory || Boolean(portableStates[source.id]?.executable))
+    return !source.package && isInstalled(source) && (!source.portableDirectory || Boolean(portableStates[source.id]?.executable))
       && !updateAllInProgress && !anyOperationInFlight();
   }
 
@@ -1086,7 +1110,7 @@ const downloadStatusLabel = $derived(
   function checkSource(id: string): Promise<void> {
     const source = sources.find((item) => item.id === id);
     const device = platform;
-    if (pageDisposed || !source || !device || (source.portableDirectory && anyOperationInFlight())) return Promise.resolve();
+    if (pageDisposed || !source || source.package || !device || (source.portableDirectory && anyOperationInFlight())) return Promise.resolve();
     const signature = releaseSignature(source);
     const previous = releaseChecks.get(id);
     if (previous?.signature === signature) return previous.promise;
@@ -1220,7 +1244,7 @@ const downloadStatusLabel = $derived(
   }
 
   function editSource(source: TrackedSource): void {
-    if (operationInFlight(source)) return;
+    if (source.package||operationInFlight(source)) return;
     editingSourceId = source.id;
     sourceUrl = source.url;
     sourceAppIdentifier = source.appIdentifier ?? "";
@@ -1716,6 +1740,14 @@ const downloadStatusLabel = $derived(
 
   async function checkInstalledImpl(source: TrackedSource, isCurrent: () => boolean): Promise<void> {
     installedCheckErrors = installedCheckErrors.filter((id) => id !== source.id);
+    if(source.package){
+      installedVersions[source.id]=undefined;
+      try{
+        const version=await invoke<string|null>("package_manager_installed",{identity:source.package});
+        if(isCurrent())installedVersions[source.id]=version;
+      }catch(error){if(isCurrent()){installedCheckErrors=[...installedCheckErrors,source.id];showSnackbar(messageOf(error),6000,"error");}}
+      return;
+    }
     if (source.portableDirectory) {
       if (platform?.os !== "windows") {
         installedVersions[source.id] = undefined;
@@ -1922,7 +1954,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!isSettingsFileValid() || (source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (source.package || !isSettingsFileValid() || (source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (
@@ -1934,7 +1966,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canUninstall(source: TrackedSource): boolean {
-    if (unresolvedInstaller() || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (source.package || unresolvedInstaller() || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory) return !isSelfPortable(source) && Boolean(installedVersions[source.id]);
     if (installedCheckErrors.includes(source.id)) return isInstalled(source);
     if (installedVersions[source.id] === undefined) {
@@ -1944,7 +1976,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
-    if (isReleaseBlocked(source)) return;
+    if (source.package || isReleaseBlocked(source)) return;
     if (isSelfPortable(source)) {
       if (canInstallOrUpdate(source)) await downloadAndOpen(source);
       return;
@@ -2081,7 +2113,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function downloadAndOpen(source: TrackedSource): Promise<boolean> {
-    if (!isSettingsFileValid() || (source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+    if (source.package || !isSettingsFileValid() || (source.managedPortable&&!source.portableDirectory) || unresolvedInstaller() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     const wasInstalled = Boolean(installedVersionForComparison(source));
     const selfUpdate = isSelfPortable(source);
@@ -2825,6 +2857,7 @@ const downloadStatusLabel = $derived(
           </div>
           {#if !editingSourceId && ready}
             <RepositorySearch onSelect={(url) => { sourceUrl = url; }} />
+            <PackageImport existing={sources.map(s=>s.url)} onImport={importPackages} disabled={adding||anyOperationInFlight()} />
           {/if}
           <form class="add-form" onsubmit={saveSource}>
             <label class="add-field">
@@ -3037,6 +3070,17 @@ const downloadStatusLabel = $derived(
               </Button>
             </div>
           </form>
+        </section>
+      {:else if selectedSource?.package}
+        {@const pkg=selectedSource.package}
+        <section class="app-detail" aria-labelledby="package-title">
+          <button type="button" class="back-button" onclick={()=>selectedSourceId=null}>{t("dialogs.backToApps")}</button>
+          <h1 id="package-title">{pkg.id}</h1>
+          <p>{pkg.manager} · {pkg.source} · {pkg.scope}</p>
+          <p>{t("packageManagers.installed")}: {installedVersions[selectedSource.id]??t("packageManagers.unknown")}</p>
+          <p>{t("packageManagers.inventoryOnly")}</p>
+          <button type="button" disabled={installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>refreshSource(selectedSource!)}>{t("packageManagers.refresh")}</button>
+          <button type="button" disabled={anyOperationInFlight()} onclick={()=>removeSource(selectedSource!)}>{t("packageManagers.removeTracking")}</button>
         </section>
       {:else if selectedSource}
         {@const repoLink = repositoryPageUrl(selectedSource.url)}

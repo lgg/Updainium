@@ -1,7 +1,7 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
 use updainium_lib::{external::{self,Cli}, external_store};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  managers [--json]\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
 fn gui_path(current: &Path) -> Result<PathBuf,String> {
     if let Some(override_path) = std::env::var_os("UPDAINIUM_GUI") {
@@ -100,6 +100,12 @@ fn protocol_command(register: bool) -> Result<serde_json::Value,String> {
 fn main() -> ExitCode {
     let args: Result<Vec<_>,_> = std::env::args_os().skip(1).map(|a|a.into_string()).collect();
     let Ok(args) = args else { eprintln!("Arguments must be valid Unicode."); return ExitCode::from(2); };
+    if args==["managers"]||args==["managers","--json"]{
+        match external_store::config_dir().and_then(|dir|updainium_lib::package_managers::enabled_from_settings(&dir)){
+            Ok(enabled)=>{println!("{}",serde_json::json!({"apiVersion":1,"managers":updainium_lib::package_managers::discover(&enabled)}));return ExitCode::SUCCESS;}
+            Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
+        }
+    }
     let command = match external::parse_cli(&args) {
         Ok(cmd) => cmd,
         Err(err) => { eprintln!("{err}"); return ExitCode::from(2); }

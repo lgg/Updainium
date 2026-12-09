@@ -129,6 +129,8 @@ struct Entry {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    package: Option<crate::package_managers::PackageIdentity>,
     installed_version: Option<String>,
     latest_version: Option<String>,
     update_state: &'static str,
@@ -157,6 +159,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     if !valid_id(&id) { return None; }
     let name = safe_text(&source["repo"], 1024)?.rsplit('/').next()?.to_owned();
     if name.is_empty() { return None; }
+    let package=serde_json::from_value::<crate::package_managers::PackageIdentity>(source["package"].clone()).ok().filter(crate::package_managers::valid_identity);
     let state = &source["externalStatus"];
     let latest = safe_text(&source["version"], 256);
     let installed = safe_text(&state["installedVersion"], 256);
@@ -175,7 +178,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
         }
     };
     Some(Entry {
-        id, name, source_url: safe_source_url(&source["url"]),
+        id, name, source_url: safe_source_url(&source["url"]), package,
         installed_version: installed, latest_version: latest,
         update_state, portable: source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
         last_checked_at: release_at, stale,

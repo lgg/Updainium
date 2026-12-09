@@ -4,6 +4,8 @@ import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type Vers
 import {isValidAssetPattern,normalizeAssetPatternMode} from "./assets.ts";
 import {normalizeAppearance,portablePluginPreferences,type AppearanceBackup} from "./backupPreferences.ts";
 
+import {validPackageIdentity,packageUrl,type PackageIdentity} from "./packageIdentity.ts";
+
 export const backupFileName = "updainium-settings.json";
 export const maxBackupBytes = 5 * 1024 * 1024;
 export const maxBackupSources = 1000;
@@ -29,6 +31,7 @@ export type BackupSource = {
   url: string;
   appIdentifier?: string;
   managedPortable?: boolean;
+  package?: PackageIdentity;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   assetPattern?: string;
@@ -91,7 +94,9 @@ export function parseBackup(text: string): Backup {
       throw new Error(t("backup.invalidApp"));
     }
     const url = new URL(source.url);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2) {
+    const pkg=source.package;
+    if(pkg!==undefined && (!validPackageIdentity(pkg)||packageUrl(pkg)!==source.url||source.managedPortable===true))throw new Error(t("backup.invalidApp"));
+    if (pkg===undefined && (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2)) {
       throw new Error(t("backup.sourcesMustBeHttps"));
     }
     const key = url.hostname === "github.com" ? url.href.toLowerCase().replace(/\/$/, "") : url.href.replace(/\/$/, "");
@@ -99,6 +104,7 @@ export function parseBackup(text: string): Backup {
     ids.add(source.id);
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
+    if(validPackageIdentity(pkg)){result.package=pkg;return result;}
     for (const key of ["appIdentifier", "assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
