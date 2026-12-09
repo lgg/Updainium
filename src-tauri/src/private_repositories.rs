@@ -1,0 +1,199 @@
+//! Explicit, repository-scoped credentials. Secrets never cross the read IPC boundary.
+use reqwest::{Client,RequestBuilder,Response,Url,header::{HeaderMap,AUTHORIZATION,ACCEPT,LOCATION,HeaderValue}};
+use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
+use std::time::Duration;
+
+#[derive(Clone,Copy,Debug,Deserialize,Serialize,PartialEq,Eq)]
+#[serde(rename_all="lowercase")]
+pub enum Provider { Github, Gitlab, Gitea }
+impl Provider {
+    fn name(self)->&'static str{match self{Self::Github=>"github",Self::Gitlab=>"gitlab",Self::Gitea=>"gitea"}}
+}
+#[derive(Clone,Debug)]
+pub struct Scope {pub provider:Provider, repo:Url, api:Url, prefix:String}
+fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s!="."&&s!=".."&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))}
+fn https(value:&str)->Result<Url,String>{
+    let url=Url::parse(value).map_err(|_|"Invalid repository URL.")?;
+    if url.scheme()!="https"||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some(){
+        return Err("Repository requests require HTTPS without embedded credentials.".into());
+    }
+    Ok(url)
+}
+impl Scope{
+    pub fn new(provider:Provider,repository:&str)->Result<Self,String>{
+        let mut repo=https(repository)?;
+        if repo.query().is_some(){return Err("Repository URL must not contain a query.".into());}
+        let parts:Vec<_>=repo.path().trim_matches('/').split('/').collect();
+        if parts.len()<2||parts.len()>16||parts.iter().any(|s|!atom(s))||
+            (provider!=Provider::Gitlab&&parts.len()!=2){
+            return Err("Use a canonical repository URL, without release or file suffixes.".into());
+        }
+        let path=parts.join("/");
+        if provider==Provider::Github&&(repo.host_str()!=Some("github.com")||repo.port().is_some()){
+            return Err("GitHub credentials are restricted to github.com.".into());
+        }
+        if provider!=Provider::Github&&matches!(repo.host_str(),Some("github.com"|"api.github.com")){
+            return Err("Select the GitHub provider for GitHub repositories.".into());
+        }
+        repo.set_path(&format!("/{path}"));
+        let mut api=repo.clone();
+        let prefix=match provider{
+            Provider::Github=>{api.set_host(Some("api.github.com")).map_err(|_|"Invalid GitHub endpoint.")?;format!("/repos/{path}")},
+            Provider::Gitlab=>format!("/api/v4/projects/{}",path.replace('/',"%2F")),
+            Provider::Gitea=>format!("/api/v1/repos/{path}"),
+        };
+        api.set_path("/");
+        Ok(Self{provider,repo,api,prefix})
+    }
+    fn key(&self)->String{
+        let repo=if self.provider==Provider::Github{self.repo.as_str().to_ascii_lowercase()}else{self.repo.to_string()};
+        format!("{:x}",Sha256::digest(format!("{}\0{}",self.provider.name(),repo).as_bytes()))
+    }
+    fn entry(&self)->Result<keyring::Entry,String>{
+        keyring::Entry::new("com.livrasand.updainium.private-repository",&self.key()).map_err(|_|"System credential store is unavailable.".into())
+    }
+    pub fn metadata_url(&self,value:&str)->Result<Url,String>{
+        let url=https(value)?;
+        if url.origin()!=self.api.origin(){return Err("Metadata endpoint is outside the authorized repository.".into());}
+        let path=url.path();
+        let normalized=if self.provider==Provider::Github{path.to_ascii_lowercase()}else{path.replace("%2f","%2F")};
+        let prefix=if self.provider==Provider::Github{self.prefix.to_ascii_lowercase()}else{self.prefix.clone()};
+        let tail=normalized.strip_prefix(&prefix).ok_or("Metadata endpoint is outside the authorized repository.")?;
+        if !(tail.is_empty()||tail=="/releases"||tail.starts_with("/releases/tags/")||
+            (self.provider==Provider::Gitlab&&tail.starts_with("/releases/"))){
+            return Err("Unsupported private metadata endpoint.".into());
+        }
+        if tail.contains("/../")||tail.contains("/assets/")||tail.contains("/downloads/")||
+            url.query_pairs().any(|(key,value)|!matches!(key.as_ref(),"per_page"|"page"|"limit")||value.parse::<u32>().is_err()){
+            return Err("Invalid private metadata endpoint.".into());
+        }
+        Ok(url)
+    }
+    pub fn asset_url(&self,value:&str)->Result<Url,String>{
+        let url=https(value)?;
+        if url.query().is_some(){return Err("Private asset URLs must not contain query credentials.".into());}
+        let path=url.path();
+        let valid=match self.provider{
+            Provider::Github=>{
+                let prefix=format!("{}/releases/assets/",self.prefix.to_ascii_lowercase());
+                url.origin()==self.api.origin()&&path.to_ascii_lowercase().strip_prefix(&prefix).is_some_and(|id|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_digit()))
+            },
+            Provider::Gitlab=>{
+                url.origin()==self.api.origin()&&path.replace("%2f","%2F").strip_prefix(&format!("{}/releases/",self.prefix))
+                    .is_some_and(|rest|rest.split_once("/downloads/").is_some_and(|(tag,file)|!tag.is_empty()&&!tag.contains('/')&&safe_path(file)))
+            },
+            Provider::Gitea=>{
+                url.origin()==self.repo.origin()&&path.strip_prefix(&format!("{}/releases/download/",self.repo.path()))
+                    .is_some_and(|rest|safe_path(rest)&&rest.split('/').count()>=2)
+            }
+        };
+        if !valid{return Err("Asset is outside the authorized repository or has no supported native download endpoint.".into());}
+        Ok(url)
+    }
+}
+fn safe_path(value:&str)->bool{
+    !value.is_empty()&&value.len()<=2048&&value.split('/').all(|s|{
+        !s.is_empty()&&s!="."&&s!=".."&&!s.to_ascii_lowercase().contains("%2e")&&!s.to_ascii_lowercase().contains("%2f")&&
+        !s.to_ascii_lowercase().contains("%5c")&&!s.to_ascii_lowercase().contains("%00")
+    })
+}
+fn valid_token(token:&str)->bool{!token.is_empty()&&token.len()<=2048&&token.bytes().all(|b|b.is_ascii_graphic())}
+pub fn auth(request:RequestBuilder,provider:Provider,token:&str)->Result<RequestBuilder,String>{
+    if !valid_token(token){return Err("Invalid repository access token.".into());}
+    let (name,value)=match provider{
+        Provider::Github=>(AUTHORIZATION,format!("Bearer {token}")),
+        Provider::Gitlab=>(reqwest::header::HeaderName::from_static("private-token"),token.to_owned()),
+        Provider::Gitea=>(AUTHORIZATION,format!("token {token}")),
+    };
+    let mut value=HeaderValue::from_str(&value).map_err(|_|"Invalid repository access token.")?;
+    value.set_sensitive(true);
+    Ok(request.header(name,value))
+}
+pub async fn token(scope:Scope)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        match scope.entry()?.get_password(){
+            Ok(value) if valid_token(&value)=>Ok(value),
+            Ok(_)|Err(keyring::Error::NoEntry)=>Err("Configure credentials for this private repository first.".into()),
+            Err(_)=>Err("Cannot read repository credentials. Unlock the system credential store.".into())
+        }
+    }).await.map_err(|_|"Credential store task failed.")?
+}
+#[tauri::command]
+pub async fn private_repository_status(provider:Provider,repository:String)->Result<bool,String>{
+    let scope=Scope::new(provider,&repository)?;
+    tauri::async_runtime::spawn_blocking(move||match scope.entry()?.get_password(){
+        Ok(value)=>Ok(valid_token(&value)),Err(keyring::Error::NoEntry)=>Ok(false),Err(_)=>Err("Cannot read repository credentials.".into())
+    }).await.map_err(|_|"Credential store task failed.")?
+}
+#[tauri::command]
+pub async fn private_repository_save(provider:Provider,repository:String,access_token:String)->Result<(),String>{
+    let scope=Scope::new(provider,&repository)?;
+    let access_token=access_token.trim().to_owned();
+    if !valid_token(&access_token){return Err("Enter a valid repository access token.".into());}
+    // Check exactly the repository the user authorized. No redirects, no secret-bearing error text.
+    let url=scope.api.join(&scope.prefix).map_err(|_|"Invalid repository endpoint.")?;
+    let client=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"Cannot create provider client.")?;
+    let response=auth(client.get(url).header("User-Agent","Updainium").header(ACCEPT,"application/json"),provider,&access_token)?
+        .send().await.map_err(|_|"Could not verify access to the private repository.")?;
+    if !response.status().is_success(){return Err(format!("Repository access verification failed (HTTP {}).",response.status().as_u16()));}
+    tauri::async_runtime::spawn_blocking(move||scope.entry()?.set_password(&access_token).map_err(|_|"Cannot save repository credentials.".into()))
+        .await.map_err(|_|"Credential store task failed.")?
+}
+#[tauri::command]
+pub async fn private_repository_clear(provider:Provider,repository:String)->Result<(),String>{
+    let scope=Scope::new(provider,&repository)?;
+    tauri::async_runtime::spawn_blocking(move||match scope.entry()?.delete_credential(){
+        Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Cannot remove repository credentials.".into())
+    }).await.map_err(|_|"Credential store task failed.")?
+}
+/// Send the authorization header only on the exact native asset endpoint.
+/// A provider-supplied signed redirect is followed without credentials, even on the same origin.
+pub async fn asset_response(scope:&Scope,url:&Url,token:&str,headers:HeaderMap)->Result<Response,String>{
+    scope.asset_url(url.as_str())?;
+    let client=Client::builder().connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"Cannot initialize private asset client.")?;
+    let mut current=url.clone();
+    for hop in 0..=8{
+        let request=client.get(current.clone()).headers(headers.clone()).header("User-Agent","Updainium").header(ACCEPT,"application/octet-stream");
+        let request=if hop==0{auth(request,scope.provider,token)?}else{request};
+        let response=request.send().await.map_err(|_|"Authenticated asset request failed.")?;
+        if response.status().is_redirection(){
+            let location=response.headers().get(LOCATION).and_then(|v|v.to_str().ok()).ok_or("Private asset redirect has no destination.")?;
+            current=current.join(location).map_err(|_|"Invalid private asset redirect.")?;
+            https(current.as_str())?;
+            // No Authorization or PRIVATE-TOKEN is ever forwarded to the redirect.
+            // A login page is not a successful asset response.
+            if current.path().ends_with("/login")||current.path().ends_with("/sign_in"){return Err("Private asset endpoint requires unsupported interactive sign-in.".into());}
+            continue;
+        }
+        if !response.status().is_success(){return Err(format!("Private asset access failed (HTTP {}).",response.status().as_u16()));}
+        let content=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        if content.starts_with("text/html")||content.starts_with("application/json"){return Err("The provider returned metadata or a sign-in page instead of the release asset.".into());}
+        return Ok(response);
+    }
+    Err("Private asset redirect limit exceeded.".into())
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn scope_blocks_wrong_repo_host_port_and_secret_urls(){
+        let scope=Scope::new(Provider::Github,"https://github.com/acme/app").unwrap();
+        assert!(scope.metadata_url("https://api.github.com/repos/acme/app/releases?per_page=20").is_ok());
+        assert!(scope.asset_url("https://api.github.com/repos/acme/app/releases/assets/123").is_ok());
+        for url in ["https://api.github.com/repos/acme/app2/releases","https://api.github.com:8443/repos/acme/app/releases",
+            "https://api.github.com/repos/acme/app/releases?token=secret","https://evil.test/repos/acme/app/releases"]{
+            assert!(scope.metadata_url(url).is_err());
+        }
+        assert!(scope.asset_url("https://api.github.com/repos/acme/other/releases/assets/123").is_err());
+        assert!(scope.asset_url("https://api.github.com/repos/acme/app/releases/assets/123?token=secret").is_err());
+    }
+    #[test]fn gitlab_and_gitea_have_distinct_scopes(){
+        let gitlab=Scope::new(Provider::Gitlab,"https://git.example/group/sub/app").unwrap();
+        assert!(gitlab.asset_url("https://git.example/api/v4/projects/group%2Fsub%2Fapp/releases/v1/downloads/bin/a.zip").is_ok());
+        assert!(gitlab.asset_url("https://git.example/api/v4/projects/group%2Fsub%2Fother/releases/v1/downloads/a.zip").is_err());
+        let gitea=Scope::new(Provider::Gitea,"https://git.example/acme/app").unwrap();
+        assert!(gitea.asset_url("https://git.example/acme/app/releases/download/v1/a.zip").is_ok());
+        assert!(gitea.asset_url("https://git.example/acme/other/releases/download/v1/a.zip").is_err());
+    }
+}

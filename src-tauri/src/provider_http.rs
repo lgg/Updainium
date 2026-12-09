@@ -123,8 +123,8 @@ impl Failure {
     }
 }
 
-async fn fetch_one(state: &mut State, client: &Client, url: Url, token: Option<&str>, search: bool) -> Result<Page,Failure> {
-    let key = format!("{}|{}",url.as_str(),auth_scope(token));
+async fn fetch_one(state: &mut State, client: &Client, url: Url, token: Option<&str>, search: bool, private_provider: Option<crate::private_repositories::Provider>) -> Result<Page,Failure> {
+    let key = format!("{}|{}|{:?}",url.as_str(),auth_scope(token),private_provider);
     let budget = rate_key(&url,token,search);
     if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
         if entry.time.elapsed() < TTL {
@@ -141,7 +141,11 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, token: Option<&
     }
     let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
     let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
-    if let Some(token) = token { request = request.bearer_auth(token); }
+    if let Some(token) = token {
+        request=if let Some(provider)=private_provider{
+            crate::private_repositories::auth(request,provider,token).map_err(Failure::Other)?
+        }else{request.bearer_auth(token)};
+    }
     if let Some(entry) = &old {
         if let Some(etag) = &entry.etag { request = request.header(IF_NONE_MATCH,etag.clone()); }
         if let Some(modified) = &entry.last_modified { request = request.header(IF_MODIFIED_SINCE,modified.clone()); }
@@ -223,14 +227,33 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     let mut state = cache.0.lock().await;
     for url in urls {
         let credential = if github_url(&url) {token.as_deref()} else {None};
-        let result = fetch_one(&mut state,&client,url.clone(),credential,search).await;
+        let result = fetch_one(&mut state,&client,url.clone(),credential,search,None).await;
         let result = if matches!(result,Err(Failure::Unauthorized)) && credential.is_some() && matches!(mode,Mode::PublicTracking) {
-            fetch_one(&mut state,&client,url,None,false).await
+            fetch_one(&mut state,&client,url,None,false,None).await
         } else {result};
         match result {
             Ok(page) => return Ok(page),
             Err(Failure::NotFound) => continue,
             Err(error) => return Err(error.message()),
+        }
+    }
+    Err(Failure::NotFound.message())
+}
+
+#[tauri::command]
+pub async fn fetch_private_provider_page(provider:crate::private_repositories::Provider,repository:String,api_urls:Vec<String>,
+    cache:tauri::State<'_,PageCache>)->Result<Page,String>{
+    use crate::private_repositories as private;
+    if api_urls.is_empty()||api_urls.len()>5{return Err("Invalid private endpoint list.".into());}
+    let scope=private::Scope::new(provider,&repository)?;
+    let urls=api_urls.iter().map(|value|scope.metadata_url(value)).collect::<Result<Vec<_>,_>>()?;
+    let token=private::token(scope).await?;
+    let client=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"Cannot initialize private provider client.")?;
+    let mut state=cache.0.lock().await;
+    for url in urls{
+        match fetch_one(&mut state,&client,url,Some(&token),false,Some(provider)).await{
+            Ok(page)=>return Ok(page),Err(Failure::NotFound)=>continue,Err(error)=>return Err(error.message())
         }
     }
     Err(Failure::NotFound.message())

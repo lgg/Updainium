@@ -12,6 +12,7 @@ use std::{
 };
 pub mod archive;
 mod provider_http;
+mod private_repositories;
 mod backup;
 mod cache_permissions;
 mod deep_link;
@@ -315,6 +316,10 @@ pub fn run() {
             github::github_api_token_save,
             github::github_api_token_clear,
             github::github_api_token_validate,
+            private_repositories::private_repository_status,
+            private_repositories::private_repository_save,
+            private_repositories::private_repository_clear,
+            provider_http::fetch_private_provider_page,
             package_managers::package_manager_discover,
             package_managers::package_manager_inventory,
             package_managers::package_manager_installed,
