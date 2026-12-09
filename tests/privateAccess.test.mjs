@@ -25,3 +25,9 @@ test("backup preserves private source type but not credential fields",()=>{
   const backup=createBackup({sources:[{id:"a",repo:"a/b",url:"https://github.com/a/b",privateProvider:"github",token:"secret"}],backgroundEnabled:false});
   assert.equal(backup.sources[0].privateProvider,"github");assert.ok(!JSON.stringify(backup).includes("secret"));
 });
+
+test("public assets must be valid HTTPS URLs without embedded credentials",()=>{
+  const source={url:"https://github.com/a/b"};
+  for(const url of ["http://example.com/a.exe","https://user:pass@example.com/a.exe","https://example.com/a.exe?token=secret","https://example.com/a.exe#fragment","not-a-url"])assert.equal(privateAssetUrl(source,{browser_download_url:url}),undefined);
+  assert.equal(privateAssetUrl(source,{browser_download_url:"https://example.com/a.exe?download=1"}),"https://example.com/a.exe?download=1");
+});

@@ -132,6 +132,29 @@ impl Failure {
     }
 }
 
+// Project only confirmed public repositories before the response reaches the cache or WebView.
+fn public_search_payload(payload:Value)->Result<Value,Failure>{
+    let items=payload.get("items").and_then(Value::as_array).ok_or_else(||Failure::Other("GitHub returned an invalid repository search response.".into()))?;
+    let mut public=Vec::new();
+    let mut dropped=false;
+    for row in items{
+        if row.get("private").and_then(Value::as_bool)!=Some(false)||row.get("visibility").is_some_and(|v|v.as_str()!=Some("public")){
+            dropped=true;continue;
+        }
+        let (Some(name),Some(url))=(row.get("full_name").and_then(Value::as_str),row.get("html_url").and_then(Value::as_str))else{dropped=true;continue;};
+        let Ok(parsed)=validated_url(url)else{dropped=true;continue;};
+        let segments:Vec<_>=name.split('/').collect();
+        if parsed.origin().ascii_serialization()!="https://github.com"||parsed.query().is_some()||segments.len()!=2||
+            segments.iter().any(|part|part.is_empty()||!part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))||
+            !parsed.path().strip_prefix('/').is_some_and(|path|path.eq_ignore_ascii_case(name)){
+            dropped=true;continue;
+        }
+        let description=row.get("description").and_then(Value::as_str).map(|value|value.chars().take(500).collect::<String>());
+        public.push(serde_json::json!({"private":false,"full_name":name,"html_url":parsed.as_str(),"description":description}));
+    }
+    Ok(serde_json::json!({"items":public,"incomplete_results":dropped||payload.get("incomplete_results").and_then(Value::as_bool)==Some(true)}))
+}
+
 async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
     let token=credential.map(|value|value.token.as_str());
     let key = format!("{}|{}|{}|{:?}",url.as_str(),auth_scope(token),private,credential.map(|value|value.provider));
@@ -205,6 +228,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
         return Err(Failure::Other(format!("Provider API returned HTTP {}.",status.as_u16())));
     }
     let payload: Value = serde_json::from_slice(&body).map_err(|_| Failure::Other("Provider returned invalid JSON.".into()))?;
+    let payload=if search{public_search_payload(payload)?}else{payload};
     let page = Page { payload, has_next: has_next(&headers,&url), fetched_at: now_epoch(), cached:false };
     put_cache(state,key,Cached {page:page.clone(),time:Instant::now(),etag:headers.get(ETAG).cloned(),last_modified:headers.get(LAST_MODIFIED).cloned()});
     Ok(page)
@@ -296,6 +320,21 @@ pub async fn search_github_repositories(app:tauri::AppHandle, query: String, pag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_projection_never_exports_private_or_unconfirmed_rows(){
+        let payload=serde_json::json!({"total_count":9,"items":[
+            {"private":false,"visibility":"public","full_name":"a/b","html_url":"https://github.com/a/b","description":"visible","owner":{"email":"not-exported"}},
+            {"private":true,"full_name":"secret/private","html_url":"https://github.com/secret/private"},
+            {"full_name":"secret/unknown","html_url":"https://github.com/secret/unknown"},
+            {"private":false,"visibility":"internal","full_name":"secret/internal","html_url":"https://github.com/secret/internal"},
+            {"private":false,"full_name":"a/b","html_url":"https://github.com/other/b"}
+        ]});
+        let projected=public_search_payload(payload).ok().unwrap();
+        assert_eq!(projected["items"].as_array().unwrap().len(),1);
+        assert_eq!(projected["incomplete_results"],true);
+        let text=projected.to_string();assert!(!text.contains("secret")&&!text.contains("not-exported")&&!text.contains("total_count"));
+        assert!(public_search_payload(serde_json::json!({})).is_err());
+    }
     #[test]
     fn search_requires_the_persisted_device_preference() {
         let settings=|mode:Option<&str>| serde_json::json!({"version":1,"sources":[],"plugins":{"repositorySearch":{"mode":mode}}});

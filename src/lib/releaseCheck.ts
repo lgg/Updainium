@@ -47,7 +47,7 @@ export function selectReleaseAsset(
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
-  if(source.privateProvider)assets=assets.filter(asset=>Boolean(privateAssetUrl(source,asset)));
+  assets=assets.filter(asset=>Boolean(privateAssetUrl(source,asset)));
   if (source.portableDirectory) {
     if (platform.os !== "windows") return undefined;
     assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
@@ -147,9 +147,9 @@ export async function fetchReleaseNotesForVersion(
   dependencies: Pick<ReleaseCheckDependencies, "fetchReleaseMetadata">,
 ): Promise<string | undefined> {
   if (!version?.trim()) return undefined;
-  const { provider, reference } = resolveProvider(source.url,source.privateProvider);
-  if (!provider.releaseByTagApiUrls) return undefined;
   try {
+    const { provider, reference } = resolveProvider(source.url,source.privateProvider);
+    if (!provider.releaseByTagApiUrls) return undefined;
     const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version),privateAccess(source));
     const candidates = Array.isArray(payload) ? payload : [payload];
     for (const candidate of candidates) {

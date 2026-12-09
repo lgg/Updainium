@@ -303,3 +303,9 @@ test("release verification is retained only for the same release and asset ident
     assert.equal(result.source.signatureIdentity,retain?"previous":undefined);
   }
 });
+
+test("optional release notes fail closed if the provider cannot be resolved",async()=>{
+  let called=false;
+  const result=await fetchReleaseNotesForVersion({url:"not-a-url"},"v1",{fetchReleaseMetadata:async()=>{called=true;return {};}});
+  assert.equal(result,undefined);assert.equal(called,false);
+});

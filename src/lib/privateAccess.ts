@@ -9,8 +9,14 @@ export function privateArgs(source:PrivateSource):{privateAccess?:PrivateAccess}
   const access=privateAccess(source);return access?{privateAccess:access}:{};
 }
 export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url:string;apiUrl?:string}):string|undefined{
-  if(!source.privateProvider)return asset.browser_download_url;
   try{
+    if(!source.privateProvider){
+      const target=new URL(asset.browser_download_url);
+      if(target.protocol!=="https:"||target.username||target.password||target.hash)return undefined;
+      // Signed public download links may carry query parameters; reject explicit credentials.
+      if([...target.searchParams.keys()].some(key=>/^(token|access_token|private_token|api_key|apikey|password|auth|authorization)$/i.test(key)))return undefined;
+      return target.href;
+    }
     const repo=new URL(source.url);
     const target=new URL(source.privateProvider==="github"?asset.apiUrl??"":asset.browser_download_url);
     if(target.protocol!=="https:"||target.username||target.password||target.search||target.hash)return undefined;
