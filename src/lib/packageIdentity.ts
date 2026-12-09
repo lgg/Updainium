@@ -67,7 +67,7 @@ export function nativeActionSupported(identity:PackageIdentity,kind:NativeAction
   if(identity.manager==="flatpak")return identity.scope==="user";
   if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop"&&kind==="update";
   if(identity.manager==="snap")return kind!=="install";
-  return ["apt","homebrew","macports"].includes(identity.manager)&&kind==="update";
+  return ["apt","homebrew","macports"].includes(identity.manager)||identity.manager==="chocolatey"&&identity.id.toLowerCase()!=="chocolatey"&&kind==="update";
 }
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();

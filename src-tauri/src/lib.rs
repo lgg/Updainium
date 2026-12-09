@@ -1683,14 +1683,18 @@ async fn download_release_asset_resilient(
             // Authentication failures or ambiguous redirects are never retried anonymously.
             let range=(received>0).then(||format!("bytes={received}-"));
             let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
-            Ok(private_provider::download(scope,credential,parsed_url.clone(),range,validator).await?)
-        }else{request.send().await};
+            match private_provider::download(scope,credential,parsed_url.clone(),range,validator).await{
+                Ok(response)=>Ok(response),
+                Err(private_provider::DownloadError::Transient(message))=>Err(message),
+                Err(private_provider::DownloadError::Rejected(message))=>return Err(message),
+            }
+        }else{request.send().await.map_err(|error|error.without_url().to_string())};
         let mut response = match response_result {
             Ok(resp) => resp,
             Err(error) => {
                 if attempt >= max_retries {
                     return Err(format!(
-                        "Download failed after {max_retries} attempts: {}", error.without_url()
+                        "Download failed after {max_retries} attempts: {}", error
                     ));
                 }
                 let delay = backoff_delay(attempt);

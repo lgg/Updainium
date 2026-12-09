@@ -67,6 +67,13 @@ fn client(private: bool) -> Result<Client,String> {
         })).build().map_err(|_| "Could not initialize provider HTTP client.".into())
 }
 fn github_url(url: &Url) -> bool { url.host_str() == Some("api.github.com") && url.port().is_none() }
+fn github_credential_endpoint(url:&Url)->bool{
+    if !github_url(url){return false;}
+    if url.path()=="/search/repositories"{return true;}
+    let parts:Vec<_>=url.path().split('/').collect();
+    let name=|value:&str|!value.is_empty()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b));
+    matches!(parts.as_slice(),["","repos",owner,repo] | ["","repos",owner,repo,"releases"] if name(owner)&&name(repo))||matches!(parts.as_slice(),["","repos",owner,repo,"releases","tags",tag] if name(owner)&&name(repo)&&!tag.is_empty())
+}
 fn auth_scope(token: Option<&str>) -> String {
     token.map(|token| format!("{:x}", Sha256::digest(token.as_bytes()))).unwrap_or_else(|| "anonymous".into())
 }
@@ -124,9 +131,9 @@ impl Failure {
     }
 }
 
-async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool) -> Result<Page,Failure> {
+async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
     let token=credential.map(|value|value.token.as_str());
-    let key = format!("{}|{}",url.as_str(),auth_scope(token));
+    let key = format!("{}|{}|{}|{:?}",url.as_str(),auth_scope(token),private,credential.map(|value|value.provider));
     let budget = rate_key(&url,token,search);
     if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
         if entry.time.elapsed() < TTL {
@@ -215,7 +222,7 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         for url in &urls {scope.validate_metadata(url)?;}
     }
     let private_credential=if let Some(scope)=&private_scope{Some(scope.credential(tokens).await?)}else{None};
-    let token = if private_scope.is_none() && urls.iter().any(github_url) {
+    let token = if private_scope.is_none() && urls.iter().any(github_credential_endpoint) {
         match github::api_token(tokens.clone()).await {
             Ok(token) => token,
             Err(_) if matches!(mode,Mode::PublicTracking) => None,
@@ -226,15 +233,15 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         if token.is_none() { return Err("Configure a GitHub API token or explicitly enable anonymous search.".into()); }
     }
     let public_credential=token.map(|token|Credential{provider:Provider::Github,token});
-    let client = client(private_scope.is_some())?;
+    let client = client(private_scope.is_some()||public_credential.is_some())?;
     // One bounded request at a time: duplicate callers use the cached page, and concurrent
     // refreshes cannot race past the provider's recorded rate-limit state.
     let mut state = cache.0.lock().await;
     for url in urls {
-        let credential = private_credential.as_ref().or_else(|| if github_url(&url) {public_credential.as_ref()} else {None});
-        let result = fetch_one(&mut state,&client,url.clone(),credential,search).await;
+        let credential = private_credential.as_ref().or_else(|| if github_credential_endpoint(&url) {public_credential.as_ref()} else {None});
+        let result = fetch_one(&mut state,&client,url.clone(),credential,search,private_scope.is_some()).await;
         let result = if matches!(result,Err(Failure::Unauthorized)) && credential.is_some() && private_scope.is_none() && matches!(mode,Mode::PublicTracking) {
-            fetch_one(&mut state,&client,url,None,false).await
+            fetch_one(&mut state,&client,url,None,false,false).await
         } else {result};
         match result {
             Ok(page) => return Ok(page),
@@ -277,6 +284,9 @@ mod tests {
         assert!(github_url(&validated_url("https://api.github.com/repos/a/b/releases").unwrap()));
         assert!(!github_url(&validated_url("https://api.github.com.example.org/a").unwrap()));
         assert!(!github_url(&validated_url("https://api.github.com:8443/a").unwrap()));
+        assert!(github_credential_endpoint(&validated_url("https://api.github.com/repos/a/b/releases").unwrap()));
+        assert!(!github_credential_endpoint(&validated_url("https://api.github.com/user/repos").unwrap()));
+        assert!(!github_credential_endpoint(&validated_url("https://api.github.com/repos/a/b/contents/private").unwrap()));
     }
     #[test]
     fn rate_limits_and_page_headers_are_interpreted() {

@@ -122,8 +122,10 @@ impl Scope{
 pub fn apply(request:RequestBuilder,credential:&Credential)->RequestBuilder{
     match credential.provider{
         Provider::Github=>request.bearer_auth(&credential.token),
-        Provider::Gitlab=>request.header("PRIVATE-TOKEN",credential.token.as_str()),
-        Provider::Gitea=>request.header("Authorization",format!("token {}",credential.token)),
+        Provider::Gitlab|Provider::Gitea=>{
+            let (name,value)=if credential.provider==Provider::Gitlab{("PRIVATE-TOKEN",credential.token.clone())}else{("Authorization",format!("token {}",credential.token))};
+            match reqwest::header::HeaderValue::from_str(&value){Ok(mut header)=>{header.set_sensitive(true);request.header(name,header)},Err(_)=>request.header(name,"\n")}
+        },
     }
 }
 fn entry(provider:Provider,base:&Url)->Result<keyring::Entry,String>{
@@ -184,7 +186,12 @@ pub async fn private_provider_clear(provider:Provider,provider_origin:String)->R
 fn github_storage(url:&Url)->bool{
     matches!(url.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github-releases.githubusercontent.com"))&&url.port().is_none()
 }
-pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Option<String>,if_range:Option<String>)->Result<Response,String>{
+#[derive(Debug)]
+pub enum DownloadError{Transient(String),Rejected(String)}
+impl From<String> for DownloadError{fn from(value:String)->Self{Self::Rejected(value)}}
+impl From<&str> for DownloadError{fn from(value:&str)->Self{Self::Rejected(value.into())}}
+impl From<DownloadError> for String{fn from(value:DownloadError)->Self{match value{DownloadError::Transient(message)|DownloadError::Rejected(message)=>message}}}
+pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Option<String>,if_range:Option<String>)->Result<Response,DownloadError>{
     scope.validate_asset(&initial)?;
     let client=Client::builder().user_agent("Updainium").connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"Could not initialize private download.")?;
     let mut url=initial;let mut authenticate=true;
@@ -193,7 +200,7 @@ pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Opti
         if authenticate{request=apply(request,credential);}
         if let Some(value)=&range{request=request.header(RANGE,value.as_str());}
         if let Some(value)=&if_range{request=request.header(IF_RANGE,value.as_str());}
-        let response=request.send().await.map_err(|_|"Private asset download request failed.")?;
+        let response=request.send().await.map_err(|error|if error.is_timeout()||error.is_connect(){DownloadError::Transient("Private asset connection failed or timed out.".into())}else{DownloadError::Rejected("Private asset download request failed.".into())})?;
         if response.status().is_redirection(){
             let location=response.headers().get(LOCATION).and_then(|v|v.to_str().ok()).ok_or("Provider returned an invalid download redirect.")?;
             let next=url.join(location).map_err(|_|"Provider returned an invalid download redirect.")?;
