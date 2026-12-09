@@ -46,6 +46,7 @@ export function resolveProvider(input: string | URL, privateProvider?: "github"|
   if (url.protocol !== "https:" || url.username || url.password) {
     throw new Error(t("validation.httpsUrl"));
   }
+  if(privateProvider&&(url.search||url.hash))throw new Error("Private repository URLs cannot contain query parameters or fragments.");
   const provider =
     privateProvider ? builtInProviders.find(candidate=>candidate.id===privateProvider)! :
       (providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1]);

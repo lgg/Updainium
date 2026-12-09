@@ -173,7 +173,7 @@ pub(super) fn protect_remove(exe:&Path,p:&PackageIdentity)->Result<(),String>{
     let output=query(exe,&["-W","-f=${Essential}\t${Priority}\n","--",&p.id])?;
     let line=output.trim_end_matches(['\r','\n']);
     let (essential,priority)=line.split_once('\t').ok_or("Cannot establish package removal safety.")?;
-    if line.contains('\n')||essential=="yes"||matches!(priority,"required"|"important"){return Err("Essential or system-critical packages cannot be removed through Updainium.".into());}
+    if line.contains('\n')||!matches!(essential,""|"no")||!matches!(priority,"optional"|"extra"|"standard"){return Err("Essential or system-critical packages cannot be removed through Updainium.".into());}
     Ok(())
 }
 #[cfg(test)]mod mutation_tests{
