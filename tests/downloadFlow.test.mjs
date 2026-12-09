@@ -195,3 +195,12 @@ test("cancel of another manager cannot remove a queued operation", async()=>{
   assert.equal((await active).ok,true);
   assert.equal((await queued).ok,true);
 });
+
+test("opening a completed download receives the exact integrity digest",async()=>{
+  for(const published of [source.sha256,undefined]){
+    const opened=[];
+    const manager=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:Boolean(published)}),openPath:async(...args)=>opened.push(args)});
+    assert.equal((await manager.downloadAndOpen({...source,sha256:published})).ok,true);
+    assert.deepEqual(opened,[["/tmp/app.msi",source.sha256]]);
+  }
+});

@@ -22,7 +22,7 @@ export type DownloadState = {
 
 export type DownloadDependencies = {
   invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
-  openPath: (path: string) => Promise<void>;
+  openPath: (path: string, sha256: string) => Promise<void>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
   saveResumeSession?: (source: TrackedSource, session: {
@@ -88,7 +88,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     const appName = appNameFor(source);
     const baseSession = {
       wasRunning: false,
-      targetVersion: source.version,
+      targetVersion: source.normalizedVersion ?? source.version,
       savedAt: (dependencies.now ?? (() => Date.now()))(),
     };
     if (!source.appIdentifier) return { ok: true, session: null };
@@ -140,6 +140,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     try { result=await operationCoordinator.run(source.id,kind,()=>executeDownload(source,options)); }
     catch(error){ result={source,ok:false,error:error instanceof Error?error.message:String(error)}; }
     finally { submitted.delete(source.id); }
+    if(!result.ok) dependencies.deleteResumeSession?.(source.id);
     // History failure must not change the result of an already finished native operation.
     try { await dependencies.onOutcome?.(source,kind,from,result); } catch (error) { console.error("Could not record operation outcome", error instanceof Error ? error.name : "Error"); }
     return result;
@@ -271,7 +272,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           setState(source.id, { status: "installing" });
           try {
             if (options.downloadOnly) {
-              if (!options.stageOnly) await dependencies.openPath(downloaded.path);
+              if (!options.stageOnly) await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
             } else await dependencies.invoke("portable_install", {
               directory: working.portableDirectory,
               sourceId: working.id,
@@ -289,7 +290,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
         } else {
           setState(source.id,{status:"installing"});
-          await dependencies.openPath(downloaded.path);
+          await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
         }
         const completedState = getState(source.id);
         setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });

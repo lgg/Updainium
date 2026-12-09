@@ -10,7 +10,7 @@ pub fn supported_repository(marker: &str) -> bool {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::{fs, io::{Read,Write}, os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt,ffi::OsStrExt}, path::PathBuf, process::Command, time::{Duration,Instant}};
+    use std::{fs, io::Write, os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt,ffi::OsStrExt}, process::Command, time::{Duration,Instant}};
     use windows_sys::Win32::{Foundation::{CloseHandle,WAIT_OBJECT_0},Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH},System::Threading::{OpenProcess,WaitForSingleObject},UI::WindowsAndMessaging::{MessageBoxW,MB_ICONERROR,MB_OK}};
     const TXN: &str = ".updainium-self-update";
     const FILES: [&str;3] = ["updainium-cli.exe","updainium.portable","updainium.exe"];
@@ -182,7 +182,7 @@ mod windows {
         if crate::file_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
         if !process_exited(plan.parent_pid,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
         if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
-        let result=(||{
+        let result: Result<(), String> = (||{
             for name in FILES{replace_file(&txn.join("new").join(name),&root.join(name),txn,name)?;}
             if hashes(root)?!=plan.new{return Err("Updated package verification failed.".into());}
             Ok(())
@@ -192,7 +192,7 @@ mod windows {
             return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
         }
         drop(guard);
-        Command::new(root.join("updainium.exe")).spawn().map_err(err)?;
+        Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
         Ok(())
     }
     pub fn show_error(message:&str){

@@ -128,7 +128,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
-  const openInstaller = (path: string) => invoke<void>("open_cached_installer", { path });
+  const openInstaller = (path: string, sha256: string) => invoke<void>("open_cached_installer", { path, sha256 });
   async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
     try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
     catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
@@ -164,6 +164,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     deleteResumeSession,
   });
   let installedVersions = $state<Record<string, string | null | undefined>>({});
+  const installWatches = new Map<string, symbol>();
   const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter((source) => !isSelfPortable(source)), installedVersions).length);
   let installedCheckErrors = $state<string[]>([]);
   let installedVersionEditorOpenFor = $state<string | null>(null);
@@ -1013,6 +1014,7 @@ const downloadStatusLabel = $derived(
     if (!session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
     if (downloading === source.id || uninstalling === source.id) return;
     const installedVersion = installedVersions[source.id];
+    if (Date.now()-session.savedAt > 24*60*60*1000) { deleteResumeSession(source.id); return; }
     if (!installedVersion?.trim() || !versionsEqual(installedVersion, session.targetVersion)) return;
     resumeLaunching = true;
     try {
@@ -1643,10 +1645,13 @@ const downloadStatusLabel = $derived(
           updateAllProgress = progress;
         },
       });
-      const result = await manager.run(sources.filter((source) => !checking.includes(source.id) && !isSelfPortable(source)));
-      for (const item of result.results.filter((item) => item.ok && item.source.portableDirectory)) {
-        sources = sources.map((source) => source.id === item.source.id ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus } : source);
-        await checkInstalled(item.source);
+      const result = await manager.run(sources.filter((source) => !checking.includes(source.id) && !installedCheckErrors.includes(source.id) && !isSelfPortable(source)));
+      for (const item of result.results.filter((item) => !item.skipped && !item.cancelled)) {
+        sources = sources.map((source) => source.id === item.source.id && source.assetUrl===item.source.assetUrl && source.sha256===item.source.sha256 ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
+        if(item.ok) {
+          await checkInstalled(item.source);
+          if(!item.source.portableDirectory) void watchForInstallCompletion(item.source,true);
+        }
       }
       await persistSources();
       showSnackbar(result.summary, 8000, result.failed > 0 ? "error" : "info");
@@ -1991,6 +1996,7 @@ const downloadStatusLabel = $derived(
     if(!canUninstall(source))return;
     const from=installedVersionForComparison(source);
     uninstalling = source.id;
+    installWatches.delete(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
       await operationCoordinator.run(source.id,"uninstall",()=>source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1 }):invoke("uninstall_app", { identifier: source.appIdentifier }));
@@ -2031,6 +2037,7 @@ const downloadStatusLabel = $derived(
         installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source)) return;
     const target = historicalSource(current,release,asset,platform);
     if (!target || isSelfPortable(current)) return;
+    installWatches.delete(target.id);
     downloading = target.id; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
     try {
       const result = await downloadManager.downloadAndOpen(target);
@@ -2044,7 +2051,7 @@ const downloadStatusLabel = $derived(
         showSnackbar(t("history.installed",{version:target.version}),6000);
       } else {
         showSnackbar(t("history.installerOpened"),8000);
-        // Historical installers must not restart an app based on the latest release's identity.
+        void watchForInstallCompletion({...target,appIdentifier:current.appIdentifier},Boolean(installedVersionForComparison(current)));
       }
     } finally {
       downloading = null; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
@@ -2055,11 +2062,13 @@ const downloadStatusLabel = $derived(
   async function downloadAndOpen(source: TrackedSource): Promise<boolean> {
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
+    const wasInstalled = Boolean(installedVersionForComparison(source));
     const selfUpdate = isSelfPortable(source);
     const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
     if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
         installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return false;
+    installWatches.delete(source.id);
     downloading = source.id;
     downloadPaused = false;
     downloadCancelling = false;
@@ -2093,7 +2102,7 @@ const downloadStatusLabel = $derived(
         if(!result.source.hashVerified||!result.source.downloadPath||!source.sha256)throw new Error(t("portable.selfNeedsChecksum"));
         await invoke("start_portable_self_update",{sourceUrl:source.url,tag:source.releaseTag||source.version,assetName:source.assetName,path:result.source.downloadPath,sha256:source.sha256});
       } else if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
-      else if (!source.portableDirectory) void watchForInstallCompletion(source);
+      else if (!source.portableDirectory) void watchForInstallCompletion(source,wasInstalled);
       return true;
     } catch (error) {
       const message = messageOf(error);
@@ -2110,24 +2119,34 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function watchForInstallCompletion(source: TrackedSource): Promise<void> {
-    if (installedVersions[source.id]?.trim()) return;
-    const result = await watchForInstalledVersion(source, {
-      invoke,
-      attempts: 240,
-      intervalMs: 2500,
-      isCancelled: () => !sources.some((item) => item.id === source.id),
-    });
-    if (!result.detected || !result.installedVersion) return;
-    if (!installedSourceIsCurrent(source)) return;
-    installedVersions[source.id] = result.installedVersion;
-    installedObservedAt[source.id] = Date.now();
-    if (result.identifier && result.identifier !== source.appIdentifier) {
-      sources = sources.map((item) => (item.id === source.id ? { ...item, appIdentifier: result.identifier } : item));
-    }
-    rememberInstalledVersion(source.id, result.installedVersion, "detected");
-    await reconcileDetected(source,result.installedVersion);
-    await persistSources();
+  async function watchForInstallCompletion(source: TrackedSource, wasInstalled=false): Promise<void> {
+    const target = source.normalizedVersion ?? source.version;
+    const token = Symbol(source.id);
+    installWatches.set(source.id,token);
+    const isCurrent = () => installWatches.get(source.id)===token && installedSourceIsCurrent(source);
+    try {
+      const currentVersion=installedVersions[source.id];
+      if(currentVersion && versionsEqual(currentVersion,target)) {
+        await reconcileDetected(source,currentVersion);
+        return;
+      }
+      const result = await watchForInstalledVersion(source, {
+        invoke, attempts:240, intervalMs:2500,
+        expectedVersion:wasInstalled?target:undefined,
+        isCancelled:()=>!isCurrent(),
+      });
+      if(!result.detected || !result.installedVersion || !isCurrent()) return;
+      installedVersions[source.id]=result.installedVersion;
+      installedObservedAt[source.id]=Date.now();
+      if(result.identifier && result.identifier!==source.appIdentifier) {
+        sources=sources.map(item=>item.id===source.id?{...item,appIdentifier:result.identifier}:item);
+      }
+      rememberInstalledVersion(source.id,result.installedVersion,"detected");
+      await reconcileDetected(source,result.installedVersion);
+      await persistSources();
+      const tracked=sources.find(item=>item.id===source.id);
+      if(tracked)await maybeResumeApp(tracked);
+    } finally { if(installWatches.get(source.id)===token)installWatches.delete(source.id); }
   }
 
   async function pauseDownload(source: TrackedSource): Promise<void> {
@@ -2150,14 +2169,28 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight()) return;
-    try {
-      await openInstaller(source.downloadPath);
-      sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
-      await persistSources();
-    } catch (error) {
-      setSourceError(source.id, t("errors.couldNotOpenInstaller", { error: messageOf(error) }));
+    if (!source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || source.releaseCheckSucceeded===false) return;
+    if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
+      showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
+    const digest = source.sha256 ?? source.downloadedSha256;
+    if(!digest || !/^[a-f0-9]{64}$/i.test(digest)) {
+      showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
+    }
+    downloading=source.id;
+    try {
+      await operationCoordinator.run(source.id,isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install",()=>openInstaller(source.downloadPath!,digest));
+      sources=sources.map(item=>item.id===source.id?{...item,error:""}:item);
+      if(!source.portableDirectory) {
+        await recordOperation(source,isInstalled(source)?"update":"install","installer-opened",installedVersionForComparison(source),source.normalizedVersion??source.version);
+        void watchForInstallCompletion(source,Boolean(installedVersionForComparison(source)));
+      }
+    } catch (error) {
+      if(historyError(error)==="checksum"){
+        sources=sources.map(item=>item.id===source.id?{...item,downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,verificationStatus:item.sha256?"pending":"unavailable"}:item);
+      }
+      setSourceError(source.id,t("errors.couldNotOpenInstaller",{error:messageOf(error)}));
+    } finally { downloading=null;await persistSources(); }
   }
 
   async function removeSource(source: TrackedSource): Promise<boolean> {
@@ -2165,6 +2198,7 @@ const downloadStatusLabel = $derived(
     if (!(await requestConfirm(t("dialogs.removeConfirm", { repo: source.repo })))) return false;
     if (operationInFlight(source)) return false;
     deleteResumeSession(source.id);
+    installWatches.delete(source.id);
     sources = sources.filter((item) => item.id !== source.id);
     delete portableStates[source.id];
     delete installedVersions[source.id];

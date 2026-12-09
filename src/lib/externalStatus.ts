@@ -1,6 +1,6 @@
 import type { TrackedSource, ExternalStatus } from "./catalog.ts";
-import { hasTrackedVersionUpdate, isReleaseBlocked } from "./versionComparison.ts";
-import { comparableVersion } from "./releasePolicy.ts";
+import { hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
+import { comparableVersion, releaseMatchesPreferences } from "./releasePolicy.ts";
 
 export function externalStatusFor(source: TrackedSource, observedAt: number | undefined,
   detected: string | null | undefined, now = Date.now()): ExternalStatus {
@@ -13,8 +13,10 @@ export function externalStatusFor(source: TrackedSource, observedAt: number | un
   const releaseSucceeded = source.releaseCheckSucceeded === true;
   let updateState: ExternalStatus["updateState"] = "unknown";
   if (releaseSucceeded && latestVersion && installedCheckedAt !== undefined && !isReleaseBlocked(source)) {
-    if (installedVersion && comparableVersion(installedVersion) && comparableVersion(source.normalizedVersion ?? latestVersion) && (!source.versionExtractionPattern || source.normalizedVersion)) {
-      updateState = hasTrackedVersionUpdate(source, installedVersion) ? "update-available" : "up-to-date";
+    if (installedVersion && comparableInstalledVersion(source,installedVersion) && comparableVersion(source.normalizedVersion ?? latestVersion) && (!source.versionExtractionPattern || source.normalizedVersion)) {
+      try {
+        if(releaseMatchesPreferences(source,source.releaseTag||latestVersion,source.releasePrerelease)) updateState = hasTrackedVersionUpdate(source, installedVersion) ? "update-available" : "up-to-date";
+      } catch { /* Invalid imported rules leave update status unknown. */ }
     }
     else if (!installedVersion && detected === null) updateState = "not-installed";
   }

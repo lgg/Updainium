@@ -11,7 +11,9 @@ if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
 }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Push-Location -LiteralPath $root
+$previousRepository = $env:GITHUB_REPOSITORY
 try {
+    $env:GITHUB_REPOSITORY = $Repository
     & npm.cmd run tauri -- build --no-bundle --target $Target --config src-tauri/tauri.portable.conf.json
     if ($LASTEXITCODE -ne 0) { throw "Portable build failed for $Target (exit $LASTEXITCODE)." }
 
@@ -67,4 +69,4 @@ try {
         [IO.File]::Copy($candidate,$archive,$true)
         Write-Output "Verified portable ZIP: $archive"
     } finally { Remove-Item -LiteralPath $stage -Recurse -Force }
-} finally { Pop-Location }
+} finally { $env:GITHUB_REPOSITORY = $previousRepository; Pop-Location }

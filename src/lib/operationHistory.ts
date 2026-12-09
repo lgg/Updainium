@@ -34,7 +34,7 @@ export function historyEntry(source:TrackedSource,operation:OperationKind,outcom
   return {id:crypto.randomUUID(),sourceId:safeLabel(source.id)??"unknown",operation,outcome,at:Date.now(),from:safeLabel(from),to:safeLabel(to),errorCode:error===undefined?undefined:historyError(error)};
 }
 export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected:string):HistoryEntry[]{
-  const last=[...entries].reverse().find(item=>item.sourceId===sourceId&&["install","update","self-update"].includes(item.operation));
+  const last=[...entries].reverse().find(item=>item.sourceId===sourceId&&item.operation!=="predownload");
   if(!last||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
   return [...entries,{...last,id:crypto.randomUUID(),at:Date.now(),outcome:"verified" as const}].slice(-historyLimit);
 }

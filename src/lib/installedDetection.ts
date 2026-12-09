@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { resolveInstalledVersion } from "./versionComparison.ts";
+import { resolveInstalledVersion, versionsEqual } from "./versionComparison.ts";
 
 export type InstalledVersionOrigin = "detected" | "manual" | "upToDate" | "unknown";
 
@@ -106,6 +106,7 @@ export type InstallWatchDependencies = InstalledDetectionDependencies & {
   intervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
   isCancelled?: () => boolean;
+  expectedVersion?: string;
 };
 
 export type InstallWatchResult = {
@@ -172,7 +173,8 @@ export async function watchForInstalledVersion(
           identifier: working.appIdentifier,
         });
         const normalized = (version ?? "").trim();
-        if (normalized) {
+        if (normalized && (!dependencies.expectedVersion || versionsEqual(normalized,dependencies.expectedVersion))) {
+          if (isCancelled()) return {source:working,detected:false,installedVersion:null,identifier:working.appIdentifier,attempts:attempt,cancelled:true};
           return {
             source: applyDetectedVersion(working, normalized),
             detected: true,

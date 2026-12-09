@@ -931,6 +931,7 @@
       "unsupported": "Unsupported operation",
       "cancelled": "Cancelled",
       "other": "Other error (see current error details)"
-    }
+    },
+    "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again."
   }
 }

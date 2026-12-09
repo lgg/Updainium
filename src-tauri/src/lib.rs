@@ -354,18 +354,29 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-#[tauri::command]
-fn open_cached_installer(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let cache = fs::canonicalize(
-        app.path()
-            .app_cache_dir()
-            .map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let installer = fs::canonicalize(&path).map_err(|error| error.to_string())?;
-    if !installer.starts_with(&cache) {
-        return Err("The installer is not in the download cache.".into());
+// Keep the verified file handle alive through the open request. On Windows it denies
+// writes and deletion while the system receives the installer path.
+fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Result<(std::path::PathBuf, fs::File), String> {
+    let digest = normalize_expected_sha256(Some(sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+    let cache = fs::canonicalize(directory).map_err(|e| e.to_string())?;
+    check_regular_file(path)?;
+    let installer = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if installer.parent() != Some(cache.as_path()) || !is_cached_installer(&installer) {
+        return Err("The installer is not a regular file in the download cache.".into());
     }
+    let mut file = open_regular_file(&installer)?;
+    if digest_reader(&mut file)? != digest {
+        return Err("Cached installer failed SHA-256 verification. Download it again.".into());
+    }
+    Ok((installer, file))
+}
+
+#[tauri::command]
+fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String) -> Result<(), String> {
+    let state = app.state::<DownloadsState>();
+    let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
+    let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
     #[cfg(target_os = "linux")]
     {
         if has_appimage_extension(&installer) || is_executable(&installer) {
@@ -373,10 +384,14 @@ fn open_cached_installer(app: tauri::AppHandle, path: String) -> Result<(), Stri
             return launch_executable(&installer);
         }
         if running_as_appimage() {
-            return open_with_host_environment(&path);
+            return open_with_host_environment(installer.to_str().ok_or("Invalid installer path.")?);
         }
     }
-    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
+    // Windows shell handlers expect ordinary DOS paths rather than verbatim paths.
+    let verified_path = installer.to_str().ok_or("Invalid installer path.")?;
+    #[cfg(windows)]
+    let verified_path = verified_path.strip_prefix(r"\\?\").filter(|p| p.as_bytes().get(1) == Some(&b':')).ok_or("Installer is not on a local Windows drive.")?;
+    tauri_plugin_opener::open_path(verified_path, None::<&str>).map_err(|error| error.to_string())
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -1357,23 +1372,49 @@ fn cache_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
 
 fn verified_cache_name(url: &str, file_name: &str, digest: &str, source: Option<&str>) -> Result<String, String> {
     let name = sanitize_download_file_name(file_name)?;
-    if name.len() > 160 { return Err("The installer file name is too long.".into()); }
-    let key = format!("{:x}", Sha256::digest(format!("{}\0{}\0{}",source.unwrap_or(""),url,digest).as_bytes()));
+    if name.len() > 160 || name.ends_with('.') || is_installer_sidecar(Path::new(&name)) { return Err("Invalid installer file name or extension.".into()); }
+    let key = format!("{:x}", Sha256::digest(format!("{}\0{}\0{}\0{}",source.unwrap_or(""),url,digest,name).as_bytes()));
     Ok(format!("asset-{key}-{name}"))
 }
 
-pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
+fn check_regular_file(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.file_type().is_symlink() { return Err("Invalid cached installer.".into()); }
-    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() { return Err("Invalid cached or package file.".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return Err("Reparse points are not supported for package files.".into()); }
+    }
+    Ok(())
+}
+
+fn open_regular_file(path: &Path) -> Result<fs::File, String> {
+    check_regular_file(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file() { return Err("Invalid package file.".into()); }
+    Ok(file)
+}
+
+fn digest_reader(reader: &mut impl Read) -> Result<String, String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
-        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
         if n == 0 { break; }
         hash.update(&buffer[..n]);
     }
     Ok(format!("{:x}",hash.finalize()))
+}
+
+pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
+    digest_reader(&mut open_regular_file(path)?)
 }
 
 fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option<DownloadedAsset> {
@@ -1526,6 +1567,8 @@ async fn download_release_asset_resilient(
         if let Some(asset) = cached_verified_asset(&directory,&safe_name,expected) {
             #[cfg(unix)]
             if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
+            if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name); }
+            if let Some(source_id) = source_id.as_deref() { cleanup_previous_installers_for_source(&directory,&safe_name,source_id); }
             return Ok(asset);
         }
     }
@@ -1542,9 +1585,16 @@ async fn download_release_asset_resilient(
     };
 
     let destination = directory.join(&safe_name);
-    let temporary = destination.with_extension("download");
+    let temporary = partial_path(&directory,&safe_name);
 
     let result = async {
+    for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name)] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => check_regular_file(path)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
     let mut received: u64 = 0;
     let mut etag: Option<String> = None;
     let mut last_modified: Option<String> = None;
@@ -1558,8 +1608,8 @@ async fn download_release_asset_resilient(
                 received = received.min(meta.received);
             }
         }
-        etag = meta.etag;
-        last_modified = meta.last_modified;
+        etag = meta.etag.filter(|v|is_strong_etag(v));
+        last_modified = meta.last_modified.filter(|v|httpdate::parse_http_date(v).is_ok());
     }
     if received > 0 && etag.is_none() && last_modified.is_none() { received = 0; }
     if received > 0 { fs::OpenOptions::new().write(true).open(&temporary).map_err(|e|e.to_string())?.set_len(received).map_err(|e|e.to_string())?; }
@@ -1647,11 +1697,11 @@ async fn download_release_asset_resilient(
         let response_etag = response
             .headers()
             .get(reqwest::header::ETAG)
-            .and_then(|v| v.to_str().ok().map(|s| s.to_owned()));
+            .and_then(|v| v.to_str().ok().filter(|s|is_strong_etag(s)).map(str::to_owned));
         let response_last_modified = response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)
-            .and_then(|v| v.to_str().ok().map(|s| s.to_owned()));
+            .and_then(|v| v.to_str().ok().filter(|s|httpdate::parse_http_date(s).is_ok()).map(str::to_owned));
 
         let expected_total = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             let range = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok()).unwrap_or("");
@@ -1682,7 +1732,7 @@ async fn download_release_asset_resilient(
 
         let mut chunk_received: u64 = 0;
         let mut last_emit = std::time::Instant::now();
-        emit_download_progress(&app, &download_id, "downloading", start_received, total);
+        emit_download_progress(&app, &download_id, "downloading", start_received, expected_total);
 
         let mut download_cancelled = false;
         let mut interrupted = false;
@@ -1711,7 +1761,7 @@ async fn download_release_asset_resilient(
                     &download_id,
                     "downloading",
                     start_received + chunk_received,
-                    total,
+                    expected_total,
                 );
                 last_emit = std::time::Instant::now();
             }
@@ -1727,12 +1777,12 @@ async fn download_release_asset_resilient(
 
         let final_received = start_received + chunk_received;
         if interrupted || expected_total.is_some_and(|size|size!=final_received) {
-            if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
             received = final_received;
             etag = response_etag;
             last_modified = response_last_modified;
             if etag.is_none() && last_modified.is_none() { received = 0; }
             save_download_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone()})?;
+            if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
             tokio::time::sleep(backoff_delay(attempt)).await;
             continue;
         }
@@ -1761,7 +1811,7 @@ async fn download_release_asset_resilient(
         };
         save_download_meta(&directory, &safe_name, &meta)?;
 
-        emit_download_progress(&app, &download_id, "verifying", final_received, total);
+        emit_download_progress(&app, &download_id, "verifying", final_received, expected_total);
 
         if let Some(expected_sha256) = expected_sha256.as_deref() {
             if sha256 != expected_sha256 {
@@ -1805,6 +1855,10 @@ async fn download_release_asset_resilient(
     result
 }
 
+fn is_strong_etag(value:&str)->bool {
+    value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && !value[1..value.len()-1].contains('"')
+}
+
 fn parse_resume_range(header:&str, received:u64, length:Option<u64>)->Option<(u64,u64)> {
     let (range,size)=header.strip_prefix("bytes ")?.split_once('/')?;
     let (start,end)=range.split_once('-')?;
@@ -1823,8 +1877,12 @@ fn resume_range_checks_full_response_bounds(){
     assert_eq!(parse_resume_range("bytes 5-9/10",5,Some(4)),None);
 }
 
+fn partial_path(directory: &Path, safe_name: &str) -> std::path::PathBuf {
+    directory.join(format!("{safe_name}.download"))
+}
+
 fn cleanup_partial(directory: &std::path::Path, safe_name: &str) {
-    let _ = fs::remove_file(directory.join(safe_name).with_extension("download"));
+    let _ = fs::remove_file(partial_path(directory,safe_name));
     let _ = fs::remove_file(meta_path_for(directory, safe_name));
 }
 
@@ -1869,6 +1927,7 @@ fn remove_cached_installer(directory: &Path, file_name: &str) -> RemovedInstalle
     let mut bytes = if installer { installer_size } else { 0 };
 
     for sidecar in [
+        partial_path(directory,file_name),
         directory.join(file_name).with_extension("download"),
         meta_path_for(directory, file_name),
     ] {
@@ -2202,6 +2261,35 @@ mod tests {
         assert!(has_appimage_extension(Path::new("app.appimage")));
         assert!(!has_appimage_extension(Path::new("app.deb")));
         assert!(!has_appimage_extension(Path::new("appimage")));
+    }
+
+    #[test]
+    fn verified_open_rejects_modified_and_outside_files() {
+        let directory = temporary_cache_directory("verified-open");
+        let path = directory.join("asset.exe");
+        fs::write(&path,b"original").unwrap();
+        let digest = file_digest(&path).unwrap();
+        assert!(verify_cached_installer(&directory,&path,&digest).is_ok());
+        fs::write(&path,b"changed").unwrap();
+        assert!(verify_cached_installer(&directory,&path,&digest).is_err());
+        let sub = directory.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let nested = sub.join("asset.exe");
+        fs::write(&nested,b"original").unwrap();
+        assert!(verify_cached_installer(&directory,&nested,&digest).is_err());
+        let partial = directory.join("asset.download");
+        fs::write(&partial,b"original").unwrap();
+        assert!(verify_cached_installer(&directory,&partial,&digest).is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn installer_identity_and_partial_names_do_not_collide() {
+        assert_ne!(verified_cache_name("https://example.com/a","a.zip","unverified",Some("id")).unwrap(),verified_cache_name("https://example.com/a","a.exe","unverified",Some("id")).unwrap());
+        assert_ne!(partial_path(Path::new("cache"),"a.exe"),partial_path(Path::new("cache"),"a.zip"));
+        assert!(!is_strong_etag("W/\"weak\""));
+        assert!(is_strong_etag("\"strong\""));
+        assert!(verified_cache_name("https://example.com/a","a.meta","unverified",None).is_err());
     }
 
     #[test]
