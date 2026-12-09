@@ -17,6 +17,7 @@ mod cache_permissions;
 mod deep_link;
 pub mod external;
 pub mod external_store;
+pub mod package_managers;
 mod github;
 mod process;
 mod portable;
@@ -292,6 +293,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            package_managers::discover_package_managers,
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,
             read_settings,

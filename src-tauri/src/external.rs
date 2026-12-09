@@ -161,7 +161,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), Managers, ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -176,6 +176,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "capabilities" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Capabilities),
         "list" | "updates" | "status" if rest.is_empty() || rest == ["--json"] =>
             Ok(Cli::Read(match verb { "list" => "list", "updates" => "updates", _ => "status" })),
+        "managers" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Managers),
         "protocol-status" if rest.is_empty() || rest == ["--json"] => Ok(Cli::ProtocolStatus),
         "register-protocol" if rest.is_empty() => Ok(Cli::RegisterProtocol),
         "open" | "library" | "settings" if rest.is_empty() =>
@@ -228,6 +229,8 @@ mod tests {
     fn cli_contract() {
         let parse = |s: &[&str]| parse_cli(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert_eq!(parse(&["list","--json"]).unwrap(), Cli::Read("list"));
+        assert_eq!(parse(&["managers","--json"]).unwrap(), Cli::Managers);
+        assert!(parse(&["managers","--install"]).is_err());
         assert_eq!(parse(&["review","--all"]).unwrap(), Cli::Interactive(Action::new(Kind::Review,None).unwrap()));
         assert!(parse(&["launch"]).is_err());
         assert!(parse(&["remove","--id","x","extra"]).is_err());
