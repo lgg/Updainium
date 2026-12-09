@@ -1,5 +1,8 @@
-export const managerIds = ["winget","msstore","scoop","chocolatey","homebrew","macports","flatpak","snap","apt","dnf","pacman","aur"] as const;
-export type ManagerId = typeof managerIds[number];
+import contract from "./nativeManagerContract.json" with {type:"json"};
+export const nativeManagerContractVersion=contract.version;
+export type ManagerId = keyof typeof contract.managers;
+export const managerIds=Object.keys(contract.managers) as ManagerId[];
+const managerContract=(id:ManagerId):{scopes:string[];sources:string[];operations:Record<string,string[]>;queries:string[];options:string[]}=>contract.managers[id];
 export function enabledManagerIds(value:unknown):ManagerId[]{
   return Array.isArray(value)?managerIds.filter(id=>value.includes(id)):[];
 }
@@ -15,6 +18,8 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
   const row=value as Record<string,unknown>;
   if(!managerIds.includes(row.manager as ManagerId)||!component(row.id)||!component(row.source)||!component(row.scope))return;
   const manager=row.manager as ManagerId;
+  const descriptor=managerContract(manager);
+  if(!descriptor.scopes.includes(row.scope)||descriptor.sources.length>0&&!descriptor.sources.includes(row.source))return;
   if(manager==="flatpak" && (!["user","system"].includes(row.scope)||!/^([A-Za-z0-9_-]+\.)+[A-Za-z0-9_-]+$/.test(row.id)||typeof row.variant!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.variant)))return;
   if(manager!=="flatpak"&&row.variant!==undefined)return;
   if((manager==="winget"||manager==="msstore")&&(row.source!==manager||!["user","machine"].includes(row.scope)))return;
@@ -49,7 +54,7 @@ export function installedPackageVersion(result:NativeQueryResult,identity:Packag
   if(matched.length===1)return matched[0].version||undefined;
   return result.truncated?undefined:null;
 }
-export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","scoop","chocolatey","apt","pacman","macports","snap","homebrew","flatpak","dnf"]);
+export const nativeUpdateManagers = new Set<ManagerId>(managerIds.filter(id=>managerContract(id).queries.includes("installed")&&managerContract(id).queries.includes("updates")));
 export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   return installedPackageVersion(result,identity);
 }
@@ -71,14 +76,11 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
   return Object.keys(row).every(key=>["architecture","interactive","installVersion","installLocation"].includes(key))&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean")&&(row.installVersion===undefined||nativeVersionValid(row.installVersion))&&(row.installLocation===undefined||nativeLocationValid(row.installLocation));
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
-  if(identity.manager==="winget")return true;
-  if(identity.manager==="flatpak")return identity.scope==="user";
-  if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop";
+  if(!packageIdentity(identity)||!managerContract(identity.manager).operations[identity.scope]?.includes(kind))return false;
+  if(identity.manager==="scoop"&&identity.id.toLowerCase()==="scoop")return false;
+  if(identity.manager==="chocolatey"&&identity.id.toLowerCase()==="chocolatey")return false;
   if(identity.manager==="snap")return /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/.test(identity.id)&&identity.id.length<=40;
-  if(identity.manager==="homebrew")return true;
-  if(identity.manager==="chocolatey")return kind!=="install"&&identity.id.toLowerCase()!=="chocolatey";
-  if(identity.manager==="pacman")return kind==="uninstall";
-  return kind==="update"&&["apt","macports","dnf"].includes(identity.manager);
+  return true;
 }
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();

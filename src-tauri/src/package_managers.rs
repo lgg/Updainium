@@ -13,39 +13,18 @@ fn queries()->&'static Mutex<HashMap<String,Arc<AtomicBool>>>{QUERIES.get_or_ini
 
 pub const CONTRACT_VERSION: u32 = 1;
 
-pub(crate) fn is_manager_id(id:&str)->bool{MANAGERS.iter().any(|manager|manager.id==id)}
-
-#[derive(Clone, Copy)]
-struct Manager {
-    id: &'static str,
-    platform: &'static str,
-    executables: &'static [&'static str],
-}
-
-const MANAGERS: &[Manager] = &[
-    Manager { id: "winget", platform: "windows", executables: &["winget.exe"] },
-    Manager { id: "msstore", platform: "windows", executables: &["winget.exe"] },
-    Manager { id: "scoop", platform: "windows", executables: &["scoop.ps1", "scoop.exe"] },
-    Manager { id: "chocolatey", platform: "windows", executables: &["choco.exe"] },
-    Manager { id: "homebrew", platform: "macos", executables: &["brew"] },
-    Manager { id: "macports", platform: "macos", executables: &["port"] },
-    Manager { id: "flatpak", platform: "linux", executables: &["flatpak"] },
-    Manager { id: "snap", platform: "linux", executables: &["snap"] },
-    Manager { id: "apt", platform: "linux", executables: &["apt-get"] },
-    Manager { id: "dnf", platform: "linux", executables: &["dnf5", "dnf"] },
-    Manager { id: "pacman", platform: "linux", executables: &["pacman"] },
-    Manager { id: "aur", platform: "linux", executables: &["paru", "yay"] },
-];
+pub(crate) fn is_manager_id(id:&str)->bool{adapters::contracts().contains_key(id)}
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Discovery {
-    pub id: &'static str,
-    pub platform: &'static str,
+    pub id: String,
+    pub platform: String,
     pub platform_supported: bool,
     pub executable_found: bool,
-    pub executable_name: Option<&'static str>,
-    pub capabilities: Vec<&'static str>,
+    pub executable_name: Option<String>,
+    pub capabilities: Vec<String>,
+    pub operations: std::collections::BTreeMap<String,Vec<String>>,
 }
 
 fn is_candidate(path: &Path) -> bool {
@@ -77,12 +56,14 @@ fn directories(path: Option<OsString>, platform: &str) -> Vec<PathBuf> {
 }
 
 fn discover_with(platform: &str, dirs: &[PathBuf], check: impl Fn(&Path) -> bool) -> Vec<Discovery> {
-    MANAGERS.iter().map(|manager| {
+    adapters::contracts().iter().map(|(id,manager)| {
         let supported = manager.platform == platform;
         let found = if supported {
-            manager.executables.iter().copied().find(|name| dirs.iter().any(|dir| dir.is_absolute() && check(&dir.join(name))))
+            manager.executables.iter().find(|name| dirs.iter().any(|dir| dir.is_absolute() && check(&dir.join(name)))).cloned()
         } else { None };
-        Discovery { id: manager.id, platform: manager.platform, platform_supported: supported, executable_found: found.is_some(), executable_name: found, capabilities: if found.is_some() { adapters::capabilities(manager.id,found.unwrap_or_default()) } else { vec![] } }
+        let capabilities=found.as_deref().map(|name|adapters::capabilities(id,name)).unwrap_or_default();
+        let operations=if found.is_some(){manager.operations.clone()}else{Default::default()};
+        Discovery { id:id.clone(), platform: manager.platform.clone(), platform_supported: supported, executable_found: found.is_some(), executable_name: found, capabilities, operations }
     }).collect()
 }
 
@@ -153,7 +134,7 @@ mod tests {
             assert!(path.is_absolute());
             matches!(path.file_name().and_then(|name|name.to_str()), Some("dnf5" | "yay"))
         });
-        assert_eq!(rows.iter().find(|row| row.id == "dnf").unwrap().executable_name, Some("dnf5"));
-        assert_eq!(rows.iter().find(|row| row.id == "aur").unwrap().executable_name, Some("yay"));
+        assert_eq!(rows.iter().find(|row| row.id == "dnf").unwrap().executable_name.as_deref(), Some("dnf5"));
+        assert_eq!(rows.iter().find(|row| row.id == "aur").unwrap().executable_name.as_deref(), Some("yay"));
     }
 }

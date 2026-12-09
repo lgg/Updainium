@@ -15,3 +15,15 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
                 },
     })
 }
+
+use super::super::actions::{NativeActionRequest,Kind};
+pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "pacman" if id.source=="pacman"&&id.scope=="system"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Uninstall=>{push("-R");push("--noconfirm");push(&id.id);},
+        _=>return Err("This package scope or operation is not supported by the adapter.".into()),
+    }
+    Ok(out)
+}

@@ -12,3 +12,18 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         _=>return Err("Structured Scoop queries require the installed PowerShell shim.".into()),
     })
 }
+
+use super::super::actions::{NativeActionRequest,Kind};
+pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "scoop" if id.scope=="user" && id.variant.is_none() && !id.id.contains('/') && !id.source.contains('/') && !id.id.eq_ignore_ascii_case("scoop")=>{
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"update",Kind::Uninstall=>"uninstall"});
+            if request.kind==Kind::Install{push(&format!("{}/{}",id.source,id.id));}else{push(&id.id);}
+        },
+        _=>return Err("This package scope or operation is not supported by the adapter.".into()),
+    }
+    Ok(out)
+}

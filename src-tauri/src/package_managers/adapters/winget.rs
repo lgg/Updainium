@@ -18,3 +18,20 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery,major:Optio
         ManagerQuery::Search{query}=>vec![plan("winget.exe",&["search","--query",query,"--source",if manager=="winget"{"winget"}else{"msstore"},"--disable-interactivity"],Output::Winget,Some(if manager=="winget"{"winget"}else{"msstore"}),None)],
     })
 }
+
+use super::super::actions::{NativeActionRequest,Kind};
+pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && id.variant.is_none() && !id.id.contains('/')=>{
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
+            if request.kind==Kind::Install{push("--no-upgrade");if let Some(location)=request.options.as_ref().and_then(|v|v.install_location.as_deref()){push("--location");push(location);}if let Some(version)=request.options.as_ref().and_then(|v|v.install_version.as_deref()){push("--version");push(version);}}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);}
+            if request.kind!=Kind::Uninstall{if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}}
+            if request.options.as_ref().and_then(|v|v.interactive)==Some(true){push("--interactive");}else{push("--disable-interactivity");}
+        },
+        _=>return Err("This package scope or operation is not supported by the adapter.".into()),
+    }
+    Ok(out)
+}

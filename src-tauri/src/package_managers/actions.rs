@@ -1,5 +1,5 @@
 //! Explicit native operations. A manager's success exit alone does not establish package state.
-use super::{directories,require_enabled,query::{self,ManagerQuery,QueryResult},MANAGERS};
+use super::{directories,require_enabled,query::{self,ManagerQuery,QueryResult},adapters};
 use std::path::Path;
 use serde::{Deserialize,Serialize};
 use std::{process::Stdio,sync::Mutex};
@@ -7,23 +7,24 @@ use std::{process::Stdio,sync::Mutex};
 static ACTION:Mutex<()>=Mutex::new(());
 #[derive(Debug,Clone,PartialEq,Eq,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub struct Identity {manager:String,id:String,source:String,scope:String,variant:Option<String>}
+pub struct Identity {pub(super) manager:String,pub(super) id:String,pub(super) source:String,pub(super) scope:String,pub(super) variant:Option<String>}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub enum Kind {Install,Update,Uninstall}
+impl Kind{pub(super) fn name(self)->&'static str{match self{Self::Install=>"install",Self::Update=>"update",Self::Uninstall=>"uninstall"}}}
 #[derive(Debug,Clone,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct NativeActionRequest {
     source_id:String,
-    identity:Identity,
-    kind:Kind,
-    expected_installed:Option<String>,
-    target:Option<String>,
-    options:Option<NativeOptions>,
+    pub(super) identity:Identity,
+    pub(super) kind:Kind,
+    pub(super) expected_installed:Option<String>,
+    pub(super) target:Option<String>,
+    pub(super) options:Option<NativeOptions>,
 }
 #[derive(Debug,Clone,Default,PartialEq,Eq,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct NativeOptions{architecture:Option<String>,interactive:Option<bool>,install_version:Option<String>,channel:Option<String>,install_location:Option<String>}
+pub(super) struct NativeOptions{pub(super) architecture:Option<String>,pub(super) interactive:Option<bool>,pub(super) install_version:Option<String>,pub(super) channel:Option<String>,pub(super) install_location:Option<String>}
 fn valid_install_location(value:&str)->bool{
     let b=value.as_bytes();
     if b.len()<4||b.len()>240||!b[0].is_ascii_alphabetic()||b[1]!=b':'||!matches!(b[2],b'\\'|b'/')||value.chars().any(|c|c.is_control()||"<>:\"|?*".contains(c)&&c!=':')||value[3..].contains(':'){return false;}
@@ -67,55 +68,7 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
             _=>false,
         };if !valid{return Err("Unsupported native installation options.".into());}
     }
-    let mut out:Vec<String>=Vec::new();
-    let mut push=|arg:&str|out.push(arg.into());
-    match id.manager.as_str(){
-        "flatpak" if id.scope=="user" && id.id.contains('.') && !id.id.contains('/') && !id.source.contains('/') => {
-            let variant=id.variant.as_deref().ok_or("Flatpak requires exact architecture and branch.")?;
-            if variant.split('/').count()!=2{return Err("Invalid Flatpak reference.".into());}
-            let reference=format!("app/{}/{}",id.id,variant);
-            push(match request.kind{Kind::Install=>"install",Kind::Update=>"update",Kind::Uninstall=>"uninstall"});
-            push("--user");push("--noninteractive");push("--assumeyes");
-            if request.kind==Kind::Install{push(&id.source);}
-            push(&reference);
-        },
-        "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && id.variant.is_none() && !id.id.contains('/')=>{
-            push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
-            if request.kind==Kind::Install{push("--no-upgrade");if let Some(location)=request.options.as_ref().and_then(|v|v.install_location.as_deref()){push("--location");push(location);}if let Some(version)=request.options.as_ref().and_then(|v|v.install_version.as_deref()){push("--version");push(version);}}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);}
-            if request.kind!=Kind::Uninstall{if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}}
-            if request.options.as_ref().and_then(|v|v.interactive)==Some(true){push("--interactive");}else{push("--disable-interactivity");}
-        },
-        "scoop" if id.scope=="user" && id.variant.is_none() && !id.id.contains('/') && !id.source.contains('/') && !id.id.eq_ignore_ascii_case("scoop")=>{
-            push(match request.kind{Kind::Install=>"install",Kind::Update=>"update",Kind::Uninstall=>"uninstall"});
-            if request.kind==Kind::Install{push(&format!("{}/{}",id.source,id.id));}else{push(&id.id);}
-        },
-        "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && id.id.len()<=40 && id.id.bytes().any(|b|b.is_ascii_lowercase()) && !id.id.starts_with('-') && !id.id.ends_with('-') && !id.id.contains("--")=>{
-            push(match request.kind{Kind::Install=>"install",Kind::Update=>"refresh",Kind::Uninstall=>"remove"});push(&id.id);
-            if request.kind==Kind::Install{if let Some(channel)=request.options.as_ref().and_then(|v|v.channel.as_deref()){push(&format!("--channel={channel}"));}}
-        },
-        "apt" if id.source=="apt" && id.scope=="system" && id.variant.is_none() && id.id.split(':').count()==2 && !id.id.contains('/') && request.kind==Kind::Update=>{
-            push("--assume-yes");push("--no-remove");push("install");push("--only-upgrade");
-            push(&format!("{}={}",id.id,request.target.as_deref().ok_or("Missing target version.")?));
-        },
-        "chocolatey" if id.source=="local"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')&&!id.id.eq_ignore_ascii_case("chocolatey")&&request.kind!=Kind::Install=>{
-            push(if request.kind==Kind::Update{"upgrade"}else{"uninstall"});push(&id.id);push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);if request.kind==Kind::Update{push("--skip-if-not-installed");}push("--yes");push("--no-progress");
-        },
-        "pacman" if id.source=="pacman"&&id.scope=="system"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Uninstall=>{push("-R");push("--noconfirm");push(&id.id);},
-        "dnf" if id.source=="rpm"&&id.scope=="system"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Update=>{
-            let (name,arch)=id.id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
-            if name.is_empty()||arch.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))||!arch.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("Invalid RPM identity.".into());}
-            let target=request.target.as_deref().ok_or("Missing approved RPM version.")?;
-            let (epoch,evr)=target.split_once(':').ok_or("RPM version requires epoch.")?;
-            if epoch.is_empty()||!epoch.bytes().all(|b|b.is_ascii_digit())||!evr.contains('-')||evr.contains(':'){return Err("Invalid exact RPM version.".into());}
-            push("--assumeyes");push("upgrade");push(&format!("{name}-{target}.{arch}"));
-        },
-        "macports" if id.source=="macports"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Update=>{push("upgrade");push(&id.id);},
-        "homebrew" if matches!(id.source.as_str(),"formula"|"cask") && id.scope=="prefix" && id.variant.is_none() && id.id.split('/').count()==3=>{
-            push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push(if id.source=="formula"{"--formula"}else{"--cask"});push(&id.id);
-        },
-        _=>return Err("This package manager, scope or operation does not support verified native execution.".into()),
-    }
-    Ok(out)
+    super::adapters::action_args(request)
 }
 
 fn inventory(identity:&Identity,updates:bool)->Result<QueryResult,String>{
@@ -141,8 +94,8 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
     approved_catalog(directory,&request)?;
     let identity=&request.identity;
-    let descriptor=MANAGERS.iter().find(|item|item.id==identity.manager&&item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
-    let dirs=directories(std::env::var_os("PATH"),descriptor.platform);
+    let descriptor=adapters::contracts().get(&identity.manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
+    let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
     let installed_inventory=inventory(identity,false)?;
     if identity.manager=="scoop"&&(installed_inventory.truncated||installed_inventory.packages.iter().any(|row|row.id.eq_ignore_ascii_case(&identity.id)&&(row.source.as_deref()!=Some(identity.source.as_str())||row.scope.as_deref()!=Some(identity.scope.as_str())))){return Err("Scoop installation ownership is ambiguous or inventory is incomplete.".into());}

@@ -12,3 +12,18 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Search{query}=>vec![plan("snap",&["find","--color=never","--unicode=never",query],Output::SnapSearch,Some("snap"),Some("system"))],
     })
 }
+
+use super::super::actions::{NativeActionRequest,Kind};
+pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && id.id.len()<=40 && id.id.bytes().any(|b|b.is_ascii_lowercase()) && !id.id.starts_with('-') && !id.id.ends_with('-') && !id.id.contains("--")=>{
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"refresh",Kind::Uninstall=>"remove"});push(&id.id);
+            if request.kind==Kind::Install{if let Some(channel)=request.options.as_ref().and_then(|v|v.channel.as_deref()){push(&format!("--channel={channel}"));}}
+        },
+        _=>return Err("This package scope or operation is not supported by the adapter.".into()),
+    }
+    Ok(out)
+}

@@ -15,3 +15,17 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Search{query}=>vec![plan("choco.exe",&["search",query,"--limit-output","--no-progress"],Output::Pipe,None,None)],
     })
 }
+
+use super::super::actions::{NativeActionRequest,Kind};
+pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "chocolatey" if id.source=="local"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')&&!id.id.eq_ignore_ascii_case("chocolatey")&&request.kind!=Kind::Install=>{
+            push(if request.kind==Kind::Update{"upgrade"}else{"uninstall"});push(&id.id);push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);if request.kind==Kind::Update{push("--skip-if-not-installed");}push("--yes");push("--no-progress");
+        },
+        _=>return Err("This package scope or operation is not supported by the adapter.".into()),
+    }
+    Ok(out)
+}

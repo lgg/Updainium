@@ -1,0 +1,311 @@
+{
+  "version": 1,
+  "managers": {
+    "winget": {
+      "platform": "windows",
+      "executables": [
+        "winget.exe"
+      ],
+      "scopes": [
+        "user",
+        "machine"
+      ],
+      "sources": [
+        "winget"
+      ],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ],
+        "machine": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "architecture",
+        "interactive",
+        "installVersion",
+        "installLocation"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "msstore": {
+      "platform": "windows",
+      "executables": [
+        "winget.exe"
+      ],
+      "scopes": [
+        "user",
+        "machine"
+      ],
+      "sources": [
+        "msstore"
+      ],
+      "operations": {},
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "scoop": {
+      "platform": "windows",
+      "executables": [
+        "scoop.ps1",
+        "scoop.exe"
+      ],
+      "scopes": [
+        "user",
+        "machine"
+      ],
+      "sources": [],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "chocolatey": {
+      "platform": "windows",
+      "executables": [
+        "choco.exe"
+      ],
+      "scopes": [
+        "prefix"
+      ],
+      "sources": [
+        "local"
+      ],
+      "operations": {
+        "prefix": [
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "homebrew": {
+      "platform": "macos",
+      "executables": [
+        "brew"
+      ],
+      "scopes": [
+        "prefix"
+      ],
+      "sources": [
+        "formula",
+        "cask"
+      ],
+      "operations": {
+        "prefix": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "macports": {
+      "platform": "macos",
+      "executables": [
+        "port"
+      ],
+      "scopes": [
+        "prefix"
+      ],
+      "sources": [
+        "macports"
+      ],
+      "operations": {
+        "prefix": [
+          "update"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "flatpak": {
+      "platform": "linux",
+      "executables": [
+        "flatpak"
+      ],
+      "scopes": [
+        "user",
+        "system"
+      ],
+      "sources": [],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "snap": {
+      "platform": "linux",
+      "executables": [
+        "snap"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "snap"
+      ],
+      "operations": {
+        "system": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "channel"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "apt": {
+      "platform": "linux",
+      "executables": [
+        "apt-get"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "apt"
+      ],
+      "operations": {
+        "system": [
+          "update"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "dnf": {
+      "platform": "linux",
+      "executables": [
+        "dnf5",
+        "dnf"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "rpm"
+      ],
+      "operations": {
+        "system": [
+          "update"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "pacman": {
+      "platform": "linux",
+      "executables": [
+        "pacman"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "pacman"
+      ],
+      "operations": {
+        "system": [
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ]
+    },
+    "aur": {
+      "platform": "linux",
+      "executables": [
+        "paru",
+        "yay"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "aur"
+      ],
+      "operations": {},
+      "options": [],
+      "queries": [
+        "version",
+        "updates",
+        "search"
+      ]
+    }
+  }
+}

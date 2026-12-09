@@ -1,4 +1,4 @@
-use super::{directories, is_candidate, MANAGERS};
+use super::{directories, is_candidate};
 use super::adapters;
 use serde::{Deserialize, Serialize};
 use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicU64, AtomicBool, Ordering}, time::{Duration, Instant}};
@@ -379,8 +379,8 @@ fn scoop_structured(text:&str,baseline:Option<&[Package]>)->Result<(Vec<Package>
 
 pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {query_with_cancel(manager,request,None)}
 pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<&AtomicBool>)->Result<QueryResult,String>{
-    let descriptor=MANAGERS.iter().find(|item|item.id==manager && item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
-    let dirs=directories(std::env::var_os("PATH"),descriptor.platform);
+    let descriptor=adapters::contracts().get(manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
+    let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let primary=descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?;
     let deadline=Instant::now()+TIMEOUT;
     let major=if manager=="chocolatey" && matches!(&request,ManagerQuery::Installed) {

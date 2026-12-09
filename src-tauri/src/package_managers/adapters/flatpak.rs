@@ -12,3 +12,23 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Search{query}=>["user","system"].iter().map(|scope|plan("flatpak",&["search",if *scope=="user"{"--user"}else{"--system"},"--columns=application:f,version:f,branch:f,remotes:f",query],Output::FlatpakSearch,None,Some(*scope))).collect(),
     })
 }
+
+use super::super::actions::{NativeActionRequest,Kind};
+pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,String>{
+    let id=&request.identity;
+    let mut out:Vec<String>=Vec::new();
+    let mut push=|arg:&str|out.push(arg.into());
+    match id.manager.as_str(){
+        "flatpak" if id.scope=="user" && id.id.contains('.') && !id.id.contains('/') && !id.source.contains('/') => {
+            let variant=id.variant.as_deref().ok_or("Flatpak requires exact architecture and branch.")?;
+            if variant.split('/').count()!=2{return Err("Invalid Flatpak reference.".into());}
+            let reference=format!("app/{}/{}",id.id,variant);
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"update",Kind::Uninstall=>"uninstall"});
+            push("--user");push("--noninteractive");push("--assumeyes");
+            if request.kind==Kind::Install{push(&id.source);}
+            push(&reference);
+        },
+        _=>return Err("This package scope or operation is not supported by the adapter.".into()),
+    }
+    Ok(out)
+}
