@@ -4,7 +4,7 @@
   import {open} from "@tauri-apps/plugin-dialog";
   import {getSetting,setSetting} from "./settings.svelte";
   import {t} from "./i18n";
-  import {packageUrl,selectedPackages,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
+  import {packageUrl,packageIdentityKey,packageUrlKey,selectedPackages,type ManagerInfo,type InstalledPackage,type ManagerId} from "./packageIdentity";
   import {packageMatches} from "./packageMatches";
   import type {TrackedSource} from "./catalog";
   let {existing,catalog=[],onImport,disabled=false}:{existing:string[];catalog?:TrackedSource[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
@@ -49,15 +49,16 @@
   let filtered=$derived(items.filter(item=>item.identity.id.toLowerCase().includes(filter.trim().toLowerCase())));
   let totalPages=$derived(Math.max(1,Math.ceil(filtered.length/pageSize)));
   let visible=$derived(filtered.slice((page-1)*pageSize,page*pageSize));
+  let existingKeys=$derived(new Set(existing.map(packageUrlKey)));
   let chosen=$derived(selectedPackages(items,selected,new Set(existing)));
   function chosenIdentity(item:InstalledPackage){
     const scope=scopeChoices[packageUrl(item.identity)]??item.identity.scope;
     return {...item.identity,scope};
   }
   let importable=$derived.by(()=>{
-    const seen=new Set(existing);
+    const seen=new Set(existing.map(packageUrlKey));
     return chosen.flatMap(item=>{
-      const identity=chosenIdentity(item),key=packageUrl(identity);
+      const identity=chosenIdentity(item),key=packageIdentityKey(identity);
       if(seen.has(key))return [];
       seen.add(key);
       return [{identity,version:searching?"":item.version}];
@@ -152,8 +153,8 @@
     {#each visible as item (packageUrl(item.identity))}
       {@const key=packageUrl(item.identity)}
       <div class="package">
-        <label><input type="checkbox" disabled={busy||disabled||existing.includes(key)} checked={existing.includes(key)||selected.has(key)} onchange={e=>select(key,e.currentTarget.checked)} />
-          <span>{item.identity.id} — {item.version}<small>{item.identity.manager} · {item.identity.source} · {item.identity.scope}{existing.includes(key)?" · "+t("packageManagers.tracked"):""}</small></span>
+        <label><input type="checkbox" disabled={busy||disabled||existingKeys.has(packageUrlKey(key))} checked={existingKeys.has(packageUrlKey(key))||selected.has(key)} onchange={e=>select(key,e.currentTarget.checked)} />
+          <span>{item.identity.id} — {item.version}<small>{item.identity.manager} · {item.identity.source} · {item.identity.scope}{existingKeys.has(packageUrlKey(key))?" · "+t("packageManagers.tracked"):""}</small></span>
         </label>
         {#if packageMatches(item.identity,catalog).some(match=>match.kind==="possible")}
           <small>{t("packageManagers.possibleMatch",{names:packageMatches(item.identity,catalog).filter(match=>match.kind==="possible").map(match=>match.source.repo).join(", ")})}</small>

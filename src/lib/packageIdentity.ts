@@ -14,12 +14,27 @@ export function packageUrl(p:PackageIdentity):string{
   if(!validPackageIdentity(p))throw new Error("Invalid package identity.");
   return "updainium-package://"+p.manager+"/"+[p.source,p.scope,p.id].map(encodeURIComponent).join("/");
 }
+/** Windows native package IDs are case-insensitive; preserve display casing in persisted identities. */
+export function packageIdentityKey(p:PackageIdentity):string{
+  return packageUrl(["winget","msstore","chocolatey","scoop"].includes(p.manager)?{...p,source:p.source.toLowerCase(),id:p.id.toLowerCase()}:p);
+}
+export function packageUrlKey(raw:string):string{
+  try{
+    const url=new URL(raw);
+    if(url.protocol!=="updainium-package:"||url.username||url.password||url.port||url.search||url.hash)return raw;
+    const fields=url.pathname.slice(1).split("/").map(decodeURIComponent);
+    if(fields.length!==3)return raw;
+    const identity={manager:url.hostname,source:fields[0],scope:fields[1],id:fields[2]};
+    if(validPackageIdentity(identity)&&packageUrl(identity)===raw)return packageIdentityKey(identity);
+  }catch{}
+  return raw;
+}
 export function selectedPackages(items:InstalledPackage[],selected:Set<string>,existing:Set<string>):InstalledPackage[]{
-  const seen=new Set(existing);
+  const seen=new Set([...existing].map(packageUrlKey));
   return items.filter(item=>{
     if(!validPackageIdentity(item.identity)||typeof item.version!=="string"||!item.version.trim())return false;
-    const key=packageUrl(item.identity);
-    if(!selected.has(key)||seen.has(key))return false;
+    const key=packageIdentityKey(item.identity);
+    if(!selected.has(packageUrl(item.identity))||seen.has(key))return false;
     seen.add(key);return true;
   });
 }

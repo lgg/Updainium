@@ -4,7 +4,7 @@ import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type Vers
 import {isValidAssetPattern,normalizeAssetPatternMode} from "./assets.ts";
 import {normalizeAppearance,portablePluginPreferences,remapBackupPreferences,type AppearanceBackup} from "./backupPreferences.ts";
 
-import {validPackageIdentity,packageUrl,validPackageOptions,type PackageOptions,type PackageIdentity} from "./packageIdentity.ts";
+import {validPackageIdentity,packageUrl,packageUrlKey,validPackageOptions,type PackageOptions,type PackageIdentity} from "./packageIdentity.ts";
 import {validPrivateProvider,validPrivateRepository,type PrivateProvider} from "./privateRepositories.ts";
 
 export const backupFileName = "updainium-settings.json";
@@ -102,7 +102,7 @@ export function parseBackup(text: string): Backup {
     if (pkg===undefined && (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2)) {
       throw new Error(t("backup.sourcesMustBeHttps"));
     }
-    const key = url.hostname === "github.com" ? url.href.toLowerCase().replace(/\/$/, "") : url.href.replace(/\/$/, "");
+    const key = canonicalBackupUrl(source.url);
     if (ids.has(source.id) || urls.has(key)) throw new Error(t("backup.duplicateApps"));
     ids.add(source.id);
     urls.add(key);
@@ -226,6 +226,7 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
 }
 
 function canonicalBackupUrl(raw:string):string{
+  if(raw.startsWith("updainium-package:"))return packageUrlKey(raw);
   try{const u=new URL(raw);return (u.hostname==="github.com"?u.href.toLowerCase():u.href).replace(/\/$/,"");}catch{return raw;}
 }
 export function restorePortablePreferences(backup:Backup,restored:unknown[]):Record<string,unknown>|undefined{

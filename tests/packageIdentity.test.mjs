@@ -53,3 +53,25 @@ test("external adapter IDs are namespaced and cannot use built-in identity alias
  assert.equal(validManagerId("ext-A"),false);
  assert.equal(validManagerId("example"),false);
 });
+
+test("Windows package duplicate identities ignore casing but retain scope and source",async()=>{
+ const {packageIdentityKey,packageUrlKey}=await import("../src/lib/packageIdentity.ts");
+ const {parseSettings}=await import("../src/lib/settingsModel.ts");
+ const upper={manager:"winget",source:"winget",scope:"user",id:"Vendor.App"};
+ const lower={...upper,id:"vendor.app"};
+ assert.equal(packageIdentityKey(upper),packageIdentityKey(lower));
+ assert.equal(packageUrlKey(packageUrl(upper)),packageIdentityKey(lower));
+ assert.notEqual(packageIdentityKey({...lower,scope:"system"}),packageIdentityKey(upper));
+ assert.equal(selectedPackages([{identity:lower,version:"2"}],new Set([packageUrl(lower)]),new Set([packageUrl(upper)])).length,0);
+ const src=(identity,id)=>({id,repo:identity.id,url:packageUrl(identity),package:identity,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""});
+ assert.throws(()=>parseSettings({sources:[src(upper,"a"),src(lower,"b")]}));
+ assert.throws(()=>createBackup({sources:[src(upper,"a"),src(lower,"b")],backgroundEnabled:false},false));
+ assert.equal(packageMatches(lower,[src(upper,"a")])[0].kind,"exact");
+});
+test("migration never silently discards custom launch or version policies",async()=>{
+ const {canRequestTrackingMigration}=await import("../src/lib/packageMatches.ts");
+ const source={id:"direct",repo:"example/app",appIdentifier:"example"};
+ const identity={manager:"dnf",source:"rpmdb",scope:"system",id:"example.x86_64"};
+ assert.equal(canRequestTrackingMigration(source,identity,"linux"),true);
+ for(const fields of [{launchArguments:"--custom"},{launchEnvironment:"A=B"},{pinnedVersion:"1"},{skippedVersions:["2"]}])assert.equal(canRequestTrackingMigration({...source,...fields},identity,"linux"),false);
+});

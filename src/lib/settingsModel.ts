@@ -1,3 +1,4 @@
+import {packageUrlKey} from "./packageIdentity.ts";
 import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "./catalog.ts";
 import { t } from "./i18n.ts";
 import { normalizeHistory, type HistoryEntry } from "./operationHistory.ts";
@@ -38,7 +39,7 @@ export function parseSettings(input: unknown): Settings {
   const sources = input.sources.map(normalizeSavedSource);
   if (!sources.every(isValidTrackedSource)) throw new Error(t("settings.invalid"));
   if (new Set(sources.map((source) => source.id)).size !== sources.length) throw new Error(t("settings.invalid"));
-  const packages=sources.filter(source=>source.package).map(source=>source.url);
+  const packages=sources.filter(source=>source.package).map(source=>packageUrlKey(source.url));
   if(new Set(packages).size!==packages.length)throw new Error(t("settings.invalid"));
   const mainBackups: Record<string, string> = {};
   if (record(input.mainBackups)) {

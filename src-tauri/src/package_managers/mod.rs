@@ -51,12 +51,17 @@ fn validate_term(term:&str)->Result<String,String>{
     if term.len()<2||term.len()>128||term.starts_with('-')||term.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
     Ok(term)
 }
+fn identity_key(p:&PackageIdentity)->(String,String,String,String){
+    let windows=matches!(p.manager.as_str(),"winget"|"msstore"|"scoop"|"chocolatey");
+    (p.manager.clone(),if windows{p.source.to_ascii_lowercase()}else{p.source.clone()},p.scope.clone(),if windows{p.id.to_ascii_lowercase()}else{p.id.clone()})
+}
+fn same_identity(a:&PackageIdentity,b:&PackageIdentity)->bool{identity_key(a)==identity_key(b)}
 fn normalize_rows(mut rows:Vec<InstalledPackage>,manager:&str,limit:usize)->Result<Vec<InstalledPackage>,String>{
     if rows.len()>limit{return Err("Package results exceed the limit; narrow the query.".into());}
     if rows.iter().any(|row|row.identity.manager!=manager||!valid_identity(&row.identity)||row.version.is_empty()||row.version.len()>256||row.version.chars().any(char::is_control)){return Err("Adapter returned an invalid package identity or version.".into());}
-    rows.sort_by(|a,b|(&a.identity.source,&a.identity.scope,&a.identity.id).cmp(&(&b.identity.source,&b.identity.scope,&b.identity.id)));
-    if rows.windows(2).any(|p|p[0].identity==p[1].identity&&p[0].version!=p[1].version){return Err("Search returned conflicting package versions.".into());}
-    rows.dedup_by(|a,b|a.identity==b.identity);
+    rows.sort_by_cached_key(|row|identity_key(&row.identity));
+    if rows.windows(2).any(|p|same_identity(&p[0].identity,&p[1].identity)&&p[0].version!=p[1].version){return Err("Package results contain conflicting versions.".into());}
+    rows.dedup_by(|a,b|same_identity(&a.identity,&b.identity));
     Ok(rows)
 }
 pub fn search(manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
@@ -245,8 +250,10 @@ pub async fn package_manager_migration_preview(app:tauri::AppHandle,source_id:St
         let mut matches=sources.iter().filter(|source|source["id"].as_str()==Some(source_id.as_str()));
         let source=matches.next().ok_or("Source no longer exists.")?;
         if matches.next().is_some(){return Err("Ambiguous source identity.".into());}
-        if !source["package"].is_null()||!source["privateProvider"].is_null()||!source["portableDirectory"].is_null()||source["managedPortable"].as_bool()==Some(true)||source["installedVersionSource"].as_str()==Some("manual"){return Ok(None);}
-        if sources.iter().any(|source|serde_json::from_value::<PackageIdentity>(source["package"].clone()).ok().as_ref()==Some(&identity)){return Ok(None);}
+        if !source["package"].is_null()||!source["privateProvider"].is_null()||!source["portableDirectory"].is_null()||source["managedPortable"].as_bool()==Some(true)||source["installedVersionSource"].as_str()==Some("manual")||
+            ["launchArguments","launchEnvironment","pinnedVersion","skippedVersion"].iter().any(|key|source[*key].as_str().is_some_and(|s|!s.is_empty()))||
+            source["skippedVersions"].as_array().is_some_and(|a|!a.is_empty()){return Ok(None);}
+        if sources.iter().any(|source|serde_json::from_value::<PackageIdentity>(source["package"].clone()).ok().is_some_and(|p|same_identity(&p,&identity))){return Ok(None);}
         let Some(identifier)=source["appIdentifier"].as_str() else{return Ok(None);};
         let enabled=enabled_from_settings(&dir)?;
         let _=active_adapter(&identity.manager,&enabled)?;
@@ -284,6 +291,13 @@ mod tests{
         assert_eq!(results[0].items.len(),1);
         assert_eq!(results[1].error.as_deref(),Some("fixture unavailable"));
         assert!(search_many_with(&selected,&selected[..1],|_|panic!("disabled source executed")).is_err());
+    }
+    #[test]fn case_insensitive_windows_identity_preserves_scope(){
+        let a=package("winget","winget","user","Vendor.App","1").unwrap();
+        let b=package("winget","winget","user","vendor.app","1").unwrap();
+        assert_eq!(normalize_rows(vec![a.clone(),b.clone()],"winget",10).unwrap().len(),1);
+        assert!(normalize_rows(vec![a.clone(),InstalledPackage{version:"2".into(),..b.clone()}],"winget",10).is_err());
+        assert_ne!(identity_key(&a.identity),identity_key(&PackageIdentity{scope:"system".into(),..b.identity}));
     }
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}

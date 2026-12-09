@@ -220,9 +220,11 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,_action:&str)->Result<Sour
     if read_pending(dir)?.is_some(){return Err("Reconcile the unfinished native package operation first.".into());}
     let text=crate::external_store::read_settings(dir)?.ok_or("Library unavailable.")?;
     let root:serde_json::Value=serde_json::from_str(&text).map_err(|_|"Invalid library.")?;
-    let source=root["sources"].as_array().and_then(|sources|sources.iter().find(|s|
-        serde_json::from_value::<PackageIdentity>(s["package"].clone()).ok().as_ref()==Some(identity)
-    )).ok_or("Package is not tracked.")?;
+    let sources=root["sources"].as_array().ok_or("Invalid library sources.")?;
+    let mut tracked=sources.iter().filter(|s|serde_json::from_value::<PackageIdentity>(s["package"].clone()).ok().is_some_and(|p|same_identity(&p,identity)));
+    let source=tracked.next().ok_or("Package is not tracked.")?;
+    if tracked.next().is_some(){return Err("Multiple tracked records have the same native package identity.".into());}
+    if serde_json::from_value::<PackageIdentity>(source["package"].clone()).ok().as_ref()!=Some(identity){return Err("Use the exact tracked package identity.".into());}
     let pinned=source["pinnedVersion"].as_str().is_some_and(|s|!s.is_empty());
     let mut skipped:Vec<String>=source["skippedVersions"].as_array().into_iter().flatten().map(|v|v.as_str().map(str::to_owned).ok_or("Invalid skipped native version.")).collect::<Result<_,_>>()?;
     if let Some(version)=source["skippedVersion"].as_str(){if !version.is_empty(){skipped.push(version.to_owned());}}

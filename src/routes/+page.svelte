@@ -21,7 +21,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import PackageImport from "#lib/PackageImport.svelte";
   import PrivateRepositoryAccess from "#lib/PrivateRepositoryAccess.svelte";
   import {metadataRequest,privateAccess,type PrivateProvider} from "#lib/privateRepositories";
-  import {packageUrl,validPackageOptions,type PackageOptions,type InstalledPackage} from "#lib/packageIdentity";
+  import {packageUrl,packageIdentityKey,packageUrlKey,validPackageOptions,type PackageOptions,type InstalledPackage} from "#lib/packageIdentity";
   import {packageMatches,canRequestTrackingMigration} from "#lib/packageMatches";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
@@ -655,14 +655,14 @@ const downloadStatusLabel = $derived(
     if(adding||anyOperationInFlight()||unresolvedInstaller()||nativePending||!isSettingsFileValid())throw new Error(t("packageManagers.working"));
     adding=true;
     try{
-      const seen=new Set(sources.map(s=>s.url));
+      const seen=new Set(sources.map(s=>packageUrlKey(s.url)));
       const added:TrackedSource[]=[];
       const replacements=new Map<string,{original:TrackedSource;next:TrackedSource;version:string}>();
       function nativeRecord(item:InstalledPackage,id:string):TrackedSource{
         return {id,repo:item.identity.manager+"/"+item.identity.id,url:packageUrl(item.identity),package:item.identity,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};
       }
       for(const item of items){
-        const url=packageUrl(item.identity);if(seen.has(url))continue;seen.add(url);
+        const key=packageIdentityKey(item.identity);if(seen.has(key))continue;seen.add(key);
         const possible=packageMatches(item.identity,sources).filter(match=>match.kind==="possible");
         let replaced=false;
         if(item.version&&platform?.os==="linux"&&possible.length===1){
@@ -673,7 +673,7 @@ const downloadStatusLabel = $derived(
               if(!(await requestConfirm(t("packageManagers.replaceTrackingConfirm",{name:original.repo,id:item.identity.id,version:nativeVersion,manager:item.identity.manager}),{title:t("packageManagers.replaceTracking"),actionLabel:t("packageManagers.replaceTracking")})))continue;
               const afterNative=await invoke<string|null>("package_manager_migration_preview",{sourceId:original.id,identity:item.identity});
               if(afterNative!==nativeVersion)throw Error(t("packageManagers.migrationChanged"));
-              const next={...nativeRecord(item,original.id),favorite:original.favorite,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely,addedAt:original.addedAt};
+              const next={...nativeRecord(item,original.id),favorite:original.favorite,favorited:original.favorited,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely,addedAt:original.addedAt,createdAt:original.createdAt};
               replacements.set(original.id,{original,next,version:nativeVersion});replaced=true;
             }
           }
@@ -690,7 +690,7 @@ const downloadStatusLabel = $derived(
         if(!current||JSON.stringify(current)!==JSON.stringify(replacement.original)||operationInFlight(current)||installedChecks.has(id))throw Error(t("packageManagers.migrationChanged"));
       }
       const next=[...sources.map(s=>replacements.get(s.id)?.next??s),...added];
-      if(new Set(next.map(s=>s.url)).size!==next.length)throw Error(t("backup.duplicateApps"));
+      if(new Set(next.map(s=>packageUrlKey(s.url))).size!==next.length)throw Error(t("backup.duplicateApps"));
       await updateSettings(current=>({...current,sources:next}));
       sources=next;
       for(const [id,replacement] of replacements){
@@ -701,6 +701,12 @@ const downloadStatusLabel = $derived(
         if(version){installedVersions[source.id]=version;installedObservedAt[source.id]=Date.now();}
       }
       await persistSources();showLibrary();showSnackbar(t("packageManagers.imported",{count:added.length+replacements.size}));
+      // Catalog search is not an installed observation. Check only newly selected
+      // search results, sequentially, and leave unsupported identities unknown.
+      for(const source of added){
+        if(pageDisposed)break;
+        if(installedVersions[source.id]===undefined)await checkInstalled(source);
+      }
     }finally{adding=false;}
   }
   type NativePlan={identity:InstalledPackage["identity"];action:string;from:string|null;candidate:string|null;program:string;command:string[];token:string};
