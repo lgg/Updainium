@@ -272,6 +272,19 @@ mod tests{
         assert!(!runner::with_cancel(second.flag.clone(),runner::cancelled));
         assert!(!runner::cancelled());drop(first);assert!(!state.cancel(&a).unwrap());
     }
+    #[test]fn multi_source_queries_preserve_success_and_do_not_query_disabled_sources(){
+        let selected=vec!["apt".to_owned(),"dnf".to_owned()];
+        let called=std::cell::RefCell::new(Vec::new());
+        let results=search_many_with(&selected,&selected,|id|{
+            called.borrow_mut().push(id.to_owned());
+            if id=="dnf"{return Err("fixture unavailable".into());}
+            Ok(vec![package("apt","dpkg","system","example","1").unwrap()])
+        }).unwrap();
+        assert_eq!(called.into_inner(),selected);
+        assert_eq!(results[0].items.len(),1);
+        assert_eq!(results[1].error.as_deref(),Some("fixture unavailable"));
+        assert!(search_many_with(&selected,&selected[..1],|_|panic!("disabled source executed")).is_err());
+    }
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}
     #[test]fn local_manager_version_is_bounded_and_does_not_expose_diagnostics(){

@@ -1,8 +1,11 @@
 use super::*;
 pub const ADAPTER:Adapter=Adapter{id:"dnf",name:"DNF / RPM",os:"linux",executables:&["dnf5","dnf"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:None};
-fn list(_exe:&Path)->Result<Vec<InstalledPackage>,String>{let rpm=runner::find(&["rpm"]).ok_or("RPM database reader is not available.")?;Ok(parse(&query(&rpm,&["-qa","--qf","%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n"])?))}
-fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let mut c=line.split('\t');let id=c.next()?;let v=c.next()?;let arch=c.next()?;package("dnf","rpmdb","system",&format!("{id}.{arch}"),v)}).collect()}
-#[cfg(test)]mod tests{use super::*;#[test]fn architecture(){assert_eq!(parse("foo\t0:1.0-1\tx86_64")[0].identity.id,"foo.x86_64");}}
+fn list(_exe:&Path)->Result<Vec<InstalledPackage>,String>{Ok(unambiguous_rows(installed_rows()?))}
+fn unambiguous_rows(rows:Vec<InstalledPackage>)->Vec<InstalledPackage>{
+    let mut counts=std::collections::HashMap::new();
+    for row in &rows{*counts.entry(row.identity.id.clone()).or_insert(0usize)+=1;}
+    rows.into_iter().filter(|row|counts.get(&row.identity.id)==Some(&1)).collect()
+}
 
 pub(super) fn safe_name(value:&str)->bool{atom(value)&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b))}
 fn repoquery(exe:&Path,extra:&[&str])->Result<Vec<InstalledPackage>,String>{
@@ -27,9 +30,7 @@ fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
 }
 fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     if p.manager!="dnf"||p.source!="rpmdb"||p.scope!="system"||!safe_name(&p.id){return Err("Invalid RPM package identity.".into());}
-    let mut matching=list(exe)?.into_iter().filter(|r|r.identity==*p);
-    let installed=matching.next().ok_or("RPM installation is unknown.")?.version;
-    if matching.next().is_some(){return Err("Multiple installed RPM versions are ambiguous.".into());}
+    let installed=observed(exe,p)?.ok_or("RPM installation is unknown.")?;
     let mut candidates=repoquery(exe,&["--upgrades","--latest-limit","1",&p.id])?.into_iter().filter(|r|r.identity.id==p.id);
     let candidate=candidates.next().map(|r|r.version);
     if candidates.any(|r|Some(r.version)!=candidate){return Err("DNF returned conflicting upgrade candidates.".into());}
@@ -54,7 +55,7 @@ fn strict_rows(text:&str)->Result<Vec<InstalledPackage>,String>{
 }
 fn installed_rows()->Result<Vec<InstalledPackage>,String>{
     let rpm=runner::find(&["rpm"]).ok_or("RPM database reader is not available.")?;
-    strict_rows(&query(&rpm,&["-qa","--qf","%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\n"])?)
+    strict_rows(&query(&rpm,&["-qa","--qf","%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n"])?)
 }
 fn exact_observation(rows:Vec<InstalledPackage>,p:&PackageIdentity)->Result<Option<String>,String>{
     let mut matches=rows.into_iter().filter(|row|row.identity==*p);
@@ -79,6 +80,13 @@ pub(super) fn migration_version(p:&PackageIdentity,identifier:&str)->Result<Opti
 }
 #[cfg(test)]mod exact_tests{
     use super::*;
+    #[test]fn multi_version_kernel_does_not_hide_other_packages(){
+        let rows=strict_rows("kernel\t0:1-1\tx86_64\nkernel\t0:2-1\tx86_64\nexample\t0:1-1\tx86_64\nexample\t0:1-1\ti686\n").unwrap();
+        let unique=unambiguous_rows(rows);
+        assert_eq!(unique.len(),2);
+        assert_eq!(unique[0].identity.id,"example.x86_64");
+        assert_eq!(unique[1].identity.id,"example.i686");
+    }
     #[test]fn exact_observation_requires_unambiguous_complete_inventory(){
         let p=PackageIdentity{manager:"dnf".into(),source:"rpmdb".into(),scope:"system".into(),id:"example.x86_64".into()};
         let rows=strict_rows("example\t0:1.0-1\tx86_64\n").unwrap();

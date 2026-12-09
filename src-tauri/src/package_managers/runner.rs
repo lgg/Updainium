@@ -35,7 +35,9 @@ pub fn find(names:&[&str])->Option<PathBuf>{
     for name in names{
         for dir in &dirs{
             let path=dir.join(name);
-            if path.is_file(){return Some(path);}
+            if !path.is_file(){continue;}
+            #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;if !fs::metadata(&path).is_ok_and(|m|m.permissions().mode()&0o111!=0){continue;}}
+            return Some(path);
         }
     }
     None

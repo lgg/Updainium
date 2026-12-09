@@ -4,6 +4,17 @@ export type PrivateProvider=typeof privateProviders[number];
 export function validPrivateProvider(value:unknown):value is PrivateProvider{
   return typeof value==="string"&&privateProviders.includes(value as PrivateProvider);
 }
+export function validPrivateRepository(provider:unknown,value:unknown):value is string{
+  if(!validPrivateProvider(provider)||typeof value!=="string")return false;
+  try{
+    const url=new URL(value);
+    if(url.protocol!=="https:"||!url.hostname||url.username||url.password||url.search||url.hash||/[?#]/.test(value))return false;
+    const parts=url.pathname.replace(/^\/+|\/+$/g,"").split("/");
+    if(parts.length<2||parts.length>16||parts.some(part=>!part||part.length>256||part==="."||part===".."||!/^[A-Za-z0-9._-]+$/.test(part)))return false;
+    if(provider!=="gitlab"&&parts.length!==2)return false;
+    return provider==="github"?url.hostname==="github.com"&&!url.port:!["github.com","api.github.com"].includes(url.hostname);
+  }catch{return false;}
+}
 export function privateAccess(source:Pick<TrackedSource,"url"|"privateProvider">){
   return source.privateProvider?{provider:source.privateProvider,repository:source.url}:undefined;
 }
