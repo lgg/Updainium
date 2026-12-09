@@ -95,9 +95,11 @@ fn manifest(root:&Path,url:&str,key:&str)->Result<Manifest,String>{
     if let Some(exe)=&m.executable{relative(exe)?;if !seen.contains(&exe.replace('\\',"/").to_lowercase()){return Err("Executable is not package-owned.".into());}}
     Ok(m)
 }
-fn measure(root:&Path,budget:&mut Budget<'_>)->Size{
+fn measure(root:&Path,budget:&mut Budget<'_>)->Size{measure_excluding(root,budget,None)}
+fn measure_excluding(root:&Path,budget:&mut Budget<'_>,excluded:Option<&Path>)->Size{
     let mut size=Size{complete:true,..Default::default()};
     let mut pending=vec![(root.to_path_buf(),0usize)];
+    #[cfg(unix)] let root_dev={use std::os::unix::fs::MetadataExt;safe_meta(root).ok().map(|m|m.dev())};
     while let Some((dir,depth))=pending.pop(){
         if budget.check().is_err()||depth>32||pending.len()>MAX_ENTRIES{size.complete=false;break;}
         if safe_dir(&dir).is_err(){size.complete=false;continue;}
@@ -105,6 +107,8 @@ fn measure(root:&Path,budget:&mut Budget<'_>)->Size{
         for entry in entries{
             if budget.entry().is_err(){size.complete=false;return size;}
             let Ok(entry)=entry else{size.complete=false;continue;};let path=entry.path();
+            if excluded==Some(path.as_path()){continue;}
+            #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if safe_meta(&path).ok().map(|m|m.dev())!=root_dev{size.complete=false;continue;}}
             match safe_meta(&path){
                 Ok(meta) if meta.is_dir()=>pending.push((path,depth+1)),
                 Ok(meta) if meta.is_file()=>{size.bytes=size.bytes.saturating_add(meta.len());size.files+=1;},
@@ -171,8 +175,40 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     }
     output.rollback=Some(rollback);Ok(())
 }
-#[cfg(not(windows))]
-fn managed(_: &Value,_:&mut Budget<'_>,_:bool,_:&mut Vec<PathBuf>,_:&mut AppStorage)->Result<(),String>{Err("Managed portable storage is currently Windows-only.".into())}
+#[cfg(target_os="linux")]
+fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<PathBuf>,output:&mut AppStorage)->Result<(),String>{
+    use std::os::unix::fs::MetadataExt;
+    let raw=row.get("portableDirectory").and_then(Value::as_str).ok_or("No managed installation.")?;
+    let url=row.get("url").and_then(Value::as_str).ok_or("No repository identity.")?;
+    let lock=crate::portable::directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+    let info=crate::portable::appimage::storage_info(raw,url)?;
+    let canonical=fs::canonicalize(&info.root).map_err(|e|e.to_string())?;
+    if seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping managed directory excluded from totals.".into());}
+    seen.push(canonical);
+    let dev=fs::metadata(&info.root).map_err(|e|e.to_string())?.dev();
+    output.volume=Some(format!("device {dev}"));
+    let mut active=measure_excluding(&info.root,budget,Some(&info.store));
+    let mut rollback=Size{complete:true,..Default::default()};
+    let mut integrity=Integrity{complete:true,..Default::default()};
+    for p in info.packages{
+        let size=if budget.entry().is_ok(){safe_meta(&p.path).ok().filter(|m|m.is_file()&&m.dev()==dev)}else{None};
+        let target=if p.active{&mut active}else{&mut rollback};
+        if let Some(meta)=size{target.bytes=target.bytes.saturating_add(meta.len());target.files+=1;
+            if verify_files&&p.active{
+                if budget.hashed.saturating_add(meta.len())>MAX_HASH_BYTES||budget.check().is_err(){integrity.complete=false;}
+                else{
+                    let mut sha=Sha256::new();let mut total=0u64;let mut buffer=[0u8;65536];
+                    let result=(||->Result<(),String>{let mut file=crate::open_regular_file(&p.path)?;
+                        loop{budget.check()?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}total+=n as u64;budget.hashed+=n as u64;if total>meta.len()||budget.hashed>MAX_HASH_BYTES{return Err("Package changed during inspection.".into());}sha.update(&buffer[..n]);}Ok(())})();
+                    if result.is_ok()&&total==meta.len(){integrity.checked+=1;if format!("{:x}",sha.finalize())!=p.digest{integrity.modified+=1;}}else{integrity.complete=false;}
+                }
+            }
+        }else{target.complete=false;if verify_files&&p.active{match fs::symlink_metadata(&p.path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{integrity.checked+=1;integrity.missing+=1;},_=>integrity.complete=false}}}
+    }
+    output.managed=Some(active);output.rollback=Some(rollback);if verify_files{output.integrity=Some(integrity);}Ok(())
+}
+#[cfg(not(any(windows,target_os="linux")))]
+fn managed(_: &Value,_:&mut Budget<'_>,_:bool,_:&mut Vec<PathBuf>,_:&mut AppStorage)->Result<(),String>{Err("Managed portable storage is unavailable on this platform.".into())}
 #[tauri::command]
 pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_files:bool)->Result<StorageInventory,String>{
     let lease=Lease::acquire(request_id.clone())?;
@@ -208,12 +244,24 @@ pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct CleanupResult{removed:usize,freed_bytes:u64,failed:usize}
-fn owned_cache_name(name:&str)->bool{
+pub(crate) fn owned_cache_name(name:&str)->bool{
     name.strip_prefix("asset-").and_then(|v|v.split_once('-')).is_some_and(|(key,tail)|key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit())&&!tail.is_empty()&&tail.len()<=160&&!tail.contains(['/', '\\'])&&!tail.chars().any(char::is_control)&&!crate::is_installer_sidecar(Path::new(name)))
 }
 fn revision(meta:&fs::Metadata)->Option<String>{
     let time=meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(format!("{:x}",Sha256::digest(format!("{}:{}",meta.len(),time.as_nanos()).as_bytes())))
+}
+fn exists_or_uncertain(path:&Path)->bool{
+    match fs::symlink_metadata(path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true}
+}
+fn completed_sidecar(cache:&Path,name:&str,size:u64)->bool{
+    if exists_or_uncertain(&cache.join(format!("{name}.download")))||exists_or_uncertain(&cache.join(format!(".{name}.download"))){return false;}
+    let path=cache.join(format!("{name}.meta"));
+    if !exists_or_uncertain(&path){return true;}
+    if !safe_meta(&path).is_ok_and(|m|m.is_file()&&m.len()<=16*1024){return false;}
+    let mut raw=Vec::new();
+    if crate::open_regular_file(&path).and_then(|f|f.take(16*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())).is_err()||raw.len()>16*1024{return false;}
+    serde_json::from_slice::<Value>(&raw).ok().and_then(|v|v.get("received").and_then(Value::as_u64))==Some(size)
 }
 fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
     let mut result=CachePreview{entries:vec![],protected_bytes:0,complete:true};
@@ -227,7 +275,7 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
         if !owned_cache_name(&name){continue;}
         let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};if !meta.is_file(){continue;}
-        if protected.contains(&name.to_lowercase())||cache.join(format!("{name}.meta")).exists()||cache.join(format!(".{name}.download")).exists(){result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;}
+        if protected.contains(&name.to_lowercase())||!completed_sidecar(cache,&name,meta.len()){result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;}
         let Some(rev)=revision(&meta)else{result.complete=false;continue;};
         result.entries.push(CacheCandidate{file_name:name,bytes:meta.len(),revision:rev});
     }
@@ -260,7 +308,11 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
         let mut result=CleanupResult{removed:0,freed_bytes:0,failed:0};
         for e in entries{
             let path=cache.join(&e.file_name);
-            if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()==Some(e.revision.as_str())&&fs::remove_file(path).is_ok(){result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);}else{result.failed+=1;}
+            if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()==Some(e.revision.as_str())&&completed_sidecar(&cache,&e.file_name,e.bytes)&&fs::remove_file(path).is_ok(){
+                result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);
+                let sidecar=cache.join(format!("{}.meta",e.file_name));
+                if safe_meta(&sidecar).is_ok_and(|m|m.is_file()){let _=fs::remove_file(sidecar);}
+            }else{result.failed+=1;}
         }
         Ok(result)
     }).await.map_err(|_|"Cache worker failed.".to_owned())?

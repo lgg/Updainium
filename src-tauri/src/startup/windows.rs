@@ -29,7 +29,7 @@ foreach($h in @('CurrentUser','LocalMachine')){
   $scope=if($h -eq 'CurrentUser'){'user'}else{'system'}
   foreach($view in @('Registry32','Registry64')){
     if($view -eq 'Registry64' -and ![Environment]::Is64BitOperatingSystem){continue}
-    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::$h,[Microsoft.Win32.RegistryView]::$view)
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]$h,[Microsoft.Win32.RegistryView]$view)
     try{
       foreach($kind in @('Run','RunOnce')){
         $key=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\'+$kind)

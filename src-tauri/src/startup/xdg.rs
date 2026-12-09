@@ -30,6 +30,15 @@ fn fields(text:&str)->Result<BTreeMap<String,String>,String>{
     if fields.get("Hidden").is_some_and(|v|v!="true"&&v!="false"){return Err("Invalid Hidden property.".into());}Ok(fields)
 }
 fn digest(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
+fn user_owned(path:&Path)->bool{
+    #[cfg(target_os="linux")]{
+        use std::os::unix::fs::MetadataExt;
+        let Ok(uid)=fs::metadata("/proc/self").map(|m|m.uid())else{return false;};
+        let Some(parent)=path.parent()else{return false;};
+        return fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.uid()==uid&&m.nlink()==1&&m.mode()&0o022==0)&&fs::symlink_metadata(parent).is_ok_and(|m|m.is_dir()&&m.uid()==uid&&m.mode()&0o022==0);
+    }
+    #[cfg(not(target_os="linux"))]{let _=path;false}
+}
 fn row(id:&str,text:&str,user:bool)->Result<Entry,String>{
     let f=fields(text)?;
     let hidden=f.get("Hidden").is_some_and(|v|v=="true");
@@ -53,7 +62,7 @@ pub fn scan(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{
             ctx.check()?;visited+=1;if visited>MAX_ROWS{return Ok((result,false));}
             let Ok(item)=item else{complete=false;continue;};let Some(id)=item.file_name().to_str().map(str::to_owned)else{complete=false;continue;};
             if !filename(&id)||!seen.insert(id.clone()){continue;}
-            match read(&item.path()).and_then(|s|row(&id,&s,user)){Ok(row)=>result.push(row),Err(_)=>complete=false}
+            match read(&item.path()).and_then(|s|row(&id,&s,user)){Ok(mut row)=>{if row.can_toggle&&!user_owned(&item.path()){row.can_toggle=false;row.revision=None;row.limitation=Some("The user-owned regular file and permissions are not confirmed.".into());}result.push(row)},Err(_)=>complete=false}
         }
     }
     Ok((result,complete))
@@ -78,7 +87,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
     if !cfg!(target_os="linux")||!filename(id){return Err("Unsupported startup entry.".into());}
     let root=user_root().ok_or("User startup folder unavailable.")?;
     let path=root.join(id);let old=read(&path)?;
-    if digest(&old)!=revision||!row(id,&old,true)?.can_toggle{return Err("Startup entry changed; refresh and review again.".into());}
+    if digest(&old)!=revision||!user_owned(&path)||!row(id,&old,true)?.can_toggle{return Err("Startup entry changed; refresh and review again.".into());}
     let updated=rewrite(&old,enabled)?;
     ctx.check()?;
     let temp=root.join(format!(".updainium-startup-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
@@ -90,7 +99,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
         file.write_all(updated.as_bytes()).map_err(|_|"Could not write startup entry.")?;
         file.set_permissions(metadata.permissions()).map_err(|_|"Could not preserve startup permissions.")?;
         file.sync_all().map_err(|_|"Could not sync startup entry.")?;drop(file);
-        ctx.check()?;if digest(&read(&path)?)!=revision{return Err("Startup entry changed during preparation.".into());}
+        ctx.check()?;if !user_owned(&path)||digest(&read(&path)?)!=revision{return Err("Startup entry changed during preparation.".into());}
         fs::rename(&temp,&path).map_err(|_|"Could not replace startup entry.")?;
         let observed=read(&path)?;let e=row(id,&observed,true)?;
         if observed!=updated||e.configured!=if enabled{"enabled"}else{"disabled"}{return Err("Startup write requires reconciliation.".into());}

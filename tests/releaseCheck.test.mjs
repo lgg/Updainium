@@ -315,3 +315,5 @@ test("release identity includes source, authentication, tag, asset name, URL and
   assert.equal(sameReleaseAsset(base,{...base,error:"changed"}),true);
   for(const patch of [{id:"other"},{url:"https://github.com/x/y"},{privateProvider:"github"},{releaseTag:"v2"},{assetName:"b.exe"},{assetUrl:"https://example.com/b.exe"},{sha256:"b".repeat(64)}])assert.equal(sameReleaseAsset(base,{...base,...patch}),false);
 });
+
+test("Linux managed AppImage selection never selects a ZIP, package installer or foreign architecture",()=>{const assets=[{name:"app-linux-x64.zip",browser_download_url:"https://example.com/a.zip"},{name:"app-linux-x64.deb",browser_download_url:"https://example.com/a.deb"},{name:"app-linux-arm64.AppImage",browser_download_url:"https://example.com/arm.AppImage"},{name:"app-linux-x64.AppImage",browser_download_url:"https://example.com/x64.AppImage"}];const managed={...source,portableDirectory:"/home/user/app"};assert.equal(selectReleaseAsset(managed,assets,{os:"linux",arch:"x86_64"})?.name,"app-linux-x64.AppImage");assert.equal(selectReleaseAsset(managed,assets.slice(0,3),{os:"linux",arch:"x86_64"}),undefined);});

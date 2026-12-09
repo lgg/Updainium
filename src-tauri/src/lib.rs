@@ -73,13 +73,6 @@ struct InstallerCacheInfo {
 
 #[derive(serde::Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct InstallerCacheCleanup {
-    removed_count: usize,
-    freed_bytes: u64,
-}
-
-#[derive(serde::Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
 struct DownloadProgress {
     download_id: String,
     phase: &'static str,
@@ -2089,53 +2082,25 @@ fn cleanup_previous_installers_for_source(
 }
 
 #[tauri::command]
-fn get_installer_cache_info(app: tauri::AppHandle) -> Result<InstallerCacheInfo, String> {
-    let directory = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-
-    let mut installers = Vec::new();
-    let mut total_size = 0;
-    if directory.is_dir() {
-        for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let path = entry.path();
-            if !is_cached_installer(&path) {
-                continue;
+async fn get_installer_cache_info(app:tauri::AppHandle)->Result<InstallerCacheInfo,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Cache is busy.")?;
+        let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let mut installers=Vec::new();let mut total_size=0u64;
+        if directory.is_dir(){
+            for (index,entry) in fs::read_dir(&directory).map_err(|e|e.to_string())?.enumerate(){
+                if index>=100_000{return Err("Cache inventory exceeds limit.".into());}
+                let entry=entry.map_err(|e|e.to_string())?;let path=entry.path();
+                let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
+                if !storage::owned_cache_name(&name)||check_regular_file(&path).is_err(){continue;}
+                let size=fs::symlink_metadata(&path).map_err(|e|e.to_string())?.len();
+                total_size=total_size.saturating_add(size);
+                installers.push(CachedInstaller{file_name:name,path:path.to_string_lossy().into_owned(),size,source_id:None});
             }
-            let Some(file_name) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            let source_id =
-                load_download_meta(&directory, &file_name).and_then(|meta| meta.source_id);
-            total_size += size;
-            installers.push(CachedInstaller {
-                file_name,
-                path: path.to_string_lossy().to_string(),
-                size,
-                source_id,
-            });
         }
-    }
-
-    installers.sort_by(|left, right| {
-        right
-            .size
-            .cmp(&left.size)
-            .then_with(|| left.file_name.cmp(&right.file_name))
-    });
-
-    Ok(InstallerCacheInfo {
-        directory: directory.to_string_lossy().to_string(),
-        installers,
-        total_size,
-    })
+        installers.sort_by(|a,b|b.size.cmp(&a.size).then(a.file_name.cmp(&b.file_name)));
+        Ok(InstallerCacheInfo{directory:directory.to_string_lossy().into_owned(),installers,total_size})
+    }).await.map_err(|_|"Cache inventory worker failed.".to_owned())?
 }
 
 #[tauri::command]

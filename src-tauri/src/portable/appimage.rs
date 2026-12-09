@@ -158,7 +158,7 @@ fn running(path:&Path)->Result<bool,String>{
 }
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
     let old=m.retired.clone();
-    for p in old{
+    for p in old.into_iter().take(2){
         let path=package_path(store,&p.digest);
         if path.exists(){
             if running(&path)!=Ok(false)||verified(&path,&p.digest)!=Ok(true){continue;}
@@ -167,6 +167,15 @@ fn cleanup(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
         m.retired.retain(|r|r.digest!=p.digest);
     }
     write_manifest(root,m)
+}
+pub(crate) struct StoragePackage{pub path:PathBuf,pub digest:String,pub active:bool}
+pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}
+pub(crate) fn storage_info(raw:&str,url:&str)->Result<StorageInfo,String>{
+    let root=directory(raw,false)?;let m=read_manifest(&root,url)?;
+    if m.pending.is_some(){return Err("AppImage transaction requires recovery.".into());}
+    let store=root.join(STORE);safe_owned_directory(&store,user_id()?,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
+    let packages=m.packages.iter().chain(&m.retired).map(|p|StoragePackage{path:package_path(&store,&p.digest),digest:p.digest.clone(),active:m.current.as_ref()==Some(&p.digest)}).collect();
+    Ok(StorageInfo{root,store,packages})
 }
 fn state(store:&Path,m:&Manifest)->PortableState{
     let active=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d));

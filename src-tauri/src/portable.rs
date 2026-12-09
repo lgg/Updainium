@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 #[cfg(target_os="linux")]
-mod appimage;
+pub(crate) mod appimage;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
