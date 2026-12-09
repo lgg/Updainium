@@ -146,7 +146,7 @@ fn safe_path(value:&str)->bool{
         !s.to_ascii_lowercase().contains("%5c")&&!s.to_ascii_lowercase().contains("%00")
     })
 }
-fn valid_token(token:&str)->bool{!token.is_empty()&&token.len()<=2048&&token.bytes().all(|b|b.is_ascii_graphic())}
+fn valid_token(token:&str)->bool{token.len()>=8&&token.len()<=2048&&token.bytes().all(|b|b.is_ascii_graphic())}
 pub fn auth(request:RequestBuilder,provider:Provider,token:&str)->Result<RequestBuilder,String>{
     if !valid_token(token){return Err("Invalid repository access token.".into());}
     let (name,value)=match provider{
@@ -216,6 +216,7 @@ pub async fn asset_response(scope:&Scope,url:&Url,token:&str,headers:HeaderMap)-
             if current.path().ends_with("/login")||current.path().ends_with("/sign_in"){return Err("Private asset endpoint requires unsupported interactive sign-in.".into());}
             continue;
         }
+        if response.status()==reqwest::StatusCode::RANGE_NOT_SATISFIABLE&&headers.contains_key(reqwest::header::RANGE){return Ok(response);}
         if !response.status().is_success(){return Err(format!("Private asset access failed (HTTP {}).",response.status().as_u16()));}
         let content=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
         if content.starts_with("text/html")||content.starts_with("application/json"){return Err("The provider returned metadata or a sign-in page instead of the release asset.".into());}

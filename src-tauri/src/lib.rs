@@ -19,6 +19,7 @@ mod deep_link;
 pub mod external;
 pub mod external_store;
 mod github;
+mod gist_git;
 mod process;
 mod portable;
 pub mod package_managers;

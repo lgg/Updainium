@@ -100,7 +100,7 @@ pub fn github_cancel_request(state: State<'_, GithubState>) -> Result<(), String
 
 fn cancel_request(state: &GithubState) -> Result<(), String> {
     state.2.cancel_all()?;
-    if let Ok(mut session) = state.0.try_lock() {
+    if let Ok(mut session) = state.0.lock() {
         session.generation = session.generation.wrapping_add(1);
     }
     Ok(())
@@ -206,6 +206,7 @@ fn verify_revision(value: &Value, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn verify_no_interleaving(value: &Value, expected: &str) -> Result<(), String> {
     let history = match value["history"].as_array() {
         Some(history) if !history.is_empty() => history,
@@ -456,6 +457,7 @@ pub async fn github_disconnect(state: State<'_, GithubState>) -> Result<(), Stri
 }
 
 fn disconnect_session(state: &GithubState) -> Result<(), String> {
+    state.2.cancel_all()?;
     let mut session = state
         .0
         .lock()
@@ -771,6 +773,15 @@ pub async fn github_read_owned_backup(state: State<'_,GithubState>, id:String, e
     }).await
 }
 
+fn guard_public_backup(content:&str,public:bool)->Result<(),String>{
+    let value:Value=serde_json::from_str(content).map_err(|_|"Invalid backup JSON.")?;
+    let sources=value["sources"].as_array().ok_or("Invalid backup sources.")?;
+    if public&&sources.iter().any(|source|source.get("privateProvider").is_some_and(|v|!v.is_null())){
+        return Err("A public Gist cannot contain private repository identities. Choose a secret Gist or export locally.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn github_write_backup(
     state: State<'_, GithubState>,
@@ -781,7 +792,10 @@ pub async fn github_write_backup(
 ) -> Result<GistSummary, String> {
     github_operation(&state, async {
         validate_backup_size(&content)?;
-        let token = token(&state)?;
+        let (token,owner,generation) = {
+            let session=state.0.lock().map_err(|_|"GitHub session is unavailable.")?;
+            (session.token.clone().ok_or("Sign in to GitHub first.")?,session.login.clone().ok_or("Sign in to GitHub first.")?,session.generation)
+        };
         let body = gist_write_payload(&content, id.is_none().then_some(is_public));
         let value = if let Some(id) = id {
             gist_id(&id)?;
@@ -793,14 +807,21 @@ pub async fn github_write_backup(
             if !existing.value["files"][FILE_NAME].is_object() {
                 return Err("This gist is not an Updainium backup.".into());
             }
-            if existing.value["owner"]["login"].as_str() != Some(login(&state)?.as_str()) {
+            if !existing.value["owner"]["login"].as_str().is_some_and(|s|s.eq_ignore_ascii_case(&owner)) {
                 return Err("You can only update your own backup gists.".into());
             }
-            let updated =
-                api_request(&token, Method::PATCH, &format!("/gists/{id}"), Some(body)).await?;
-            verify_no_interleaving(&updated.value, expected)?;
-            updated.value
+            guard_public_backup(&content,existing.value["public"].as_bool().ok_or("Unknown Gist visibility.")?)?;
+            let session=state.0.clone();let git_id=id.clone();let expected=expected.to_owned();let git_token=token.clone();
+            let revision=tauri::async_runtime::spawn_blocking(move||{
+                crate::gist_git::update(&git_id,&expected,&owner,&git_token,&content,||{
+                    session.lock().is_ok_and(|s|s.generation==generation&&s.token.as_deref()==Some(git_token.as_str()))
+                })
+            }).await.map_err(|_|"Gist update task failed; review the remote revision.")??;
+            let updated=api(&token,Method::GET,&format!("/gists/{id}"),None).await?;
+            verify_revision(&updated,&revision)?;
+            updated
         } else {
+            guard_public_backup(&content,is_public)?;
             api(&token, Method::POST, "/gists", Some(body)).await?
         };
         summary(value)

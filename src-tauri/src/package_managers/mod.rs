@@ -1,4 +1,4 @@
-mod runner;
+pub(crate) mod runner;
 pub mod operations;
 mod winget;
 mod scoop;
