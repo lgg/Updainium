@@ -125,6 +125,18 @@ mod tests {
         let values:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../../tests/fixtures/native-identities.json")).unwrap();
         for row in values{assert_eq!(super::super::valid_package_identity(&row["identity"]),row["valid"].as_bool().unwrap(),"{row}");}
     }
+    #[test] fn every_advertised_query_has_a_compiled_plan(){
+        for (id,entry) in contracts(){
+            for name in &entry.executables{
+                for capability in capabilities(id,name){
+                    let request=match capability.as_str(){"version"=>ManagerQuery::Version,"installed"=>ManagerQuery::Installed,"updates"=>ManagerQuery::Updates,"search"=>ManagerQuery::Search{query:"git".into()},_=>panic!("Unknown query capability: {capability}")};
+                    let planned=plans(id,Path::new(name),&request,Some(2)).unwrap_or_else(|e|panic!("{id}/{name}/{capability}: {e}"));
+                    assert!(!planned.is_empty(),"{id}/{name}/{capability}");
+                    for plan in planned{assert!(!plan.executable.is_empty());assert!(!plan.args.is_empty());}
+                }
+            }
+        }
+    }
     #[test] fn search_is_structured_and_regex_literal(){
         let p=plans("apt",Path::new("apt-get"),&ManagerQuery::Search{query:"libstdc++".into()},None).unwrap();
         assert_eq!(p[0].args,["search","--names-only","libstdc\\+\\+"]);

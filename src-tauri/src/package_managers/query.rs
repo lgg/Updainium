@@ -324,34 +324,69 @@ fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),String>{
     Ok((rows,partial))
 }
 
+// WinGet emits fixed-width tables, not a structured inventory API. Recognize
+// known headers and reject rows with uncertain display widths rather than
+// deriving an incorrect package identity from shifted columns.
+fn winget_column_start(heading:&str,label:&str)->Option<usize>{
+    let needle=format!(" {label}");
+    heading.match_indices(&needle).find_map(|(offset,matched)|{
+        let after=offset+matched.len();
+        if after==heading.len()||heading.as_bytes().get(after)==Some(&b' '){
+            Some(heading[..offset+1].chars().count())
+        }else{None}
+    })
+}
+fn winget_width_known(ch:char)->bool{
+    (ch.is_ascii()&&!ch.is_ascii_control())||matches!(ch,'\u{0400}'..='\u{0482}'|'\u{048a}'..='\u{04ff}'|'…')
+}
+fn winget_truncated(value:&str)->bool{value.ends_with("...")||value.ends_with('…')}
+fn winget_footer(value:&str)->bool{
+    value.strip_suffix(" upgrades available.").or_else(||value.strip_suffix(" upgrade available.")).or_else(||value.strip_prefix("Доступны обновления: ").and_then(|v|v.strip_suffix('.'))).is_some_and(|v|v.parse::<usize>().is_ok())
+}
 fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
     if text=="\0winget-no-applications"{return Ok((vec![],false));}
     let lines:Vec<_>=text.lines().collect();
-    let header=lines.iter().position(|line|line.starts_with("Name ")&&line.contains(" Id ")&&line.contains(" Version")).ok_or("WinGet output is not an unambiguous English table.")?;
+    let (header,columns)=lines.iter().enumerate().find_map(|(i,line)|{
+        for columns in [["Name","Id","Version","Available","Match","Source"],["Имя","ИД","Версия","Доступно","Совпадение","Источник"]]{
+            if line.starts_with(&format!("{} ",columns[0]))&&winget_column_start(line,columns[1]).is_some()&&winget_column_start(line,columns[2]).is_some(){return Some((i,columns));}
+        }
+        None
+    }).ok_or("WinGet output is not a recognized English or Russian table.")?;
     let heading=lines[header];
-    let id_start=heading.find(" Id ").ok_or("Missing WinGet ID column.")?+1;
-    let version_start=heading.find(" Version").ok_or("Missing WinGet version column.")?+1;
-    let available=heading.find(" Available").map(|n|n+1);
-    let source=heading.find(" Source").map(|n|n+1);
-    let end=available.or_else(||heading.find(" Match").map(|n|n+1)).or(source);
+    let id_start=winget_column_start(heading,columns[1]).ok_or("Missing WinGet ID column.")?;
+    let version_start=winget_column_start(heading,columns[2]).ok_or("Missing WinGet version column.")?;
+    let available=winget_column_start(heading,columns[3]);
+    let matched=winget_column_start(heading,columns[4]);
+    let source=winget_column_start(heading,columns[5]);
+    let end=[available,matched,source].into_iter().flatten().min();
+    if id_start>=version_start||end.is_some_and(|v|v<=version_start)||
+        (matches!(plan.output,Output::WingetUpdates)&&available.is_none())||
+        available.zip(source).is_some_and(|(a,b)|a>=b){
+        return Err("WinGet table columns are incomplete or out of order.".into());
+    }
     if !lines.get(header+1).is_some_and(|line|line.trim().len()>10&&line.trim().bytes().all(|b|b==b'-')){return Err("WinGet table separator is missing.".into());}
     let mut rows=Vec::new();let mut partial=false;
     for line in lines.iter().skip(header+2){
         let trimmed=line.trim();
-        if trimmed.is_empty()||trimmed.strip_suffix(" upgrades available.").is_some_and(|v|v.parse::<usize>().is_ok()){continue;}
-        if !line.is_ascii(){partial=true;continue;}
-        let Some(id)=line.get(id_start..version_start).map(str::trim) else{partial=true;continue};
-        if id.is_empty()||id.contains(' ')||id.ends_with("..."){partial=true;continue;}
-        let version=if matches!(plan.output,Output::WingetUpdates) {
-            available.and_then(|start|line.get(start..source.unwrap_or(line.len())))
-        }else{line.get(version_start..end.unwrap_or(line.len()))};
-        let version=version.map(str::trim).filter(|v|!v.is_empty()&&*v!="Unknown"&&!v.ends_with("..."));
-        if version.is_none()&&plan.scope.is_some(){partial=true;continue;}
+        if trimmed.is_empty()||winget_footer(trimmed){continue;}
+        if !line.chars().all(winget_width_known){partial=true;continue;}
+        let chars:Vec<_>=line.chars().collect();
+        let column=|start:usize,end:Option<usize>|->Option<String>{
+            let stop=end.unwrap_or(chars.len()).min(chars.len());
+            chars.get(start..stop).map(|slice|slice.iter().collect::<String>().trim().to_owned())
+        };
+        let Some(id)=column(id_start,Some(version_start))else{partial=true;continue;};
+        if id.is_empty()||id.contains(' ')||winget_truncated(&id){partial=true;continue;}
         if let Some(start)=source{
-            if line.get(start..).map(str::trim)!=plan.source{partial=true;continue;}
+            if column(start,None).as_deref()!=plan.source{partial=true;continue;}
         }
-        if let Some(row)=package(id,version,plan.source,plan.scope){rows.push(row);}else{partial=true;}
-        if rows.len()>MAX_ROWS{partial=true;break;}
+        let version=if matches!(plan.output,Output::WingetUpdates){
+            available.and_then(|start|column(start,source))
+        }else{column(version_start,end)};
+        let version=version.filter(|v|!v.is_empty()&&!matches!(v.as_str(),"Unknown"|"Неизвестно"|"Неизвестная"|"Неизвестный")&&!winget_truncated(v)&&v.is_ascii());
+        if version.is_none()&&plan.scope.is_some(){partial=true;}
+        if let Some(row)=package(&id,version.as_deref(),plan.source,plan.scope){rows.push(row);}else{partial=true;}
+        if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);partial=true;break;}
     }
     if rows.is_empty(){partial=true;}
     Ok((rows,partial))
@@ -404,16 +439,22 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let primary=descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?;
     let deadline=Instant::now()+TIMEOUT;
+    query_with_runner(manager,&primary,request,|name,args,empty_exit_one|{
+        let exe=find_executable(name,&dirs)?;
+        run(&exe,args,deadline,empty_exit_one,cancel)
+    })
+}
+fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:impl FnMut(&str,&[String],bool)->Result<String,String>)->Result<QueryResult,String>{
+    let name=primary.file_name().and_then(|v|v.to_str()).ok_or("Invalid manager executable name.")?;
     let major=if manager=="chocolatey" && matches!(&request,ManagerQuery::Installed) {
-        let output=run(&primary,&["--version".into()],deadline,false,cancel)?;
+        let output=runner(name,&["--version".into()],false)?;
         output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
     }else{None};
-    let plans=adapters::plans(manager,&primary,&request,major)?;
-    let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(run(&primary,&["--default-arch".into()],deadline,false,cancel)?.trim().to_owned())}else{None};
+    let plans=adapters::plans(manager,primary,&request,major)?;
+    let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(runner(name,&["--default-arch".into()],false)?.trim().to_owned())}else{None};
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();
     for plan in plans {
-        let exe=find_executable(plan.executable,&dirs)?;
-        let output=run(&exe,&plan.args,deadline,matches!(manager,"pacman"|"aur") && matches!(&request,ManagerQuery::Updates),cancel)?;
+        let output=runner(plan.executable,&plan.args,matches!(manager,"pacman"|"aur") && matches!(&request,ManagerQuery::Updates))?;
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
@@ -427,11 +468,12 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
                 _=>parse(&output,&plan),
             };
             if matches!(plan.output,Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
-            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::Macports|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch){
+            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::Macports|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch|Output::ChocolateyUpdates){
                 let non_data=|line:&str|line.trim().is_empty()||match plan.output {
                     Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
                     Output::AptUpdates=>line.trim()=="Listing...",
+                    Output::ChocolateyUpdates=>{let fields:Vec<_>=line.split('|').collect();matches!(fields.as_slice(),[id,current,new,pinned] if !id.is_empty()&&!current.is_empty()&&!new.is_empty()&&pinned.eq_ignore_ascii_case("true"))},
                     Output::AptInstalled=>line.split('\t').nth(2).is_some_and(|state|!state.starts_with("ii")&&state.len()>=2),
                     Output::Macports=>line.starts_with("The following ports")||line.trim()=="None of the specified ports are installed.",
                     Output::ArrowUpdates=>line.starts_with("The following installed ports")||line.trim()=="No installed ports are outdated.",
@@ -456,6 +498,48 @@ mod tests {
         let plan=Plan{executable:"winget.exe",args:vec![],output:Output::Winget,source:Some("winget"),scope:Some("user")};
         assert_eq!(parse_winget("\0winget-no-applications",&plan).unwrap(),(vec![],false));
         assert!(parse_winget("localized output",&plan).is_err());
+    }
+    fn winget_table(russian:bool,id:&str,version:&str,source:&str)->String{
+        let headings=if russian{["Имя","ИД","Версия","Источник"]}else{["Name","Id","Version","Source"]};
+        format!("{:<24}{:<24}{:<16}{}\n{}\n{:<24}{:<24}{:<16}{}\n",headings[0],headings[1],headings[2],headings[3],"-".repeat(75),if russian{"Текстовый редактор"}else{"Text editor"},id,version,source)
+    }
+    #[test] fn winget_localized_inventory_and_unknown_versions(){
+        let plan=Plan{executable:"winget.exe",args:vec![],output:Output::Winget,source:Some("winget"),scope:Some("user")};
+        for russian in [false,true]{
+            let (rows,partial)=parse_winget(&winget_table(russian,"Vendor.Editor","1.2","winget"),&plan).unwrap();
+            assert!(!partial);assert_eq!(rows[0].id,"Vendor.Editor");assert_eq!(rows[0].version.as_deref(),Some("1.2"));
+        }
+        let (rows,partial)=parse_winget(&winget_table(true,"Vendor.Editor","Неизвестно","winget"),&plan).unwrap();
+        assert!(partial);assert_eq!(rows.len(),1);assert!(rows[0].version.is_none());
+        for (id,source) in [("Vendor.Edi…","winget"),("Vendor.Editor","msstore")]{
+            let (rows,partial)=parse_winget(&winget_table(true,id,"1.2",source),&plan).unwrap();
+            assert!(partial);assert!(rows.is_empty());
+        }
+        let input=format!("{:<24}{:<24}{:<16}{:<16}{}\n{}\n{:<24}{:<24}{:<16}{:<16}{}\nДоступны обновления: 1.", "Имя","ИД","Версия","Доступно","Источник","-".repeat(90),"Редактор","Vendor.Editor","1.2","2.0","winget");
+        let (rows,partial)=parse_winget(&input,&Plan{output:Output::WingetUpdates,..plan}).unwrap();
+        assert!(!partial);assert_eq!(rows[0].version.as_deref(),Some("2.0"));
+    }
+    #[test] fn runner_preserves_scopes_and_propagates_second_query_error(){
+        let mut calls=0;
+        let result=query_with_runner("winget",Path::new("winget.exe"),ManagerQuery::Installed,|name,args,_|{
+            assert_eq!(name,"winget.exe");calls+=1;
+            let scope=args.windows(2).find(|v|v[0]=="--scope").unwrap()[1].as_str();
+            assert_eq!(scope,if calls==1{"user"}else{"machine"});
+            Ok(winget_table(calls==1,"Vendor.Editor","1.2","winget"))
+        }).unwrap();
+        assert_eq!(calls,2);assert!(!result.truncated);
+        assert_eq!(result.packages.iter().map(|p|p.scope.as_deref().unwrap()).collect::<Vec<_>>(),["user","machine"]);
+        let mut calls=0;
+        let err=query_with_runner("winget",Path::new("winget.exe"),ManagerQuery::Installed,|_,_,_|{
+            calls+=1;if calls==1{Ok(winget_table(false,"Vendor.Editor","1.2","winget"))}else{Err("Package query cancelled.".into())}
+        }).unwrap_err();
+        assert_eq!(calls,2);assert_eq!(err,"Package query cancelled.");
+    }
+    #[test] fn runner_chocolatey_incomplete_updates_do_not_imply_absence(){
+        for (output,partial) in [("git|1|2|false\nheld|1|2|true",false),("git|1|2|false\nbroken row",true)]{
+            let result=query_with_runner("chocolatey",Path::new("choco.exe"),ManagerQuery::Updates,|_,_,_|Ok(output.into())).unwrap();
+            assert_eq!(result.truncated,partial);assert_eq!(result.packages.len(),1);assert_eq!(result.packages[0].id,"git");
+        }
     }
     #[test] fn scoop_export_distinguishes_global_and_local(){
         let (rows,partial)=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main","Info":""},{"Name":"git","Version":"3","Source":"main","Info":"Global install"},{"Name":"unsafe","Source":"https://example.com/manifest.json"}]}"#).unwrap();assert!(partial);
