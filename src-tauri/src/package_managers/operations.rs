@@ -3,8 +3,8 @@ use std::sync::Mutex;
 use std::{time::Instant,fs,io::{Read,Write}};
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub command:Vec<String>,pub token:String}
-struct StoredPlan{plan:Plan,created:Instant,executable:std::path::PathBuf}
+pub struct Plan{pub identity:PackageIdentity,pub action:String,pub from:Option<String>,pub candidate:Option<String>,pub command:Vec<String>,pub token:String}
+struct StoredPlan{plan:Plan,created:Instant,executable:std::path::PathBuf,commit:Option<String>}
 #[derive(Default)]
 pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>}
 #[derive(Serialize)]
@@ -114,6 +114,27 @@ fn remote_matches(candidate:&PackageIdentity,requested:&PackageIdentity)->bool{
     requested.manager=="winget"&&candidate.manager==requested.manager&&candidate.source==requested.source&&
         candidate.id.eq_ignore_ascii_case(&requested.id)&&candidate.scope=="unknown"&&matches!(requested.scope.as_str(),"user"|"system")
 }
+fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from:&Option<String>)->Result<Option<String>,String>{
+    match action{
+        "install"=>{
+            if a.observe.is_none(){return Err("New installations require exact installed identity detection.".into());}
+            let search=a.search.ok_or("Installation requires exact remote lookup.")?;
+            let rows=search(exe,&lookup_term(identity))?;
+            let mut rows=rows.iter().filter(|row|remote_matches(&row.identity,identity));
+            let row=rows.next().ok_or("Exact package not found in the selected remote and scope.")?;
+            if rows.any(|r|r.version!=row.version){return Err("Remote package version is ambiguous.".into());}
+            Ok(Some(row.version.clone()))
+        },
+        "update"=>{
+            let check=a.update_check.ok_or("This manager cannot establish update availability.")?;
+            let result=check(exe,identity)?;
+            if result.state!="available"||result.installed_version!=*from{return Err("No verified native update is available. Refresh installed state.".into());}
+            Ok(result.candidate_version)
+        },
+        "uninstall"=>Ok(None),
+        _=>Err("Unsupported native action.".into())
+    }
+}
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
     checked_source(dir,&identity,&action)?;
@@ -121,15 +142,11 @@ fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,Strin
     let enabled=enabled_from_settings(dir)?;
     let from=observed(&identity,&enabled)?;
     if (action=="install"&&from.is_some())||(action!="install"&&from.is_none()){return Err("Package installation state does not match the requested action.".into());}
-    if action=="install"{
-        let (a,exe)=active_adapter(&identity.manager,&enabled)?;
-        if a.observe.is_none(){return Err("New installations require exact installed identity detection.".into());}
-        let search=a.search.ok_or("Installation requires exact remote lookup.")?;
-        if !search(&exe,&lookup_term(&identity))?.iter().any(|row|remote_matches(&row.identity,&identity)){return Err("Exact package not found in the selected remote and scope.".into());}
-    }
+    let (a,exe)=active_adapter(&identity.manager,&enabled)?;
+    let candidate=candidate_for(&a,&exe,&identity,&action,&from)?;
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
-    Ok(Plan{identity,action,from,command,token})
+    Ok(Plan{identity,action,from,candidate,command,token})
 }
 static PLAN_SEQUENCE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 #[tauri::command]
@@ -141,7 +158,8 @@ pub async fn package_manager_plan(app:tauri::AppHandle,identity:PackageIdentity,
         let enabled=enabled_from_settings(&dir)?;
         let (_,executable)=active_adapter(&identity.manager,&enabled)?;
         let plan=plan_for(&dir,identity,action)?;
-        *state.plan.lock().map_err(|_|"Cannot store package plan.")?=Some(StoredPlan{plan:plan.clone(),created:Instant::now(),executable});
+        let commit=if plan.identity.manager=="flatpak"&&plan.action=="update"{Some(flatpak::installed_commit(&executable,&plan.identity)?)}else{None};
+        *state.plan.lock().map_err(|_|"Cannot store package plan.")?=Some(StoredPlan{plan:plan.clone(),created:Instant::now(),executable,commit});
         Ok(plan)
     }).await.map_err(|_|"Could not prepare package operation.")?
 }
@@ -165,11 +183,10 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let (a,exe)=active_adapter(&p.identity.manager,&enabled)?;
         let args=operation_args(&p.identity,&p.action)?;
         if exe!=stored.executable||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
-        if p.action=="install"{
-            let search=a.search.ok_or("Installation requires exact remote lookup.")?;
-            if !search(&exe,&lookup_term(&p.identity))?.iter().any(|row|remote_matches(&row.identity,&p.identity)){
-                return Err("Exact package is no longer available from the selected source.".into());
-            }
+        let candidate=candidate_for(&a,&exe,&p.identity,&p.action,&from)?;
+        if candidate!=p.candidate{return Err("The native candidate changed. Review a new plan.".into());}
+        if let Some(commit)=&stored.commit{
+            if flatpak::installed_commit(&exe,&p.identity)?!=*commit{return Err("Installed Flatpak commit changed. Review a new plan.".into());}
         }
         // Failures after starting a mutating process are ambiguous until its installed state can be checked.
         begin_pending(&dir,&PendingNative::from_plan(&p))?;
@@ -179,7 +196,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
             (Ok(true),Ok(after))=>{
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some(),
-                    "update"=>after.is_some()&&after!=from,
+                    "update"=>after.is_some()&&(after!=from||stored.commit.as_ref().is_some_and(|before|flatpak::installed_commit(&exe,&p.identity).is_ok_and(|after|after!=*before))),
                     "uninstall"=>a.observe.is_some()&&after.is_none(),
                     _=>false
                 };

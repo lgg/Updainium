@@ -71,6 +71,14 @@ fn parse_observed(output:&str,p:&PackageIdentity)->Result<Option<String>,String>
 }
 #[cfg(test)]mod observed_tests{use super::*;#[test]fn no_cross_remote_migration(){let p=package("flatpak","flathub","user","app/org.foo.App/x86_64/stable","1").unwrap().identity;assert_eq!(parse_observed("org.foo.App/x86_64/stable\tflathub\t1",&p).unwrap(),Some("1".into()));assert!(parse_observed("org.foo.App/x86_64/stable\tother\t1",&p).is_err());assert!(parse_observed("org.foo.App/x86_64/stable\tflathub\t",&p).is_err());assert_eq!(parse_observed("",&p).unwrap(),None);}}
 
+pub(super) fn installed_commit(exe:&Path,p:&PackageIdentity)->Result<String,String>{
+    if !exact_ref(p){return Err("Invalid exact Flatpak identity.".into());}
+    let flag=format!("--{}",p.scope);
+    let output=query(exe,&["info",&flag,"--show-commit",&p.id])?;
+    let commit=output.trim();
+    if commit.len()!=64||!commit.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Flatpak commit identity is unavailable.".into());}
+    Ok(commit.to_owned())
+}
 fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     if !exact_ref(p){return Err("Invalid exact Flatpak identity.".into());}
     let installed=observed(exe,p)?.ok_or("Flatpak installation could not be established.")?;

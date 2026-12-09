@@ -161,7 +161,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     if name.is_empty() { return None; }
     let package=serde_json::from_value::<crate::package_managers::PackageIdentity>(source["package"].clone()).ok().filter(crate::package_managers::valid_identity);
     let state = &source["externalStatus"];
-    let latest = safe_text(&source["version"], 256);
+    let latest = if package.is_some(){safe_text(&state["latestVersion"],256)}else{safe_text(&source["version"], 256)};
     let installed = safe_text(&state["installedVersion"], 256);
     let release_at = state["releaseCheckedAt"].as_u64();
     let installed_at = state["installedCheckedAt"].as_u64();
@@ -171,14 +171,14 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let stale = !release_fresh || !installed_fresh;
     let update_state = if stale { "unknown" } else {
         match state["updateState"].as_str() {
-            Some("update-available") if installed.is_some() && latest.is_some() => "update-available",
-            Some("up-to-date") if installed.is_some() && latest.is_some() => "up-to-date",
+            Some("update-available") if installed.is_some() && (latest.is_some()||package.is_some()) => "update-available",
+            Some("up-to-date") if installed.is_some() && (latest.is_some()||package.is_some()) => "up-to-date",
             Some("not-installed") if installed.is_none() => "not-installed",
             _ => "unknown",
         }
     };
     Some(Entry {
-        id, name, source_url: safe_source_url(&source["url"]), package,
+        id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None}, package,
         installed_version: installed, latest_version: latest,
         update_state, portable: source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
         last_checked_at: release_at, stale,
@@ -223,6 +223,15 @@ mod tests {
         assert_eq!(project(&s, STALE_MS+11).unwrap().update_state, "unknown");
         assert!(safe_source_url(&json!("https://user:secret@github.com/a/b")).is_none());
         assert!(safe_source_url(&json!("https://example.com/a/b")).is_none());
+    }
+    #[test]
+    fn native_update_without_candidate_is_not_fabricated_or_lost(){
+        let s=json!({"id":"native-1","repo":"winget/Vendor.App","url":"updainium-package://winget/winget/user/Vendor.App","version":"",
+            "package":{"manager":"winget","source":"winget","scope":"user","id":"Vendor.App"},
+            "externalStatus":{"installedVersion":"1","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        let entry=project(&s,11).unwrap();
+        assert_eq!(entry.update_state,"update-available");assert_eq!(entry.latest_version,None);
+        assert_eq!(project(&s,STALE_MS+11).unwrap().update_state,"unknown");
     }
     #[test]
     fn portable_directory_is_selected_even_before_first_gui_launch() {

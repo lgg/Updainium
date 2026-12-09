@@ -1011,7 +1011,7 @@ const downloadStatusLabel = $derived(
     try {
       const currentSources = sources.map((source) => ({
         ...source,
-        externalStatus: externalStatusFor(source, installedObservedAt[source.id], installedVersions[source.id]),
+        externalStatus: externalStatusFor(source, installedObservedAt[source.id], installedVersions[source.id], Date.now(), nativeUpdateChecks[source.id]),
       }));
       await updateSettings((current) => ({ ...current, sources: currentSources }));
     } catch (error) {
@@ -1902,7 +1902,7 @@ const downloadStatusLabel = $derived(
 
   function installedVersionForComparison(source: TrackedSource): string | null {
     const detected = installedVersions[source.id];
-    if (source.portableDirectory) return detected ?? null;
+    if (source.package||source.portableDirectory) return detected ?? null;
     if (source.installedVersionSource === "manual" && source.lastKnownInstalledVersion) {
       return source.lastKnownInstalledVersion;
     }
@@ -2398,6 +2398,13 @@ const downloadStatusLabel = $derived(
   function sourceStatusLabel(source: TrackedSource): string {
     if (checking.includes(source.id)) return t("sourceStatus.checking");
     if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
+    if(source.package){
+      if(nativeUpdateBusy===source.id||installedChecks.has(source.id))return t("sourceStatus.checking");
+      if(installedVersions[source.id]===null)return t("sourceStatus.notInstalled");
+      const native=nativeUpdateChecks[source.id];
+      if(native)return t("packageManagers.updateState."+native.state);
+      return t("packageManagers.updateState.unknown");
+    }
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
     if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
     if (source.version && isInstalled(source) && !hasUpdate(source)) return t("sourceStatus.upToDate");

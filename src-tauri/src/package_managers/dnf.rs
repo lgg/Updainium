@@ -7,15 +7,15 @@ fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let mu
 fn safe_name(value:&str)->bool{atom(value)&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b))}
 fn repoquery(exe:&Path,extra:&[&str])->Result<Vec<InstalledPackage>,String>{
     // Query only existing configured repositories; no refresh or package mutation.
-    let mut command=args(&["-C","repoquery","--queryformat","%{name}\t%{epoch}:%{version}-%{release}\t%{arch}"]);
+    let mut command=args(&["-C","repoquery","--queryformat","%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}"]);
     command.extend(args(extra));
     let output=runner::run(exe,&command,Duration::from_secs(90))?;
     let mut result=vec![];
     for line in output.lines().filter(|l|!l.trim().is_empty()){
         let fields:Vec<_>=line.split('\t').collect();
-        if fields.len()!=3||!safe_name(fields[0])||!safe_name(fields[2]){return Err("Unexpected DNF query output.".into());}
+        if fields.len()!=4||!safe_name(fields[0])||!safe_name(fields[2])||!safe_name(fields[3]){return Err("Unexpected DNF query output.".into());}
         let version=fields[1].replace("(none):","0:");
-        if let Some(row)=package("dnf","rpmdb","system",&format!("{}.{}",fields[0],fields[2]),&version){result.push(row);}
+        if let Some(row)=package("dnf",&format!("repo:{}",fields[3]),"system",&format!("{}.{}",fields[0],fields[2]),&version){result.push(row);}
     }
     Ok(result)
 }
@@ -30,8 +30,8 @@ fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     let mut matching=list(exe)?.into_iter().filter(|r|r.identity==*p);
     let installed=matching.next().ok_or("RPM installation is unknown.")?.version;
     if matching.next().is_some(){return Err("Multiple installed RPM versions are ambiguous.".into());}
-    let mut candidates=repoquery(exe,&["--upgrades","--latest-limit","1",&p.id])?.into_iter().filter(|r|r.identity==*p);
+    let mut candidates=repoquery(exe,&["--upgrades","--latest-limit","1",&p.id])?.into_iter().filter(|r|r.identity.id==p.id);
     let candidate=candidates.next().map(|r|r.version);
-    if candidates.next().is_some(){return Err("DNF returned multiple upgrade candidates.".into());}
+    if candidates.any(|r|Some(r.version)!=candidate){return Err("DNF returned conflicting upgrade candidates.".into());}
     Ok(UpdateCheck{state:if candidate.is_some(){"available"}else{"unknown"},installed_version:Some(installed),candidate_version:candidate})
 }

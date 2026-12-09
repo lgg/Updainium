@@ -2,8 +2,19 @@ import type { TrackedSource, ExternalStatus } from "./catalog.ts";
 import { hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { comparableVersion, releaseMatchesPreferences } from "./releasePolicy.ts";
 
+export type NativeUpdate={state:"available"|"current"|"unknown";installedVersion:string|null;candidateVersion:string|null};
 export function externalStatusFor(source: TrackedSource, observedAt: number | undefined,
-  detected: string | null | undefined, now = Date.now()): ExternalStatus {
+  detected: string | null | undefined, now = Date.now(), native?:NativeUpdate): ExternalStatus {
+  if(source.package){
+    const installedVersion=typeof detected==="string"&&detected.trim()?detected:undefined;
+    const valid=observedAt!==undefined&&native?.installedVersion===detected&&!!installedVersion;
+    return {
+      installedVersion,latestVersion:valid?(native?.candidateVersion??undefined):undefined,
+      installedCheckedAt:observedAt,releaseCheckedAt:valid||detected===null?observedAt:undefined,
+      releaseSucceeded:!!valid||detected===null,
+      updateState:detected===null?"not-installed":valid&&native?.state==="available"?"update-available":valid&&native?.state==="current"?"up-to-date":"unknown"
+    };
+  }
   const manual = !source.portableDirectory && source.installedVersionSource === "manual" ? source.lastKnownInstalledVersion : undefined;
   const installedVersion = manual || (typeof detected === "string" && detected.trim() ? detected : undefined);
   const latestVersion = source.version || undefined;
