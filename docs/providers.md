@@ -16,9 +16,7 @@ The built-in providers cover the most common Git forges:
 | GitLab | `gitlab.com`, self-hosted GitLab | Uses the GitLab Releases API (`/api/v4/projects/:id/releases`). Supports public projects. |
 | Gitea / Forgejo | `codeberg.org`, self-hosted Gitea and Forgejo | Uses the Gitea Releases API (`/api/v1/repos/:owner/:repo/releases`). Supports public instances. |
 
-Providers run in the application's frontend. Network requests go through the
-standard `fetch` API. When an asset is downloaded, the Rust backend handles the
-download and writes it to the cache directory.
+Provider normalization and endpoint planning run in the frontend; built-in release checks and history use the Rust HTTPS transport with bounded responses, credential-scoped caching and rate-limit handling. The Rust backend also downloads release assets into the local cache.
 
 ## Provider interface
 
@@ -54,10 +52,7 @@ export type Provider = {
 
 - `releaseApiUrls(reference: SourceReference): string[]`
   Returns an array of API endpoints to try in order when fetching releases.
-  The first endpoint that returns an HTTP 200 with parseable data is used. For
-  example, GitHub tries `/releases/latest` first and falls back to `/releases`
-  if the latest endpoint returns a 404 (common when a repository only has
-  pre-releases).
+  The first endpoint that returns an HTTP 200 with parseable data is used. GitHub requests a bounded release list, then applies the selected channel and compatible-asset rules. Alternative endpoints are used only where the provider defines them and the earlier endpoint is not found.
 
 - `normalize(payload: unknown, reference: SourceReference): NormalizedRelease`
   Converts the forge's API response into Updainium's standard `NormalizedRelease`
@@ -92,10 +87,9 @@ To add a provider to the Updainium source tree:
 
 1. Create `src/lib/providers/<forge>.ts`.
 2. Implement the `Provider` interface and export the provider object.
-3. Add the provider to the `builtInProviders` array in `src/lib/registry.ts`.
-4. Export the provider from `src/lib/providers/index.ts` if one exists.
-5. Add unit tests for `match`, `reference`, and `normalize` in `tests/`.
-6. Run the validation commands below.
+3. Register the provider in `src/lib/providers/registry.ts`.
+4. Add unit tests for `match`, `reference`, `normalize` and any optional capabilities in `tests/`.
+5. Run the validation commands below.
 
 Built-in providers are part of the application and must keep the project's
 privacy and security rules: no telemetry, no third-party service integrations,
@@ -377,7 +371,7 @@ The runtime and release-check flow share one provider registry. Registering a pl
 
 ### Provider contract v1
 
-Existing providers without an explicit contract version remain valid. A provider may expose `contractVersion: 1`, `releasePageApiUrls(reference, page, pageSize)` and `releasePageUrl(reference, release)`. The UI discovers release-history capability from the optional pagination method. Each history request fetches a single requested page and uses Link/X-Next-Page response metadata when available; a full page on a provider without pagination metadata permits a user-requested next page. Normalized releases include tag, publication date, draft/prerelease flags, assets and validated release-page URLs. Native transport keeps tokens in the system keychain, attaches them only to the official GitHub API, scopes in-memory caches to credentials and endpoint, and respects rate limits. Requests time out; dismissed views discard late responses. No background history fetching or external plugin access to credential values is introduced.
+Existing providers without an explicit contract version remain valid. A provider may expose `contractVersion: 1`, `releasePageApiUrls(reference, page, pageSize)` and `releasePageUrl(reference, release)`. The UI discovers release-history capability from the optional pagination method. Each history request fetches a single requested page and uses Link/X-Next-Page response metadata when available; a full page on a provider without pagination metadata permits a user-requested next page. Normalized releases include tag, publication date, draft/prerelease flags, assets and validated release-page URLs. Native transport keeps tokens in the system keychain, attaches GitHub credentials only to supported official API endpoints and private forge credentials to their verified origin/repository scope, scopes in-memory caches to credentials and endpoint, and respects rate limits. Requests time out; dismissed views discard late responses. No background history fetching or external plugin access to credential values is introduced.
 
 ## Authenticated private repositories
 

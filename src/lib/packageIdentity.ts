@@ -89,6 +89,12 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
     (row.installLocation===undefined||nativeLocationValid(row.installLocation))&&
     (row.channel===undefined||snapChannelValid(row.channel));
 }
+export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]}):boolean{
+  const requested=source.nativeOptions?.installVersion;
+  const skipped=[...(source.skippedVersions??[]),...(source.skippedVersion?[source.skippedVersion]:[])];
+  if(source.pinnedVersion&&requested!==source.pinnedVersion)return false;
+  return skipped.length===0||!!requested&&!skipped.includes(requested);
+}
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(!packageIdentity(identity)||!managerContract(identity.manager).operations[identity.scope]?.includes(kind))return false;
   return !managerContract(identity.manager).identity.blockedIds.includes(identity.id.toLowerCase());

@@ -21,7 +21,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
-  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -676,9 +676,9 @@ const downloadStatusLabel = $derived(
     const installed=installedVersions[source.id];
     const target=kind==="update"?source.version:undefined;
     const options=JSON.stringify(source.nativeOptions??{});
-    if(installed===undefined||kind==="install"&&installed!==null||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
+    if(installed===undefined||kind==="install"&&(installed!==null||!nativeInstallAllowed(source))||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
     if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+source.nativeOptions.installLocation:"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")+(identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):""),{actionLabel:t("actions."+kind)}))return;
-    if(anyOperationInFlight()||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
+    if(anyOperationInFlight()||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
     nativeActionId=source.id;
     try{
       await persistSources();
@@ -707,21 +707,23 @@ const downloadStatusLabel = $derived(
       const installed=installedVersions[id];
       if(installed===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
       if(installed===null || !nativeUpdateManagers.has(identity.manager)){
-        sources=sources.map(item=>item.id===id?{...item,version:"",releaseCheckSucceeded:false,checkedAt:new Date().toISOString()}:item);
+        sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString()}:item);
         return;
       }
       const result=await queryNative(identity.manager,"updates");
       if(!installedSourceIsCurrent(source))return;
+      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
       let version=nativeUpdateVersion(result,identity);
       if(version===undefined&&nativeExactQuery(identity.manager)&&managerEnabled(getSettings().plugins.nativeManagers,identity.manager)){
         const exact=await invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"exact",id:identity.id,scope:identity.scope,updates:true}});
         if(!installedSourceIsCurrent(source))return;
         version=nativeUpdateVersion(exact,identity);
       }
+      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
       if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
-      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseCheckSucceeded:true,checkedAt:new Date().toISOString(),error:""}:item);
+      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseTag:undefined,releaseCheckSucceeded:true,checkedAt:new Date().toISOString(),error:""}:item);
     }catch(error){
-      if(installedSourceIsCurrent(source))sources=sources.map(item=>item.id===id?{...item,version:"",releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
+      if(installedSourceIsCurrent(source))sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
     }finally{
       checking=checking.filter(item=>item!==id);
       scheduleStatusSave();
@@ -1898,6 +1900,7 @@ const downloadStatusLabel = $derived(
           if(!isCurrent())return;
           version=installedPackageVersion(exact,source.packageIdentity);
         }
+        if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
         installedVersions[source.id]=version;
         if(version===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
         sources=sources.map(item=>item.id===source.id?{...item,lastKnownInstalledVersion:version??undefined,installedVersionSource:version?"detected":undefined,error:""}:item);
@@ -2961,6 +2964,35 @@ const downloadStatusLabel = $derived(
 
 </script>
 
+{#snippet sharedDetailCards(detailSource: TrackedSource)}
+          <section class="detail-card" aria-label={t("operations.title")}>
+            <strong>{t("operations.title")}</strong>
+            <div class="detail-section-label">{t("operations.localOnly")}</div>
+            {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===detailSource.id).reverse().slice(0,20) as entry (entry.id)}
+              <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
+            {:else}<p>{t("operations.empty")}</p>{/each}
+          </section>
+          <section class="detail-card" aria-label={t("automation.title")}>
+            <strong>{t("automation.title")}</strong>
+            <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(detailSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(detailSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
+            {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
+              <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
+            {/each}
+          </section>
+          <section class="detail-card" aria-label={t("organization.title")}>
+            <strong>{t("organization.title")}</strong>
+            <button type="button" class="mark-current-button" aria-pressed={isFavorite(detailSource.id)} onclick={()=>toggleFavorite(detailSource.id)}>{isFavorite(detailSource.id) ? t("organization.unfavorite") : t("organization.favorite")}</button>
+            <div class="category-chips">{#each allCategories as name}<button type="button" class="category-chip" class:active={hasCategory(detailSource.id,name)} disabled={organizationBusy} onclick={()=>toggleCategory(detailSource.id,name)}>{name}</button>{/each}</div>
+            <label class="filter-field"><span>{t("organization.manageCategories")}</span><select bind:value={categoryEditing} onchange={()=>{categoryDraft=categoryEditing;}}><option value="">{t("organization.newCategory")}</option>{#each allCategories as name}<option value={name}>{name}</option>{/each}</select></label>
+            <label class="filter-field"><span>{t("organization.categoryName")}</span><input bind:value={categoryDraft} maxlength="64" /></label>
+            <button class="mark-current-button" type="button" disabled={organizationBusy || !categoryDraft.trim()} onclick={()=>editCategory()}>{categoryEditing ? t("organization.rename") : t("organization.create")}</button>
+            {#if categoryEditing}<button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>editCategory(true)}>{t("organization.delete")}</button>{/if}
+            <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1920" /></label>
+            <button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>saveTags(detailSource.id)}>{t("organization.saveTags")}</button>
+          </section>
+{/snippet}
+
+
 <svelte:head>
   <title>{t("app.name")} \u2014 {t("app.description")}</title>
   <meta
@@ -3252,16 +3284,17 @@ const downloadStatusLabel = $derived(
             {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"installLocation")}<label>{t("nativeManagers.installLocation")}<input type="text" maxlength="240" placeholder="C:\Apps\Example" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.installLocation??""} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,installLocation:event.currentTarget.value.trim()||undefined})}/></label>{/if}
             {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"channel")}<label>{t("nativeManagers.channel")}<input type="text" maxlength="128" placeholder="latest/stable" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.channel??""} onchange={event=>changeNativeOptions(selectedSource,{channel:event.currentTarget.value.trim()||undefined})}/></label>{/if}
             {#if selectedSource.releaseCheckSucceeded&&selectedSource.version&&installedVersions[selectedSource.id]&&selectedSource.version!==installedVersions[selectedSource.id]}<p>{t("nativeManagers.availableVersion",{version:selectedSource.version})}</p>{#if isReleaseBlocked(selectedSource)}<p>{t("detail.releaseBlocked")}</p>{/if}{:else if selectedSource.releaseCheckSucceeded}<p>{t("nativeManagers.noReportedUpdates")}</p>{/if}
-            {#if installedVersions[selectedSource.id]}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>setNativePin(selectedSource,!selectedSource.pinnedVersion)}>{t(selectedSource.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>{/if}
+            {#if installedVersions[selectedSource.id]||selectedSource.pinnedVersion}<button type="button" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)||(!nativeEnabled&&!selectedSource.pinnedVersion)} onclick={()=>setNativePin(selectedSource,!selectedSource.pinnedVersion)}>{t(selectedSource.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>{/if}
             {#if hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>skipThisVersion(selectedSource)}>{t("nativeManagers.skip")}</button>{/if}
             {#each skippedReleaseIdentities(selectedSource) as version}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>reconsiderSkippedVersion(selectedSource,version)}>{t("nativeManagers.unskip",{version})}</button>{/each}
             <button type="button" disabled={!nativeEnabled||checking.includes(selectedSource.id)||installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>checkSource(selectedSource.id)}>{t("cards.checkAgain")}</button>
-            {#if nativeActionSupported(selectedSource.packageIdentity,"install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"install")}>{t("actions.install")}</button>{/if}
+            {#if nativeActionSupported(selectedSource.packageIdentity,"install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)||!nativeInstallAllowed(selectedSource)} onclick={()=>performNativeAction(selectedSource,"install")}>{t("actions.install")}</button>{#if !nativeInstallAllowed(selectedSource)}<p>{t("detail.releaseBlockedHint")}</p>{/if}{/if}
             {#if nativeActionSupported(selectedSource.packageIdentity,"update")&&hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"update")}>{t("actions.update")}</button>{/if}
             {#if nativeActionSupported(selectedSource.packageIdentity,"uninstall")&&installedVersions[selectedSource.id]}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"uninstall")}>{t("actions.uninstall")}</button>{/if}
             {#if nativeActionId===selectedSource.id}<p role="status">{t("nativeManagers.actionRunning")}</p>{/if}
             <button type="button" disabled={operationInFlight(selectedSource)} onclick={async()=>{if(await removeSource(selectedSource))selectedSourceId=null;}}>{t("nativeManagers.removeTracking")}</button>
           </section>
+          {@render sharedDetailCards(selectedSource)}
         </section>
       {:else if selectedSource}
         {@const repoLink = repositoryPageUrl(selectedSource.url)}
@@ -3438,31 +3471,7 @@ const downloadStatusLabel = $derived(
               {/key}
             </section>
           {/if}
-          <section class="detail-card" aria-label={t("operations.title")}>
-            <strong>{t("operations.title")}</strong>
-            <div class="detail-section-label">{t("operations.localOnly")}</div>
-            {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===selectedSource.id).reverse().slice(0,20) as entry (entry.id)}
-              <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
-            {:else}<p>{t("operations.empty")}</p>{/each}
-          </section>
-          <section class="detail-card" aria-label={t("automation.title")}>
-            <strong>{t("automation.title")}</strong>
-            <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(selectedSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(selectedSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
-            {#each ["notify","prefetch"] as key}
-              <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(selectedSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(selectedSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(selectedSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
-            {/each}
-          </section>
-          <section class="detail-card" aria-label={t("organization.title")}>
-            <strong>{t("organization.title")}</strong>
-            <button type="button" class="mark-current-button" aria-pressed={isFavorite(selectedSource.id)} onclick={()=>toggleFavorite(selectedSource.id)}>{isFavorite(selectedSource.id) ? t("organization.unfavorite") : t("organization.favorite")}</button>
-            <div class="category-chips">{#each allCategories as name}<button type="button" class="category-chip" class:active={hasCategory(selectedSource.id,name)} disabled={organizationBusy} onclick={()=>toggleCategory(selectedSource.id,name)}>{name}</button>{/each}</div>
-            <label class="filter-field"><span>{t("organization.manageCategories")}</span><select bind:value={categoryEditing} onchange={()=>{categoryDraft=categoryEditing;}}><option value="">{t("organization.newCategory")}</option>{#each allCategories as name}<option value={name}>{name}</option>{/each}</select></label>
-            <label class="filter-field"><span>{t("organization.categoryName")}</span><input bind:value={categoryDraft} maxlength="64" /></label>
-            <button class="mark-current-button" type="button" disabled={organizationBusy || !categoryDraft.trim()} onclick={()=>editCategory()}>{categoryEditing ? t("organization.rename") : t("organization.create")}</button>
-            {#if categoryEditing}<button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>editCategory(true)}>{t("organization.delete")}</button>{/if}
-            <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1920" /></label>
-            <button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>saveTags(selectedSource.id)}>{t("organization.saveTags")}</button>
-          </section>
+          {@render sharedDetailCards(selectedSource)}
           <section class="detail-card hash-card" aria-label={t("detail.hashCertificate")}>
             <div class="detail-section-label">{t("detail.hashCertificate")}</div>
             {#if selectedSource.sha256}

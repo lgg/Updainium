@@ -8,10 +8,10 @@ Updainium is an open-source update manager for tracked applications. It is built
 
 Out of the box Updainium tracks releases from:
 
-- **GitHub** — including self-hosted GitHub Enterprise and `api.github.com` bearer-token authentication.
+- **GitHub** — github.com and its official API, with optional bearer-token authentication.
 - **GitLab** — self-hosted instances and GitLab.com.
 - **Gitea** — self-hosted instances.
-- **Codeberg** — reachable through the Gitea provider (Codeberg runs Gitea).
+- **Codeberg and other Forgejo instances** — use the Gitea-compatible provider.
 
 > Forgejo is listed in project materials but is **not** a separately implemented provider in the current codebase (`src/lib/providers/` contains `github.ts`, `gitlab.ts`, `gitea.ts` only).
 
@@ -30,7 +30,7 @@ Provider definitions live in `src/lib/providers/` and are registered in `src/lib
 ### Update checking behavior
 
 - **Tray mode** and **start on login** are both optional and off by default.
-- Release checks run when the app opens and when you press **Check for updates**.
+- Release checks run on deliberate requests or an enabled schedule. Local installed-version detection is separate. Scheduled checks are disabled by default.
 - Release-check scheduling and channel logic live in `src/lib/releaseCheck.ts` and `src/lib/releaseChannels.ts`; release notes rendering is in `src/lib/releaseNotes.ts`.
 
 ## Downloads and verification

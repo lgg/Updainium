@@ -63,3 +63,14 @@ test("foreign Arch packages can be tracked without claiming AUR provenance or mu
   assert.equal(installedPackageVersion({manager:"aur",packages:[{id:foreign.id,source:"foreign",scope:"system",version:"1"}],truncated:false},foreign),"1");
   assert.equal(nativeUpdateVersion({manager:"aur",packages:[],truncated:true},foreign),undefined);
 });
+
+import {nativeInstallAllowed} from "../src/lib/packageIdentity.ts";
+test("initial native installs cannot bypass a portable pin or skipped versions",()=>{
+  assert.equal(nativeInstallAllowed({}),true);
+  assert.equal(nativeInstallAllowed({pinnedVersion:"1.0"}),false);
+  assert.equal(nativeInstallAllowed({pinnedVersion:"1.0",nativeOptions:{installVersion:"1.0"}}),true);
+  assert.equal(nativeInstallAllowed({pinnedVersion:"1.0",nativeOptions:{installVersion:"2.0"}}),false);
+  assert.equal(nativeInstallAllowed({skippedVersions:["2.0"]}),false);
+  assert.equal(nativeInstallAllowed({skippedVersions:["2.0"],nativeOptions:{installVersion:"2.0"}}),false);
+  assert.equal(nativeInstallAllowed({skippedVersion:"2.0",nativeOptions:{installVersion:"3.0"}}),true);
+});

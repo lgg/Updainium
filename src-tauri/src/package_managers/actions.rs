@@ -82,6 +82,16 @@ fn inventory(identity:&Identity,updates:bool)->Result<QueryResult,String>{
     let request=if adapters::contracts().get(&identity.manager).is_some_and(|entry|entry.exact_query){ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates}}else if updates{ManagerQuery::Updates}else{ManagerQuery::Installed};
     query::query(&identity.manager,request)
 }
+fn install_policy_allows(row:&serde_json::Value,requested:Option<&str>)->bool{
+    if row["pinnedVersion"].as_str().is_some_and(|pin|Some(pin)!=requested){return false;}
+    let skipped=row["skippedVersions"].as_array();
+    let legacy=row["skippedVersion"].as_str();
+    if let Some(version)=requested{
+        legacy!=Some(version)&&!skipped.is_some_and(|values|values.iter().any(|value|value.as_str()==Some(version)))
+    }else{
+        legacy.is_none()&&!skipped.is_some_and(|values|!values.is_empty())
+    }
+}
 fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),String>{
     require_enabled(directory,&request.identity.manager)?;
     if !crate::external::valid_id(&request.source_id){return Err("Invalid catalog ID.".into());}
@@ -95,6 +105,9 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|same_identity(&identity,&other))){return Err("The same native installation is tracked more than once. Resolve the duplicate entries first.".into());}
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
+    if request.kind==Kind::Install&&!install_policy_allows(row,request.options.as_ref().and_then(|options|options.install_version.as_deref())){
+        return Err("The initial version cannot be reconciled with the saved pin or skipped versions. Review the catalog again.".into());
+    }
     if request.kind==Kind::Update{
         let target=request.target.as_deref().ok_or("Missing update version.")?;
         if row["pinnedVersion"].as_str().is_some_and(|pin|pin!=target)||row["skippedVersion"].as_str()==Some(target)||row["skippedVersions"].as_array().is_some_and(|versions|versions.iter().any(|v|v.as_str()==Some(target))){return Err("The approved version is pinned or skipped. Review the catalog again.".into());}
@@ -207,6 +220,17 @@ mod tests{
     #[test]fn identity_equivalence_preserves_scope_and_non_windows_case(){
         let mut left=request().identity;let mut right=left.clone();right.id=right.id.to_ascii_lowercase();assert!(!same_identity(&left,&right));
         left.manager="winget".into();right.manager="winget".into();assert!(same_identity(&left,&right));right.scope="machine".into();assert!(!same_identity(&left,&right));
+    }
+    #[test]fn native_initial_install_respects_saved_version_policy(){
+        let pinned=serde_json::json!({"pinnedVersion":"1.0","skippedVersions":["2.0"]});
+        assert!(install_policy_allows(&pinned,Some("1.0")));
+        assert!(!install_policy_allows(&pinned,None));
+        assert!(!install_policy_allows(&pinned,Some("2.0")));
+        let skipped=serde_json::json!({"skippedVersion":"2.0"});
+        assert!(!install_policy_allows(&skipped,None));
+        assert!(!install_policy_allows(&skipped,Some("2.0")));
+        assert!(install_policy_allows(&skipped,Some("3.0")));
+        assert!(install_policy_allows(&serde_json::json!({}),None));
     }
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());
