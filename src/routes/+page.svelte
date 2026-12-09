@@ -743,7 +743,7 @@ const downloadStatusLabel = $derived(
     nativeBusy=true;
     try{
       const plan=await invoke<NativePlan>("package_manager_plan",{identity:source.package,action});
-      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:plan.command.map(arg=>JSON.stringify(arg)).join(" ")+(plan.candidate?" — "+plan.candidate:"")}))))return;
+      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:plan.command.map(arg=>JSON.stringify(arg)).join(" ")+(plan.candidate?" — "+plan.candidate:"")}),{actionLabel:action==="install"?t("actions.install"):action==="update"?t("actions.update"):t("actions.uninstall")})))return;
       if(unresolvedInstaller()||!sources.some(item=>item.id===source.id&&item.url===source.url))return;
       const result=await operationCoordinator.run(source.id,action,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("package_manager_apply",{token:plan.token}));
       installedVersions[source.id]=result.outcome==="completed"?result.installedVersion:undefined;
