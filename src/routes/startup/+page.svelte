@@ -1,0 +1,45 @@
+<script lang="ts">
+ import {onDestroy} from "svelte";
+ import {invoke} from "@tauri-apps/api/core";
+ import {confirm} from "@tauri-apps/plugin-dialog";
+ import {startupContractVersion,startupRows,canToggleStartup,type StartupEntry,type StartupInventory} from "#lib/startupContract";
+ import {t} from "#lib/i18n";
+ let result=$state<StartupInventory|null>(null),query=$state(""),section=$state<"all"|"application"|"service">("all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
+ let disposed=false;
+ const rows=$derived(startupRows(result,section,query));
+ async function refresh(){
+  if(request||mutating)return;
+  const id=crypto.randomUUID();request=id;error="";result=null;
+  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id});if(!disposed&&request===id){if(response.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));result=response;}}
+  catch(e){if(!disposed&&request===id)error=String(e);}
+  finally{if(request===id)request=null;}
+ }
+ async function cancel(){if(request)await invoke("cancel_startup_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+ onDestroy(()=>{disposed=true;void cancel();});
+ async function toggle(row:StartupEntry){
+  if(request||mutating||!canToggleStartup(row))return;
+  const enabled=row.configured==="disabled";mutating=true;error="";
+  try{
+   if(!await confirm(t("startup.confirm",{name:row.name,from:row.configured,to:enabled?"enabled":"disabled"}),{title:t("startup.title")}))return;
+   if(disposed)return;
+   const updated=await invoke<StartupEntry>("startup_set_enabled",{adapter:row.adapter,id:row.id,revision:row.revision,enabled});
+   if(!disposed&&result)result={...result,adapters:result.adapters.map(a=>a.adapter===row.adapter?{...a,entries:a.entries.map(e=>e.id===row.id?updated:e)}:a)};
+  }catch(e){if(!disposed){error=String(e);result=null;}}
+  finally{mutating=false;}
+ }
+</script>
+<main class="startup">
+ <header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1><p>{t("startup.description")}</p></header>
+ <div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
+ {#if error}<p role="alert">{error}</p>{/if}
+ {#if result}
+  {#each result.adapters as adapter}<p class="status">{adapter.adapter}: {adapter.complete?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}
+  <p>{t("nativeManagers.count",{count:rows.length})}</p>
+  {#each rows as row (row.adapter+":"+row.id)}
+   <article><div><strong>{row.name}</strong><p>{row.adapter} · {row.scope} · {row.trigger}</p><p>{row.id}</p>{#if row.target}<p>{row.target}</p>{/if}</div><div><p>{t("startup.configured")}: {row.configured}</p><p>{t("startup.runtime")}: {row.runtime}</p>{#if canToggleStartup(row)}<button type="button" disabled={!!request||mutating} onclick={()=>toggle(row)}>{t(row.configured==="disabled"?"startup.enable":"startup.disable")}</button>{:else}<p>{row.limitation??t("startup.partial")}</p>{/if}</div></article>
+  {/each}
+ {/if}
+</main>
+<style>
+ .startup{max-width:980px;margin:auto;padding:20px;display:grid;gap:12px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;border:1px solid var(--border);border-radius:10px;padding:12px;overflow-wrap:anywhere}p{margin:4px 0}.status{color:var(--muted)}button,input,select{font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}button:disabled{opacity:.5}
+</style>

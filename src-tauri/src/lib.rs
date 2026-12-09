@@ -24,6 +24,7 @@ mod github;
 mod gist_git;
 mod process;
 mod portable;
+mod startup;
 pub mod self_update;
 #[cfg(windows)]
 mod window_focus;
@@ -353,6 +354,9 @@ pub fn run() {
             provider_http::search_github_repositories,
             fetch_repository_icon,
             open_cached_installer,
+            startup::startup_inventory,
+            startup::cancel_startup_inventory,
+            startup::startup_set_enabled,
             portable::portable_default_root,
             portable::portable_validate_root,
             portable::portable_self_info,

@@ -1,0 +1,128 @@
+//! Explicit, device-local startup inventory and verified mutations.
+use serde::{Deserialize,Serialize};
+use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration}};
+mod xdg;
+mod systemd;
+mod windows;
+mod macos;
+const CONTRACT_VERSION:u32=1;
+const MAX_ROWS:usize=4096;
+const TIMEOUT:Duration=Duration::from_secs(30);
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct Entry {
+    pub adapter:String,pub id:String,pub name:String,pub scope:String,pub kind:String,pub trigger:String,
+    pub configured:String,pub runtime:String,pub target:Option<String>,pub revision:Option<String>,
+    pub can_toggle:bool,pub limitation:Option<String>,
+}
+#[derive(Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct AdapterResult {pub adapter:String,pub entries:Vec<Entry>,pub complete:bool,pub error:Option<String>}
+#[derive(Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Inventory {pub contract_version:u32,pub adapters:Vec<AdapterResult>,pub cancelled:bool}
+pub struct Context<'a>{deadline:Instant,cancel:&'a AtomicBool}
+impl Context<'_>{
+    fn check(&self)->Result<(),String>{
+        if self.cancel.load(Ordering::Acquire){return Err("Inventory cancelled.".into());}
+        if Instant::now()>=self.deadline{return Err("Inventory time budget exceeded.".into());}
+        Ok(())
+    }
+    fn command(&self,executable:&Path,args:&[&str])->Result<String,String>{
+        self.check()?;
+        if !executable.is_absolute()||!executable.is_file(){return Err("Native executable unavailable.".into());}
+        crate::package_managers::query::run(executable,&args.iter().map(|s|s.to_string()).collect::<Vec<_>>(),self.deadline,false,Some(self.cancel))
+    }
+}
+type Scan=fn(&Context<'_>)->Result<(Vec<Entry>,bool),String>;
+type Toggle=fn(&Context<'_>,&str,&str,bool)->Result<Entry,String>;
+struct Adapter {id:&'static str,platform:&'static str,scan:Scan,toggle:Option<Toggle>}
+const ADAPTERS:&[Adapter]=&[
+    Adapter{id:"xdg",platform:"linux",scan:xdg::scan,toggle:Some(xdg::toggle)},
+    Adapter{id:"systemd-user",platform:"linux",scan:systemd::user,toggle:None},
+    Adapter{id:"systemd-system",platform:"linux",scan:systemd::system,toggle:None},
+    Adapter{id:"windows-startup-folder",platform:"windows",scan:windows::folders,toggle:None},
+    Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None},
+    Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:None},
+    Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None},
+    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:None},
+    Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None},
+];
+static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
+fn active()->&'static Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
+struct Lease{flag:std::sync::Arc<AtomicBool>}
+impl Lease{
+    fn acquire(id:String)->Result<Self,String>{
+        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid startup request identifier.".into());}
+        let mut a=active().lock().map_err(|_|"Startup registry unavailable.")?;
+        if a.is_some(){return Err("Another startup operation is active.".into());}
+        let flag=std::sync::Arc::new(AtomicBool::new(false));
+        *a=Some((id,flag.clone()));Ok(Self{flag})
+    }
+}
+impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+pub(super) fn clean(value:&str)->bool{!value.is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)}
+fn scan_inventory(cancel:&AtomicBool)->Inventory{
+    let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel};
+    let mut adapters=Vec::new();
+    for a in ADAPTERS.iter().filter(|a|a.platform==std::env::consts::OS){
+        let result=ctx.check().and_then(|_|(a.scan)(&ctx));
+        let result=match result{
+            Ok((mut entries,complete))=>{
+                let mut ids=std::collections::HashSet::new();
+                let before=entries.len();
+                entries.retain(|e|e.adapter==a.id&&clean(&e.id)&&clean(&e.name)&&ids.insert(e.id.clone()));
+                let complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
+                entries.truncate(MAX_ROWS);
+                if !complete||a.toggle.is_none(){for row in &mut entries{row.can_toggle=false;}}
+                AdapterResult{adapter:a.id.into(),entries,complete,error:None}
+            },
+            Err(error)=>AdapterResult{adapter:a.id.into(),entries:vec![],complete:false,error:Some(error)}
+        };
+        adapters.push(result);
+    }
+    Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled:cancel.load(Ordering::Acquire)}
+}
+#[tauri::command]
+pub async fn startup_inventory(request_id:String)->Result<Inventory,String>{
+    let lease=Lease::acquire(request_id)?;
+    tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag)).await.map_err(|_|"Startup inventory worker failed.".into())
+}
+#[tauri::command]
+pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
+    let a=active().lock().map_err(|_|"Startup registry unavailable.")?;
+    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+}
+#[tauri::command]
+pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
+    if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid startup identity or revision.".into());}
+    let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
+    let toggle=a.toggle.ok_or("This startup source is read-only.")?;
+    let lease=Lease::acquire("mutation".into())?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
+        let (rows,complete)=(a.scan)(&ctx)?;
+        let row=rows.iter().find(|e|e.id==id).ok_or("Startup entry no longer exists.")?;
+        if !complete||!row.can_toggle||row.revision.as_deref()!=Some(revision.as_str()){return Err("Startup inventory changed or is incomplete; refresh and review again.".into());}
+        toggle(&ctx,&id,&revision,enabled)
+    }).await.map_err(|_|"Startup mutation worker failed.".to_owned())?
+}
+fn safe_directory(path:&Path)->bool{
+    path.is_absolute()&&path.ancestors().all(|p|std::fs::symlink_metadata(p).is_ok_and(|m|{
+        if !m.is_dir()||m.file_type().is_symlink(){return false;}
+        #[cfg(windows)] {use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return false;}}
+        true
+    }))
+}
+fn home()->Option<PathBuf>{std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute())}
+fn readonly(adapter:&str,id:&str,name:&str,scope:&str,kind:&str,trigger:&str,configured:&str,runtime:&str,limitation:&str)->Entry{
+    Entry{adapter:adapter.into(),id:id.into(),name:name.into(),scope:scope.into(),kind:kind.into(),trigger:trigger.into(),configured:configured.into(),runtime:runtime.into(),target:None,revision:None,can_toggle:false,limitation:Some(limitation.into())}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
+        let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),a.id=="xdg");}
+    }
+    #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
+}

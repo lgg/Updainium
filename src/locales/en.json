@@ -1058,5 +1058,23 @@
     "trackReadOnly": "Track for inventory ({scope})",
     "resolveIdentity": "Resolve package identity",
     "identityUnavailable": "The package manager did not confirm an exact trackable identity."
+  },
+  "startup": {
+    "title": "Startup and services",
+    "description": "Inspect native startup sources on demand. Startup configuration and observed runtime state are independent. Unsupported or incomplete sources are read-only.",
+    "scan": "Detect startup entries",
+    "filter": "Filter entries, scope, trigger or state",
+    "section": "Entry type",
+    "all": "All entries",
+    "applications": "Applications",
+    "services": "Services and activation triggers",
+    "complete": "Inventory complete",
+    "partial": "Partial or unavailable inventory",
+    "configured": "Configured startup",
+    "runtime": "Runtime state",
+    "enable": "Enable",
+    "disable": "Disable",
+    "unsupported": "Unsupported startup contract version.",
+    "confirm": "Change startup for {name} from {from} to {to}? This does not start or stop the application."
   }
 }

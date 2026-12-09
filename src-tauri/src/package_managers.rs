@@ -1,7 +1,7 @@
 //! Explicit local discovery, without executing a package manager or querying its catalog.
 use serde::Serialize;
 use tauri::Manager;
-mod query;
+pub(crate) mod query;
 mod adapters;
 mod actions;
 pub use actions::{NativeActionRequest,NativeActionResult};

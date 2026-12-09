@@ -136,7 +136,7 @@ pub(super) fn native_command(executable:&Path,args:&[String],structured:bool)->R
     Ok(command)
 }
 
-fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool,cancel:Option<&AtomicBool>) -> Result<String,String> {
+pub(crate) fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool,cancel:Option<&AtomicBool>) -> Result<String,String> {
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
     if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
