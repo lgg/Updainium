@@ -26,9 +26,16 @@ export function canReplaceTracking(source:TrackedSource,p:PackageIdentity,os:str
     typeof directVersion==="string"&&!!directVersion&&directVersion===nativeVersion;
 }
 
+export function compatibleNativeMigration(old:PackageIdentity,target:PackageIdentity):boolean{
+  if(packageIdentityKey(old)===packageIdentityKey(target))return false;
+  if(["winget","msstore"].includes(old.manager))return old.manager===target.manager&&old.source===target.source&&old.id.toLowerCase()===target.id.toLowerCase()&&old.scope==="unknown"&&["user","system"].includes(target.scope);
+  return old.manager==="dnf"&&target.manager==="dnf"&&old.id===target.id&&old.scope==="system"&&target.scope==="system"&&
+    ((old.source==="rpmdb"&&target.source.startsWith("repo:"))||(target.source==="rpmdb"&&old.source.startsWith("repo:")));
+}
 /** A matching label is only a request for backend ownership verification. */
 export function canRequestTrackingMigration(source:TrackedSource,p:PackageIdentity,os:string|undefined):boolean{
-  if(os!=="linux"||p.scope!=="system"||source.package||source.privateProvider||source.portableDirectory||source.managedPortable||source.installedVersionSource==="manual"||!source.appIdentifier||source.launchArguments||source.launchEnvironment||source.pinnedVersion||source.skippedVersion||source.skippedVersions?.length)return false;
+  if(source.package)return (os==="windows"||os==="linux")&&compatibleNativeMigration(source.package,p);
+  if(os!=="linux"||p.scope!=="system"||source.privateProvider||source.portableDirectory||source.managedPortable||source.installedVersionSource==="manual"||!source.appIdentifier||source.launchArguments||source.launchEnvironment||source.pinnedVersion||source.skippedVersion||source.skippedVersions?.length)return false;
   return (p.manager==="apt"&&p.source==="dpkg"&&source.appIdentifier===p.id)||
     (p.manager==="dnf"&&p.source==="rpmdb"&&p.id.includes(".")&&source.appIdentifier===p.id.slice(0,p.id.lastIndexOf(".")));
 }

@@ -329,6 +329,7 @@ pub fn run() {
             package_managers::package_manager_inventory,
             package_managers::package_manager_installed,
             package_managers::package_manager_migration_preview,
+            package_managers::package_manager_resolve_scope,
             package_managers::package_manager_check_update,
             package_managers::package_manager_search,
             package_managers::package_manager_search_many,

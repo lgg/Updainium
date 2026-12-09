@@ -243,18 +243,49 @@ pub async fn package_manager_installed(app:tauri::AppHandle,identity:PackageIden
     let enabled=enabled_from_settings(&dir)?;
     tauri::async_runtime::spawn_blocking(move||observed_at(&dir,&identity,&enabled)).await.map_err(|_|"Package observation failed.")?
 }
+fn compatible_native_migration(old:&PackageIdentity,target:&PackageIdentity)->bool{
+    if !valid_identity(old)||!valid_identity(target)||same_identity(old,target){return false;}
+    if matches!(old.manager.as_str(),"winget"|"msstore"){
+        return old.manager==target.manager&&old.source==target.source&&old.id.eq_ignore_ascii_case(&target.id)&&old.scope=="unknown"&&matches!(target.scope.as_str(),"user"|"system");
+    }
+    old.manager=="dnf"&&target.manager=="dnf"&&old.scope=="system"&&target.scope=="system"&&old.id==target.id&&
+        ((old.source=="rpmdb"&&target.source.starts_with("repo:"))||(target.source=="rpmdb"&&old.source.starts_with("repo:")))
+}
+#[tauri::command]
+pub async fn package_manager_resolve_scope(app:tauri::AppHandle,identity:PackageIdentity)->Result<Option<String>,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        if !valid_identity(&identity)||!matches!(identity.manager.as_str(),"winget"|"msstore"){return Err("Invalid scope resolution request.".into());}
+        let enabled=enabled_from_settings(&dir)?;
+        let (_,exe)=active_adapter(&identity.manager,&enabled)?;
+        winget::verified_scope(&exe,&identity)
+    }).await.map_err(|_|"Native scope resolution failed.")?
+}
 #[tauri::command]
 pub async fn package_manager_migration_preview(app:tauri::AppHandle,source_id:String,identity:PackageIdentity)->Result<Option<String>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     tauri::async_runtime::spawn_blocking(move||{
-        if std::env::consts::OS!="linux"||!valid_identity(&identity)||identity.scope!="system"{return Ok(None);}
+        if !valid_identity(&identity){return Ok(None);}
+        if operations::read_pending(&dir)?.is_some(){return Err("Resolve the pending native operation before changing tracking.".into());}
         let text=crate::external_store::read_settings(&dir)?.ok_or("Library unavailable.")?;
         let root:serde_json::Value=serde_json::from_str(&text).map_err(|_|"Invalid library.")?;
         let sources=root["sources"].as_array().ok_or("Invalid library sources.")?;
         let mut matches=sources.iter().filter(|source|source["id"].as_str()==Some(source_id.as_str()));
         let source=matches.next().ok_or("Source no longer exists.")?;
         if matches.next().is_some(){return Err("Ambiguous source identity.".into());}
-        if !source["package"].is_null()||!source["privateProvider"].is_null()||!source["portableDirectory"].is_null()||source["managedPortable"].as_bool()==Some(true)||source["installedVersionSource"].as_str()==Some("manual")||
+        if let Ok(old)=serde_json::from_value::<PackageIdentity>(source["package"].clone()){
+            if !compatible_native_migration(&old,&identity){return Ok(None);}
+            if sources.iter().any(|other|other["id"].as_str()!=Some(source_id.as_str())&&serde_json::from_value::<PackageIdentity>(other["package"].clone()).ok().is_some_and(|p|same_installation_slot(&p,&identity))){return Ok(None);}
+            let enabled=enabled_from_settings(&dir)?;
+            if matches!(old.manager.as_str(),"winget"|"msstore"){
+                let (_,exe)=active_adapter(&old.manager,&enabled)?;
+                if winget::verified_scope(&exe,&old)?.as_deref()!=Some(identity.scope.as_str()){return Ok(None);}
+            }
+            let old_version=observed_at(&dir,&old,&enabled)?;
+            let target_version=observed_at(&dir,&identity,&enabled)?;
+            return Ok(target_version.filter(|v|old_version.as_ref()==Some(v)));
+        }
+        if std::env::consts::OS!="linux"||identity.scope!="system"||!source["package"].is_null()||!source["privateProvider"].is_null()||!source["portableDirectory"].is_null()||source["managedPortable"].as_bool()==Some(true)||source["installedVersionSource"].as_str()==Some("manual")||
             ["launchArguments","launchEnvironment","pinnedVersion","skippedVersion"].iter().any(|key|source[*key].as_str().is_some_and(|s|!s.is_empty()))||
             source["skippedVersions"].as_array().is_some_and(|a|!a.is_empty()){return Ok(None);}
         if sources.iter().any(|source|serde_json::from_value::<PackageIdentity>(source["package"].clone()).ok().is_some_and(|p|same_identity(&p,&identity))){return Ok(None);}
@@ -302,6 +333,17 @@ mod tests{
         assert_eq!(normalize_rows(vec![a.clone(),b.clone()],"winget",10).unwrap().len(),1);
         assert!(normalize_rows(vec![a.clone(),InstalledPackage{version:"2".into(),..b.clone()}],"winget",10).is_err());
         assert_ne!(identity_key(&a.identity),identity_key(&PackageIdentity{scope:"system".into(),..b.identity}));
+    }
+    #[test]fn only_verified_native_alias_transitions_are_eligible(){
+        let old=package("winget","winget","unknown","Vendor.App","1").unwrap().identity;
+        let scoped=PackageIdentity{scope:"user".into(),..old.clone()};
+        assert!(compatible_native_migration(&old,&scoped));
+        assert!(!compatible_native_migration(&scoped,&old));
+        assert!(!compatible_native_migration(&old,&PackageIdentity{source:"other".into(),..scoped}));
+        let local=package("dnf","rpmdb","system","foo.x86_64","0:1-1").unwrap().identity;
+        let repo=PackageIdentity{source:"repo:updates".into(),..local.clone()};
+        assert!(compatible_native_migration(&local,&repo));
+        assert!(!compatible_native_migration(&repo,&PackageIdentity{source:"repo:other".into(),..repo.clone()}));
     }
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}

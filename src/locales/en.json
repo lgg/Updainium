@@ -1035,7 +1035,11 @@
     "rpmRepositoryHint": "Repository-specific RPM records require DNF to confirm the installed origin. If ownership changes or is unknown, the operation is blocked. Remove duplicate records for the same native installation before changing it.",
     "chocolateyImportHint": "Imported as a local Chocolatey package identity; the public catalog does not prove installation ownership.",
     "chocolateyImportConfirm": "Track {id} under the local Chocolatey identity? Installing it later uses the public community source only after a separate installation confirmation. This does not install or change anything now.",
-    "chocolateyInstallHint": "Install the exact reviewed version from the public Chocolatey community source. Later upgrades use the manager's configured sources, not assumed historical provenance."
+    "chocolateyInstallHint": "Install the exact reviewed version from the public Chocolatey community source. Later upgrades use the manager's configured sources, not assumed historical provenance.",
+    "resolveScope": "Verify installed scope",
+    "scopeUnresolved": "A unique installed scope could not be verified. No tracking changes were made.",
+    "scopeResolved": "Verified scope: {scope}",
+    "nativeMigrationConfirm": "Switch {name} to the verified {manager} identity {id} ({version}), source {from} → {to}, scope {scope}? Only the tracking identity changes. Installed files, application data, record ID and version policies remain unchanged; no reinstall is needed."
   },
   "privateRepository": {
     "mode": "Repository access",

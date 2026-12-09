@@ -93,3 +93,14 @@ test("Chocolatey search explicitly targets local inventory, never fabricated his
  assert.equal(remote.source,"community");
  assert.deepEqual(importTarget({...remote,manager:"winget"},true),{...remote,manager:"winget"});
 });
+
+test("native tracking refinement needs same manager and actual installation slot",async()=>{
+ const {compatibleNativeMigration}=await import("../src/lib/packageMatches.ts");
+ const p={manager:"winget",source:"winget",scope:"unknown",id:"Vendor.App"};
+ assert.equal(compatibleNativeMigration(p,{...p,scope:"user",id:"vendor.app"}),true);
+ assert.equal(compatibleNativeMigration(p,{...p,scope:"user",source:"other"}),false);
+ assert.equal(compatibleNativeMigration({...p,scope:"user"},{...p,scope:"system"}),false);
+ const rpm={manager:"dnf",source:"rpmdb",scope:"system",id:"example.x86_64"};
+ assert.equal(compatibleNativeMigration(rpm,{...rpm,source:"repo:updates"}),true);
+ assert.equal(compatibleNativeMigration({...rpm,source:"repo:updates"},{...rpm,source:"repo:other"}),false);
+});

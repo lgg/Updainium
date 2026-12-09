@@ -669,15 +669,15 @@ const downloadStatusLabel = $derived(
         seen.add(key);
         const possible=packageMatches(item.identity,sources).filter(match=>match.kind==="possible");
         let replaced=false;
-        if(item.version&&platform?.os==="linux"&&possible.length===1){
+        if(possible.length===1&&(Boolean(item.version)||Boolean(possible[0].source.package))){
           const original=possible[0].source;
-          if(!replacements.has(original.id)&&!operationInFlight(original)&&!installedChecks.has(original.id)&&canRequestTrackingMigration(original,item.identity,platform.os)){
+          if(!replacements.has(original.id)&&!operationInFlight(original)&&!installedChecks.has(original.id)&&canRequestTrackingMigration(original,item.identity,platform?.os)){
             const nativeVersion=await invoke<string|null>("package_manager_migration_preview",{sourceId:original.id,identity:item.identity});
             if(nativeVersion){
-              if(!(await requestConfirm(t("packageManagers.replaceTrackingConfirm",{name:original.repo,id:item.identity.id,version:nativeVersion,manager:item.identity.manager}),{title:t("packageManagers.replaceTracking"),actionLabel:t("packageManagers.replaceTracking")})))continue;
+              if(!(await requestConfirm(t(original.package?"packageManagers.nativeMigrationConfirm":"packageManagers.replaceTrackingConfirm",{name:original.repo,id:item.identity.id,version:nativeVersion,manager:item.identity.manager,from:original.package?.source??"",to:item.identity.source,scope:item.identity.scope}),{title:t("packageManagers.replaceTracking"),actionLabel:t("packageManagers.replaceTracking")})))continue;
               const afterNative=await invoke<string|null>("package_manager_migration_preview",{sourceId:original.id,identity:item.identity});
               if(afterNative!==nativeVersion)throw Error(t("packageManagers.migrationChanged"));
-              const next={...nativeRecord(item,original.id),favorite:original.favorite,favorited:original.favorited,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely,addedAt:original.addedAt,createdAt:original.createdAt};
+              const next=original.package?{...original,package:item.identity,url:packageUrl(item.identity),externalStatus:undefined}:{...nativeRecord(item,original.id),favorite:original.favorite,favorited:original.favorited,favourite:original.favourite,isFavorite:original.isFavorite,isFavorited:original.isFavorited,isFavourite:original.isFavourite,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely,addedAt:original.addedAt,createdAt:original.createdAt};
               replacements.set(original.id,{original,next,version:nativeVersion});replaced=true;
             }
           }
@@ -754,6 +754,26 @@ const downloadStatusLabel = $derived(
       if(source)await checkInstalled(source);
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
     finally{await refreshNativePending();nativeBusy=false;}
+  }
+  async function resolveNativeScope(source:TrackedSource){
+    if(!source.package||source.package.scope!=="unknown"||adding||anyOperationInFlight()||installedChecks.has(source.id)||!isSettingsFileValid())return;
+    nativeBusy=true;
+    try{
+      const scope=await invoke<string|null>("package_manager_resolve_scope",{identity:source.package});
+      if(scope!=="user"&&scope!=="system"){showSnackbar(t("packageManagers.scopeUnresolved"),6000,"error");return;}
+      const identity={...source.package,scope} as InstalledPackage["identity"];
+      const version=await invoke<string|null>("package_manager_migration_preview",{sourceId:source.id,identity});
+      if(!version){showSnackbar(t("packageManagers.scopeUnresolved"),6000,"error");return;}
+      if(!(await requestConfirm(t("packageManagers.nativeMigrationConfirm",{name:source.repo,id:identity.id,version,manager:identity.manager,from:source.package.source,to:identity.source,scope}),{title:t("packageManagers.replaceTracking"),actionLabel:t("packageManagers.replaceTracking")})))return;
+      if(await invoke<string|null>("package_manager_migration_preview",{sourceId:source.id,identity})!==version)throw Error(t("packageManagers.migrationChanged"));
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||JSON.stringify(current)!==JSON.stringify(source)||unresolvedInstaller()||nativeRecoveryBlocked())throw Error(t("packageManagers.migrationChanged"));
+      const next=sources.map(item=>item.id===source.id?{...item,package:identity,url:packageUrl(identity),externalStatus:undefined}:item);
+      if(new Set(next.map(item=>packageUrlKey(item.url))).size!==next.length)throw Error(t("backup.duplicateApps"));
+      await updateSettings(settings=>({...settings,sources:next}));sources=next;
+      delete nativeUpdateChecks[source.id];installedVersions[source.id]=version;installedObservedAt[source.id]=Date.now();
+      await persistSources();showSnackbar(t("packageManagers.scopeResolved",{scope}));
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}finally{nativeBusy=false;}
   }
   async function nativePackageAction(source:TrackedSource,action:"install"|"update"|"uninstall"){
     if(!source.package||nativeBusy||nativeUpdateBusy||nativePending||nativeJournalError||anyOperationInFlight()||updateAllInProgress||unresolvedInstaller()||!isSettingsFileValid())return;
@@ -3302,6 +3322,9 @@ const downloadStatusLabel = $derived(
             {/if}
           {/if}
           {#if selectedSource.package.manager==="msstore"}<p>{t("packageManagers.storeAuthorization")}</p>{/if}
+          {#if ["winget","msstore"].includes(selectedSource.package.manager)&&selectedSource.package.scope==="unknown"}
+            <button type="button" disabled={anyOperationInFlight()||installedChecks.has(selectedSource.id)||adding} onclick={()=>resolveNativeScope(selectedSource!)}>{t("packageManagers.resolveScope")}</button>
+          {/if}
           {#if selectedSource.package.manager==="chocolatey"&&selectedSource.package.source==="local"}<p>{t("packageManagers.chocolateySourcePolicy")}</p>{/if}
           {#if selectedSource.package.manager==="dnf"}<p>{t("packageManagers.rpmRepositoryHint")}</p>{/if}
           {#if selectedSource.package?.manager==="winget"&&selectedSource.package.scope!=="unknown"}
