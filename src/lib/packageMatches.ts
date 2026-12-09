@@ -10,7 +10,7 @@ function names(p:PackageIdentity):string[]{
 }
 export function packageMatches(identity:PackageIdentity,sources:TrackedSource[]):{source:TrackedSource;kind:"exact"|"possible"}[]{
   const keys=new Set(names(identity));
-  return sources.flatMap(source=>{
+  return sources.flatMap<{source:TrackedSource;kind:"exact"|"possible"}>(source=>{
     if(source.package&&packageUrl(source.package)===packageUrl(identity))return [{source,kind:"exact" as const}];
     const raw=source.package?names(source.package):[source.appIdentifier??"",source.repo.split("/").at(-1)??""].map(normalized);
     return raw.some(n=>keys.has(n))?[{source,kind:"possible" as const}]:[];

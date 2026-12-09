@@ -162,6 +162,30 @@ pub fn inventory(manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,S
     result.dedup_by(|a,b|a.identity==b.identity);
     Ok(result)
 }
+pub fn manager_version(manager:&str,enabled:&[String])->Result<String,String>{
+    let (_,exe)=active_adapter(manager,enabled)?;
+    let argument=if matches!(manager,"snap"|"macports"){"version"}else{"--version"};
+    let output=runner::run(&exe,&args(&[argument]),Duration::from_secs(15))?;
+    parse_manager_version(&output)
+}
+fn parse_manager_version(output:&str)->Result<String,String>{
+    // Return only a bounded version token, not environment paths or arbitrary diagnostics.
+    for token in output.lines().take(6).flat_map(|line|line.split_whitespace()){
+        let token=token.trim_matches(|c:char|matches!(c,'('|')'|'['|']'|','|';'));
+        let number=token.strip_prefix('v').unwrap_or(token);
+        if number.len()<=80&&number.as_bytes().first().is_some_and(u8::is_ascii_digit)&&number.contains('.')&&
+            number.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b)){
+            return Ok(token.to_owned());
+        }
+    }
+    Err("Manager version could not be established.".into())
+}
+#[tauri::command]
+pub async fn package_manager_version(app:tauri::AppHandle,manager:String)->Result<String,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    let enabled=enabled_from_settings(&dir)?;
+    tauri::async_runtime::spawn_blocking(move||manager_version(&manager,&enabled)).await.map_err(|_|"Manager version query failed.")?
+}
 #[tauri::command]
 pub fn package_manager_discover(app:tauri::AppHandle)->Result<Vec<ManagerInfo>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
@@ -193,6 +217,11 @@ mod tests{
     }
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}
+    #[test]fn local_manager_version_is_bounded_and_does_not_expose_diagnostics(){
+        assert_eq!(parse_manager_version("Homebrew 4.5.0\nhttps://private").unwrap(),"4.5.0");
+        assert!(parse_manager_version("C:\\private\\app\nunknown").is_err());
+        assert!(manager_version("apt",&[]).is_err());
+    }
     #[test]fn disabled_inventory_does_not_execute(){assert!(inventory("apt",&[]).unwrap_err().contains("Enable"));}
     #[test]fn multi_search_rejects_disabled_or_duplicate_sources(){
         assert!(search_many(&["apt".into()],&[],"foo").is_err());

@@ -8,6 +8,7 @@
   import type {TrackedSource} from "./catalog";
   let {existing,catalog=[],onImport,disabled=false}:{existing:string[];catalog?:TrackedSource[];onImport:(items:InstalledPackage[])=>Promise<void>;disabled?:boolean}=$props();
   let managers=$state<ManagerInfo[]>([]);
+  let versions=$state<Record<string,string>>({});
   let items=$state<InstalledPackage[]>([]);
   let manager=$state<ManagerId|"all"|undefined>();
   let sourceErrors=$state<{manager:string;error:string}[]>([]);
@@ -50,6 +51,10 @@
     const previous=new Set(managers.map(m=>m.id));
     managers=next;
     searchSelection=new Set(next.filter(m=>m.search&&m.enabled&&m.available&&(!previous.has(m.id)||searchSelection.has(m.id))).map(m=>m.id));
+  }
+  async function version(id:ManagerId){
+    const value=await invoke<string>("package_manager_version",{manager:id});
+    if(!disposed)versions={...versions,[id]:value};
   }
   async function toggle(id:ManagerId,enabled:boolean){
     const value=getSetting("plugins.packageManagers.enabled");
@@ -94,6 +99,7 @@
     <div class="manager">
       <strong>{m.name}</strong> <span>{m.available?t("packageManagers.available"):t("packageManagers.unavailable")}</span>
       <label><input type="checkbox" checked={m.enabled} disabled={busy||disabled||(!m.enabled&&(!m.available||(!m.inventory&&!m.search)))||m.contractVersion!==1} onchange={e=>{const checked=e.currentTarget.checked;void run(()=>toggle(m.id,checked));}} /> {t("packageManagers.enable")}</label>
+      {#if m.enabled&&m.available}<button type="button" disabled={busy||disabled} onclick={()=>run(()=>version(m.id))}>{versions[m.id]??t("packageManagers.managerVersion")}</button>{/if}
       {#if m.inventory}<button type="button" disabled={busy||disabled||!m.available||!m.enabled||m.contractVersion!==1} onclick={()=>run(()=>inventory(m.id))}>{t("packageManagers.inventory")}</button>{:else}<small>{t("packageManagers.noInventory")}</small>{/if}
     </div>
   {/each}

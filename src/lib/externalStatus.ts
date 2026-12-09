@@ -8,11 +8,12 @@ export function externalStatusFor(source: TrackedSource, observedAt: number | un
   if(source.package){
     const installedVersion=typeof detected==="string"&&detected.trim()?detected:undefined;
     const valid=observedAt!==undefined&&native?.installedVersion===detected&&!!installedVersion;
+    const blocked=!!source.pinnedVersion||!!source.skippedVersion||!!source.skippedVersions?.length;
     return {
       installedVersion,latestVersion:valid?(native?.candidateVersion??undefined):undefined,
       installedCheckedAt:observedAt,releaseCheckedAt:valid||detected===null?observedAt:undefined,
       releaseSucceeded:!!valid||detected===null,
-      updateState:detected===null?"not-installed":valid&&native?.state==="available"?"update-available":valid&&native?.state==="current"?"up-to-date":"unknown"
+      updateState:detected===null?"not-installed":valid&&!blocked&&native?.state==="available"?"update-available":valid&&native?.state==="current"?"up-to-date":"unknown"
     };
   }
   const manual = !source.portableDirectory && source.installedVersionSource === "manual" ? source.lastKnownInstalledVersion : undefined;

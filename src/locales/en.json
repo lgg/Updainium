@@ -1018,7 +1018,9 @@
     "unpin": "Unpin",
     "skip": "Skip candidate",
     "unskip": "Undo skip",
-    "policyBlocked": "Native install/update is blocked by a version policy. Clear the policy before making changes because this manager cannot guarantee that a different candidate will remain selected."
+    "policyBlocked": "Native install/update is blocked by a version policy. Clear the policy before making changes because this manager cannot guarantee that a different candidate will remain selected.",
+    "managerVersion": "Check local version",
+    "requireTrackedPackage": "Select an existing tracked native package first."
   },
   "privateRepository": {
     "mode": "Repository access",

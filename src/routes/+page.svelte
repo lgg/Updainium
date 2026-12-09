@@ -832,6 +832,14 @@ const downloadStatusLabel = $derived(
           if (source) selectedSourceId = source.id;
           else if (!sources.some(hasUpdate)) showSnackbar(t("external.noConfirmedUpdates"), 5000);
           break;
+        case "package-install":
+        case "package-upgrade":
+        case "package-uninstall":
+          if(!source?.package)throw Error(t("packageManagers.requireTrackedPackage"));
+          showLibrary();selectedSourceId=source.id;
+          await checkInstalled(source);
+          await nativePackageAction(source,action.kind==="package-install"?"install":action.kind==="package-upgrade"?"update":"uninstall");
+          break;
         case "launch":
           if (!source) throw Error(t("external.unknownApp"));
           showLibrary(); selectedSourceId = source.id;

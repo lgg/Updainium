@@ -322,6 +322,7 @@ pub fn run() {
             private_repositories::private_repository_clear,
             provider_http::fetch_private_provider_page,
             package_managers::package_manager_discover,
+            package_managers::package_manager_version,
             package_managers::package_manager_inventory,
             package_managers::package_manager_installed,
             package_managers::package_manager_check_update,

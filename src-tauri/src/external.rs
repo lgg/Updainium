@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, PackageInstall, PackageUpgrade, PackageUninstall }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +23,7 @@ fn kind(name: &str) -> Option<Kind> {
         "refresh" => Kind::Refresh, "review" => Kind::Review,
         "launch" => Kind::Launch, "remove" => Kind::Remove,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
+        "package-install"=>Kind::PackageInstall,"package-upgrade"=>Kind::PackageUpgrade,"package-uninstall"=>Kind::PackageUninstall,
         _ => return None,
     })
 }
@@ -80,7 +81,7 @@ impl Action {
             Kind::Refresh | Kind::Review => {
                 if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
             }
-            Kind::Launch | Kind::Remove => {
+            Kind::Launch | Kind::Remove | Kind::PackageInstall | Kind::PackageUpgrade | Kind::PackageUninstall => {
                 if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
             }
             Kind::App | Kind::Apps => {
@@ -103,6 +104,9 @@ impl Action {
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
             Kind::Remove => ("remove", Some("id")), Kind::App => ("app", Some("json")),
             Kind::Apps => ("apps", Some("json")),
+            Kind::PackageInstall=>("package-install",Some("id")),
+            Kind::PackageUpgrade=>("package-upgrade",Some("id")),
+            Kind::PackageUninstall=>("package-uninstall",Some("id")),
         };
         let mut uri = Url::parse(&format!("{SCHEME}://action/{name}")).expect("static scheme");
         if let (Some(key), Some(value)) = (key, &self.payload) {
@@ -137,7 +141,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     let kind = kind(name).ok_or("Unknown deep-link action.")?;
     let key = match kind {
         Kind::Add => Some("url"), Kind::Search => Some("q"),
-        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove => Some("id"),
+        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::PackageInstall | Kind::PackageUpgrade | Kind::PackageUninstall => Some("id"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
     };
     let mut args = BTreeMap::new();
@@ -182,7 +186,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), None)?)),
         "add" | "install" | "search" =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
-        "refresh" | "review" | "launch" | "remove" => {
+        "refresh" | "review" | "launch" | "remove" | "package-install" | "package-upgrade" | "package-uninstall" => {
             let k = kind(verb).unwrap();
             let payload = match rest {
                 [] if matches!(k, Kind::Refresh | Kind::Review) => None,
@@ -199,6 +203,15 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_actions_require_tracked_application_id(){
+        for name in ["package-install","package-upgrade","package-uninstall"]{
+            let action=Action::new(kind(name).unwrap(),Some("app-1".into())).unwrap();
+            assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
+            assert!(parse_uri(&format!("updainium://action/{name}")).is_err());
+            assert!(parse_uri(&format!("updainium://action/{name}?id=foo&args=--force")).is_err());
+        }
+    }
     #[test]
     fn canonical_roundtrip_and_legacy_links() {
         for action in [
