@@ -14,10 +14,7 @@ fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let (i
 
 fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     if p.manager!="chocolatey"||p.source!="local"||p.scope!="system"{return Err("Invalid Chocolatey installation identity.".into());}
-    let rows=list(exe)?;
-    let mut found=rows.iter().filter(|r|r.identity.id.eq_ignore_ascii_case(&p.id));
-    let installed=found.next().ok_or("Chocolatey installation is unknown.")?.version.clone();
-    if found.next().is_some(){return Err("Ambiguous Chocolatey installation.".into());}
+    let installed=observed(exe,p)?.ok_or("Chocolatey installation is unknown.")?;
     let (_,output)=runner::run_status(exe,&args(&["outdated","--limit-output"]),Duration::from_secs(90),&[0,2])?;
     parse_outdated(&output,p,installed)
 }
@@ -31,6 +28,7 @@ fn parse_outdated(output:&str,p:&PackageIdentity,installed:String)->Result<Updat
         if fields[1]!=installed||candidate.is_some(){return Err("Chocolatey installed version changed or is ambiguous.".into());}
         if !fields[3].eq_ignore_ascii_case("true")&&!fields[3].eq_ignore_ascii_case("false"){return Err("Chocolatey pin state is unknown.".into());}
         pinned=fields[3].eq_ignore_ascii_case("true");
+        if fields[2].is_empty()||fields[2]==installed||package("chocolatey","local","system",&p.id,fields[2]).is_none(){return Err("Invalid Chocolatey upgrade candidate.".into());}
         candidate=Some(fields[2].to_owned());
     }
     // Configured source selection is native; absence does not prove a package is current.
@@ -87,8 +85,9 @@ fn observe_rows(output:&str,p:&PackageIdentity)->Result<Option<String>,String>{
     Ok(matched)
 }
 fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    if !local_identity(p)||action!="uninstall"{return Err("Chocolatey native changes require exact local ownership; install/upgrade source cannot be established.".into());}
+    if !local_identity(p)||!matches!(action,"update"|"uninstall"){return Err("Chocolatey native changes require exact local ownership.".into());}
     if p.id.eq_ignore_ascii_case("chocolatey"){return Err("Removing the package manager itself is not supported.".into());}
+    if action=="update"{return Ok(args(&["upgrade",&p.id,"--yes","--fail-on-unfound","--fail-on-not-installed"]));}
     Ok(args(&["uninstall",&p.id,"--yes"]))
 }
 #[cfg(test)]mod mutation_tests{
@@ -96,7 +95,8 @@ fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
     #[test]fn removal_is_exact_and_no_dependency_cascade(){
         let p=package("chocolatey","local","system","foo","1").unwrap().identity;
         assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","foo","--yes"]));
-        assert!(mutation_args(&p,"update").is_err());
+        assert_eq!(mutation_args(&p,"update").unwrap(),args(&["upgrade","foo","--yes","--fail-on-unfound","--fail-on-not-installed"]));
+        assert!(mutation_args(&p,"install").is_err());
         assert!(observe_rows("foo|1\nFoo|2",&p).is_err());
         assert_eq!(observe_rows("bar|1",&p).unwrap(),None);
     }

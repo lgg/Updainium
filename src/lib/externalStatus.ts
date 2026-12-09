@@ -7,7 +7,7 @@ export function nativePolicyBlocked(source:TrackedSource,candidate:string|null|u
   if(source.pinnedVersion)return true;
   const skipped=[...(source.skippedVersions??[]),...(source.skippedVersion?[source.skippedVersion]:[])];
   if(!skipped.length)return false;
-  return !candidate||skipped.includes(candidate)||(mutation&&!(source.package&&["winget","apt","dnf"].includes(source.package.manager)));
+  return !candidate||skipped.includes(candidate)||(mutation&&!(source.package&&["winget","apt","dnf","chocolatey"].includes(source.package.manager)));
 }
 export function externalStatusFor(source: TrackedSource, observedAt: number | undefined,
   detected: string | null | undefined, now = Date.now(), native?:NativeUpdate): ExternalStatus {

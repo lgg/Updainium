@@ -3297,6 +3297,7 @@ const downloadStatusLabel = $derived(
             {/if}
           {/if}
           {#if selectedSource.package.manager==="msstore"}<p>{t("packageManagers.storeAuthorization")}</p>{/if}
+          {#if selectedSource.package.manager==="chocolatey"&&selectedSource.package.source==="local"}<p>{t("packageManagers.chocolateySourcePolicy")}</p>{/if}
           {#if selectedSource.package?.manager==="winget"&&selectedSource.package.scope!=="unknown"}
             <fieldset disabled={anyOperationInFlight()||updateAllInProgress}>
               <legend>{t("packageManagers.options")}</legend>

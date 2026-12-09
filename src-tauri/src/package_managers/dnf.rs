@@ -9,11 +9,22 @@ fn unambiguous_rows(rows:Vec<InstalledPackage>)->Vec<InstalledPackage>{
 
 pub(super) fn safe_name(value:&str)->bool{atom(value)&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b))}
 fn repoquery(exe:&Path,extra:&[&str])->Result<Vec<InstalledPackage>,String>{
-    // Query only existing configured repositories; no refresh or package mutation.
-    let mut command=args(&["-C","-q","repoquery","--queryformat","%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}\\n"]);
+    let version=runner::run(exe,&args(&["--version"]),Duration::from_secs(15))?;
+    let format=repo_format(&version)?;
+    let mut command=args(&["-C","-q","repoquery","--queryformat",format]);
     command.extend(args(extra));
     let output=runner::run(exe,&command,Duration::from_secs(90))?;
     parse_repoquery(&output)
+}
+fn repo_format(version:&str)->Result<&'static str,String>{
+    const FORMAT:&str="%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}";
+    const FORMAT5:&str="%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}\\n";
+    for line in version.lines().take(8){
+        let line=line.trim();
+        if line.starts_with("dnf5 version ")||line.starts_with("dnf5 version:")||line.starts_with("5."){return Ok(FORMAT5);}
+        if line.starts_with("4.")||line.starts_with("dnf version: 4."){return Ok(FORMAT);}
+    }
+    Err("Unsupported DNF version.".into())
 }
 fn parse_repoquery(output:&str)->Result<Vec<InstalledPackage>,String>{
     let mut result=vec![];
@@ -103,11 +114,12 @@ pub(super) fn migration_version(p:&PackageIdentity,identifier:&str)->Result<Opti
 }
 
 fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    if !exact_local(p)||action!="update"{return Err("Only upgrades of exact installed RPM identities are supported.".into());}
+    if !exact_local(p)||!matches!(action,"update"|"uninstall"){return Err("Only exact installed RPM upgrades or removals are supported.".into());}
     let name=p.id.rsplit_once('.').unwrap().0;
     if name=="kernel"||name.starts_with("kernel-")||matches!(name,"dnf"|"dnf5"|"rpm"|"glibc"|"systemd"){
         return Err("Update core system packages through the native system update workflow.".into());
     }
+    if action=="uninstall"{return Ok(args(&["-e",&p.id]));}
     Ok(args(&["--assumeyes","--setopt=allow_vendor_change=False","--setopt=obsoletes=False","upgrade",&p.id]))
 }
 pub(super) fn version_target(p:&PackageIdentity,version:&str)->Result<String,String>{
@@ -140,7 +152,11 @@ pub(super) fn upgrade_repository(exe:&Path,p:&PackageIdentity,version:&str)->Res
         let p=package("dnf","rpmdb","system","example.x86_64","0:1-1").unwrap().identity;
         assert_eq!(version_target(&p,"2:1.0~rc-4.fc43").unwrap(),"example-2:1.0~rc-4.fc43.x86_64");
         assert!(version_target(&p,"2:--bad").is_err());
-        assert!(mutation_args(&p,"uninstall").is_err());
+        assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["-e","example.x86_64"]));
+        assert!(mutation_args(&PackageIdentity{id:"kernel.x86_64".into(),..p.clone()},"uninstall").is_err());
+        assert_eq!(repo_format("4.21.1\n").unwrap().ends_with("\\n"),false);
+        assert!(repo_format("dnf5 version 5.2.1\n").unwrap().ends_with("\\n"));
+        assert!(repo_format("unknown").is_err());
         let rows=parse_repoquery("example\t2:1-2\tx86_64\tupdates\nother\t0:3-1\tnoarch\tfedora\n").unwrap();
         assert_eq!(unique_repository(rows,&p,"2:1-2").unwrap(),"updates");
         let rows=parse_repoquery("example\t2:1-2\tx86_64\tupdates\nexample\t2:1-2\tx86_64\tthirdparty\n").unwrap();

@@ -108,7 +108,7 @@ impl SourcePolicy{
         Ok(())
     }
 }
-fn exact_version_target(p:&PackageIdentity)->bool{matches!(p.manager.as_str(),"winget"|"apt"|"dnf")}
+fn exact_version_target(p:&PackageIdentity)->bool{matches!(p.manager.as_str(),"winget"|"apt"|"dnf"|"chocolatey")}
 fn valid_option_version(v:&str)->bool{
     !v.is_empty()&&v.len()<=128&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+:-~".contains(&b))
 }
@@ -146,16 +146,16 @@ fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Op
         let version=candidate.filter(|v|valid_option_version(v)).ok_or("An exact APT candidate is required.")?;
         *result.last_mut().ok_or("Missing APT target.")?=format!("{}={version}",p.id);
     }
-    if p.manager=="dnf"&&action=="update"{
-        let version=candidate.ok_or("An exact RPM candidate is required.")?;
+    if p.manager=="dnf"&&matches!(action,"update"|"uninstall"){
+        let version=if action=="uninstall"{from}else{candidate}.ok_or("An exact RPM version is required.")?;
         *result.last_mut().ok_or("Missing RPM target.")?=dnf::version_target(p,version)?;
     }
     if p.manager=="macports"&&action=="uninstall"{
         let version=from.filter(|v|macports::version_base(v).is_some()).ok_or("Exact MacPorts installed version is required.")?;
         result.push(format!("@{version}"));
     }
-    if p.manager=="chocolatey"&&action=="uninstall"{
-        let version=from.filter(|v|valid_option_version(v)).ok_or("An exact installed Chocolatey version is required.")?;
+    if p.manager=="chocolatey"&&matches!(action,"update"|"uninstall"){
+        let version=(if action=="uninstall"{from}else{candidate}).filter(|v|valid_option_version(v)).ok_or("An exact Chocolatey version is required.")?;
         result.extend(["--version".into(),version.into()]);
     }
     Ok(result)
@@ -170,7 +170,7 @@ pub(super) fn mutation_environment_available(p:&PackageIdentity)->bool{
         privileged_program("/usr/bin/pkexec").is_ok()&&match p.manager.as_str(){
             "apt"=>privileged_program("/usr/bin/apt-get").is_ok()&&privileged_program("/usr/bin/dpkg").is_ok(),
             "pacman"=>privileged_program("/usr/bin/pacman").is_ok(),
-            "dnf"=>privileged_program("/usr/bin/dnf5").is_ok()||privileged_program("/usr/bin/dnf").is_ok(),
+            "dnf"=>privileged_program("/usr/bin/rpm").is_ok()&&(privileged_program("/usr/bin/dnf5").is_ok()||privileged_program("/usr/bin/dnf").is_ok()),
             _=>false,
         }
     }
@@ -180,6 +180,10 @@ fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>,ca
     if matches!(p.manager.as_str(),"apt"|"pacman"|"dnf"){
         #[cfg(target_os="linux")]{
             let native=match p.manager.as_str(){
+                "dnf" if action=="uninstall"=>{
+                    let rpm=privileged_program("/usr/bin/rpm")?;
+                    rpm
+                },
                 "dnf"=>{
                     let detected=std::fs::canonicalize(exe).map_err(|_|"Cannot resolve DNF executable.")?;
                     let native=["/usr/bin/dnf5","/usr/bin/dnf"].iter().filter_map(|path|privileged_program(path).ok()).find(|path|*path==detected).ok_or("DNF must resolve to a protected system executable.")?;
