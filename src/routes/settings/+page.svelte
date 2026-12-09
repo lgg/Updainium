@@ -23,6 +23,8 @@ import { locale, locales, t } from "#lib/i18n";
 
   let portableRoot = $state("");
   let portableRetention = $state(1);
+  let portableBudget=$state(16);
+  async function changePortableBudget(value:number){try{await updateSettings(current=>({...current,portableRollbackBudgetGiB:value}));portableBudget=value;}catch(error){showSnackbar(messageOf(error),6000,"error");}}
   async function changePortableRetention(value: number) {
     try { await updateSettings(current => ({...current,portableRollbackRetention:value})); portableRetention = value; }
     catch (error) { showSnackbar(messageOf(error),6000,"error"); }
@@ -360,6 +362,7 @@ import { locale, locales, t } from "#lib/i18n";
     }
     const nextSources = getSettings().sources;
     portableRetention = getSettings().portableRollbackRetention ?? 1;
+    portableBudget=getSettings().portableRollbackBudgetGiB??16;
     updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     pendingBackup = null;
     showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
@@ -525,6 +528,7 @@ import { locale, locales, t } from "#lib/i18n";
     backgroundEnabled = getSettings().backgroundEnabled;
     portableRoot = getSettings().portableRoot ?? "";
     portableRetention = getSettings().portableRollbackRetention ?? 1;
+    portableBudget=getSettings().portableRollbackBudgetGiB??16;
     try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;
@@ -833,6 +837,7 @@ import { locale, locales, t } from "#lib/i18n";
           <div class="portable-root-path" title={portableRoot || defaultPortableRoot}>{portableRoot || defaultPortableRoot}</div>
           <label>{t("portable.retention")} <select value={portableRetention} onchange={(e) => void changePortableRetention(Number(e.currentTarget.value))} disabled={!ready || busy}>{#each [1,2,3,4,5] as count}<option value={count}>{count}</option>{/each}</select></label>
           <p>{t("portable.retentionHint")}</p>
+          <label>{t("portable.retentionBudget")} <select value={portableBudget} onchange={e=>void changePortableBudget(Number(e.currentTarget.value))} disabled={!ready||busy}>{#each [...new Set([1,2,4,8,16,32,64,128,portableBudget])].sort((a,b)=>a-b) as value}<option value={value}>{value} GiB</option>{/each}</select></label><p>{t("portable.retentionBudgetHint")}</p>
           <div class="actions">
             <button type="button" onclick={choosePortableRoot} disabled={!ready || busy || portableRootBusy}>{t("portable.chooseFolder")}</button>
             <button class="secondary" type="button" onclick={resetPortableRoot} disabled={!ready || busy || portableRootBusy || !portableRoot}>{t("portable.resetDefault")}</button>

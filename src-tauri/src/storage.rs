@@ -163,12 +163,13 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     if verify_files&&m.version.is_some(){output.integrity=Some(verify(&root,&m,budget));}
     let mut rollback=Size{complete:true,..Default::default()};
     let prefix=format!(".updainium-snapshot-{key}-");
+    let preserved=format!(".updainium-preserved-{key}-");
     let previous=format!(".updainium-previous-{key}");
     let legacy=format!(".updainium-previous-{}",output.source_id);
     for item in fs::read_dir(parent).map_err(|e|e.to_string())?{
         if budget.entry().is_err(){rollback.complete=false;break;}
         let Ok(item)=item else{rollback.complete=false;continue;};let name=item.file_name().to_string_lossy().into_owned();
-        if name!=previous&&name!=legacy&&!name.starts_with(&prefix){continue;}
+        if name!=previous&&name!=legacy&&!name.starts_with(&prefix)&&!name.starts_with(&preserved){continue;}
         let path=item.path();
         if manifest(&path,url,&key).is_err(){rollback.complete=false;continue;}
         let size=measure(&path,budget);rollback.bytes=rollback.bytes.saturating_add(size.bytes);rollback.files+=size.files;rollback.complete &= size.complete;

@@ -183,6 +183,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     installedVersion:installedVersionForComparison,
     onOutcome:recordDownloadOutcome,
     portableRetention: () => getSettings().portableRollbackRetention ?? 1,
+    portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
     invoke,
     openPath: openInstaller,
     onProgress: (progress) => {
@@ -1557,7 +1558,7 @@ const downloadStatusLabel = $derived(
     const target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
     downloading = source.id;
     try {
-      const result=await operationCoordinator.run(source.id,"rollback",()=>invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1 }));
+      const result=await operationCoordinator.run(source.id,"rollback",()=>invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }));
       await recordOperation(source,"rollback","completed",from,result.version??target);
       await checkInstalled(source);
       await persistSources();
@@ -1866,6 +1867,7 @@ const downloadStatusLabel = $derived(
         installedVersion:installedVersionForComparison,
         onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
+    portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
         invoke,
         openPath: openInstaller,
         installedVersions,
@@ -2319,7 +2321,7 @@ const downloadStatusLabel = $derived(
     installWatches.delete(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
-      await operationCoordinator.run(source.id,"uninstall",()=>source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1 }):invoke("uninstall_app", { identifier: source.appIdentifier }));
+      await operationCoordinator.run(source.id,"uninstall",()=>source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier }));
       deleteResumeSession(source.id);
       sources = sources.map((item) =>
         item.id === source.id

@@ -23,6 +23,7 @@ pub struct PortableState {
 #[derive(Serialize, Deserialize)]
 struct RollbackSnapshot { id: String, version: String }
 
+fn validate_retention_budget(value:Option<u16>)->Result<u16,String>{let v=value.unwrap_or(16);if !(1..=128).contains(&v){return Err("Retained package budget must be between 1 and 128 GiB.".into());}Ok(v)}
 fn validate_retention(retention: Option<u8>) -> Result<u8, String> {
     let count = retention.unwrap_or(1);
     if !(1..=5).contains(&count) { return Err("Rollback retention must be between 1 and 5.".into()); }
@@ -241,7 +242,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -262,7 +263,7 @@ pub async fn portable_install(
             .ok_or("The downloaded archive is not on a local Windows drive.")?.to_owned();
         run(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
-            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "repair":repair.unwrap_or(false)
+            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false)
         }))
     }).await.map_err(|e| e.to_string())?
 }
@@ -351,21 +352,21 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
 }
 
 #[tauri::command]
-pub async fn portable_rollback(directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>) -> Result<PortableState, String> {
+pub async fn portable_rollback(directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
         run(serde_json::json!({
-            "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "snapshotId": snapshot_id, "retention": validate_retention(retention)?
+            "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "snapshotId": snapshot_id, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?
         }))
     }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn portable_uninstall(directory: String, source_id: String, source_url: String, retention: Option<u8>) -> Result<PortableState, String> {
+pub async fn portable_uninstall(directory: String, source_id: String, source_url: String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
         run(serde_json::json!({
-            "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "retention": validate_retention(retention)?
+            "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?
         }))
     }).await.map_err(|e| e.to_string())?
 }

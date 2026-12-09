@@ -1,5 +1,5 @@
 //! Linux AppImage packages are immutable, with an atomic manifest selecting the active version.
-use super::{PortableState,RollbackSnapshot,validate_retention};
+use super::{PortableState,RollbackSnapshot,validate_retention,validate_retention_budget};
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use sha2::{Sha256,Digest};
@@ -12,7 +12,8 @@ const MAX_PACKAGES:usize=64;
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 struct Package{digest:String,version:String}
 #[derive(Clone,Debug,Serialize,Deserialize)]
-struct Pending{package:Package,retention:u8}
+struct Pending{package:Package,retention:u8,#[serde(default="default_budget")]budget_gib:u16}
+fn default_budget()->u16{16}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 struct Manifest{schema:u32,source_url:String,directory:String,current:Option<String>,packages:Vec<Package>,retired:Vec<Package>,pending:Option<Pending>}
@@ -80,7 +81,7 @@ fn validate(m:&Manifest,root:&Path,url:&str)->Result<(),String>{
     let mut ids=HashSet::new();
     for p in m.packages.iter().chain(&m.retired){if !digest_valid(&p.digest)||!version_valid(&p.version)||!ids.insert(p.digest.clone()){return Err("Invalid AppImage package record.".into());}}
     if m.current.as_ref().is_some_and(|d|!m.packages.iter().any(|p|&p.digest==d)){return Err("Active package is not retained.".into());}
-    if let Some(p)=&m.pending{if !digest_valid(&p.package.digest)||!version_valid(&p.package.version)||!(1..=5).contains(&p.retention){return Err("Invalid AppImage pending transaction.".into());}}
+    if let Some(p)=&m.pending{if !digest_valid(&p.package.digest)||!version_valid(&p.package.version)||!(1..=5).contains(&p.retention)||!(1..=128).contains(&p.budget_gib){return Err("Invalid AppImage pending transaction.".into());}}
     Ok(())
 }
 fn write_manifest(root:&Path,m:&Manifest)->Result<(),String>{
@@ -126,6 +127,18 @@ fn promote(m:&mut Manifest,p:Package,retention:u8){
     while m.packages.len()>retention as usize+1{if let Some(old)=m.packages.pop(){m.retired.push(old);}}
     m.pending=None;
 }
+fn trim_budget(m:&mut Manifest,store:&Path,budget_gib:u16){
+    let limit=(budget_gib as u64)*1024*1024*1024;
+    let mut retained=0usize;let mut total=0u64;let mut kept=Vec::new();
+    for package in std::mem::take(&mut m.packages){
+        if m.current.as_ref()==Some(&package.digest){kept.push(package);continue;}
+        let size=fs::symlink_metadata(package_path(store,&package.digest)).ok().filter(|v|v.is_file()&&!v.file_type().is_symlink()).map(|v|v.len());
+        // Always preserve the newest rollback. Unknown metadata stays retained for review.
+        let keep=retained==0||size.is_none()||total.saturating_add(size.unwrap_or(0))<=limit;
+        if keep{retained+=1;total=total.saturating_add(size.unwrap_or(0));kept.push(package);}else{m.retired.push(package);}
+    }
+    m.packages=kept;
+}
 fn recover(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
     let Some(p)=m.pending.clone()else{return Ok(());};
     let final_path=package_path(store,&p.package.digest);let stage_path=store.join("stage.partial");
@@ -139,7 +152,7 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
         if stage_path.exists(){crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
         m.pending=None;return write_manifest(root,m);
     }
-    promote(m,p.package,p.retention);write_manifest(root,m)
+    promote(m,p.package,p.retention);trim_budget(m,store,p.budget_gib);write_manifest(root,m)
 }
 fn running(path:&Path)->Result<bool,String>{
     let uid=user_id()?;let expected=path_text(path)?.as_bytes();let deadline=Instant::now()+Duration::from_secs(5);let mut unknown=false;
@@ -212,6 +225,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     if !matches!(op,"install"|"rollback"|"uninstall"){return Err("Unsupported managed AppImage operation.".into());}
     if let Some(digest)=m.current.as_deref(){if running(&package_path(&store,digest))?{return Err("Close the managed AppImage before changing its version.".into());}}
     let retention=validate_retention(input.get("retention").and_then(Value::as_u64).map(|v|u8::try_from(v).unwrap_or(0)))?;
+    let budget_gib=validate_retention_budget(input.get("retentionBudgetGiB").and_then(Value::as_u64).map(|v|u16::try_from(v).unwrap_or(0)))?;
     cleanup(&root,&store,&mut m)?;
     if op=="install"{
         if m.packages.len()+m.retired.len()>=MAX_PACKAGES{return Err("Retained package budget reached; unresolved cleanup must be reviewed.".into());}
@@ -220,7 +234,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         if !digest_valid(&digest)||!version_valid(version){return Err("Invalid AppImage package identity.".into());}
         if input.get("repair").and_then(Value::as_bool)==Some(true)&&(!m.current.as_ref().is_some_and(|d|d==&digest)||!m.packages.iter().any(|p|p.digest==digest&&p.version==version)){return Err("Repair requires the exact installed AppImage version and digest.".into());}
         let package=Package{digest:digest.clone(),version:version.into()};
-        m.pending=Some(Pending{package,retention});write_manifest(&root,&m)?;
+        m.pending=Some(Pending{package,retention,budget_gib});write_manifest(&root,&m)?;
         let final_path=package_path(&store,&digest);let stage_path=store.join("stage.partial");
         if final_path.exists()&&!verified(&final_path,&digest)?{
             m.pending=None;write_manifest(&root,&m)?;return Err("Existing AppImage content was modified. Move it aside explicitly before repair; it will not be overwritten.".into());
@@ -237,11 +251,11 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         let requested=input.get("snapshotId").and_then(Value::as_str).unwrap_or("previous");
         let p=m.packages.iter().find(|p|m.current.as_ref()!=Some(&p.digest)&&(requested=="previous"||requested==p.digest)).cloned().ok_or("Requested retained AppImage is unavailable.")?;
         if !verified(&package_path(&store,&p.digest),&p.digest)?{return Err("Retained AppImage was modified.".into());}
-        promote(&mut m,p,retention);write_manifest(&root,&m)?;
+        promote(&mut m,p,retention);trim_budget(&mut m,&store,budget_gib);write_manifest(&root,&m)?;
     }else{
         m.current=None;
         while m.packages.len()>retention as usize{if let Some(p)=m.packages.pop(){m.retired.push(p);}}
-        write_manifest(&root,&m)?;
+        trim_budget(&mut m,&store,budget_gib);write_manifest(&root,&m)?;
     }
     cleanup(&root,&store,&mut m)?;
     Ok(state(&store,&m))

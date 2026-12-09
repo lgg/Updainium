@@ -35,6 +35,7 @@ export type DownloadDependencies = {
   deleteResumeSession?: (sourceId: string) => void;
   now?: () => number;
   portableRetention?: () => number;
+  portableRetentionBudget?:()=>number;
   installedVersion?: (source:TrackedSource)=>string|null|undefined;
   onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult)=>Promise<void>|void;
 };
@@ -290,6 +291,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               executable: working.portableExecutable ?? null,
               ...(options.repair ? {repair:true} : {}),
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
+              ...(dependencies.portableRetentionBudget?{retentionBudgetGib:dependencies.portableRetentionBudget()}:{}),
             });
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

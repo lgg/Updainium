@@ -9,6 +9,7 @@ export type Settings = {
   sources: TrackedSource[];
   portableRoot?: string;
   portableRollbackRetention?: number;
+  portableRollbackBudgetGiB?:number;
   operationHistory?: HistoryEntry[];
   backgroundEnabled: boolean;
   startOnLogin: boolean;
@@ -51,6 +52,7 @@ export function parseSettings(input: unknown): Settings {
     sources,
     portableRoot: typeof input.portableRoot === "string" && input.portableRoot.trim() ? input.portableRoot.trim() : undefined,
     operationHistory: normalizeHistory(input.operationHistory),
+    portableRollbackBudgetGiB: typeof input.portableRollbackBudgetGiB==="number"&&Number.isInteger(input.portableRollbackBudgetGiB)&&input.portableRollbackBudgetGiB>=1&&input.portableRollbackBudgetGiB<=128?input.portableRollbackBudgetGiB:undefined,
     portableRollbackRetention: typeof input.portableRollbackRetention === "number" && Number.isInteger(input.portableRollbackRetention) && input.portableRollbackRetention >= 1 && input.portableRollbackRetention <= 5 ? input.portableRollbackRetention : undefined,
     backgroundEnabled: input.backgroundEnabled === true,
     startOnLogin: input.startOnLogin === true,

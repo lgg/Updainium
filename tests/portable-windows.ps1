@@ -180,6 +180,15 @@ try {
     Assert ($state.version -eq 'v1') 'Selected older snapshot was not restored'
     Assert (@($state.snapshots).Count -eq 1) 'Retention reduction was not applied'
     Assert ((Get-Content -LiteralPath (Join-Path $snapDir 'user.txt')) -eq 'preserve') 'Rollback lost live user data'
+    # Retention is a target, never permission to discard unique user data.
+    $state = Run-Operation install $v2 'v2' $snapDir $false '' 'App.exe' '' 1
+    $snapManifest = Get-Content -LiteralPath (Join-Path $snapDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $previousPath = Join-Path $root ('.updainium-previous-' + $snapManifest.directoryKey)
+    Set-Content -LiteralPath (Join-Path $previousPath 'unique-user-data.txt') -Value 'only in previous version'
+    $state = Run-Operation install $v3 'v3' $snapDir $false '' 'App.exe' '' 1
+    $preserved = @(Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { $_.Name.StartsWith('.updainium-preserved-' + $snapManifest.directoryKey + '-') })
+    Assert ($preserved.Count -ge 1 -and $state.cleanupPending -ge 1) 'Retention discarded unique previous-version user data'
+    Assert (@($preserved | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'unique-user-data.txt') }).Count -eq 1) 'Unique user data was not retained'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

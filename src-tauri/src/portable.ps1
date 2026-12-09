@@ -201,17 +201,59 @@ function Snapshot-List {
         [PSCustomObject]@{ id = $id; version = [string]$manifest.version; path = $path }
     }
 }
-function Prune-Snapshots([int]$retention, [string]$backup) {
+function Test-TreeRedundant([string]$candidate, [string]$live) {
+    try {
+        $m = Read-Manifest $candidate
+        if (!$m -or !(Check-Item $live)) { return $false }
+        $owned = @{}
+        foreach ($file in $m.files) { $owned[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $count = 0
+        $bytes = 0L
+        foreach ($file in @(Safe-Tree $candidate)) {
+            $count++
+            if ($count -gt 100000 -or $clock.Elapsed.TotalSeconds -gt 30) { return $false }
+            $relative = Rel $candidate $file.FullName
+            if ($relative -ieq $marker) { continue }
+            $null = Relative-Path $relative
+            $bytes += [long]$file.Length
+            if ($bytes -gt 8GB) { return $false }
+            $digest = Hash $file.FullName
+            if ($owned.ContainsKey($relative) -and $owned[$relative] -ieq $digest) { continue }
+            $target = Join-Path $live $relative
+            Check-Ancestors ([IO.Path]::GetDirectoryName($target))
+            $item = Check-Item $target
+            if (!$item -or $item.PSIsContainer -or $item.Length -ne $file.Length) { return $false }
+            $bytes += [long]$item.Length
+            if ($bytes -gt 8GB -or (Hash $target) -ine $digest) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+function Preserve-RecoveryTree([string]$candidate) {
+    if (!(Check-Item $candidate)) { return }
+    $null = Read-Manifest $candidate
+    $id = [DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')
+    $destination = Join-Path $parent ('.updainium-preserved-' + $key + '-' + $id)
+    [IO.Directory]::Move($candidate, $destination)
+}
+function Retire-Safely([string]$candidate, [string]$live) {
+    if (!(Check-Item $candidate)) { return }
+    if (Test-TreeRedundant $candidate $live) { Remove-OwnedTree $candidate }
+    else { Preserve-RecoveryTree $candidate }
+}
+function Prune-Snapshots([int]$retention, [string]$backup, [int]$budgetGiB, [string]$live) {
     $primary = Read-Manifest $backup
     $keep = $retention - [int][bool]($primary -and $primary.version)
     $snapshots = @(Snapshot-List)
     $bytes = 0L
+    if ($primary -and $primary.version) { foreach ($file in @(Safe-Tree $backup)) { $bytes += [long]$file.Length } }
     $count = 0
     foreach ($entry in $snapshots) {
         $null = Read-Manifest $entry.path
         $size = 0L
         foreach ($file in @(Safe-Tree $entry.path)) { $size += [long]$file.Length }
-        if ($count -ge $keep -or ($bytes + $size) -gt 16GB) { Remove-OwnedTree $entry.path }
+        if ($count -ge $keep -or ($bytes + $size) -gt ([long]$budgetGiB * 1GB)) { Retire-Safely $entry.path $live }
         else { $count++; $bytes += $size }
     }
 }
@@ -231,7 +273,9 @@ function State([string]$root, [string]$backup) {
     $snapshots = @()
     if ($previous -and $previous.version) { $snapshots += @{ id = 'previous'; version = [string]$previous.version } }
     $snapshots += @(Snapshot-List | ForEach-Object { @{ id = $_.id; version = $_.version } })
-    return @{ version = $version; executable = $executable; rollback = [bool]$snapshots.Count; snapshots = @($snapshots) }
+    $preservedPrefix = '.updainium-preserved-' + $key + '-'
+    $protected = @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name.StartsWith($preservedPrefix,[StringComparison]::OrdinalIgnoreCase) }).Count
+    return @{ version = $version; executable = $executable; rollback = [bool]$snapshots.Count; snapshots = @($snapshots); cleanupPending = $protected }
 }
 function Test-PackageIntact([string]$root, $manifest) {
     if (!$manifest -or !$manifest.version -or !$manifest.executable) { return $false }
@@ -327,12 +371,15 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
             $selected = Snapshot-Path ([string]$journal.selectedSnapshot)
             if (Check-Item $selected) {
                 $null = Read-Manifest $selected
-                Remove-OwnedTree $selected
+                Retire-Safely $selected $root
             }
         }
-        Prune-Snapshots $retention $backup
+        $budgetGiB = if ($null -eq $journal.retentionBudgetGiB) { 16 } else { [int]$journal.retentionBudgetGiB }
+        if ($budgetGiB -lt 1 -or $budgetGiB -gt 128) { Fail 'Invalid rollback storage budget in journal.' }
+        Prune-Snapshots $retention $backup $budgetGiB $root
     }
-    foreach ($path in @($stage, $retired, $discarded)) { Remove-OwnedTree $path }
+    Remove-OwnedTree $stage
+    foreach ($path in @($retired, $discarded)) { Retire-Safely $path $root }
     if ($readyItem) { [IO.File]::Delete($readyPath) }
     [IO.File]::Delete($journalPath)
     [IO.Directory]::Delete($txn)
@@ -401,6 +448,8 @@ try {
             if ([string]$inputData.retention -notmatch '^[1-5]$') { Fail 'Rollback retention must be between 1 and 5.' }
             $retention = [int]$inputData.retention
         }
+        $budgetGiB = if ($null -eq $inputData.retentionBudgetGiB) { 16 } else { [int]$inputData.retentionBudgetGiB }
+        if ($budgetGiB -lt 1 -or $budgetGiB -gt 128) { Fail 'Rollback storage budget must be between 1 and 128 GiB.' }
         $selectedSnapshot = $null
         $restorePath = $backup
         if ($inputData.operation -eq 'rollback') {
@@ -414,7 +463,7 @@ try {
         [IO.Directory]::CreateDirectory($parent) | Out-Null
         [IO.Directory]::CreateDirectory($txn) | Out-Null
         $snapshotId = [DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')
-        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot } | ConvertTo-Json -Compress
+        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot } | ConvertTo-Json -Compress
         $pending = Join-Path $txn 'transaction.pending'
         $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
