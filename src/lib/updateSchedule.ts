@@ -23,7 +23,7 @@ export function isUpdateCheckDue(
 ): boolean {
   if (interval === "disabled") return false;
   if (lastCheckedAt === undefined) return true;
-  return now - lastCheckedAt >= intervalMs[interval];
+  return lastCheckedAt > now || now - lastCheckedAt >= intervalMs[interval];
 }
 
 export function availableUpdateSignature(updates: TrackedSource[]): string {

@@ -51,3 +51,10 @@ test("external status distinguishes missing and unknown versions",()=>{
   assert.equal(externalStatusFor({...base,releaseCheckSucceeded:false},100,"v2",100).updateState,"unknown");
   assert.equal(externalStatusFor({...base,version:"nightly"},100,"v2",100).updateState,"unknown");
 });
+
+test("native absence requires an actual observation, independent of release metadata",()=>{
+  const source={id:"app",repo:"winget/Git.Git",version:"",checkedAt:"",releaseCheckSucceeded:false,packageIdentity:{manager:"winget",id:"Git.Git",scope:"user",source:"winget"}};
+  assert.equal(externalStatusFor(source,undefined,null).updateState,"unknown");
+  assert.equal(externalStatusFor(source,100,null,100).updateState,"not-installed");
+  assert.equal(externalStatusFor({...source,version:"2",releaseCheckSucceeded:true},undefined,"1").updateState,"unknown");
+});

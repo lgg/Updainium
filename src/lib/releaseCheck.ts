@@ -163,6 +163,44 @@ export async function fetchReleaseNotesForVersion(
   }
 }
 
+export function mergeReleaseObservation(source:TrackedSource,release:Release,asset:ReleaseAsset,normalizedVersion:string|undefined,downloadUrl:string,releasePageUrl:string|undefined,iconUrl:string|undefined,checkedAt:string):TrackedSource{
+    const version = release.tag_name || release.name || t("cards.unversionedRelease");
+    const sameAsset =
+      (source.releaseTag ?? source.version) === version &&
+      source.assetName === asset.name &&
+      source.assetUrl === downloadUrl &&
+      (source.sha256 ?? undefined) === (asset.sha256 ?? undefined);
+    return {
+      ...source,
+      version,
+      releaseDate: release.published_at ?? undefined,
+      releasePageUrl,
+      releaseTag: release.tag_name,
+      releasePrerelease: release.prerelease,
+      normalizedVersion,
+      releaseNotes: release.body ?? undefined,
+      assetName: asset.name,
+      assetUrl: downloadUrl,
+      sha256: asset.sha256 ?? undefined,
+      checkedAt,
+      releaseCheckSucceeded: true,
+      error: "",
+      iconUrl: iconUrl ?? source.iconUrl,
+      downloadPath: sameAsset ? source.downloadPath : undefined,
+      downloadedSha256: sameAsset ? source.downloadedSha256 : undefined,
+      hashVerified: sameAsset ? source.hashVerified : undefined,
+      verificationStatus: sameAsset && source.hashVerified === true
+        ? "verified"
+        : sameAsset && source.hashVerified === false
+          ? "failed"
+          : asset.sha256
+            ? "pending"
+            : "unavailable",
+      signatureStatus: sameAsset ? source.signatureStatus ?? "unavailable" : "unavailable",
+      signatureIdentity: sameAsset ? source.signatureIdentity : undefined,
+    };
+}
+
 export async function checkSourceFlow(
   source: TrackedSource,
   platform: Platform | null,
@@ -213,41 +251,7 @@ export async function checkSourceFlow(
 
     const downloadUrl=privateAssetUrl(source,asset);
     if(!downloadUrl)throw new Error("No supported authenticated asset endpoint.");
-    const version = release.tag_name || release.name || t("cards.unversionedRelease");
-    const sameAsset =
-      (source.releaseTag ?? source.version) === version &&
-      source.assetName === asset.name &&
-      source.assetUrl === downloadUrl &&
-      (source.sha256 ?? undefined) === (asset.sha256 ?? undefined);
-    const updated: TrackedSource = {
-      ...source,
-      version,
-      releaseDate: release.published_at ?? undefined,
-      releasePageUrl: resolveReleasePageUrl(provider, reference, release),
-      releaseTag: release.tag_name,
-      releasePrerelease: release.prerelease,
-      normalizedVersion,
-      releaseNotes: release.body ?? undefined,
-      assetName: asset.name,
-      assetUrl: downloadUrl,
-      sha256: asset.sha256 ?? undefined,
-      checkedAt: now(),
-      releaseCheckSucceeded: true,
-      error: "",
-      iconUrl: iconUrl ?? source.iconUrl,
-      downloadPath: sameAsset ? source.downloadPath : undefined,
-      downloadedSha256: sameAsset ? source.downloadedSha256 : undefined,
-      hashVerified: sameAsset ? source.hashVerified : undefined,
-      verificationStatus: sameAsset && source.hashVerified === true
-        ? "verified"
-        : sameAsset && source.hashVerified === false
-          ? "failed"
-          : asset.sha256
-            ? "pending"
-            : "unavailable",
-      signatureStatus: sameAsset ? source.signatureStatus ?? "unavailable" : "unavailable",
-      signatureIdentity: sameAsset ? source.signatureIdentity : undefined,
-    };
+    const updated = mergeReleaseObservation(source,release,asset,normalizedVersion,downloadUrl,resolveReleasePageUrl(provider,reference,release),iconUrl,now());
     return { source: updated, ok: true };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);

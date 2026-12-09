@@ -46,3 +46,5 @@ AUR inventory uses `pacman -Qm` only when an already-installed yay or paru helpe
 Direct-to-native source switching also checks the Windows uninstall registry hive against the selected user/machine scope. Debian migration uses Debian installation evidence only; RPM detection is not a fallback for APT ownership.
 
 Native and direct applications share the same favorites, categories, tags, operation history and per-app check/notification settings. Native packages do not offer installer pre-download. A saved pin or skip policy also protects initial installation after restore: if an exact allowed version cannot be selected, resolve the policy explicitly before installing.
+
+A manual or scheduled library-wide refresh reuses one installed and one update inventory per enabled manager within that sweep. It does not retain those snapshots for later mutation or later sweeps. Exact targeted queries remain available for managers that support them. Native mutation cannot overlap a library-wide refresh.

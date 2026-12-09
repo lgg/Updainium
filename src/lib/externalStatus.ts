@@ -8,7 +8,7 @@ export function externalStatusFor(source: TrackedSource, observedAt: number | un
     const installedVersion=typeof detected==="string"?detected:undefined;
     const releaseSucceeded=source.releaseCheckSucceeded===true;
     const checked=Date.parse(source.checkedAt);
-    return {installedVersion,latestVersion:releaseSucceeded?source.version||undefined:undefined,releaseCheckedAt:Number.isFinite(checked)?checked:undefined,installedCheckedAt:observedAt,releaseSucceeded,updateState:detected===null?"not-installed":installedVersion&&releaseSucceeded&&source.version&&!isReleaseBlocked(source)?source.version===installedVersion?"up-to-date":"update-available":"unknown"};
+    return {installedVersion,latestVersion:releaseSucceeded?source.version||undefined:undefined,releaseCheckedAt:Number.isFinite(checked)?checked:undefined,installedCheckedAt:observedAt,releaseSucceeded,updateState:observedAt===undefined?"unknown":detected===null?"not-installed":installedVersion&&releaseSucceeded&&source.version&&!isReleaseBlocked(source)?source.version===installedVersion?"up-to-date":"update-available":"unknown"};
   }
   const manual = !source.portableDirectory && source.installedVersionSource === "manual" ? source.lastKnownInstalledVersion : undefined;
   const installedVersion = manual || (typeof detected === "string" && detected.trim() ? detected : undefined);

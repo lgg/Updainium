@@ -42,3 +42,8 @@ test("update signature changes when a version changes", () => {
   const after = availableUpdateSignature([{ id: "a", version: "1.0.1" }]);
   assert.notEqual(before, after);
 });
+
+test("a backward clock change cannot postpone checks indefinitely",()=>{
+  assert.equal(isUpdateCheckDue("daily",2*DAY,DAY),true);
+  assert.equal(isUpdateCheckDue("disabled",2*DAY,DAY),false);
+});

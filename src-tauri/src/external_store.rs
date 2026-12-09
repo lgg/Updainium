@@ -186,7 +186,9 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let release_fresh = recent(release_at, now) && state["releaseSucceeded"] == true
         && state["latestVersion"].as_str() == latest.as_deref();
     let installed_fresh = recent(installed_at, now);
-    let stale = !release_fresh || !installed_fresh;
+    let native_identity=public_package_identity(&source["packageIdentity"]);
+    let confirmed_absence=native_identity.is_some()&&installed_fresh&&installed.is_none()&&state["updateState"]=="not-installed";
+    let stale = !installed_fresh || (!release_fresh&&!confirmed_absence);
     let update_state = if stale { "unknown" } else {
         match state["updateState"].as_str() {
             Some("update-available") if installed.is_some() && latest.is_some() => "update-available",
@@ -197,7 +199,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     };
     Some(Entry {
         id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
-        package_identity: public_package_identity(&source["packageIdentity"]),
+        package_identity: native_identity,
         installed_version: installed, latest_version: latest,
         update_state, portable: source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
         last_checked_at: release_at, stale,
@@ -248,6 +250,15 @@ mod tests {
         assert_eq!(project(&s, STALE_MS+11).unwrap().update_state, "unknown");
         assert!(safe_source_url(&json!("https://user:secret@github.com/a/b")).is_none());
         assert!(safe_source_url(&json!("https://example.com/a/b")).is_none());
+    }
+    #[test]
+    fn native_absence_uses_fresh_inventory_without_a_release_offer(){
+        let mut source=json!({"id":"native-1","repo":"winget/Git.Git","packageIdentity":{"manager":"winget","id":"Git.Git","source":"winget","scope":"user"},"version":"","externalStatus":{"installedCheckedAt":10,"releaseSucceeded":false,"updateState":"not-installed"}});
+        assert_eq!(project(&source,11).unwrap().update_state,"not-installed");
+        assert!(!project(&source,11).unwrap().stale);
+        assert_eq!(project(&source,STALE_MS+11).unwrap().update_state,"unknown");
+        source["externalStatus"]["updateState"]=json!("unknown");
+        assert_eq!(project(&source,11).unwrap().update_state,"unknown");
     }
     #[test]
     fn native_projection_is_allowlisted_and_private_url_not_exported(){

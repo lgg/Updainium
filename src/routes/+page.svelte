@@ -15,7 +15,8 @@
   import { comparableInstalledVersion, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
-  import { selectCompatibleRelease } from "#lib/releaseCheck";
+  import { selectCompatibleRelease, mergeReleaseObservation } from "#lib/releaseCheck";
+  import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
@@ -177,7 +178,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let resumeSessions = $state<Record<string, ResumeSession | undefined>>({});
   let resumeLaunching = $state(false);
   let launchingApp = $state<string | null>(null);
-  let scheduledCheckRunning = false;
+  let scheduledCheckRunning = $state(false);
   let prefetching = $state(false);
   let updatePreferences = $state<Record<string,AppUpdatePreference>>({});
   function appPreference(id:string): AppUpdatePreference {return Object.hasOwn(updatePreferences,id) ? updatePreferences[id] : {};}
@@ -193,7 +194,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     return sources.filter(source=>(!source.packageIdentity || managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)) && !isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
   }
   async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
-    for(let i=0;i<targets.length;i+=3){if(pageDisposed)break;await Promise.allSettled(targets.slice(i,i+3).map(action));}
+    await nativeInventoryBatch.withBatch(async()=>{
+      for(let i=0;i<targets.length;i+=3){if(pageDisposed)break;await Promise.allSettled(targets.slice(i,i+3).map(action));}
+    });
   }
 
   let showFilterSheet = $state(false);
@@ -655,13 +658,14 @@ const downloadStatusLabel = $derived(
     showSnackbar(t("nativeManagers.imported"));
   }
 
-  const nativeQueries=new Map<string,Promise<NativeQueryResult>>();
+  const nativeInventoryBatch=new NativeInventoryBatch<NativeQueryResult>();
   function queryNative(manager:string,kind:"installed"|"updates"):Promise<NativeQueryResult>{
-    if(!managerEnabled(getSettings().plugins.nativeManagers,manager))return Promise.reject(new Error(t("nativeManagers.disabled")));
-    const key=manager+":"+kind;
-    const existing=nativeQueries.get(key);if(existing)return existing;
-    const promise=invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind}}).finally(()=>{if(nativeQueries.get(key)===promise)nativeQueries.delete(key);});
-    nativeQueries.set(key,promise);return promise;
+    return nativeInventoryBatch.read(manager,kind,async()=>{
+      if(!managerEnabled(getSettings().plugins.nativeManagers,manager))throw new Error(t("nativeManagers.disabled"));
+      const result=await invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind}});
+      if(!managerEnabled(getSettings().plugins.nativeManagers,manager))throw new Error(t("nativeManagers.disabled"));
+      return result;
+    });
   }
   let nativeActionId=$state<string|null>(null);
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
@@ -672,18 +676,19 @@ const downloadStatusLabel = $derived(
   }
   async function performNativeAction(source:TrackedSource,kind:NativeActionKind):Promise<void>{
     const identity=source.packageIdentity;
-    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!nativeActionSupported(identity,kind)||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())return;
+    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!nativeActionSupported(identity,kind)||anyOperationInFlight()||scheduledCheckRunning||checking.includes(source.id)||!isSettingsFileValid())return;
     const installed=installedVersions[source.id];
     const target=kind==="update"?source.version:undefined;
     const options=JSON.stringify(source.nativeOptions??{});
     if(installed===undefined||kind==="install"&&(installed!==null||!nativeInstallAllowed(source))||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
     if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+source.nativeOptions.installLocation:"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")+(identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):""),{actionLabel:t("actions."+kind)}))return;
-    if(anyOperationInFlight()||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
+    if(anyOperationInFlight()||scheduledCheckRunning||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
     nativeActionId=source.id;
     try{
       await persistSources();
       const result=await operationCoordinator.run(source.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:source.id,identity,kind,expectedInstalled:installed,target,options:source.nativeOptions}}));
       await recordOperation(source,kind,result.outcome,installed,result.installedVersion,result.outcome==="completed"?undefined:result.message);
+      nativeInventoryBatch.invalidate(identity.manager);
       await checkNativeUpdates(source);
       showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
     }catch(error){
@@ -1245,7 +1250,7 @@ const downloadStatusLabel = $derived(
   function releaseSignature(source: TrackedSource): string {
     return JSON.stringify([source.url, source.privateProvider, source.portableDirectory, source.assetExtension,
       source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
-      source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource]);
+      source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource,source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
   }
 
   function checkSource(id: string): Promise<void> {
@@ -1353,31 +1358,9 @@ const downloadStatusLabel = $derived(
       }
       const downloadUrl=privateAssetUrl(source,asset);
       if(!downloadUrl)throw new Error(t("privateProvider.noAsset"));
-      sources = sources.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              version: release.tag_name || release.name || t("cards.unversionedRelease"),
-              releaseDate: release.published_at ?? undefined,
-              releasePageUrl: resolveReleasePageUrl(provider, reference, release),
-              releaseTag: release.tag_name,
-              releasePrerelease: release.prerelease,
-              normalizedVersion,
-              releaseNotes: release.body ?? undefined,
-              assetName: asset.name,
-              assetUrl: downloadUrl,
-              sha256: asset.sha256 ?? undefined,
-              checkedAt: new Date().toISOString(),
-              releaseCheckSucceeded: true,
-              error: "",
-              iconUrl: iconUrl ?? item.iconUrl,
-              downloadPath: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadPath : undefined,
-              downloadedSha256: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadedSha256 : undefined,
-              hashVerified: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.hashVerified : undefined,
-              verificationStatus: item.assetUrl === downloadUrl && item.sha256 === (asset.sha256 ?? undefined) ? item.verificationStatus : asset.sha256 ? "pending" : "unavailable",
-            }
-          : item,
-      );
+      const checkedAt=new Date().toISOString();
+      const releasePageUrl=resolveReleasePageUrl(provider,reference,release);
+      sources=sources.map(item=>item.id===id?mergeReleaseObservation(item,release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt):item);
     } catch (error) {
       if (!isCurrent()) return;
       const detail = messageOf(error);
@@ -1730,7 +1713,7 @@ const downloadStatusLabel = $derived(
     try{await checkInBatches(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)),refreshSource);}finally{scheduledCheckRunning=false;}
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
-    setTrayUpdateStatus(getEligibleUpdates(sources, installedVersions).length);
+    setTrayUpdateStatus(sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&hasUpdate(source)).length);
     const incomplete = sources.some((source) => source.releaseCheckSucceeded === false || installedCheckErrors.includes(source.id));
     showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
@@ -1780,7 +1763,8 @@ const downloadStatusLabel = $derived(
         prefetching=true;
         try{
           const asset=await operationCoordinator.run(source.id,"predownload",()=>invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)}));
-          if(asset.verified && !pageDisposed) sources=sources.map(item=>item.id===source.id&&item.assetUrl===source.assetUrl&&item.sha256===source.sha256?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
+          if(!asset.verified||asset.sha256.toLowerCase()!==source.sha256?.toLowerCase())throw new Error(t("operations.cachedInstallerInvalid"));
+          if(!pageDisposed) sources=sources.map(item=>item.id===source.id&&item.version===source.version&&item.assetName===source.assetName&&item.assetUrl===source.assetUrl&&item.sha256===source.sha256?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
           await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
         }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
@@ -3288,9 +3272,9 @@ const downloadStatusLabel = $derived(
             {#if hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>skipThisVersion(selectedSource)}>{t("nativeManagers.skip")}</button>{/if}
             {#each skippedReleaseIdentities(selectedSource) as version}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>reconsiderSkippedVersion(selectedSource,version)}>{t("nativeManagers.unskip",{version})}</button>{/each}
             <button type="button" disabled={!nativeEnabled||checking.includes(selectedSource.id)||installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>checkSource(selectedSource.id)}>{t("cards.checkAgain")}</button>
-            {#if nativeActionSupported(selectedSource.packageIdentity,"install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)||!nativeInstallAllowed(selectedSource)} onclick={()=>performNativeAction(selectedSource,"install")}>{t("actions.install")}</button>{#if !nativeInstallAllowed(selectedSource)}<p>{t("detail.releaseBlockedHint")}</p>{/if}{/if}
-            {#if nativeActionSupported(selectedSource.packageIdentity,"update")&&hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"update")}>{t("actions.update")}</button>{/if}
-            {#if nativeActionSupported(selectedSource.packageIdentity,"uninstall")&&installedVersions[selectedSource.id]}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"uninstall")}>{t("actions.uninstall")}</button>{/if}
+            {#if nativeActionSupported(selectedSource.packageIdentity,"install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||scheduledCheckRunning||checking.includes(selectedSource.id)||!nativeInstallAllowed(selectedSource)} onclick={()=>performNativeAction(selectedSource,"install")}>{t("actions.install")}</button>{#if !nativeInstallAllowed(selectedSource)}<p>{t("detail.releaseBlockedHint")}</p>{/if}{/if}
+            {#if nativeActionSupported(selectedSource.packageIdentity,"update")&&hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||scheduledCheckRunning||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"update")}>{t("actions.update")}</button>{/if}
+            {#if nativeActionSupported(selectedSource.packageIdentity,"uninstall")&&installedVersions[selectedSource.id]}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||scheduledCheckRunning||checking.includes(selectedSource.id)} onclick={()=>performNativeAction(selectedSource,"uninstall")}>{t("actions.uninstall")}</button>{/if}
             {#if nativeActionId===selectedSource.id}<p role="status">{t("nativeManagers.actionRunning")}</p>{/if}
             <button type="button" disabled={operationInFlight(selectedSource)} onclick={async()=>{if(await removeSource(selectedSource))selectedSourceId=null;}}>{t("nativeManagers.removeTracking")}</button>
           </section>
