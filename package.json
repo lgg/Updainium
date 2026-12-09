@@ -1,6 +1,6 @@
 {
   "name": "updainium",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Track desktop releases and manage Windows portable applications",
   "type": "module",
   "imports": {

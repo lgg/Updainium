@@ -11,7 +11,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import { hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
+  import { comparableInstalledVersion, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease } from "#lib/releaseCheck";
@@ -135,7 +135,10 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
   async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult) {
     const outcome:OperationOutcome=result.ok ? kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
-    await recordOperation(source,kind,outcome,from,source.normalizedVersion??source.version,result.error);
+    if(result.ok && source.portableDirectory && kind!=="self-update" && source.normalizedVersion && source.versionExtractionPattern){
+      sources=sources.map(item=>item.id===source.id?{...item,installedNormalization:{tag:source.version,version:source.normalizedVersion!,pattern:source.versionExtractionPattern!,source:source.versionExtractionSource??"tag"}}:item);
+    }
+    await recordOperation(source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
   }
   async function reconcileDetected(source:TrackedSource,detected:string) {
     const before=normalizeHistory(getSettings().operationHistory);
@@ -1853,7 +1856,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedVersionIsCurrent(source: TrackedSource): boolean {
-    return isInstalledVersionCurrent(installedVersionForComparison(source), source.normalizedVersion ?? source.version);
+    return isInstalledVersionCurrent(comparableInstalledVersion(source,installedVersionForComparison(source)) ?? installedVersionForComparison(source), source.normalizedVersion ?? source.version);
   }
 
   function markUpToDate(source: TrackedSource): void {
@@ -3138,7 +3141,7 @@ const downloadStatusLabel = $derived(
           {/if}
           {#if platform}
             <section class="detail-card" aria-label={t("history.heading")}>
-              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory])}
+              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource])}
                 <ReleaseHistory source={selectedSource} {platform} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource)}
                   onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
               {/key}

@@ -147,3 +147,14 @@ Add App offers deliberate GitHub repository searches by name, description and qu
 ### Advanced release rules
 
 Filename regex and release-tag regex use a bounded, linear-time RE2 engine rather than JavaScript backtracking. The regex limit is 256 characters; matching inputs are capped at 1,024 characters. Backreferences and unsupported lookarounds are rejected with an actionable validation error; exact filename matching remains case-insensitive. Stable releases exclude preview metadata and names; Beta, Alpha, Nightly and custom tag channels never silently fall back to stable. The optional version extraction rule uses a capture group from the original tag or asset name, with reusable SemVer and dotted-numeric presets. The original provider tag remains the identity for links, skips and history; the extracted value is used only for safe comparison. Unknown version formats do not invent an automatic update ordering. Preview is a deliberate API request and displays the selected tag, comparable version and asset.
+
+
+### Portable lifecycle, organization and automation
+
+Settings lets Windows users choose a validated default managed portable root. Existing applications are not moved. Per-app paths remain local. The rollback count defaults to one and can be set to five; archived snapshots are additionally limited to 16 GiB, excluding the immediate previous package. Snapshots are checked before restore and live user data is preserved. In application details, repository attribution and exact release versions open provider pages in the system browser; the portable folder button requires an existing managed directory and valid ownership.
+
+Categories, multiple tags, favorites and combined filters are managed locally. History keeps the most recent 200 operation records and categorical errors, never raw request URLs or tokens. External installers are recorded as opened, not verified until installed-version detection confirms the target. Native download retry is bounded; install, rollback and uninstall are not automatically repeated.
+
+Scheduled checks, notifications and verified pre-download are disabled by default. Per-app overrides can inherit or replace global preferences. Only a compatible asset with a published checksum can be prefetched; cache usage is capped at 1 GiB and individual prefetches at 256 MiB. Pre-download neither opens nor installs the asset. Cached data is checked again before an explicit install.
+
+On recognized Windows portable distributions, stable self-update assets must match the running build repository, platform, exact release and published SHA-256. A staged external helper waits for the GUI and tray process to exit and replaces distribution files with the GUI last. The journal allows recovery on next launch; app-data and unrelated files are not changed. Unsupported or unverified distributions retain the explicit manual download-only route. See [verification](verification-1.8.0.md).

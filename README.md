@@ -5,7 +5,7 @@
 
 # Updainium — lgg fork
 
-Version **1.7.0** is the first planned feature release of this fork. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
+Version **1.8.0** adds release history, exact release selection, native ZIP support, configurable portable rollback and opt-in update automation. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
@@ -33,6 +33,8 @@ Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings
 | <picture><source srcset="./static/3-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/3.png" alt="Adding an app source in Updainium" width="300" /></picture> | <picture><source srcset="./static/2-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/2.png" alt="Reviewing a release and its assets in Updainium" width="300" /></picture> | <picture><source srcset="./static/1-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/1.png" alt="Updating a tracked app from the Updainium library" width="300" /></picture> |
 
 ## Features
+
+New in v1.8.0: repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md) and [verification guide](docs/verification-1.8.0.md) for limits and platform-specific checks.
 
 Top features:
 

@@ -3,7 +3,8 @@ type Pending = {id:string; kind:OperationKind; start:()=>void; reject:(reason:Er
 export class OperationCoordinator {
   private active: {id:string;kind:OperationKind} | null = null;
   private pending: Pending[] = [];
-  constructor(private readonly capacity=32) {}
+  private readonly capacity:number;
+  constructor(capacity=32) {this.capacity=capacity;}
   get snapshot(){return {active:this.active?{...this.active}:null,queued:this.pending.map(({id,kind})=>({id,kind}))};}
   run<T>(id:string,kind:OperationKind,operation:()=>Promise<T>):Promise<T>{
     if(this.active?.id===id || this.pending.some(item=>item.id===id))return Promise.reject(new Error("An operation for this application is already queued or running."));

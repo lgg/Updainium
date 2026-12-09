@@ -1,5 +1,5 @@
 import type { Architecture, AssetPatternMode } from "./assets";
-import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
+import { validVersionIdentity, validSkippedVersions, type InstalledNormalization } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
 export type ExternalStatus = {
@@ -52,6 +52,7 @@ export type TrackedSource = {
   versionExtractionPattern?: string;
   versionExtractionSource?: VersionExtractionSource;
   normalizedVersion?: string;
+  installedNormalization?: InstalledNormalization;
   releasePrerelease?: boolean;
   skippedVersion?: string;
   skippedVersions?: string[];
@@ -196,6 +197,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.versionExtractionPattern === undefined || typeof source.versionExtractionPattern === "string") &&
     (source.versionExtractionSource === undefined || source.versionExtractionSource === "tag" || source.versionExtractionSource === "asset") &&
     (source.normalizedVersion === undefined || typeof source.normalizedVersion === "string") &&
+    (source.installedNormalization === undefined || (source.installedNormalization !== null && typeof source.installedNormalization === "object" && typeof (source.installedNormalization as InstalledNormalization).tag === "string" && typeof (source.installedNormalization as InstalledNormalization).version === "string" && typeof (source.installedNormalization as InstalledNormalization).pattern === "string" && ["tag","asset"].includes((source.installedNormalization as InstalledNormalization).source))) &&
     (source.releasePrerelease === undefined || typeof source.releasePrerelease === "boolean") &&
     (source.skippedVersion === undefined || typeof source.skippedVersion === "string") &&
     (source.pinnedVersion === undefined || validVersionIdentity(source.pinnedVersion)) &&

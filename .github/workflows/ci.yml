@@ -90,6 +90,10 @@ jobs:
       - name: Build Tauri app
         run: npm run tauri -- build --target ${{ matrix.target }}
 
+      - name: Test native Windows modules
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --lib
+
       - name: Test Windows portable transactions with native extractor
         if: runner.os == 'Windows'
         shell: powershell

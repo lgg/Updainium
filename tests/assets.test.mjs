@@ -186,3 +186,9 @@ test("every platform keeps at least one native format configured", () => {
     assert.ok(formats[os]?.length > 0);
   }
 });
+
+test("ambiguous filename patterns never automatically pick an asset", () => {
+  const assets = [asset("app-x64.zip"), asset("app-x64-full.zip")];
+  assert.equal(assetForPattern(assets, "app.*zip$", "regex", "x86_64", linux), undefined);
+  assert.equal(assetForPattern(assets, "app-x64.zip", "exact", "x86_64", linux), assets[0]);
+});

@@ -54,3 +54,11 @@ test("pin and skip settings validate and survive backup restore", () => {
   assert.equal(restored.pinnedVersion, source.pinnedVersion);
   assert.deepEqual(restored.skippedVersions, source.skippedVersions);
 });
+
+test("opaque installed tags compare through the same extraction rule or a matching installed asset mapping", async () => {
+  const {hasTrackedVersionUpdate}=await import("../src/lib/versionComparison.ts");
+  const source={version:"build-2.0.0",releaseTag:"build-2.0.0",normalizedVersion:"2.0.0",versionExtractionPattern:"(\\d+\\.\\d+\\.\\d+)",versionExtractionSource:"tag"};
+  assert.equal(hasTrackedVersionUpdate(source,"build-1.0.0"),true);
+  assert.equal(hasTrackedVersionUpdate({...source,versionExtractionSource:"asset"},"build-1.0.0"),false);
+  assert.equal(hasTrackedVersionUpdate({...source,versionExtractionSource:"asset",installedNormalization:{tag:"build-1.0.0",version:"1.0.0",pattern:source.versionExtractionPattern,source:"asset"}},"build-1.0.0"),true);
+});

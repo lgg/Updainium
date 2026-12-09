@@ -46,15 +46,6 @@ export type DownloadResult = {
 
 const MAX_RETRIES = 5;
 
-function backoffDelay(attempt: number): number {
-  return Math.min(500 * 2 ** Math.min(attempt, 6), 30_000);
-}
-
-function isRetryableError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /cancelled|timed out|network|connection|ECONNRESET|ETIMEDOUT|ENETUNREACH|5\d\d/.test(message);
-}
-
 function appNameFor(source: TrackedSource): string {
   return source.repo.split("/").at(-1) ?? source.repo;
 }
@@ -145,7 +136,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     let result:DownloadResult;
     try { result=await operationCoordinator.run(source.id,kind,()=>executeDownload(source,options)); }
     catch(error){ result={source,ok:false,error:error instanceof Error?error.message:String(error)}; }
-    await dependencies.onOutcome?.(source,kind,from,result);
+    // History failure must not change the result of an already finished native operation.
+    try { await dependencies.onOutcome?.(source,kind,from,result); } catch (error) { console.error("Could not record operation outcome", error instanceof Error ? error.name : "Error"); }
     return result;
   }
 
@@ -205,10 +197,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       total: null,
     });
 
-    let lastError: unknown = null;
-    let retryCount = 0;
-
-    while (retryCount <= MAX_RETRIES) {
+    // The native downloader owns the only retry budget. Never repeat an installer invocation.
+    {
       const state = getState(source.id);
       if (state.status === "cancelling") {
         setState(source.id, { status: "idle", error: t("download.cancelled") });
@@ -297,16 +287,12 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });
         return { source: working, ok: true };
       } catch (error) {
-        lastError = error;
         const message = error instanceof Error ? error.message : String(error);
 
         if (getState(source.id).status === "cancelling" || message === t("download.cancelled")) {
           setState(source.id, { status: "idle", error: undefined });
           return { source: { ...working, error: t("download.cancelled") }, ok: false, error: t("download.cancelled") };
         }
-
-        retryCount += 1;
-        setState(source.id, { retryCount });
 
         const verificationFailure = message.match(
           /failed SHA-256 verification\. Expected [a-f0-9]{64}, got ([a-f0-9]{64})\./i,
@@ -326,29 +312,13 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           };
         }
 
-        if (working.downloadPath || getState(source.id).status === "installing" || !isRetryableError(error) || retryCount > MAX_RETRIES) {
-          const downloadedPath = working.downloadPath;
-          const detail = downloadedPath
-            ? `The installer downloaded, but it could not be opened (${downloadedPath}): ${message}`
-            : `Could not download the installer: ${message}`;
-          setState(source.id, { status: "error", error: detail });
-          return {
-            source: { ...working, error: detail },
-            ok: false,
-            error: detail,
-          };
-        }
-
-        const delay = backoffDelay(retryCount);
-        setState(source.id, { status: "downloading", error: `Retry ${retryCount}/${MAX_RETRIES} after ${Math.round(delay / 1000)}s: ${message}` });
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        const detail = working.downloadPath
+          ? `The installer downloaded, but it could not be opened: ${message}`
+          : `Could not download the installer: ${message}`;
+        setState(source.id, { status: "error", error: detail });
+        return { source: { ...working, error: detail }, ok: false, error: detail };
       }
     }
-
-    const message = lastError instanceof Error ? lastError.message : String(lastError);
-    const detail = `Could not download the installer after ${MAX_RETRIES} attempts: ${message}`;
-    setState(source.id, { status: "error", error: detail });
-    return { source: { ...working, error: detail }, ok: false, error: detail };
   }
 
   async function pause(downloadId: string): Promise<void> {

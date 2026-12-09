@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked } from "./versionComparison.ts";
+import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { isIgnored } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
 import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
@@ -169,7 +169,7 @@ export function getMajorUpdates(
   return getEligibleUpdates(sources, installedVersions)
     .map((source) => {
       const installed = resolveInstalledForSource(source, installedVersions);
-      if (!isMajorVersionChange(installed, source.normalizedVersion ?? source.version)) return null;
+      if (!isMajorVersionChange(comparableInstalledVersion(source,installed), source.normalizedVersion ?? source.version)) return null;
       return {
         source,
         id: source.id,
@@ -424,7 +424,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       skipped,
       cancelled: cancelledCount,
       results,
-      summary: `${completed} updated, ${failed} failed, ${skipped} skipped, ${cancelledCount} cancelled.`,
+      summary: `${results.filter(item=>item.ok && item.source.portableDirectory).length} portable updates completed, ${results.filter(item=>item.ok && !item.source.portableDirectory).length} installers opened (completion not verified), ${failed} failed, ${skipped} skipped, ${cancelledCount} cancelled.`,
     };
 
     emitProgress({
