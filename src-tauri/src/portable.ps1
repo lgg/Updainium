@@ -53,6 +53,12 @@ function Hash([string]$path) {
     } finally { $stream.Dispose() }
 }
 function Rel([string]$root, [string]$path) { $path.Substring($root.Length + 1) }
+function Same-Source([string]$left, [string]$right) {
+    if ($left -match '^https://github\.com/' -and $right -match '^https://github\.com/') {
+        return $left -ieq $right
+    }
+    return $left -ceq $right
+}
 function Read-Manifest([string]$root) {
     $item = Check-Item $root
     if (!$item) { return $null }
@@ -65,7 +71,7 @@ function Read-Manifest([string]$root) {
     $manifestItem = Check-Item $file
     if ($manifestItem.PSIsContainer) { Fail 'Invalid portable manifest.' }
     $m = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
-    $sameSource = if ($m.sourceUrl) { $m.sourceUrl -ceq $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
+    $sameSource = if ($m.sourceUrl) { Same-Source $m.sourceUrl $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
     if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $key)) {
         Fail 'The folder belongs to a different portable application or installation path.'
     }
@@ -228,13 +234,18 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     $journalPath = Join-Path $txn 'transaction.json'
     $journalItem = Check-Item $journalPath
     if (!$journalItem) {
-        if (@(Get-ChildItem -LiteralPath $txn -Force).Count) { Fail 'Unrecognized portable transaction directory.' }
+        $items = @(Get-ChildItem -LiteralPath $txn -Force)
+        if ($items.Count -eq 1 -and $items[0].Name -ceq 'transaction.pending') {
+            $pending = Check-Item $items[0].FullName
+            if ($pending.PSIsContainer) { Fail 'Invalid pending portable journal.' }
+            [IO.File]::Delete($pending.FullName)
+        } elseif ($items.Count) { Fail 'Unrecognized portable transaction directory.' }
         [IO.Directory]::Delete($txn)
         return
     }
     if ($journalItem.PSIsContainer) { Fail 'Invalid portable transaction journal.' }
     $journal = Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $sameSource = if ($journal.sourceUrl) { $journal.sourceUrl -ceq $inputData.sourceUrl } else { $journal.sourceId -ceq $inputData.sourceId }
+    $sameSource = if ($journal.sourceUrl) { Same-Source $journal.sourceUrl $inputData.sourceUrl } else { $journal.sourceId -ceq $inputData.sourceId }
     if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key) {
         Fail 'Portable transaction belongs to a different application.'
     }
@@ -341,7 +352,14 @@ try {
         [IO.Directory]::CreateDirectory($parent) | Out-Null
         [IO.Directory]::CreateDirectory($txn) | Out-Null
         $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key } | ConvertTo-Json -Compress
-        [IO.File]::WriteAllText((Join-Path $txn 'transaction.json'), $journal, [Text.UTF8Encoding]::new($false))
+        $pending = Join-Path $txn 'transaction.pending'
+        $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $bytes = [Text.UTF8Encoding]::new($false).GetBytes($journal)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        [IO.File]::Move($pending, (Join-Path $txn 'transaction.json'))
         $stage = Join-Path $txn 'stage'
         $current = Join-Path $txn 'current'
         try {

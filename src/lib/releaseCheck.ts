@@ -119,10 +119,8 @@ export function pickRelease(
   channel: "stable" | "pre-release",
 ): unknown {
   const list = Array.isArray(payload) ? payload : [payload];
-  if (list.length === 0) return payload;
-
   const candidates = list.filter(isRecord);
-  if (candidates.length === 0) return list[0];
+  if (candidates.length === 0) throw new Error(t("errors.noStableRelease"));
 
   if (channel === "stable") {
     const stable = candidates.filter(
@@ -141,7 +139,8 @@ export function pickRelease(
   if (best) return best;
 
   const fallback = candidates.filter((item) => !isDraftRelease(item));
-  return newestRelease(fallback) ?? candidates[0];
+  if (!fallback.length) throw new Error(t("errors.noStableRelease"));
+  return newestRelease(fallback);
 }
 
 export async function fetchReleaseNotesForVersion(
@@ -227,6 +226,7 @@ export async function checkSourceFlow(
       assetUrl: asset.browser_download_url,
       sha256: asset.sha256 ?? undefined,
       checkedAt: now(),
+      releaseCheckSucceeded: true,
       error: "",
       iconUrl: iconUrl ?? source.iconUrl,
       downloadPath: sameAsset ? source.downloadPath : undefined,
@@ -245,7 +245,7 @@ export async function checkSourceFlow(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return {
-      source: { ...source, checkedAt: now(), error: detail },
+      source: { ...source, checkedAt: now(), releaseCheckSucceeded: false, error: detail },
       ok: false,
       error: detail,
     };

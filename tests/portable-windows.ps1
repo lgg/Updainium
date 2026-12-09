@@ -45,6 +45,9 @@ try {
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
     $state = Run-Operation install $v1 'v1'
+    $sourceUrl = 'https://github.com/Example/Portable-Test'
+    Assert ((Run-Operation status).version -eq 'v1') 'GitHub repository case change broke ownership'
+    $sourceUrl = 'https://github.com/example/portable-test'
     Assert ($state.version -eq 'v1') 'Initial version was not saved'
     Assert ((Get-Content (Join-Path $directory 'App.exe') -Raw) -eq 'version 1') 'Wrapper folder was not flattened'
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'

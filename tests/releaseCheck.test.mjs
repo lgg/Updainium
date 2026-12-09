@@ -213,3 +213,10 @@ test("pickRelease ignores drafts", () => {
   const picked = pickRelease(payload, "pre-release");
   assert.equal(picked.tag_name, "v1.2.3");
 });
+
+test("draft-only and empty release lists never become downloadable releases", () => {
+  for (const channel of ["stable", "pre-release"]) {
+    assert.throws(() => pickRelease([], channel));
+    assert.throws(() => pickRelease([{tag_name:"v2", draft:true}], channel));
+  }
+});

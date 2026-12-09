@@ -1,74 +1,20 @@
-import { BaseDirectory } from "@tauri-apps/api/path";
-import { exists, readTextFile } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
-import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "./catalog";
 import { t } from "./i18n.ts";
 
-export type Settings = {
-  version: 1;
-  sources: TrackedSource[];
-  portableRoot?: string;
-  backgroundEnabled: boolean;
-  startOnLogin: boolean;
-  mainBackups: Record<string, string>;
-  plugins: Record<string, unknown>;
-};
+import { createDefaultSettings, parseSettings, record, type Settings } from "./settingsModel.ts";
+export { createDefaultSettings, type Settings } from "./settingsModel.ts";
 
 const legacySourcesKey = "updainium.sources.v1";
 const legacyBackgroundKey = "updainium.background.v1";
 const legacyMainBackupPrefix = "updainium.main-gist.v1.";
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function createDefaultSettings(): Settings {
-  return {
-    version: 1,
-    sources: [],
-    backgroundEnabled: false,
-    startOnLogin: false,
-    mainBackups: {},
-    plugins: {},
-  };
-}
-
-function parseSettings(input: unknown): Settings {
-  if (!record(input)) throw new Error(t("settings.invalid"));
-  if (input.version !== undefined && input.version !== 1) {
-    throw new Error(t("settings.unsupportedVersion"));
-  }
-  const sources = Array.isArray(input.sources)
-    ? input.sources.map(normalizeSavedSource).filter(isValidTrackedSource)
-    : [];
-  const mainBackups: Record<string, string> = {};
-  if (record(input.mainBackups)) {
-    for (const [login, id] of Object.entries(input.mainBackups)) {
-      if (typeof id === "string" && id.trim()) mainBackups[login.toLowerCase()] = id;
-    }
-  }
-  return {
-    version: 1,
-    sources,
-    portableRoot: typeof input.portableRoot === "string" && input.portableRoot.trim() ? input.portableRoot.trim() : undefined,
-    backgroundEnabled: input.backgroundEnabled === true,
-    startOnLogin: input.startOnLogin === true,
-    mainBackups,
-    plugins: record(input.plugins) ? input.plugins : {},
-  };
-}
-
 function migrateSettings(): Settings {
   const result = createDefaultSettings();
-  try {
-    const raw = localStorage.getItem(legacySourcesKey);
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        result.sources = parsed.map(normalizeSavedSource).filter(isValidTrackedSource);
-      }
-    }
-  } catch {}
+  const raw = localStorage.getItem(legacySourcesKey);
+  if (raw !== null) {
+    const parsed: unknown = JSON.parse(raw);
+    result.sources = parseSettings({ sources: parsed }).sources;
+  }
   result.backgroundEnabled = localStorage.getItem(legacyBackgroundKey) === "true";
   const keys: string[] = [];
   for (let index = 0; index < localStorage.length; index += 1) {
@@ -107,10 +53,10 @@ function getByPath(value: unknown, path: string): unknown {
 
 function setByPath(settings: Settings, path: string, value: unknown): Settings {
   const parts = path.split(".").filter(Boolean);
-  if (parts.length < 2 || parts[0] !== "plugins") {
+  if (parts.length < 2 || parts[0] !== "plugins" || parts.some((key) => ["__proto__", "constructor", "prototype"].includes(key))) {
     throw new Error(t("settings.pluginsOnly"));
   }
-  const next: Settings = { ...settings, plugins: { ...settings.plugins } };
+  const next: Settings = { ...settings, plugins: JSON.parse(JSON.stringify(settings.plugins)) as Record<string, unknown> };
   let target = next.plugins as Record<string, unknown>;
   for (let index = 1; index < parts.length - 1; index += 1) {
     const key = parts[index];
@@ -145,47 +91,56 @@ export function loadSettings(): Promise<void> {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     try {
-      const fileExists = await exists("settings.json", { baseDir: BaseDirectory.AppConfig });
-      if (fileExists) {
-        try {
-          const text = await readTextFile("settings.json", {
-            baseDir: BaseDirectory.AppConfig,
-          });
-          settings = parseSettings(JSON.parse(text));
-          loaded = true;
-          return;
-        } catch {
-          settingsFileValid = false;
-          settings = createDefaultSettings();
-          loaded = true;
-          return;
-        }
+      const text = await invoke<string | null>("read_settings");
+      if (text !== null) {
+        settings = parseSettings(JSON.parse(text));
+      } else {
+        const migrated = migrateSettings();
+        await invoke("write_settings_atomic", { content: JSON.stringify(migrated, null, 2) });
+        settings = migrated;
+        removeLegacyKeys();
       }
-    } catch {}
-    settings = migrateSettings();
-    try {
-      await invoke("write_settings_atomic", { content: JSON.stringify(settings, null, 2) });
-      removeLegacyKeys();
-    } catch {}
-    loaded = true;
+    } catch {
+      settingsFileValid = false;
+      settings = createDefaultSettings();
+    } finally {
+      loaded = true;
+    }
   })();
   return loadPromise;
 }
 
-export function saveSettings(): Promise<void> {
-  const snapshot = JSON.parse(JSON.stringify(settings)) as Settings;
-  const next = saveQueue.then(async () => {
-    await invoke("write_settings_atomic", { content: JSON.stringify(snapshot, null, 2) });
-  });
+function enqueueSettingsWrite(operation: () => Promise<void>): Promise<void> {
+  const next = saveQueue.then(operation);
   saveQueue = next.catch(() => {});
   return next;
 }
 
-export async function updateSettings(
-  updater: (current: Settings) => Settings,
-): Promise<void> {
-  settings = updater(settings);
-  await saveSettings();
+export function saveSettings(): Promise<void> {
+  return updateSettings((current) => current);
+}
+
+export async function updateSettings(updater: (current: Settings) => Settings): Promise<void> {
+  await loadSettings();
+  return enqueueSettingsWrite(async () => {
+    if (!settingsFileValid) throw new Error(t("external.invalidCatalog"));
+    const next = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(settings)) as Settings))));
+    await invoke("write_settings_atomic", { content: JSON.stringify(next, null, 2) });
+    settings = next;
+  });
+}
+
+export async function restoreInvalidSettings(next: Settings): Promise<string | null> {
+  await loadSettings();
+  let recovery: string | null = null;
+  await enqueueSettingsWrite(async () => {
+    if (settingsFileValid) throw new Error(t("settings.invalid"));
+    const validated = parseSettings(JSON.parse(JSON.stringify(next)));
+    recovery = await invoke<string | null>("recover_settings", { content: JSON.stringify(validated, null, 2) });
+    settings = validated;
+    settingsFileValid = true;
+  });
+  return recovery;
 }
 
 export function getSetting(path: string): unknown {
@@ -193,9 +148,7 @@ export function getSetting(path: string): unknown {
 }
 
 export async function setSetting(path: string, value: unknown): Promise<void> {
-  const next = setByPath(settings, path, value);
-  settings = next;
-  await saveSettings();
+  await updateSettings((current) => setByPath(current, path, value));
 }
 
 declare global {

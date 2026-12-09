@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, versionsEqual, hasUpdate as hasVersionUpdate, resolveInstalledVersion } from "./versionComparison.ts";
+import { extractVersionNumbers, versionsEqual, hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion } from "./versionComparison.ts";
 
 export type UpdateChannel = "stable" | "pre-release";
 
@@ -13,7 +13,7 @@ export function getUpdateChannel(source: TrackedSource | null | undefined): Upda
 
 export function isPrereleaseVersion(value: string | null | undefined): boolean {
   if (!value) return false;
-  return /alpha|beta|rc|pre|dev|nightly|canary|preview/i.test(value) || /-/.test(value);
+  return getVersionChannel(value) !== "stable";
 }
 
 export function isStableVersion(value: string | null | undefined): boolean {
@@ -129,11 +129,10 @@ export function isUpdateEligible(
   if (isSkippedVersion(source, latestVersion)) return false;
   const channel = getUpdateChannel(source);
   if (channel === "stable" && isPrereleaseVersion(latestVersion)) return false;
-  const installed = installedVersions
-    ? installedVersions[source.id] ?? resolveInstalledVersion(source, null)
-    : resolveInstalledVersion(source, null);
+  const detected = installedVersions?.[source.id];
+  const installed = source.portableDirectory ? detected : resolveInstalledVersion(source, detected);
   if (!installed) return false;
-  return hasVersionUpdate(installed, latestVersion);
+  return hasTrackedVersionUpdate({ ...source, version: latestVersion }, installed);
 }
 
 export const isEligibleForUpdates = isUpdateEligible;

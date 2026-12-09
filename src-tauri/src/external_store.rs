@@ -60,6 +60,44 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(not(windows))]
 fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::rename(from, to) }
 
+fn read_settings_bytes(directory: &Path) -> Result<Option<Vec<u8>>, String> {
+    let file = match fs::File::open(directory.join("settings.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read settings: {e}")),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_SETTINGS + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SETTINGS { return Err("Settings exceed the size limit.".into()); }
+    Ok(Some(bytes))
+}
+
+pub fn read_settings(directory: &Path) -> Result<Option<String>, String> {
+    read_settings_bytes(directory)?.map(|bytes| String::from_utf8(bytes)
+        .map_err(|_| "Settings contain invalid UTF-8.".to_owned())).transpose()
+}
+
+pub fn recover_settings(directory: &Path, content: &str) -> Result<Option<String>, String> {
+    let recovery = if let Some(bytes) = read_settings_bytes(directory)? {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let filename = format!("settings-recovery-{}-{}-{}.json", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let path = directory.join(&filename);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        let mut file = options.open(&path).map_err(|e| e.to_string())?;
+        if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(e.to_string());
+        }
+        Some(filename)
+    } else { None };
+    write_settings_atomic(directory, content)?;
+    Ok(recovery)
+}
+
 pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), String> {
     if content.len() as u64 > MAX_SETTINGS { return Err("Settings exceed the size limit.".into()); }
     let value: Value = serde_json::from_str(content).map_err(|_| "Invalid settings JSON.")?;
@@ -145,16 +183,9 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
 }
 
 pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
-    let path = directory.join("settings.json");
-    let file = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-            return Ok(json!({"apiVersion":API_VERSION,"state":"missing","total":0,"unknown":0,"updateCount":0,"apps":[]})),
-        Err(_) => return Err("Cannot read the library.".into()),
+    let Some(bytes) = read_settings_bytes(directory)? else {
+        return Ok(json!({"apiVersion":API_VERSION,"state":"missing","total":0,"unknown":0,"updateCount":0,"apps":[]}));
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_SETTINGS+1).read_to_end(&mut bytes).map_err(|_| "Cannot read the library.")?;
-    if bytes.len() as u64 > MAX_SETTINGS { return Err("Library exceeds size limit.".into()); }
     let root: Value = serde_json::from_slice(&bytes).map_err(|_| "Library data is corrupt.")?;
     if !root.is_object() || (!root["version"].is_null() && root["version"] != 1) { return Err("Unsupported library schema.".into()); }
     let sources = root["sources"].as_array().ok_or("Library sources are missing.")?;
@@ -199,6 +230,24 @@ mod tests {
         fs::write(dir.join("updainium.portable"), "1").unwrap();
         assert_eq!(portable_config_dir(&executable), Some(dir.join("app-data")));
         assert!(!dir.join("app-data").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn recovery_preserves_original_bytes_and_read_errors_are_not_missing() {
+        let dir = std::env::temp_dir().join(format!("updainium-recovery-test-{}-{}",std::process::id(),now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_settings(&dir).unwrap(), None);
+        let path = dir.join("settings.json");
+        fs::create_dir(&path).unwrap();
+        assert!(read_settings(&dir).is_err());
+        assert!(recover_settings(&dir, r#"{"version":1,"sources":[]}"#).is_err());
+        fs::remove_dir(&path).unwrap();
+        let original = b"{broken\xff";
+        fs::write(&path, original).unwrap();
+        assert!(read_settings(&dir).is_err());
+        let name = recover_settings(&dir, r#"{"version":1,"sources":[]}"#).unwrap().unwrap();
+        assert_eq!(fs::read(dir.join(name)).unwrap(), original);
+        assert!(read_settings(&dir).unwrap().unwrap().contains("\"sources\":[]"));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

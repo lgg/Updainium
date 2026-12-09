@@ -11,7 +11,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import { hasUpdate as hasVersionUpdate } from "#lib/versionComparison";
+  import { hasTrackedVersionUpdate } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
   import { pickRelease, selectReleaseAsset } from "#lib/releaseCheck";
@@ -447,6 +447,7 @@ const downloadStatusLabel = $derived(
     try {
       await loadSettings();
       sources = [...getSettings().sources];
+      if (!isSettingsFileValid()) showSnackbar(t("external.invalidCatalog"), 10000, "error");
       const savedSort = getSetting("plugins.sort") as { sortBy?: string; sortDirection?: string } | undefined;
       if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned"].includes(savedSort.sortBy)) {
         sortBy = savedSort.sortBy as typeof sortBy;
@@ -1258,6 +1259,7 @@ const downloadStatusLabel = $derived(
   async function saveSource(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (adding || anyOperationInFlight()) return;
+    if (!isSettingsFileValid()) { showSnackbar(t("external.invalidCatalog"), 6000, "error"); return; }
     adding = true;
     try {
       const currentSource = sources.find((source) => source.id === editingSourceId);
@@ -1424,7 +1426,8 @@ const downloadStatusLabel = $derived(
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
     setTrayUpdateStatus(getEligibleUpdates(sources, installedVersions).length);
-    showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : t("snackbar.allUpToDate"));
+    const incomplete = sources.some((source) => source.releaseCheckSucceeded === false || installedCheckErrors.includes(source.id));
+    showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
 
   function setTrayUpdateStatus(count: number): void {
@@ -1737,7 +1740,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!source.assetUrl || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (!isSettingsFileValid() || !source.assetUrl || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (
@@ -1849,22 +1852,11 @@ const downloadStatusLabel = $derived(
   }
 
   function hasUpdate(source: TrackedSource): boolean {
-    const installedVersion = installedVersionForComparison(source);
-    if (source.portableDirectory) return hasVersionUpdate(installedVersion, source.version);
-    if (!installedVersion || !source.version) return false;
-    const installedParts = installedVersion.match(/\d+/g)?.map(Number);
-    const latestParts = source.version.match(/\d+/g)?.map(Number);
-    if (!installedParts?.length || !latestParts?.length) return false;
-    for (let index = 0; index < Math.max(installedParts.length, latestParts.length); index += 1) {
-      const installedPart = installedParts[index] ?? 0;
-      const latestPart = latestParts[index] ?? 0;
-      if (latestPart !== installedPart) return latestPart > installedPart;
-    }
-    return false;
+    return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
   async function downloadAndOpen(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+    if (!isSettingsFileValid() || !source.assetUrl || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
     const selfUpdate = isSelfPortable(source);
     if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return;

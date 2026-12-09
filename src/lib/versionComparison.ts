@@ -29,7 +29,7 @@ function channelRank(channel: ReleaseChannel): number {
 }
 
 function versionChannel(value: string | null | undefined): ReleaseChannel {
-  const text = String(value ?? "");
+  const text = String(value ?? "").split("+", 1)[0];
   if (/canary/i.test(text)) return "canary";
   if (/beta|alpha|rc|pre|dev|nightly|preview/i.test(text) || /-/.test(text)) return "pre-release";
   return "stable";
@@ -58,7 +58,7 @@ function parseCore(value: string | null | undefined): number[] {
 }
 
 function splitPrerelease(value: string | null | undefined): { core: number[]; prerelease: string } {
-  const text = String(value ?? "").trim();
+  const text = String(value ?? "").trim().split("+", 1)[0];
   const match = text.match(/^v?(\d+(?:\.\d+)*)(.*)$/i);
   if (!match) {
     return { core: extractVersionNumbers(text) ?? [], prerelease: "" };
@@ -148,6 +148,7 @@ export function resolveInstalledVersion(
 
 export function versionsEqual(left: string | null | undefined, right: string | null | undefined): boolean {
   if (!left?.trim() || !right?.trim()) return false;
+  if (!extractVersionNumbers(left) || !extractVersionNumbers(right)) return left.trim() === right.trim();
   return compareVersions(left, right) === 0;
 }
 
@@ -157,7 +158,7 @@ export function hasUpdate(
   installedChannel?: ReleaseChannel | string | null,
   latestChannel?: ReleaseChannel | string | null,
 ): boolean {
-  if (!installedVersion?.trim() || !latestVersion?.trim()) return false;
+  if (!extractVersionNumbers(installedVersion) || !extractVersionNumbers(latestVersion)) return false;
   const installedCh = normalizeChannel(installedChannel ?? versionChannel(installedVersion));
   const latestCh = normalizeChannel(latestChannel ?? versionChannel(latestVersion));
   if (installedCh === "stable" && latestCh !== "stable") return false;
@@ -184,3 +185,13 @@ export function isMajorVersionChange(
 
 export const isMajorUpdate = isMajorVersionChange;
 export const hasMajorVersionChange = isMajorVersionChange;
+
+/** A tracked source's explicit channel selection governs update eligibility. */
+export function hasTrackedVersionUpdate(
+  source: { version: string; updateChannel?: string; releaseCheckSucceeded?: boolean },
+  installed: string | null | undefined,
+): boolean {
+  if (source.releaseCheckSucceeded === false || !extractVersionNumbers(installed) || !extractVersionNumbers(source.version)) return false;
+  if (source.updateChannel !== "pre-release" && versionChannel(source.version) !== "stable") return false;
+  return compareVersions(source.version, installed) > 0;
+}

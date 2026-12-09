@@ -135,8 +135,11 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean } = {}): Promise<DownloadResult> {
-    if (!source.assetUrl) {
+    if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
+    }
+    if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) {
+      return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
     }
     if (source.portableDirectory && !/\.zip$/i.test(source.assetName)) {
       return { source, ok: false, error: "Portable installation requires a ZIP release." };

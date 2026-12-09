@@ -287,6 +287,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,
+            read_settings,
+            recover_settings,
             write_settings_atomic,
             download_and_decompress_model,
             backup::export_settings_file,
@@ -528,6 +530,20 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+#[tauri::command]
+async fn read_settings(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || external_store::read_settings(&dir))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn recover_settings(app: tauri::AppHandle, content: String) -> Result<Option<String>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || external_store::recover_settings(&dir, &content))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -1,0 +1,54 @@
+import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "./catalog.ts";
+import { t } from "./i18n.ts";
+
+export type Settings = {
+  version: 1;
+  sources: TrackedSource[];
+  portableRoot?: string;
+  backgroundEnabled: boolean;
+  startOnLogin: boolean;
+  mainBackups: Record<string, string>;
+  plugins: Record<string, unknown>;
+};
+
+export function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function createDefaultSettings(): Settings {
+  return {
+    version: 1,
+    sources: [],
+    backgroundEnabled: false,
+    startOnLogin: false,
+    mainBackups: {},
+    plugins: {},
+  };
+}
+
+export function parseSettings(input: unknown): Settings {
+  if (!record(input)) throw new Error(t("settings.invalid"));
+  if (input.version !== undefined && input.version !== 1) {
+    throw new Error(t("settings.unsupportedVersion"));
+  }
+  if (!Array.isArray(input.sources)) throw new Error(t("settings.invalid"));
+  const sources = input.sources.map(normalizeSavedSource);
+  if (!sources.every(isValidTrackedSource)) throw new Error(t("settings.invalid"));
+  if (new Set(sources.map((source) => source.id)).size !== sources.length) throw new Error(t("settings.invalid"));
+  const mainBackups: Record<string, string> = {};
+  if (record(input.mainBackups)) {
+    for (const [login, id] of Object.entries(input.mainBackups)) {
+      if (typeof id === "string" && id.trim()) mainBackups[login.toLowerCase()] = id;
+    }
+  }
+  return {
+    version: 1,
+    sources,
+    portableRoot: typeof input.portableRoot === "string" && input.portableRoot.trim() ? input.portableRoot.trim() : undefined,
+    backgroundEnabled: input.backgroundEnabled === true,
+    startOnLogin: input.startOnLogin === true,
+    mainBackups,
+    plugins: record(input.plugins) ? input.plugins : {},
+  };
+}
+

@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   typecheck:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     name: Typecheck (frontend)
     runs-on: ubuntu-latest
     steps:
@@ -23,7 +22,6 @@ jobs:
       - run: npm run check
 
   test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     name: Test (frontend)
     runs-on: ubuntu-latest
     steps:
@@ -37,7 +35,6 @@ jobs:
 
   portable-windows:
     name: Portable ZIP integration (Windows)
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +43,6 @@ jobs:
         run: ./tests/portable-windows.ps1
 
   build-tauri:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     name: Build Tauri (${{ matrix.target }})
     needs: [typecheck, test]
     strategy:
@@ -56,10 +52,10 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact-name: updainium-linux
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact-name: updainium-macos
-          - os: macos-latest
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact-name: updainium-macos-arm64
           - os: windows-latest

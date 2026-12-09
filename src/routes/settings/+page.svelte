@@ -8,7 +8,7 @@
   import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
-  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, type Settings } from "#lib/settings.svelte";
+  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
   import { normalizeUpdateCheckInterval, updateCheckIntervals, type UpdateCheckInterval } from "#lib/updateSchedule";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { clearReleaseNotesTranslationCache, preloadTranslationModel } from "#lib/releaseNotes";
@@ -291,6 +291,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function backupContent(): Promise<string> {
+    if (!isSettingsFileValid()) throw new Error(t("external.invalidCatalog"));
     return JSON.stringify(createBackup({
       sources: getSettings().sources,
       backgroundEnabled: getSettings().backgroundEnabled,
@@ -306,7 +307,7 @@ import { locale, locales, t } from "#lib/i18n";
 
   function previewImport(content: string, preferences = true): void {
     pendingBackup = parseBackup(content);
-    importMode = "merge";
+    importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
     void tick().then(() => document.getElementById("preview-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
@@ -319,6 +320,8 @@ import { locale, locales, t } from "#lib/i18n";
   async function applyImport(): Promise<void> {
     if (!pendingBackup) return;
     const backup = pendingBackup;
+    const recovering = !isSettingsFileValid();
+    if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const previousAutostart = await isEnabled();
     const previousBackground = getSettings().backgroundEnabled;
@@ -329,17 +332,20 @@ import { locale, locales, t } from "#lib/i18n";
         if (backup.settings.startOnLogin) await enable(); else await disable();
         await invoke("set_background_mode", { enabled: backup.settings.backgroundEnabled });
       }
-      await updateSettings((current) => ({
+      const apply = (current: Settings): Settings => ({
         ...current,
         sources: nextSources,
         backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
         startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
         mainBackups: backup.settings.mainBackups ? { ...current.mainBackups, ...backup.settings.mainBackups } : current.mainBackups,
         plugins: backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
-      }));
+      });
+      if (recovering) {
+        const recovery = await restoreInvalidSettings(apply(oldSettings));
+        if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
+      } else await updateSettings(apply);
     } catch (cause) {
       const rollbackErrors: string[] = [];
-      try { await updateSettings(() => oldSettings); } catch (rollback) { rollbackErrors.push(messageOf(rollback)); }
       if (applyPreferences) {
         for (const restore of [
           () => previousAutostart ? enable() : disable(),
@@ -853,7 +859,7 @@ import { locale, locales, t } from "#lib/i18n";
           {/if}
           <label class="field">{t("settingsPage.importBehavior")}
             <select bind:value={importMode} disabled={busy}>
-              <option value="merge">{t("settingsPage.mergeOption")}</option>
+              <option value="merge" disabled={!isSettingsFileValid()}>{t("settingsPage.mergeOption")}</option>
               <option value="replace">{t("settingsPage.replaceOption")}</option>
             </select>
           </label>

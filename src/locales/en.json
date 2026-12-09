@@ -570,7 +570,9 @@
     "backups": "Backups",
     "invalid": "Invalid settings.",
     "unsupportedVersion": "Unsupported settings version.",
-    "pluginsOnly": "Plugins can only write settings under 'plugins'."
+    "pluginsOnly": "Plugins can only write settings under 'plugins'.",
+    "recoveryRequiresReplace": "The catalog is unreadable. Select Replace to restore a backup while preserving the original file.",
+    "recoveredOriginal": "The original settings were preserved as {file}."
   },
   "detail": {
     "latestRelease": "Latest release",

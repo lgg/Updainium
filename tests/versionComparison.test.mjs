@@ -61,3 +61,13 @@ test("hasUpdate does not offer canary to a pre-release installed channel", () =>
 test("hasUpdate does not offer pre-release to a stable installed channel", () => {
   assert.equal(hasUpdate("v1.2.3", "v1.2.4-beta.1", "stable", "pre-release"), false);
 });
+
+test("tracked channels permit opt-in pre-releases and ignore build metadata", async () => {
+  const { hasTrackedVersionUpdate } = await import("../src/lib/versionComparison.ts");
+  assert.equal(versionsEqual("v1.2.3+build.2", "1.2.3+build.9"), true);
+  assert.equal(versionsEqual("nightly", "unknown"), false);
+  assert.equal(hasUpdate("nightly", "1.2.3"), false);
+  assert.equal(hasTrackedVersionUpdate({version:"v1.3.0-beta.1", updateChannel:"pre-release"}, "v1.2.3"), true);
+  assert.equal(hasTrackedVersionUpdate({version:"v1.3.0-beta.1", updateChannel:"stable"}, "v1.2.3"), false);
+  assert.equal(hasTrackedVersionUpdate({version:"v1.3.0", releaseCheckSucceeded:false}, "v1.2.3"), false);
+});

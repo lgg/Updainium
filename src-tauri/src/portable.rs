@@ -59,20 +59,32 @@ fn current_executable() -> Result<std::path::PathBuf, String> {
 fn current_directory_relation(directory: &str) -> Result<(bool, bool), String> {
     let exe = current_executable()?;
     let parent = exe.parent().ok_or("Missing executable directory.")?;
-    let target = match std::fs::canonicalize(directory) {
-        Ok(path) => path,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, false)),
-        Err(e) => return Err(e.to_string()),
+    let target_path = std::path::Path::new(directory);
+    if !target_path.is_absolute() || target_path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+        return Err("Choose an absolute app-specific directory without traversal.".into());
+    }
+    let mut existing = target_path;
+    let mut suffix = Vec::new();
+    let mut target = loop {
+        match std::fs::canonicalize(existing) {
+            Ok(path) => break path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                suffix.push(existing.file_name().ok_or("Cannot resolve installation directory.")?.to_owned());
+                existing = existing.parent().ok_or("Cannot resolve installation directory.")?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
     };
+    for part in suffix.into_iter().rev() { target.push(part); }
     let target = normalized_path(&target);
     let own = normalized_path(parent);
-    Ok((target == own, own == target || own.starts_with(&(target + "\\"))))
+    Ok((target == own, own == target || own.starts_with(&(target.clone() + "\\")) || target.starts_with(&(own + "\\"))))
 }
 
 fn ensure_not_current_directory(directory: &str) -> Result<(), String> {
     #[cfg(windows)]
     if current_directory_relation(directory)?.1 {
-        return Err("Cannot replace or remove the running Updainium executable. Download its portable update and quit before replacing the package files.".into());
+        return Err("Cannot modify a directory overlapping the running Updainium installation. Download its portable update and quit before replacing the package files.".into());
     }
     #[cfg(not(windows))]
     let _ = directory;
@@ -115,7 +127,7 @@ fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<Po
     {
         let (same, contains) = current_directory_relation(directory)?;
         if contains {
-            if !same { return Err("Choose an app-specific folder, not a parent of Updainium.".into()); }
+            if !same { return Err("Choose an app-specific folder outside the running Updainium directory.".into()); }
             let info = read_current_portable()?.ok_or("This running executable is not a source-identified portable package.")?;
             if !info.source_url.eq_ignore_ascii_case(source_url) {
                 return Err("The running portable package was built from a different repository.".into());
@@ -142,6 +154,7 @@ fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, String> {
 }
 
 fn run(input: serde_json::Value) -> Result<PortableState, String> {
+    crate::external::repository_url(input["sourceUrl"].as_str().ok_or("Missing repository URL.")?)?;
     let directory = input["directory"].as_str().ok_or("Missing portable installation folder.")?;
     let lock = directory_lock(directory)?;
     let _guard = lock.lock().map_err(|_| "Portable directory lock is poisoned.")?;
@@ -177,10 +190,10 @@ pub async fn portable_default_root(app: tauri::AppHandle) -> Result<String, Stri
     use tauri::Manager;
     if !cfg!(target_os = "windows") { return Err("Portable ZIP management is Windows only.".into()); }
     #[cfg(windows)]
-    if let Some(info) = read_current_portable()? {
-        if let Some(parent) = std::path::Path::new(&info.directory).parent() {
+    if let Some(directory) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)).filter(|dir| dir.join("updainium.portable").is_file()) {
+        if let Some(parent) = directory.parent() {
             let mut root = parent.join("PortableApps");
-            if normalized_path(&root) == normalized_path(std::path::Path::new(&info.directory)) {
+            if normalized_path(&root) == normalized_path(&directory) {
                 root = parent.join("Updainium-managed-apps");
             }
             return Ok(root.to_string_lossy().into_owned());
@@ -212,7 +225,10 @@ pub async fn portable_install(
         if !archive.starts_with(&cache) || !archive.is_file() || archive.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("zip")) {
             return Err("Portable installation requires a downloaded ZIP in the application cache.".into());
         }
-        // Keep the original Windows path for .NET Framework, which cannot reliably open verbatim paths.
+        #[cfg(windows)]
+        let path = archive.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
+            .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+            .ok_or("The downloaded archive is not on a local Windows drive.")?.to_owned();
         run(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
             "archive": path, "version": version, "sha256": sha256, "executable": executable
@@ -246,6 +262,7 @@ pub async fn portable_launch(directory: String, source_id: String, source_url: S
         if current_portable_state(&directory, &source_url)?.is_some() { return Ok(false); }
         let arguments = launch_arguments.as_deref().map(crate::process::parse_launch_arguments).transpose()?.unwrap_or_default();
         let environment = launch_environment.as_deref().map(crate::process::parse_launch_environment).transpose()?.unwrap_or_default();
+        crate::external::repository_url(&source_url)?;
         let lock = directory_lock(&directory)?;
         let _guard = lock.lock().map_err(|_| "Portable directory lock is poisoned.")?;
         let state = run_locked(serde_json::json!({
