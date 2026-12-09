@@ -1,5 +1,8 @@
 //! Explicit local discovery, without executing a package manager or querying its catalog.
 use serde::Serialize;
+mod query;
+mod adapters;
+pub use query::{query, ManagerQuery, QueryResult};
 use std::{path::{Path, PathBuf}, ffi::OsString};
 
 pub const CONTRACT_VERSION: u32 = 1;
@@ -34,6 +37,7 @@ pub struct Discovery {
     pub platform_supported: bool,
     pub executable_found: bool,
     pub executable_name: Option<&'static str>,
+    pub capabilities: Vec<&'static str>,
 }
 
 fn is_candidate(path: &Path) -> bool {
@@ -70,7 +74,7 @@ fn discover_with(platform: &str, dirs: &[PathBuf], check: impl Fn(&Path) -> bool
         let found = if supported {
             manager.executables.iter().copied().find(|name| dirs.iter().any(|dir| dir.is_absolute() && check(&dir.join(name))))
         } else { None };
-        Discovery { id: manager.id, platform: manager.platform, platform_supported: supported, executable_found: found.is_some(), executable_name: found }
+        Discovery { id: manager.id, platform: manager.platform, platform_supported: supported, executable_found: found.is_some(), executable_name: found, capabilities: if found.is_some() { adapters::capabilities(manager.id) } else { vec![] } }
     }).collect()
 }
 
@@ -83,6 +87,11 @@ pub fn discover() -> Vec<Discovery> {
 #[tauri::command]
 pub async fn discover_package_managers() -> Result<Vec<Discovery>, String> {
     tauri::async_runtime::spawn_blocking(discover).await.map_err(|_| "Package manager discovery failed.".to_owned())
+}
+
+#[tauri::command]
+pub async fn query_package_manager(manager: String, request: ManagerQuery) -> Result<QueryResult, String> {
+    tauri::async_runtime::spawn_blocking(move || query(&manager, request)).await.map_err(|_| "Package manager query failed.".to_owned())?
 }
 
 #[cfg(test)]

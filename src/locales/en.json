@@ -933,5 +933,23 @@
       "other": "Other error (see current error details)"
     },
     "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again."
+  },
+  "nativeManagers": {
+    "title": "Native package managers",
+    "description": "Explicit read-only discovery and queries. No package is installed, removed, imported or updated automatically.",
+    "discover": "Detect local managers",
+    "manager": "Manager",
+    "choose": "Choose a manager",
+    "found": "Found",
+    "missing": "Not found",
+    "version": "Check version",
+    "installed": "List installed packages",
+    "query": "Package name",
+    "search": "Search",
+    "unsupported": "No verified queries are available for this executable.",
+    "count": "{count} packages",
+    "truncated": "Result limit reached",
+    "previewLimit": "Showing the first 250 rows. Use the CLI for the full result.",
+    "results": "Package query results"
   }
 }

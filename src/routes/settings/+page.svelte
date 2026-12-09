@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
@@ -966,6 +967,10 @@ import { locale, locales, t } from "#lib/i18n";
           {/if}
         </div>
       </section>
+
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="native-managers-heading">
+  <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery /></div>
+</section>
 
 <section class="settings-group backup-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="api-token-heading">
         <h2 id="api-token-heading">{t("settingsPage.apiToken")}</h2>

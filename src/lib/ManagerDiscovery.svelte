@@ -1,0 +1,73 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { t } from "./i18n";
+  type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[]};
+  type Package={id:string;version?:string;source?:string;scope?:string};
+  type Result={manager:string;version?:string;packages:Package[];truncated:boolean};
+  let managers=$state<Manager[]>([]);
+  let result=$state<Result|null>(null);
+  let busy=$state(false);
+  let loaded=$state(false);
+  let selected=$state("");
+  let query=$state("");
+  let error=$state("");
+  let kind=$state("");
+  const manager=$derived(managers.find(row=>row.id===selected));
+  async function discover(){
+    if(busy)return;busy=true;error="";result=null;
+    try{managers=await invoke<Manager[]>("discover_package_managers");loaded=true;if(!managers.some(row=>row.id===selected&&row.executableFound))selected="";}
+    catch(cause){error=String(cause);}finally{busy=false;}
+  }
+  async function run(next:"version"|"installed"|"search"){
+    if(busy||!manager?.capabilities.includes(next))return;
+    busy=true;error="";result=null;kind=next;
+    try{result=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next}});}
+    catch(cause){error=String(cause);}finally{busy=false;}
+  }
+</script>
+<div class="native-manager">
+  <p>{t("nativeManagers.description")}</p>
+  <button type="button" disabled={busy} onclick={discover}>{t("nativeManagers.discover")}</button>
+  {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
+  {#if loaded}
+    <label>{t("nativeManagers.manager")}
+      <select bind:value={selected} disabled={busy} onchange={()=>{result=null;error="";}}>
+        <option value="">{t("nativeManagers.choose")}</option>
+        {#each managers.filter(row=>row.platformSupported) as row}
+          <option value={row.id} disabled={!row.executableFound}>{row.id} — {row.executableFound ? t("nativeManagers.found") : t("nativeManagers.missing")}</option>
+        {/each}
+      </select>
+    </label>
+    {#if manager}
+      <div class="controls">
+        {#if manager.capabilities.includes("version")}<button type="button" disabled={busy} onclick={()=>run("version")}>{t("nativeManagers.version")}</button>{/if}
+        {#if manager.capabilities.includes("installed")}<button type="button" disabled={busy} onclick={()=>run("installed")}>{t("nativeManagers.installed")}</button>{/if}
+      </div>
+      {#if manager.capabilities.includes("search")}
+        <form onsubmit={event=>{event.preventDefault();void run("search");}}>
+          <label>{t("nativeManagers.query")}<input bind:value={query} maxlength="128" disabled={busy}/></label>
+          <button type="submit" disabled={busy||!query.trim()}>{t("nativeManagers.search")}</button>
+        </form>
+      {/if}
+      {#if !manager.capabilities.length}<p>{t("nativeManagers.unsupported")}</p>{/if}
+    {/if}
+  {/if}
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#if result}
+    {#if kind==="version"}<p>{result.version}</p>
+    {:else}
+      <p>{t("nativeManagers.count",{count:result.packages.length})}{result.truncated?" — "+t("nativeManagers.truncated"):""}</p>
+      {#if result.packages.length>250}<p>{t("nativeManagers.previewLimit")}</p>{/if}
+      <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
+        {#each result.packages.slice(0,250) as pkg}
+          <div class="package"><strong>{pkg.id}</strong><span>{[pkg.version,pkg.source,pkg.scope].filter(Boolean).join(" · ")}</span></div>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+</div>
+<style>
+  .native-manager{display:grid;gap:12px}.controls,form{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
+  label{display:grid;gap:4px}select,input,button{font:inherit;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
+  button:disabled{opacity:.55}.rows{max-height:300px;overflow:auto}.package{display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere;padding:6px;border-bottom:1px solid var(--border)}.package span{color:var(--muted)}
+</style>

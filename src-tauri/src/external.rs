@@ -161,7 +161,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), Managers, ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), Managers, ManagerVersion(String), ManagerInstalled(String), ManagerSearch(String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -177,6 +177,9 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "list" | "updates" | "status" if rest.is_empty() || rest == ["--json"] =>
             Ok(Cli::Read(match verb { "list" => "list", "updates" => "updates", _ => "status" })),
         "managers" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Managers),
+        "manager-version" if rest.len()==1 && valid_id(&rest[0]) => Ok(Cli::ManagerVersion(rest[0].clone())),
+        "manager-installed" if rest.len()==1 && valid_id(&rest[0]) => Ok(Cli::ManagerInstalled(rest[0].clone())),
+        "manager-search" if rest.len()==2 && valid_id(&rest[0]) => Ok(Cli::ManagerSearch(rest[0].clone(),rest[1].clone())),
         "protocol-status" if rest.is_empty() || rest == ["--json"] => Ok(Cli::ProtocolStatus),
         "register-protocol" if rest.is_empty() => Ok(Cli::RegisterProtocol),
         "open" | "library" | "settings" if rest.is_empty() =>
