@@ -55,7 +55,9 @@ using System;
 using System.IO;
 public static class Stub {
     public static void Main(string[] args) {
-        File.WriteAllText(Environment.GetEnvironmentVariable("UPDAINIUM_TEST_CAPTURE"), args.Length == 1 ? args[0] : "invalid-argc");
+        var path = Environment.GetEnvironmentVariable("UPDAINIUM_TEST_CAPTURE");
+        File.WriteAllText(path + ".tmp", args.Length == 1 ? args[0] : "invalid-argc");
+        File.Move(path + ".tmp", path);
     }
 }
 '@ -Language CSharp -OutputAssembly $stub -OutputType ConsoleApplication

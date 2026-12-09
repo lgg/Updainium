@@ -85,3 +85,5 @@ The CLI reads the existing settings.json, written atomically by the GUI. There i
 5. Try invalid IDs, malformed percent encoding, duplicate query keys and launch/remove. Confirm invalid requests do not mutate the catalog and actions require confirmation.
 6. On an unregistered portable copy, use direct CLI invocation. Inspect protocol-status; register-protocol only if desired. Verify a conflicting handler is left unchanged.
 7. Test a portable update/rollback using the existing UI. Run the Windows integration suite and native/JS unit tests.
+
+The Windows CI and release workflow use the same `scripts/package-windows-portable.ps1` packaging script, with a dedicated Tauri portable configuration. CI verifies the compiled CLI and the exact ZIP contents, including a read-only query from the extracted portable distribution. Build paths explicitly use the Rust target triple; missing artifacts are errors.

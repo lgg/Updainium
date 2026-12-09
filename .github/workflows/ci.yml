@@ -47,7 +47,7 @@ jobs:
 
   build-tauri:
     if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
-    name: Build Tauri (${{ matrix.os }})
+    name: Build Tauri (${{ matrix.target }})
     needs: [typecheck, test]
     strategy:
       fail-fast: false
@@ -94,26 +94,30 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: ${{ runner.os }}-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ matrix.target }}-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-
+            ${{ matrix.target }}-rust-
 
       - run: npm ci
 
-      - name: Build frontend
-        run: npm run build
-
       - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          target: ${{ matrix.target }}
+        run: npm run tauri -- build --target ${{ matrix.target }}
 
       - name: Test Windows CLI contract
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+
+      - name: Build and verify Windows portable distribution
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}" -VerifyCli
+
+      - name: Verify build artifacts
+        shell: bash
+        run: |
+          test -d "src-tauri/target/${{ matrix.target }}/release/bundle"
+          test -n "$(find "src-tauri/target/${{ matrix.target }}/release/bundle" -type f -print -quit)"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -121,5 +125,5 @@ jobs:
           name: ${{ matrix.artifact-name }}
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/**/*
-            src-tauri/target/${{ matrix.target }}/release/updainium*
+          if-no-files-found: error
           retention-days: 7

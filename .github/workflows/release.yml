@@ -173,16 +173,8 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
       - name: Build portable Windows zip
         if: runner.os == 'Windows'
-        run: |
-          npm run tauri -- build --no-bundle --target ${{ matrix.target }} --config '{ "app": { "appDirectoriesOverride": "./app-data" } }'
-          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          $out = "src-tauri/target/${{ matrix.target }}/release/bundle/portable"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          $arch = if ("${{ matrix.target }}".StartsWith("aarch64")) { "arm64" } else { "x64" }
-          $bin = "src-tauri/target/${{ matrix.target }}/release"
-          $marker = Join-Path $bin "updainium.portable"
-          [IO.File]::WriteAllText($marker, "1")
-          Compress-Archive -LiteralPath (Join-Path $bin "updainium.exe"),(Join-Path $bin "updainium-cli.exe"),$marker -DestinationPath "$out/Updainium_${version}_${arch}_portable.zip" -Force
+        shell: powershell
+        run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}"
       - name: Verify Linux glibc baseline
         if: runner.os == 'Linux'
         run: |

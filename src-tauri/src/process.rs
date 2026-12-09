@@ -276,7 +276,7 @@ pub async fn open_installed_app(
     .map_err(|error| error.to_string())?
 }
 
-fn running_state(app_name: &str, app_identifier: Option<&str>) -> Result<RunningAppState, String> {
+fn running_state(app_name: &str, #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app_identifier: Option<&str>) -> Result<RunningAppState, String> {
     #[cfg(target_os = "macos")]
     {
         return running_macos(app_name, app_identifier);
@@ -293,7 +293,7 @@ fn running_state(app_name: &str, app_identifier: Option<&str>) -> Result<Running
     Err("App state detection is not supported on this operating system.".into())
 }
 
-fn quit_app(app_name: &str, app_identifier: Option<&str>) -> Result<bool, String> {
+fn quit_app(app_name: &str, #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app_identifier: Option<&str>) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         return quit_macos(app_name, app_identifier);
@@ -336,6 +336,7 @@ fn reopen_app(
 
 pub type PsProcess = (u32, String);
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_ps_rows(output: &str) -> Vec<PsProcess> {
     output
         .lines()
@@ -347,12 +348,14 @@ fn parse_ps_rows(output: &str) -> Vec<PsProcess> {
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn bundle_matches_command(command: &str, bundle_path: &str) -> bool {
     command
         .to_lowercase()
         .contains(&format!("{}/Contents/", bundle_path.trim_end_matches('/')).to_lowercase())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn bundle_from_command(command: &str) -> Option<String> {
     let haystack = command.to_lowercase();
     let index = haystack.find(".app/contents")? + ".app".len();
