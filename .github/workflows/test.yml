@@ -5,8 +5,8 @@
 # there is no parallel PR-comment workflow from it.
 #
 # When all three platforms pass, the issue gets the "verified" label. The
-# "Publish release" workflow requires that label on the given issue, so
-# releasing is authorized by this run on the issue it posted to.
+# "Publish release" workflow requires a successful Verify run for the exact
+# source commit; the issue label is informational, not release authorization.
 
 name: Verify
 
@@ -69,7 +69,7 @@ jobs:
           sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev \
             libayatana-appindicator3-dev libwebkit2gtk-4.1-dev patchelf \
             libglib2.0-dev \
-            xvfb imagemagick libwebkit2gtk-4.1-0 libayatana-appindicator3-1 xdg-user-dirs 'libasound2'
+            xvfb imagemagick xdotool libwebkit2gtk-4.1-0 libayatana-appindicator3-1 xdg-user-dirs 'libasound2'
 
       - name: Build
         env:
@@ -93,13 +93,21 @@ jobs:
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
           sleep 2
           export DISPLAY=:99
-          ./src-tauri/target/release/updainium >/dev/null 2>&1 &
+          ./src-tauri/target/release/updainium >app.log 2>&1 &
           APP_PID=$!
-          sleep 20 # give the window time to show
-          import -window root -density 96 evidence/screenshot-linux.png
-          kill "$APP_PID" 2>/dev/null || true
-          wait "$APP_PID" 2>/dev/null || true
-          test -s evidence/screenshot-linux.png && echo linux=ok >> .verify
+          trap 'kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true' EXIT
+          window=""
+          for attempt in $(seq 1 30); do
+            kill -0 "$APP_PID" 2>/dev/null || { cat app.log; exit 1; }
+            window="$(xdotool search --onlyvisible --pid "$APP_PID" --name Updainium 2>/dev/null | head -n 1 || true)"
+            [[ -z "$window" ]] || break
+            sleep 1
+          done
+          test -n "$window"
+          import -window "$window" -density 96 evidence/screenshot-linux.png
+          test -s evidence/screenshot-linux.png
+          kill -0 "$APP_PID"
+          echo linux=ok >> .verify
 
       - name: Screenshot the installer (macOS)
         if: runner.os == 'macOS'
@@ -140,12 +148,23 @@ jobs:
           cp -R "$APP" "$RUNNER_TEMP/Updainium.app"
           APP="$RUNNER_TEMP/Updainium.app"
           codesign --force --deep -s - "$APP"
-          open "$APP"
-          sleep 20 # give the window time to show
+          APP_EXECUTABLE="$APP/Contents/MacOS/updainium"
+          test -x "$APP_EXECUTABLE"
+          "$APP_EXECUTABLE" >app.log 2>&1 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true; hdiutil detach "$mount_path" -quiet' EXIT
+          visible=false
+          for attempt in $(seq 1 30); do
+            kill -0 "$APP_PID" 2>/dev/null || { cat app.log; exit 1; }
+            visible="$(osascript -e "tell application \"System Events\" to count windows of first process whose unix id is $APP_PID" 2>/dev/null || echo 0)"
+            if [[ "$visible" =~ ^[1-9][0-9]*$ ]]; then break; fi
+            sleep 1
+          done
+          [[ "$visible" =~ ^[1-9][0-9]*$ ]]
           screencapture -x evidence/screenshot-macos.png
-          osascript -e 'tell application "System Events" to get name of processes' >/dev/null || true
-          pkill "updainium" 2>/dev/null || true
-          test -s evidence/screenshot-macos.png && echo macos=ok >> .verify
+          test -s evidence/screenshot-macos.png
+          kill -0 "$APP_PID"
+          echo macos=ok >> .verify
 
       - name: Screenshot the installer (Windows)
         if: runner.os == 'Windows'
@@ -213,8 +232,15 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           "" | Out-File -FilePath .verify -Encoding ascii
-          Start-Process $env:APP_EXE -RedirectStandardError app.err
-          Start-Sleep -Seconds 20 # give the window time to show
+          $proc = Start-Process $env:APP_EXE -RedirectStandardError app.err -PassThru
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              $proc.Refresh()
+              if ($proc.HasExited) { throw "Updainium exited before showing a window (exit $($proc.ExitCode))." }
+              if ($proc.MainWindowHandle -ne 0) { break }
+              Start-Sleep -Seconds 1
+            }
+            if ($proc.MainWindowHandle -eq 0) { throw "Updainium did not show a window." }
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
           $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -222,8 +248,12 @@ jobs:
           $graphics = [System.Drawing.Graphics]::FromImage($bmp)
           $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
           $bmp.Save("evidence/screenshot-windows.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          Get-Process -Name 'updainium' -ErrorAction SilentlyContinue | Stop-Process
-          if ((Get-Item evidence/screenshot-windows.png).Length -gt 0) { "windows=ok" | Out-File -Append -Encoding ascii .verify }
+            $proc.Refresh()
+            if ($proc.HasExited -or (Get-Item evidence/screenshot-windows.png).Length -le 0) { throw "Application exited or screenshot is empty." }
+            "windows=ok" | Out-File -Append -Encoding ascii .verify
+          } finally {
+            if (!$proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
 
       - name: Upload evidence
         if: always()
@@ -233,6 +263,8 @@ jobs:
           path: |
             evidence/
             .verify
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
 
   # One comment on the issue using the same marker every time, updated on
@@ -423,7 +455,11 @@ jobs:
             gh issue edit "$ISSUE" -R "$REPO" --add-label verified
             echo "Autorizado: issue #$ISSUE etiquetado como verified. Ya se puede lanzar 'Publish release'."
           else
-            echo "Faltan alguna plataforma por pasar. No se añade la etiqueta verified."
+            if gh issue view "$ISSUE" -R "$REPO" --json labels --jq '.labels[].name' | grep -Fxq verified; then
+              gh issue edit "$ISSUE" -R "$REPO" --remove-label verified
+            fi
+            echo "Falta alguna plataforma por pasar. No se autoriza el release."
+            exit 1
           fi
         env:
           REPO: ${{ github.repository }}

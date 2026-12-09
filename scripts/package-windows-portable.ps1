@@ -1,0 +1,70 @@
+param(
+    [Parameter(Mandatory=$true)]
+    [ValidateSet('x86_64-pc-windows-msvc','aarch64-pc-windows-msvc')]
+    [string]$Target,
+    [string]$Repository = $env:GITHUB_REPOSITORY,
+    [switch]$VerifyCli
+)
+$ErrorActionPreference = 'Stop'
+if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+    throw 'Set -Repository to the GitHub owner/repository used to build this package.'
+}
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+Push-Location -LiteralPath $root
+try {
+    & npm.cmd run tauri -- build --no-bundle --target $Target --config src-tauri/tauri.portable.conf.json
+    if ($LASTEXITCODE -ne 0) { throw "Portable build failed for $Target (exit $LASTEXITCODE)." }
+
+    $bin = Join-Path $root "src-tauri\target\$Target\release"
+    $gui = Join-Path $bin 'updainium.exe'
+    $cli = Join-Path $bin 'updainium-cli.exe'
+    foreach ($path in @($gui,$cli)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required portable binary is missing: $path" }
+    }
+    $version = (Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+    $arch = if ($Target.StartsWith('aarch64')) { 'arm64' } else { 'x64' }
+    $out = Join-Path $bin 'bundle\portable'
+    [IO.Directory]::CreateDirectory($out) | Out-Null
+    $archive = Join-Path $out "Updainium_$($version)_$($arch)_portable.zip"
+    $stage = Join-Path ([IO.Path]::GetTempPath()) ('updainium-package-' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        $marker = Join-Path $stage 'updainium.portable'
+        $identity = @{ schema = 1; sourceUrl = "https://github.com/$Repository" } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($marker, $identity, [Text.UTF8Encoding]::new($false))
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $candidate = Join-Path $stage 'package.zip'
+        $zip = [IO.Compression.ZipFile]::Open($candidate,[IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($path in @($gui,$cli,$marker)) {
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$path,[IO.Path]::GetFileName($path))
+            }
+        } finally { $zip.Dispose() }
+        $zip = [IO.Compression.ZipFile]::OpenRead($candidate)
+        try {
+            $expected = @('updainium.exe', 'updainium-cli.exe', 'updainium.portable')
+            $actual = @($zip.Entries | ForEach-Object { $_.FullName })
+            if ($actual.Count -ne $expected.Count -or @(Compare-Object $actual $expected).Count -ne 0) {
+                throw 'Portable package does not contain exactly the expected files.'
+            }
+        } finally { $zip.Dispose() }
+        if ($VerifyCli) {
+            $extracted = Join-Path $stage 'extracted'
+            [IO.Compression.ZipFile]::ExtractToDirectory($candidate,$extracted)
+            $identity = Get-Content -LiteralPath (Join-Path $extracted 'updainium.portable') -Raw | ConvertFrom-Json
+            if ($identity.schema -ne 1 -or $identity.sourceUrl -cne "https://github.com/$Repository") { throw 'Incorrect portable repository identity.' }
+            $previousConfig = $env:UPDAINIUM_CONFIG_DIR
+            try {
+                $env:UPDAINIUM_CONFIG_DIR = $null
+                $result = & (Join-Path $extracted 'updainium-cli.exe') list --json
+                if ($LASTEXITCODE -ne 0 -or ($result | ConvertFrom-Json).state -ne 'missing' -or
+                    (Test-Path -LiteralPath (Join-Path $extracted 'app-data'))) {
+                    throw 'Extracted portable package did not resolve its own empty catalog without writing data.'
+                }
+            } finally { $env:UPDAINIUM_CONFIG_DIR = $previousConfig }
+        }
+        [IO.File]::Copy($candidate,$archive,$true)
+        Write-Output "Verified portable ZIP: $archive"
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force }
+} finally { Pop-Location }

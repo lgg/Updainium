@@ -3,12 +3,12 @@ import { t } from "./i18n.ts";
 
 export type DownloadProgress = {
   downloadId: string;
-  phase: "closing" | "downloading" | "verifying" | "opening" | "paused";
+  phase: "closing" | "downloading" | "verifying" | "opening" | "paused" | "installing";
   received: number;
   total: number | null;
 };
 
-export type DownloadStatus = "idle" | "downloading" | "paused" | "cancelling" | "completed" | "error";
+export type DownloadStatus = "idle" | "downloading" | "paused" | "cancelling" | "installing" | "completed" | "error";
 
 export type DownloadState = {
   status: DownloadStatus;
@@ -134,11 +134,21 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource): Promise<DownloadResult> {
-    if (!source.assetUrl) {
+  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean } = {}): Promise<DownloadResult> {
+    if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
     }
+    if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) {
+      return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
+    }
+    if (source.portableDirectory && !/\.zip$/i.test(source.assetName)) {
+      return { source, ok: false, error: "Portable installation requires a ZIP release." };
+    }
 
+    const existing = getState(source.id).status;
+    if (["downloading", "paused", "cancelling", "installing"].includes(existing)) {
+      return { source, ok: false, error: "An operation for this application is already in progress." };
+    }
     setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0 });
 
     const now = dependencies.now ?? (() => Date.now());
@@ -154,7 +164,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     };
     dependencies.deleteResumeSession?.(source.id);
 
-    if (working.appIdentifier) {
+    if (working.appIdentifier && !working.portableDirectory) {
       try {
         const prepared = await prepareUpdateSession(working);
         if (!prepared.ok) {
@@ -216,7 +226,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
 
         dependencies.onProgress?.({
           downloadId: source.id,
-          phase: "opening",
+          phase: working.portableDirectory && !options.downloadOnly ? "installing" : "opening",
           received: 0,
           total: null,
         });
@@ -225,7 +235,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           ...working,
           downloadPath: downloaded.path,
           downloadedSha256: downloaded.sha256,
-          hashVerified: downloaded.verified,
+          hashVerified: downloaded.verified ? true : working.sha256 ? false : undefined,
           verificationStatus: downloaded.verified
             ? "verified"
             : working.sha256
@@ -233,16 +243,46 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               : "unavailable",
         };
 
+        if (getState(source.id).status === "cancelling") {
+          setState(source.id, { status: "idle", error: t("download.cancelled") });
+          return { source: working, ok: false, error: t("download.cancelled") };
+        }
+
+        if (working.portableDirectory) {
+          if (working.sha256 && !downloaded.verified) {
+            const message = "The published ZIP checksum could not be verified.";
+            setState(source.id, { status: "error", error: message });
+            return { source: { ...working, error: message }, ok: false, error: message };
+          }
+          setState(source.id, { status: "installing" });
+          try {
+            if (options.downloadOnly) {
+              await dependencies.openPath(downloaded.path);
+            } else await dependencies.invoke("portable_install", {
+              directory: working.portableDirectory,
+              sourceId: working.id,
+              sourceUrl: working.url,
+              path: downloaded.path,
+              version: working.version,
+              sha256: downloaded.sha256,
+              executable: working.portableExecutable ?? null,
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setState(source.id, { status: "error", error: message });
+            return { source: { ...working, error: message }, ok: false, error: message };
+          }
+        } else {
+          await dependencies.openPath(downloaded.path);
+        }
         const completedState = getState(source.id);
         setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });
-
-        await dependencies.openPath(downloaded.path);
         return { source: working, ok: true };
       } catch (error) {
         lastError = error;
         const message = error instanceof Error ? error.message : String(error);
 
-        if (message === t("download.cancelled")) {
+        if (getState(source.id).status === "cancelling" || message === t("download.cancelled")) {
           setState(source.id, { status: "idle", error: undefined });
           return { source: { ...working, error: t("download.cancelled") }, ok: false, error: t("download.cancelled") };
         }
@@ -294,6 +334,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function pause(downloadId: string): Promise<void> {
+    if (getState(downloadId).status !== "downloading") return;
     setState(downloadId, { status: "paused" });
     try {
       await dependencies.invoke("pause_download", { downloadId });
@@ -302,6 +343,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function resume(downloadId: string): Promise<void> {
+    if (getState(downloadId).status !== "paused") return;
     setState(downloadId, { status: "downloading" });
     try {
       await dependencies.invoke("resume_download", { downloadId });
@@ -310,12 +352,12 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function cancel(downloadId: string): Promise<void> {
+    if (!["downloading", "paused"].includes(getState(downloadId).status)) return;
     setState(downloadId, { status: "cancelling" });
     try {
       await dependencies.invoke("cancel_download", { downloadId });
     } catch {
     }
-    setState(downloadId, { status: "idle" });
   }
 
   return {

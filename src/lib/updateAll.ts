@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, resolveInstalledVersion, hasUpdate as hasVersionUpdate } from "./versionComparison.ts";
+import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate } from "./versionComparison.ts";
 import { isIgnored, isSkippedVersion, isPrereleaseVersion } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
 import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
@@ -120,6 +120,7 @@ export function resolveInstalledForSource(
   installedVersions?: Record<string, string | null | undefined>,
 ): string | null {
   const detected = installedVersions ? installedVersions[source.id] : undefined;
+  if (source.portableDirectory) return detected ?? null;
   return resolveInstalledVersion(source, detected ?? null);
 }
 
@@ -128,22 +129,24 @@ export function hasUpdateForSource(
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
   const installed = resolveInstalledForSource(source, installedVersions);
-  return hasVersionUpdate(installed, source.version);
+  return hasTrackedVersionUpdate(source, installed);
 }
 
 export function isEligibleForUpdateAll(
   source: TrackedSource,
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
-  if (!source || !source.assetUrl) return false;
-  if (!isVerifiedSource(source)) return false;
+  if (!source || !source.assetUrl || source.releaseCheckSucceeded === false) return false;
+  if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) return false;
+  const hasPublishedPortableHash = Boolean(source.portableDirectory && /^[a-f0-9]{64}$/i.test(source.sha256 ?? ""));
+  if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;
   if (isIgnored(source)) return false;
   if (source.skippedVersion && isSkippedVersion(source, source.version)) return false;
   const channel = source.updateChannel === "pre-release" ? "pre-release" : "stable";
   if (channel === "stable" && isPrereleaseVersion(source.version)) return false;
   const installed = resolveInstalledForSource(source, installedVersions);
   if (!installed) return false;
-  if (!hasVersionUpdate(installed, source.version)) return false;
+  if (!hasTrackedVersionUpdate(source, installed)) return false;
   if (source.appIdentifier === "com.livrasand.updainium") return false;
   return true;
 }

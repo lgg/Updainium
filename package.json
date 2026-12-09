@@ -1,7 +1,7 @@
 {
   "name": "updainium",
-  "version": "1.6.3",
-  "description": "",
+  "version": "1.7.0",
+  "description": "Track desktop releases and manage Windows portable applications",
   "type": "module",
   "imports": {
     "#lib": "./src/lib/index.js",
@@ -16,12 +16,13 @@
     "dev": "vite dev",
     "build": "vite build",
     "preview": "vite preview",
-    "prepare": "svelte-kit sync || echo ''",
+    "prepare": "svelte-kit sync",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "node scripts/tauri.mjs",
     "test": "node --test",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:portable:windows": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/portable-windows.ps1"
   },
   "license": "GPL-3.0-only",
   "dependencies": {

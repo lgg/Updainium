@@ -1,0 +1,134 @@
+$ErrorActionPreference = 'Stop'
+# Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+$root = Join-Path ([IO.Path]::GetTempPath()) ('updainium-portable-test-' + [Guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($root) | Out-Null
+$script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\src-tauri\src\portable.ps1'))
+$directory = Join-Path $root 'App'
+$sourceId = 'portable-test'
+$sourceUrl = 'https://github.com/example/portable-test'
+function Assert([bool]$condition, [string]$message) { if (!$condition) { throw $message } }
+function New-Zip([string]$name, [hashtable]$entries) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $path = Join-Path $root $name
+    $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($key in $entries.Keys) {
+            $entry = $zip.CreateEntry($key)
+            $writer = [IO.StreamWriter]::new($entry.Open())
+            try { $writer.Write([string]$entries[$key]) } finally { $writer.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+    return $path
+}
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '') {
+    $sha = if ($archive) {
+        $algorithm = [Security.Cryptography.SHA256]::Create()
+        try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
+        finally { $algorithm.Dispose() }
+    } else { '' }
+    if ($digestOverride) { $sha = $digestOverride }
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_SCRIPT = $script
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))' 2>&1
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $old }
+    if ($shouldFail) {
+        Assert ($code -ne 0) "Expected $operation to fail"
+        if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure: $output" }
+        return
+    }
+    Assert ($code -eq 0) "Operation $operation failed: $output"
+    return ($output | Out-String | ConvertFrom-Json)
+}
+try {
+    $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
+    $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
+    $state = Run-Operation install $v1 'v1'
+    $sourceUrl = 'https://github.com/Example/Portable-Test'
+    Assert ((Run-Operation status).version -eq 'v1') 'GitHub repository case change broke ownership'
+    $sourceUrl = 'https://github.com/example/portable-test'
+    Assert ($state.version -eq 'v1') 'Initial version was not saved'
+    Assert ((Get-Content (Join-Path $directory 'App.exe') -Raw) -eq 'version 1') 'Wrapper folder was not flattened'
+    Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
+    $state = Run-Operation install $v2 'v2'
+    Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'
+    Assert (!(Test-Path (Join-Path $directory 'obsolete.txt'))) 'Obsolete package file was not removed'
+    Assert (Test-Path (Join-Path $directory 'user.txt')) 'User data disappeared'
+    $manifest = Get-Content -LiteralPath (Join-Path $directory '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $txn = Join-Path $root ('.updainium-txn-' + $manifest.directoryKey)
+    $backup = Join-Path $root ('.updainium-previous-' + $manifest.directoryKey)
+    function New-Transaction {
+        [IO.Directory]::CreateDirectory($txn) | Out-Null
+        @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $manifest.directoryKey } |
+            ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $txn 'transaction.json') -Encoding UTF8
+    }
+    New-Transaction
+    [IO.Directory]::CreateDirectory((Join-Path $txn 'stage')) | Out-Null
+    [IO.Directory]::Move($directory, (Join-Path $txn 'current'))
+    Assert ((Run-Operation status).version -eq 'v2') 'Interrupted swap did not restore original directory'
+    Assert (!(Test-Path $txn)) 'Interrupted transaction was not cleaned'
+    Assert (Test-Path $backup) 'Interrupted swap lost previous version'
+    $state = Run-Operation rollback
+    Assert ($state.version -eq 'v1') 'Rollback failed'
+    Assert (Test-Path (Join-Path $directory 'obsolete.txt')) 'Previous files were not restored'
+    New-Transaction
+    Copy-Item -LiteralPath $backup -Destination (Join-Path $txn 'stage') -Recurse
+    [IO.Directory]::Move($directory, (Join-Path $txn 'current'))
+    [IO.Directory]::Move((Join-Path $txn 'stage'), $directory)
+    Assert ((Run-Operation status).version -eq 'v2') 'Promoted transaction was not recovered'
+    Assert (!(Test-Path $txn)) 'Promoted transaction was not cleaned'
+    Assert ((Run-Operation rollback).version -eq 'v1') 'Recovered backup could not be restored'
+    Remove-Item -LiteralPath (Join-Path $directory 'App.exe')
+    $state = Run-Operation status
+    Assert ($state.version -eq 'v1' -and !$state.executable) 'Missing executable did not preserve installed version'
+    $state = Run-Operation install $v1 'v1'
+    Assert ([bool]$state.executable) 'Repair failed'
+    Assert ($state.rollback) 'Repair discarded the last intact backup'
+    $sourceId = 'readded-source'
+    Assert ((Run-Operation status).version -eq 'v1') 'Re-added repository could not reattach to managed folder'
+    $sourceUrl = 'https://github.com/example/different-app'
+    Run-Operation status '' '' $directory $true
+    $sourceUrl = 'https://github.com/example/portable-test'
+    Run-Operation install $v2 'v2' $directory $true ('0' * 64)
+    Assert ((Run-Operation status).version -eq 'v1') 'Invalid checksum changed installation'
+    Set-Content -LiteralPath (Join-Path $directory 'config.ini') -Value 'my settings'
+    Run-Operation install $v2 'v2' $directory $true
+    Assert ((Run-Operation status).version -eq 'v1') 'Failed update changed the installed version'
+    Assert ((Get-Content (Join-Path $directory 'config.ini') -Raw).Trim() -eq 'my settings') 'Failed update overwrote user settings'
+    $bad = New-Zip 'bad.zip' @{ '../escape.txt' = 'bad'; 'App.exe' = 'bad' }
+    Run-Operation install $bad 'bad' $directory $true
+    Assert (!(Test-Path (Join-Path $root 'escape.txt'))) 'ZIP traversal escaped the staging folder'
+    $reserved = New-Zip 'reserved.zip' @{ 'CON.txt' = 'bad'; 'App.exe' = 'bad' }
+    Run-Operation install $reserved 'bad' $directory $true
+    $foreign = Join-Path $root 'Foreign'
+    [IO.Directory]::CreateDirectory($foreign) | Out-Null
+    Set-Content -LiteralPath (Join-Path $foreign 'keep.txt') -Value 'keep'
+    Run-Operation install $v2 'v2' $foreign $true
+    Assert (Test-Path (Join-Path $foreign 'keep.txt')) 'Foreign folder was modified'
+    $state = Run-Operation uninstall
+    Assert (!$state.version) 'Uninstalled version still detected'
+    Assert (Test-Path (Join-Path $directory 'user.txt')) 'Uninstall deleted user data'
+    Assert (Test-Path (Join-Path $directory 'config.ini')) 'Uninstall deleted modified package data'
+    $sourceUrl = 'https://github.com/webtorrent/webtorrent-desktop'
+    $sourceId = 'webtorrent-test'
+    $webtorrent = New-Zip 'webtorrent.zip' @{ 'WebTorrent-win32-x64/WebTorrent.exe' = 'main'; 'WebTorrent-win32-x64/elevate.exe' = 'helper'; 'WebTorrent-win32-x64/resources/crashpad_handler.exe' = 'helper' }
+    $webDirectory = Join-Path $root 'WebTorrent'
+    $webState = Run-Operation install $webtorrent 'v0.24.0' $webDirectory $false '' ''
+    Assert ($webState.executable -eq (Join-Path $webDirectory 'WebTorrent.exe')) 'Repository name did not identify primary EXE'
+    $ambiguous = New-Zip 'ambiguous.zip' @{ 'WebTorrent.exe' = 'main'; 'resources/WebTorrent.exe' = 'other' }
+    Run-Operation install $ambiguous 'v0.25.0' (Join-Path $root 'Ambiguous') $true '' '' 'No unique EXE found'
+    $helpers = New-Zip 'helpers.zip' @{ 'crashpad_handler.exe' = 'helper' }
+    Run-Operation install $helpers 'v0.25.0' (Join-Path $root 'Helpers') $true '' '' 'No unique EXE found'
+    Assert ((Run-Operation status '' '' $webDirectory).version -eq 'v0.24.0') 'Rejected archives changed the installed app'
+    Write-Output 'Portable integration checks passed.'
+} finally {
+    Remove-Item -LiteralPath $root -Recurse -Force
+    Remove-Item Env:UPDAINIUM_PORTABLE_INPUT -ErrorAction SilentlyContinue
+    Remove-Item Env:UPDAINIUM_PORTABLE_SCRIPT -ErrorAction SilentlyContinue
+}
+exit 0

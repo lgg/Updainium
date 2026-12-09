@@ -24,12 +24,18 @@ export type BackupSource = {
   repo: string;
   url: string;
   appIdentifier?: string;
+  portableDirectory?: string;
+  portableExecutable?: string;
   launchArguments?: string;
   launchEnvironment?: string;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   assetPattern?: string;
   assetPatternMode?: "exact" | "regex";
+  updateChannel?: "stable" | "pre-release";
+  skippedVersion?: string;
+  ignoredUntil?: string;
+  ignoreIndefinitely?: boolean;
 };
 export type BackupSettings = {
   backgroundEnabled: boolean;
@@ -83,19 +89,21 @@ export function parseBackup(text: string): Backup {
       throw new Error(t("backup.invalidApp"));
     }
     const url = new URL(source.url);
-    if (url.protocol !== "https:" || url.username || url.password || url.pathname.split("/").filter(Boolean).length < 2) {
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2) {
       throw new Error(t("backup.sourcesMustBeHttps"));
     }
-    if (ids.has(source.id) || urls.has(source.url)) throw new Error(t("backup.duplicateApps"));
+    const key = url.hostname === "github.com" ? url.href.toLowerCase().replace(/\/$/, "") : url.href.replace(/\/$/, "");
+    if (ids.has(source.id) || urls.has(key)) throw new Error(t("backup.duplicateApps"));
     ids.add(source.id);
-    urls.add(source.url);
+    urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
-    for (const key of ["appIdentifier", "launchArguments", "launchEnvironment", "assetExtension", "assetPattern"] as const) {
+    for (const key of ["appIdentifier", "portableDirectory", "portableExecutable", "launchArguments", "launchEnvironment", "assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
         result[key] = source[key];
       }
     }
+    if (result.portableDirectory !== undefined && !result.portableDirectory.trim()) throw new Error(t("backup.invalidField", { field: "portableDirectory" }));
     if (source.assetArchitecture !== undefined) {
       if (!["auto", "x86_64", "aarch64", "x86", "arm"].includes(String(source.assetArchitecture))) {
         throw new Error(t("backup.invalidArchitecture"));
@@ -107,6 +115,20 @@ export function parseBackup(text: string): Backup {
         throw new Error(t("backup.invalidField", { field: "assetPatternMode" }));
       }
       result.assetPatternMode = source.assetPatternMode as BackupSource["assetPatternMode"];
+    }
+    if (source.updateChannel !== undefined) {
+      if (source.updateChannel !== "stable" && source.updateChannel !== "pre-release") throw new Error(t("backup.invalidField", { field: "updateChannel" }));
+      result.updateChannel = source.updateChannel;
+    }
+    for (const key of ["skippedVersion", "ignoredUntil"] as const) {
+      if (source[key] !== undefined) {
+        if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
+        result[key] = source[key];
+      }
+    }
+    if (source.ignoreIndefinitely !== undefined) {
+      if (typeof source.ignoreIndefinitely !== "boolean") throw new Error(t("backup.invalidField", { field: "ignoreIndefinitely" }));
+      result.ignoreIndefinitely = source.ignoreIndefinitely;
     }
     return result;
   });

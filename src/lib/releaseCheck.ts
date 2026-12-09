@@ -55,7 +55,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function publishedAt(item: Record<string, unknown>): number {
   const value =
     item.published_at ?? item.released_at ?? item.created_at;
-  return typeof value === "string" ? new Date(value).getTime() : 0;
+  const time = typeof value === "string" ? Date.parse(value) : 0;
+  return Number.isFinite(time) ? time : 0;
 }
 
 export function selectReleaseAsset(
@@ -64,6 +65,22 @@ export function selectReleaseAsset(
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
+  if (source.portableDirectory) {
+    if (platform.os !== "windows") return undefined;
+    assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
+    if (!source.assetPattern) {
+      const foreign = /(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios|freebsd|openbsd|netbsd)(?:$|[^a-z0-9])/i;
+      const auxiliary = /(?:^|[^a-z0-9])(?:source|sources|src|debug|symbols|pdb|sdk|checksums)(?:$|[^a-z0-9])/i;
+      const windowsMarker = /(?:^|[^a-z0-9])win(?:dows|32|64)?(?:$|[^a-z0-9])/i;
+      const candidates = assets.filter((asset) => !foreign.test(asset.name) && !auxiliary.test(asset.name));
+      const windows = candidates.filter((asset) => windowsMarker.test(asset.name));
+      if (windows.length) return assetForExtension(windows, ".zip", source.assetArchitecture ?? "auto", platform);
+      // A generic ZIP may be a binary release, but multiple unlabelled ZIPs are ambiguous.
+      const compatible = candidates.filter((asset) => assetForExtension([asset], ".zip", source.assetArchitecture ?? "auto", platform));
+      return compatible.length === 1 ? compatible[0] : undefined;
+    }
+    source = { ...source, assetExtension: ".zip" };
+  }
   if (source.assetPattern) {
     const mode = normalizeAssetPatternMode(source.assetPatternMode);
     if (!isValidAssetPattern(source.assetPattern, mode)) {
@@ -92,40 +109,36 @@ export function selectReleaseAsset(
 const isDraftRelease = (item: Record<string, unknown>) => item.draft === true;
 const isPrereleaseRelease = (item: Record<string, unknown>) => item.prerelease === true;
 
-function newestRelease(
-  candidates: Record<string, unknown>[],
-): Record<string, unknown> | undefined {
-  return candidates.sort((a, b) => publishedAt(b) - publishedAt(a))[0];
+function rankedReleases(payload: unknown, channel: "stable" | "pre-release"): Record<string, unknown>[] {
+  const candidates = (Array.isArray(payload) ? payload : [payload])
+    .filter(isRecord).filter((item) => !isDraftRelease(item));
+  if (!candidates.length) throw new Error(t("errors.noPublishedReleases"));
+  const newestFirst = (left: Record<string, unknown>, right: Record<string, unknown>) => publishedAt(right) - publishedAt(left);
+  const stable = candidates.filter((item) => !isPrereleaseRelease(item)).sort(newestFirst);
+  if (channel === "stable") {
+    if (!stable.length) throw new Error(t("errors.noStableRelease"));
+    return stable;
+  }
+  return [...candidates.filter(isPrereleaseRelease).sort(newestFirst), ...stable];
 }
 
-export function pickRelease(
+export function pickRelease(payload: unknown, channel: "stable" | "pre-release"): unknown {
+  return rankedReleases(payload, channel)[0];
+}
+
+export function selectCompatibleRelease(
   payload: unknown,
   channel: "stable" | "pre-release",
-): unknown {
-  const list = Array.isArray(payload) ? payload : [payload];
-  if (list.length === 0) return payload;
-
-  const candidates = list.filter(isRecord);
-  if (candidates.length === 0) return list[0];
-
-  if (channel === "stable") {
-    const stable = candidates.filter(
-      (item) => !isDraftRelease(item) && !isPrereleaseRelease(item),
-    );
-    if (stable.length === 0) {
-      throw new Error(t("errors.noStableRelease"));
-    }
-    return list.length === 1 ? list[0] : newestRelease(stable);
+  normalize: (payload: unknown) => Release,
+  source: TrackedSource,
+  platform: Platform | null | undefined,
+): { release: Release; asset: ReleaseAsset | undefined } {
+  const releases = rankedReleases(payload, channel).map((candidate) => normalize(candidate));
+  for (const release of releases) {
+    const asset = selectReleaseAsset(source, release.assets ?? [], platform);
+    if (asset) return { release, asset };
   }
-
-  const prereleases = candidates.filter(
-    (item) => !isDraftRelease(item) && isPrereleaseRelease(item),
-  );
-  const best = newestRelease(prereleases);
-  if (best) return best;
-
-  const fallback = candidates.filter((item) => !isDraftRelease(item));
-  return newestRelease(fallback) ?? candidates[0];
+  return { release: releases[0], asset: undefined };
 }
 
 export async function fetchReleaseNotesForVersion(
@@ -166,12 +179,8 @@ export async function checkSourceFlow(
 
     const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
     const payload = await dependencies.fetchReleaseMetadata(apiUrls);
-    const release = provider.normalize(
-      pickRelease(payload, getUpdateChannel(source)),
-    ) as Release;
+    const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
     const assets = release.assets ?? [];
-
-    const asset = selectReleaseAsset(source, assets, platform);
 
     if (!asset) {
       if (source.assetPattern) {
@@ -211,6 +220,7 @@ export async function checkSourceFlow(
       assetUrl: asset.browser_download_url,
       sha256: asset.sha256 ?? undefined,
       checkedAt: now(),
+      releaseCheckSucceeded: true,
       error: "",
       iconUrl: iconUrl ?? source.iconUrl,
       downloadPath: sameAsset ? source.downloadPath : undefined,
@@ -229,7 +239,7 @@ export async function checkSourceFlow(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return {
-      source: { ...source, checkedAt: now(), error: detail },
+      source: { ...source, checkedAt: now(), releaseCheckSucceeded: false, error: detail },
       ok: false,
       error: detail,
     };

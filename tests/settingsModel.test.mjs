@@ -1,0 +1,12 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseSettings } from "../src/lib/settingsModel.ts";
+
+const source = {id:"a",repo:"a/b",url:"https://github.com/a/b",version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};
+test("settings reject malformed catalogs rather than silently dropping entries", () => {
+  for (const value of [{}, {sources:null}, {sources:[source,null]}, {sources:[source,source]}, {version:2,sources:[]}]) {
+    assert.throws(() => parseSettings(value));
+  }
+  assert.deepEqual(parseSettings({sources:[source]}).sources,[source]);
+  assert.equal(parseSettings({version:1,sources:[],portableRoot:"D:\\Apps"}).portableRoot,"D:\\Apps");
+});

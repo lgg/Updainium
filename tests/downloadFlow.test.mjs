@@ -152,6 +152,7 @@ test("DownloadManager pauses and resumes downloads", async () => {
     openPath: async () => {},
   });
 
+  manager.setState("source-1", { status: "downloading" });
   const states = [];
   const unsub = manager.onStatusChange((id, status) => states.push(status));
 
@@ -164,8 +165,8 @@ test("DownloadManager pauses and resumes downloads", async () => {
   assert.deepEqual(states, ["paused", "downloading"]);
 
   await manager.cancel("source-1");
-  assert.equal(manager.getState("source-1").status, "idle");
-  assert.deepEqual(states, ["paused", "downloading", "cancelling", "idle"]);
+  assert.equal(manager.getState("source-1").status, "cancelling");
+  assert.deepEqual(states, ["paused", "downloading", "cancelling"]);
 
   unsub();
 });

@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   typecheck:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     name: Typecheck (frontend)
     runs-on: ubuntu-latest
     steps:
@@ -23,7 +22,6 @@ jobs:
       - run: npm run check
 
   test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
     name: Test (frontend)
     runs-on: ubuntu-latest
     steps:
@@ -35,9 +33,17 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  portable-windows:
+    name: Portable ZIP integration (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Windows PowerShell portable operations
+        shell: powershell
+        run: ./tests/portable-windows.ps1
+
   build-tauri:
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'livrasand'
-    name: Build Tauri (${{ matrix.os }})
+    name: Build Tauri (${{ matrix.target }})
     needs: [typecheck, test]
     strategy:
       fail-fast: false
@@ -46,10 +52,10 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact-name: updainium-linux
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact-name: updainium-macos
-          - os: macos-latest
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact-name: updainium-macos-arm64
           - os: windows-latest
@@ -84,21 +90,30 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: ${{ runner.os }}-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ matrix.target }}-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-
+            ${{ matrix.target }}-rust-
 
       - run: npm ci
 
-      - name: Build frontend
-        run: npm run build
-
       - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          target: ${{ matrix.target }}
+        run: npm run tauri -- build --target ${{ matrix.target }}
+
+      - name: Test Windows CLI contract
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+
+      - name: Build and verify Windows portable distribution
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}" -VerifyCli
+
+      - name: Verify build artifacts
+        shell: bash
+        run: |
+          test -d "src-tauri/target/${{ matrix.target }}/release/bundle"
+          test -n "$(find "src-tauri/target/${{ matrix.target }}/release/bundle" -type f -print -quit)"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -106,5 +121,5 @@ jobs:
           name: ${{ matrix.artifact-name }}
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/**/*
-            src-tauri/target/${{ matrix.target }}/release/updainium*
+          if-no-files-found: error
           retention-days: 7

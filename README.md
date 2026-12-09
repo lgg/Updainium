@@ -3,57 +3,16 @@
 
 <picture><source srcset="./static/docs_logo_dark.png" media="(prefers-color-scheme: dark)" /> <img src="./static/docs_logo_light.png" alt="Updainium Logo" /></picture>
 
-<div align="center">
+# Updainium — lgg fork
 
-<!-- Windows -->
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64-setup.exe">
-  <img src="./static/os/windows.png"> Windows (x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64_en-US.msi">
-  <img src="./static/os/windows.png"> Windows (MSI)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64_portable.zip">
-  <img src="./static/os/windows.png"> Windows (Portable)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_arm64_en-US.msi">
-  <img src="./static/os/windows.png"> Windows (ARM64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_arm64_portable.zip">
-  <img src="./static/os/windows.png"> Windows (ARM64 Portable)
-</a>
-<br>
+Version **1.7.0** is the first planned feature release of this fork. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
 
-<!-- Linux -->
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.AppImage">
-  <img src="./static/os/linux.png"> Linux (AppImage x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.deb">
-  <img src="./static/os/linux.png"> Linux (DEB x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3-1.x86_64.rpm">
-  <img src="./static/os/linux.png"> Linux (RPM x64)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_arm64.deb">
-  <img src="./static/os/linux.png"> Linux (DEB ARM64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3-1.aarch64.rpm">
-  <img src="./static/os/linux.png"> Linux (RPM ARM64)
-</a>
-<br>
+[![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
+[![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
 
-<!-- macOS -->
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_aarch64.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Apple Silicon)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Intel)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_universal.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Universal)
-</a>
+**Fork builds:** [GitHub Releases](https://github.com/lgg/Updainium/releases) · [CI artifacts](https://github.com/lgg/Updainium/actions/workflows/ci.yml) · [CLI and deep links](docs/external-integration.md). CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 
-</div>
-
-# [Updainium](https://github.com/livrasand/Updainium)
-
-Install and update desktop apps directly from their official releases.
-
-[![Downloads](https://img.shields.io/github/downloads/livrasand/Updainium/total)](https://github.com/livrasand/Updainium/releases) [![GitHub Sponsors](https://img.shields.io/github/sponsors/livrasand?style=flat&logo=githubsponsors&labelColor=white&color=white)](https://github.com/sponsors/livrasand) 
-[![Docs](https://img.shields.io/badge/The%20Wiki-📖-brightgreen.svg)](https://github.com/livrasand/Updainium/wiki)
+The original project and its documentation remain available at [upstream](https://github.com/livrasand/Updainium) and [upstream wiki](https://github.com/livrasand/Updainium/wiki). Thanks to the original author and contributors. Translated upstream README files may not yet describe the fork-specific features; this English README is authoritative for the fork.
 
 ## What is Updainium?
 
@@ -65,7 +24,7 @@ Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings
 
 ## Start in three steps
 
-1. **Add a source.** Paste an HTTPS repository URL — for example `https://github.com/livrasand/Updainium` — or drag an installed app, executable, or package-owned file onto the window.
+1. **Add a source.** Paste an HTTPS repository URL — for example `https://github.com/webtorrent/webtorrent-desktop` — or drag an installed app, executable, or package-owned file onto the window.
 2. **Choose the asset.** Updainium detects your OS and architecture automatically, or you can set a preferred extension such as `.exe`, `.msi`, `.dmg`, `.AppImage`, `.deb`, or `.rpm`.
 3. **Review and install.** Check the release notes, download the installer, verify its SHA-256 hash when the source publishes one, and open it. Updainium never installs or updates anything without your confirmation.
 
@@ -137,8 +96,8 @@ We promise:
 Bug reports, documentation, translations, tests and plugin ideas are welcome.
 
 - Read [CONTRIBUTING.md](CONTRIBUTING.md)
-- Browse [good first issues](https://github.com/livrasand/Updainium/issues)
-- Start a discussion in [Discussions](https://github.com/livrasand/Updainium/discussions)
+- Browse [good first issues](https://github.com/lgg/Updainium/issues)
+- Start a discussion in [Discussions](https://github.com/lgg/Updainium/discussions)
 
 You can use GitHub Codespaces for online development:
 
@@ -241,7 +200,7 @@ JSON backups and GitHub Gist backups are managed from **Settings → Import and 
 <details>
 <summary>How do I verify a download?</summary>
 
-Download the [`SHA256SUMS`](https://github.com/livrasand/Updainium/releases/latest/download/SHA256SUMS) file from the same release and compare the hash for your asset using `shasum`, `sha256sum`, or `Get-FileHash`. See [Verify your download](#verify-your-download).
+Download the [`SHA256SUMS`](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) file from the same release and compare the hash for your asset using `shasum`, `sha256sum`, or `Get-FileHash`. See [Verify your download](#verify-your-download).
 
 </details>
 
@@ -262,7 +221,7 @@ The Windows installers are not Authenticode-signed. SmartScreen may show a warni
 <details>
 <summary>Can Updainium update itself?</summary>
 
-You can add `https://github.com/livrasand/Updainium` to your catalog and track new releases. Self-updates stay manual: close Updainium before running its installer so the files can be replaced.
+Use **Track this portable Updainium** to track a portable build of this fork. Self-updates remain download-only until Updainium is fully closed; see the portable self-tracking section below.
 
 </details>
 
@@ -297,5 +256,30 @@ Release checks and downloads require network access. Your catalog, settings, and
   <img src="https://contrib.rocks/image?repo=livrasand/Updainium" />
 </a>
 
-[codespaces-link]: https://codespaces.new/livrasand/Updainium
+[codespaces-link]: https://codespaces.new/lgg/Updainium
 [codespaces-shield]: https://github.com/codespaces/badge.svg
+
+
+## Managed Windows portable ZIP applications
+
+In Add/Edit app, choose **Portable (ZIP, managed folder)**, then pick an empty app-specific folder or use the default portable root (configurable in Settings). Select a Windows ZIP with an asset pattern if the release contains multiple archives. For example, use `^WebTorrent-v.*-win\.zip$` with the WebTorrent Desktop repository; enter `WebTorrent.exe` if needed. If multiple executables exist, automatic detection prefers a unique repository-named executable and otherwise lists candidate paths rather than guessing between them. The executable path is relative to the extracted folder (a single enclosing directory is flattened).
+
+The manager stores installed versions and file hashes in a local manifest, stages each update on the same volume, retains the last intact previous version, and preserves files that were added or modified by the user. If a new package conflicts with modified data, installation stops rather than overwriting it. Close the application before installation, update, rollback or uninstall. Uninstall preserves user files and the previous version; removing a catalog entry does not delete its installation. Non-empty unmanaged folders and reparse points are rejected. Only local Windows drive paths and ZIP archives are supported; portable ZIP does not guarantee that the upstream application stores its settings locally. The feature uses Windows PowerShell 5.1 and .NET ZIP support. Ordinary installers retain their existing behavior.
+
+Portable source paths are included in exported catalog backups; the global default root stays local to the device. Existing unmanaged portable installations cannot be adopted automatically: choose a new empty folder. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
+
+Portable ZIP management requires Windows PowerShell 5.1 and .NET Framework 4.7.2 or later. A managed directory can be reattached by adding the same repository and selecting the same folder. Source URL and directory ownership are checked, and interrupted swaps are recovered before the next operation. If the main executable is missing, the current package can be reinstalled. Portable installation cannot be paused or cancelled once the transactional file operation begins. Automatically selected ZIPs must be unambiguous; use a filename pattern for unusual releases. Bulk updates require a published checksum or already verified asset, and the downloaded archive is checked again from the same open stream before extraction.
+
+## External launcher integration
+
+The Windows installer and portable ZIP include `updainium-cli.exe`. Keep `updainium.portable` alongside the portable executables so the CLI finds the matching local catalog. Use `list --json`, `updates --json`, `status --json` and `capabilities --json` without opening the GUI. Interactive actions use the same validated command queue and confirmation UI. See [External integration API v1](docs/external-integration.md) for the full CLI, Deep Links, schemas, protocol registration and smoke tests.
+
+### Track Updainium itself
+
+In a portable ZIP built by this repository, open Add app and choose **Track this portable Updainium**. The build marker identifies the repository, the current executable supplies its installed version, and the form selects the running folder and matching portable ZIP. This special entry is excluded from batch installation and cannot uninstall, roll back or overwrite the running program. To update, download the ZIP, fully quit Updainium (including the tray), and replace the package files while keeping `app-data`. A published GitHub Release is required for update discovery; CI artifacts alone are not releases. Use an app-specific directory outside the running Updainium folder for other managed apps.
+
+If the catalog cannot be read or validated, automatic writes are blocked. Restore a backup with Replace in Settings to recover; the original readable bytes are preserved in a separate recovery file. An unreadable filesystem path must be repaired first.
+
+Release publication requires a successful manual Verify workflow run for the exact source commit. The run ID is supplied to Publish release; screenshots or an old issue label alone are not authorization.
+
+For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.

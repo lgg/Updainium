@@ -1,0 +1,236 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use url::Url;
+
+pub const API_VERSION: u32 = 1;
+pub const SCHEME: &str = "updainium";
+const MAX_LINK: usize = 6 * 1024 * 1024 + 4096;
+const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
+const MAX_ARGUMENT: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Action { pub kind: Kind, pub payload: Option<String> }
+
+fn kind(name: &str) -> Option<Kind> {
+    Some(match name {
+        "open" => Kind::Open, "add" | "install" => Kind::Add,
+        "library" | "list" => Kind::Library, "search" => Kind::Search,
+        "refresh" => Kind::Refresh, "review" => Kind::Review,
+        "launch" => Kind::Launch, "remove" => Kind::Remove,
+        "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
+        _ => return None,
+    })
+}
+
+fn decode(value: &str, plus: bool) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = |b: u8| (b as char).to_digit(16).map(|v| v as u8);
+                if i + 2 >= bytes.len() { return Err("Malformed percent encoding.".into()); }
+                let hi = hex(bytes[i+1]).ok_or("Malformed percent encoding.")?;
+                let lo = hex(bytes[i+2]).ok_or("Malformed percent encoding.")?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b'+' if plus => { out.push(b' '); i += 1; }
+            b => { out.push(b); i += 1; }
+        }
+    }
+    String::from_utf8(out).map_err(|_| "Invalid UTF-8 argument.".into())
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 &&
+        id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn repository_url(value: &str) -> Result<Url, String> {
+    let url = Url::parse(value).map_err(|_| "Invalid repository URL.")?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        || url.path_segments().map(|p| p.filter(|s| !s.is_empty()).count()).unwrap_or(0) < 2
+        || value.len() > MAX_ARGUMENT || value.chars().any(char::is_control) {
+        return Err("Expected an HTTPS repository URL without credentials, query, or fragment.".into());
+    }
+    Ok(url)
+}
+
+impl Action {
+    pub fn new(kind: Kind, payload: Option<String>) -> Result<Self, String> {
+        let p = payload.as_deref();
+        if let Some(value) = p {
+            let max = if matches!(kind, Kind::App | Kind::Apps) { MAX_PAYLOAD } else { MAX_ARGUMENT };
+            if value.len() > max || value.contains('\0') ||
+                (!matches!(kind, Kind::App | Kind::Apps) && value.chars().any(char::is_control)) {
+                return Err("Invalid or oversized action argument.".into());
+            }
+        }
+        match kind {
+            Kind::Add => { if let Some(value) = p { repository_url(value)?; } }
+            Kind::Search => {}
+            Kind::Refresh | Kind::Review => {
+                if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
+            }
+            Kind::Launch | Kind::Remove => {
+                if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
+            }
+            Kind::App | Kind::Apps => {
+                let v: serde_json::Value = serde_json::from_str(p.ok_or("Missing import JSON.")?)
+                    .map_err(|_| "Invalid import JSON.")?;
+                if (kind == Kind::App && !v.is_object()) || (kind == Kind::Apps && !v.is_array()) {
+                    return Err("Invalid import payload shape.".into());
+                }
+            }
+            _ => { if p.is_some() { return Err("Unexpected action argument.".into()); } }
+        }
+        Ok(Self { kind, payload })
+    }
+
+    pub fn to_uri(&self) -> String {
+        let (name, key) = match self.kind {
+            Kind::Open => ("open", None), Kind::Library => ("library", None),
+            Kind::Settings => ("settings", None), Kind::Add => ("add", Some("url")),
+            Kind::Search => ("search", Some("q")), Kind::Refresh => ("refresh", Some("id")),
+            Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
+            Kind::Remove => ("remove", Some("id")), Kind::App => ("app", Some("json")),
+            Kind::Apps => ("apps", Some("json")),
+        };
+        let mut uri = Url::parse(&format!("{SCHEME}://action/{name}")).expect("static scheme");
+        if let (Some(key), Some(value)) = (key, &self.payload) {
+            uri.query_pairs_mut().append_pair(key, value);
+        }
+        uri.to_string()
+    }
+}
+
+pub fn parse_uri(raw: &str) -> Result<Action, String> {
+    if raw.len() > MAX_LINK || raw.chars().any(char::is_control) {
+        return Err("Invalid or oversized deep link.".into());
+    }
+    let url = Url::parse(raw).map_err(|_| "Invalid deep link.")?;
+    if url.scheme() != SCHEME || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some() || url.fragment().is_some() {
+        return Err("Invalid Updainium deep link.".into());
+    }
+    let host = url.host_str().unwrap_or("");
+    let path = url.path().trim_start_matches('/');
+    let (name, tail) = path.split_once('/').map_or((path, None), |(n,t)| (n,Some(t)));
+    let (name, legacy_tail) = if host == "action" {
+        if tail.is_some() || name.is_empty() { return Err("Invalid action path.".into()); }
+        (name, None)
+    } else if name.is_empty() {
+        (if host.is_empty() || host == "open" { "open" } else { host }, None)
+    } else if kind(name).is_some() {
+        (name, tail)
+    } else {
+        return Err("Unknown deep-link action.".into());
+    };
+    let kind = kind(name).ok_or("Unknown deep-link action.")?;
+    let key = match kind {
+        Kind::Add => Some("url"), Kind::Search => Some("q"),
+        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove => Some("id"),
+        Kind::App | Kind::Apps => Some("json"), _ => None,
+    };
+    let mut args = BTreeMap::new();
+    if let Some(query) = url.query() {
+        for pair in query.split('&') {
+            let (k,v) = pair.split_once('=').ok_or("Invalid query argument.")?;
+            let k = decode(k, true)?;
+            let v = decode(v, true)?;
+            if Some(k.as_str()) != key || args.insert(k, v).is_some() {
+                return Err("Unknown or duplicate query argument.".into());
+            }
+        }
+    }
+    let payload = if let Some(tail) = legacy_tail {
+        if !matches!(kind, Kind::App | Kind::Apps | Kind::Add) || !args.is_empty() {
+            return Err("Ambiguous deep-link payload.".into());
+        }
+        Some(decode(tail, false)?)
+    } else { args.into_values().next() };
+    Action::new(kind, payload)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+
+pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
+    let verb = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = args.get(1..).unwrap_or(&[]);
+    let optional = || -> Result<Option<String>, String> {
+        if rest.len() > 1 { return Err("Unexpected arguments.".into()); }
+        Ok(rest.first().cloned())
+    };
+    match verb {
+        "--help" | "-h" | "help" if rest.is_empty() => Ok(Cli::Help),
+        "--version" | "-V" | "version" if rest.is_empty() => Ok(Cli::Version),
+        "capabilities" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Capabilities),
+        "list" | "updates" | "status" if rest.is_empty() || rest == ["--json"] =>
+            Ok(Cli::Read(match verb { "list" => "list", "updates" => "updates", _ => "status" })),
+        "protocol-status" if rest.is_empty() || rest == ["--json"] => Ok(Cli::ProtocolStatus),
+        "register-protocol" if rest.is_empty() => Ok(Cli::RegisterProtocol),
+        "open" | "library" | "settings" if rest.is_empty() =>
+            Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), None)?)),
+        "add" | "install" | "search" =>
+            Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
+        "refresh" | "review" | "launch" | "remove" => {
+            let k = kind(verb).unwrap();
+            let payload = match rest {
+                [] if matches!(k, Kind::Refresh | Kind::Review) => None,
+                [flag] if flag == "--all" && matches!(k, Kind::Refresh | Kind::Review) => None,
+                [flag,id] if flag == "--id" => Some(id.clone()),
+                _ => return Err("Use --id ID, or --all for refresh/review.".into()),
+            };
+            Ok(Cli::Interactive(Action::new(k, payload)?))
+        }
+        _ => Err("Unknown command or invalid arguments. See --help.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_roundtrip_and_legacy_links() {
+        for action in [
+            Action::new(Kind::Add, None).unwrap(),
+            Action::new(Kind::Add, Some("https://github.com/a/b".into())).unwrap(),
+            Action::new(Kind::Search, Some("тест + space".into())).unwrap(),
+            Action::new(Kind::Review, Some("id-1".into())).unwrap(),
+            Action::new(Kind::Apps, Some("[{\"url\":\"https://github.com/a/b\"}]".into())).unwrap(),
+        ] { assert_eq!(parse_uri(&action.to_uri()).unwrap(), action); }
+        assert_eq!(parse_uri("updainium://open/add?url=https%3A%2F%2Fgithub.com%2Fa%2Fb").unwrap().kind, Kind::Add);
+        assert_eq!(parse_uri("updainium://open/app/%7B%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fa%2Fb%22%7D").unwrap().kind, Kind::App);
+        assert_eq!(parse_uri("updainium://add").unwrap().kind, Kind::Add);
+    }
+    #[test]
+    fn invalid_links_never_create_actions() {
+        for uri in [
+            "https://action/add", "updainium://action/unknown", "updainium://action/launch",
+            "updainium://action/remove?id=../x", "updainium://action/search?q=%FF",
+            "updainium://action/search?q=%ZZ", "updainium://action/search?q=a&q=b",
+            "updainium://action/open?extra=x", "updainium://action/add?url=http%3A%2F%2Fx%2Fa%2Fb",
+            "updainium://action/add?url=https%3A%2F%2Fuser%3Asecret%40x%2Fa%2Fb",
+            "updainium://action/app?json=%5B%5D",
+        ] { assert!(parse_uri(uri).is_err(), "{uri}"); }
+        assert!(parse_uri(&format!("updainium://action/search?q={}", "x".repeat(4097))).is_err());
+    }
+    #[test]
+    fn cli_contract() {
+        let parse = |s: &[&str]| parse_cli(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&["list","--json"]).unwrap(), Cli::Read("list"));
+        assert_eq!(parse(&["review","--all"]).unwrap(), Cli::Interactive(Action::new(Kind::Review,None).unwrap()));
+        assert!(parse(&["launch"]).is_err());
+        assert!(parse(&["remove","--id","x","extra"]).is_err());
+        assert_eq!(parse(&["search","тест с пробелами"]).unwrap(), Cli::Interactive(Action::new(Kind::Search,Some("тест с пробелами".into())).unwrap()));
+    }
+}

@@ -112,3 +112,14 @@ test("replace discards old apps and restores fields accepted by the app catalog"
   assert.deepEqual(restoreSources({ ...backup, sources: [] }, restored, "replace"), []);
   assert.throws(() => restoreSources(backup, [null], "merge"), /local app catalog/);
 });
+
+test("backup preserves release preferences and rejects credential-bearing URL parameters", () => {
+  const source = {...fixture().sources[0],updateChannel:"pre-release",skippedVersion:"v2",ignoredUntil:"2027-01-01",ignoreIndefinitely:false};
+  const backup = parseBackup(JSON.stringify({...fixture(),sources:[source]}));
+  const [restored] = restoreSources(backup, [], "replace");
+  assert.equal(restored.updateChannel,"pre-release");
+  assert.equal(restored.skippedVersion,"v2");
+  assert.equal(restored.ignoredUntil,"2027-01-01");
+  assert.equal(restored.ignoreIndefinitely,false);
+  assert.throws(() => parseBackup(JSON.stringify({...fixture(),sources:[{...source,url:source.url+"?token=private"}]})));
+});

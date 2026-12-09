@@ -13,8 +13,11 @@ use std::{
 mod backup;
 mod cache_permissions;
 mod deep_link;
+pub mod external;
+pub mod external_store;
 mod github;
 mod process;
+mod portable;
 use sha2::{Digest, Sha256};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -23,6 +26,7 @@ use tauri::{
     Emitter, Manager,
 };
 use tauri_plugin_autostart::MacosLauncher;
+#[cfg(target_os = "macos")]
 use tauri_plugin_deep_link::DeepLinkExt;
 use tokio::sync::Mutex;
 
@@ -164,7 +168,10 @@ pub fn run() {
         .manage(github::ApiTokenState::default())
         .manage(deep_link::PendingDeepLinks::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            deep_link::handle_urls(app, &argv);
+            // Raw process arguments are the sole delivery path for secondary instances.
+            // OS URL events are consumed separately on macOS, where the plugin does
+            // not translate argv into URL events.
+            deep_link::handle_urls(app, &argv.into_iter().skip(1).collect::<Vec<_>>());
             show_main_window(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -196,29 +203,19 @@ pub fn run() {
                 }
                 app.set_menu(menu)?;
             }
-            deep_link::install(app);
-
-            let startup_urls: Vec<String> = app
-                .deep_link()
-                .get_current()
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|url| url.to_string())
-                .collect();
-            deep_link::handle_urls(app.handle(), &startup_urls);
-
-            let open_url_handle = app.handle().clone();
-            app.deep_link().on_open_url(move |event| {
-                let urls: Vec<String> = event
-                    .urls()
-                    .into_iter()
-                    .map(|url| url.to_string())
-                    .collect();
-                deep_link::handle_urls(&open_url_handle, &urls);
-                show_main_window(&open_url_handle);
-            });
+            #[cfg(target_os = "macos")]
+            {
+                let open_url_handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    let urls: Vec<String> = event.urls().into_iter().map(|url| url.to_string()).collect();
+                    deep_link::handle_urls(&open_url_handle, &urls);
+                    show_main_window(&open_url_handle);
+                });
+                let startup_urls: Vec<String> = app.deep_link().get_current().ok().flatten()
+                    .unwrap_or_default().into_iter().map(|url| url.to_string()).collect();
+                deep_link::handle_urls(app.handle(), &startup_urls);
+            }
+            deep_link::handle_urls(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
 
             let status = MenuItem::with_id(
                 app,
@@ -288,7 +285,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            deep_link::take_pending_deep_links,
+            deep_link::peek_pending_deep_link,
+            deep_link::ack_pending_deep_link,
+            read_settings,
+            recover_settings,
+            write_settings_atomic,
             download_and_decompress_model,
             backup::export_settings_file,
             backup::import_settings_file,
@@ -324,6 +325,13 @@ pub fn run() {
             fetch_release_metadata,
             fetch_repository_icon,
             open_cached_installer,
+            portable::portable_default_root,
+            portable::portable_self_info,
+            portable::portable_state,
+            portable::portable_install,
+            portable::portable_rollback,
+            portable::portable_uninstall,
+            portable::portable_launch,
             open_in_editor,
             get_installer_cache_info,
             clear_installer_cache
@@ -522,6 +530,27 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+#[tauri::command]
+async fn read_settings(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || external_store::read_settings(&dir))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn recover_settings(app: tauri::AppHandle, content: String) -> Result<Option<String>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || external_store::recover_settings(&dir, &content))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn write_settings_atomic(app: tauri::AppHandle, content: String) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || external_store::write_settings_atomic(&dir, &content))
+        .await.map_err(|e| e.to_string())?
 }
 
 struct TrayStatusItem(MenuItem<tauri::Wry>);

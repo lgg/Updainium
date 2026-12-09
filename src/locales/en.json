@@ -1,4 +1,47 @@
 {
+  "external": {
+    "deliveryError": "Could not deliver the external command. Focus Updainium to retry.",
+    "rejected": "The external command or import was invalid.",
+    "invalidCatalog": "The catalog could not be loaded. Restore it before using external commands.",
+    "discardDraft": "Discard the current app form and open the external command?",
+    "continue": "Continue",
+    "unknownApp": "The requested application is not in the library.",
+    "notInstalled": "The requested application is not installed.",
+    "noConfirmedUpdates": "No updates are currently shown. Refresh the library to check.",
+    "launchConfirm": "Launch {name}?",
+    "launch": "Launch",
+    "noNewApps": "All imported applications are already tracked.",
+    "importConfirm": "Add {count} repositories to the library? Nothing will be installed.",
+    "import": "Add to library"
+  },
+  "portable": {
+    "mode": "Installation mode",
+    "installer": "Installer (EXE / MSI)",
+    "zip": "Portable (ZIP, managed folder)",
+    "folder": "Portable installation folder",
+    "chooseFolder": "Choose folder",
+    "useDefault": "Use default folder",
+    "executable": "Executable relative to extracted folder (optional)",
+    "hint": "Choose an empty app-specific folder. Updates preserve user-created and modified files; a conflicting file blocks the update. Close the app before updating. Specify an EXE when automatic detection is ambiguous.",
+    "folderRequired": "Choose a portable installation folder on Windows.",
+    "moveNotSupported": "Uninstall the managed application and remove or relocate its backup manually before changing its installation mode or folder.",
+    "rollback": "Restore previous version",
+    "rollbackConfirm": "Restore the previous managed version? Current user-created and modified files will be preserved when possible; conflicts will stop the operation.",
+    "defaultRoot": "Default portable applications folder",
+    "defaultRootHint": "Used for new portable apps only. Existing applications retain their selected folders.",
+    "resetDefault": "Reset to default",
+    "installing": "Installing portable package",
+    "installingHint": "Preparing files and switching versions. Do not close the app.",
+    "folderConflict": "Choose a separate folder for every portable app; nested or shared folders are not supported.",
+    "repair": "Repair",
+    "repairHint": "The installed executable is missing. Reinstall the package to repair it.",
+    "installPackage": "Install / reinstall portable package",
+    "trackSelf": "Track this portable Updainium",
+    "selfDownload": "Download portable update",
+    "selfTracked": "Tracking this installation",
+    "selfUpdateConfirm": "This is the running Updainium. Download the ZIP, fully quit Updainium (including the tray), then replace the package files in this folder. Keep the app-data directory. The running application will not replace itself.",
+    "selfUpdateDownloaded": "Portable update downloaded. Quit Updainium before replacing the package files; keep app-data."
+  },
   "app": {
     "name": "Updainium",
     "tagline": "Get desktop app updates straight from the source",
@@ -179,6 +222,8 @@
   "errors": {
     "invalidUrl": "Enter a valid HTTPS repository URL.",
     "networkDown": "Could not reach the release source.",
+    "noPublishedReleases": "This repository has no published releases.",
+    "noStableRelease": "No stable release is published. If you want preview versions, edit this app and choose Pre-release.",
     "noAssetMatched": "No release asset matched this device.",
     "couldNotApplyBackgroundSettings": "Could not apply background settings: {error}",
     "couldNotCheckAppRunning": "Could not check if {appName} is running: {error}",
@@ -527,7 +572,9 @@
     "backups": "Backups",
     "invalid": "Invalid settings.",
     "unsupportedVersion": "Unsupported settings version.",
-    "pluginsOnly": "Plugins can only write settings under 'plugins'."
+    "pluginsOnly": "Plugins can only write settings under 'plugins'.",
+    "recoveryRequiresReplace": "The catalog is unreadable. Select Replace to restore a backup while preserving the original file.",
+    "recoveredOriginal": "The original settings were preserved as {file}."
   },
   "detail": {
     "latestRelease": "Latest release",

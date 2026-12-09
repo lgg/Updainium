@@ -1,4 +1,5 @@
 import { BaseDirectory } from "@tauri-apps/api/path";
+import { getVersion } from "@tauri-apps/api/app";
 import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { registerCommand, type Command } from "./commands";
 import { t } from "./i18n.ts";
@@ -52,7 +53,6 @@ type PluginLocation = {
   options?: { baseDir?: BaseDirectory };
 };
 
-const APP_VERSION = "1.6.3";
 const builtInProviders = [githubProvider, gitlabProvider, giteaProvider];
 let providers: Provider[] = [...builtInProviders];
 const loadedPlugins = new Map<string, (() => void)[]>();
@@ -448,6 +448,7 @@ async function findPluginsInLocation(
 }
 
 export async function listInstalledPlugins(): Promise<string[]> {
+  const appVersion = await getVersion();
   const locations: PluginLocation[] = [];
 
   if (typeof import.meta !== "undefined" && import.meta.env?.DEV) {
@@ -461,7 +462,7 @@ export async function listInstalledPlugins(): Promise<string[]> {
 
   for (const location of locations) {
     try {
-      const plugins = await findPluginsInLocation(location, APP_VERSION);
+      const plugins = await findPluginsInLocation(location, appVersion);
       for (const plugin of plugins) {
         if (!pluginIds.includes(plugin.id)) {
           pluginIds.push(plugin.id);
@@ -474,6 +475,7 @@ export async function listInstalledPlugins(): Promise<string[]> {
 }
 
 export async function loadUserPlugins(): Promise<void> {
+  const appVersion = await getVersion();
   for (const disposeCommands of loadedPlugins.values()) {
     for (const dispose of disposeCommands) dispose();
   }
@@ -493,7 +495,7 @@ export async function loadUserPlugins(): Promise<void> {
 
   for (const location of locations) {
     try {
-      const plugins = await findPluginsInLocation(location, APP_VERSION);
+      const plugins = await findPluginsInLocation(location, appVersion);
       for (const plugin of plugins) {
         if (seenIds.has(plugin.id)) continue;
         seenIds.add(plugin.id);

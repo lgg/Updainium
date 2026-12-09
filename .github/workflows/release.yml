@@ -3,6 +3,10 @@ name: Publish release
 on:
   workflow_dispatch:
     inputs:
+      verification_run_id:
+        description: Successful Verify workflow run for this exact commit
+        required: true
+        type: string
       tag_name:
         description: Release tag (for example, v0.1.0)
         required: true
@@ -39,7 +43,23 @@ env:
   VITE_RELEASE_CHANNEL: ${{ github.event_name == 'push' && 'canary' || inputs.release_channel || 'stable' }}
 
 jobs:
+  verify-source:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require verification of the exact source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verification_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .path == ".github/workflows/test.yml" and .event == "workflow_dispatch" and .conclusion == "success"'
   build:
+    needs: verify-source
     strategy:
       fail-fast: false
       matrix:
@@ -173,13 +193,8 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
       - name: Build portable Windows zip
         if: runner.os == 'Windows'
-        run: |
-          npm run tauri -- build --no-bundle --target ${{ matrix.target }} --config '{ "app": { "appDirectoriesOverride": "./app-data" } }'
-          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          $out = "src-tauri/target/${{ matrix.target }}/release/bundle/portable"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          $arch = if ("${{ matrix.target }}".StartsWith("aarch64")) { "arm64" } else { "x64" }
-          Compress-Archive -Path "src-tauri/target/${{ matrix.target }}/release/updainium.exe" -DestinationPath "$out/Updainium_${version}_${arch}_portable.zip" -Force
+        shell: powershell
+        run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}"
       - name: Verify Linux glibc baseline
         if: runner.os == 'Linux'
         run: |

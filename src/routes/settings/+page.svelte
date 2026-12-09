@@ -3,15 +3,36 @@
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
+  import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
-  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, type Settings } from "#lib/settings.svelte";
+  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
   import { normalizeUpdateCheckInterval, updateCheckIntervals, type UpdateCheckInterval } from "#lib/updateSchedule";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { clearReleaseNotesTranslationCache, preloadTranslationModel } from "#lib/releaseNotes";
 import { locale, locales, t } from "#lib/i18n";
+
+  let portableRoot = $state("");
+  let defaultPortableRoot = $state("");
+  let portableSupported = $state(false);
+
+  async function choosePortableRoot(): Promise<void> {
+    try {
+      const path = await openFolderDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
+      if (typeof path !== "string") return;
+      await updateSettings((current) => ({ ...current, portableRoot: path }));
+      portableRoot = path;
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  async function resetPortableRoot(): Promise<void> {
+    try {
+      await updateSettings((current) => ({ ...current, portableRoot: undefined }));
+      portableRoot = "";
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
 
   let backgroundEnabled = $state(false);
   let startOnLogin = $state(false);
@@ -270,6 +291,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function backupContent(): Promise<string> {
+    if (!isSettingsFileValid()) throw new Error(t("external.invalidCatalog"));
     return JSON.stringify(createBackup({
       sources: getSettings().sources,
       backgroundEnabled: getSettings().backgroundEnabled,
@@ -285,7 +307,7 @@ import { locale, locales, t } from "#lib/i18n";
 
   function previewImport(content: string, preferences = true): void {
     pendingBackup = parseBackup(content);
-    importMode = "merge";
+    importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
     void tick().then(() => document.getElementById("preview-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
@@ -298,6 +320,8 @@ import { locale, locales, t } from "#lib/i18n";
   async function applyImport(): Promise<void> {
     if (!pendingBackup) return;
     const backup = pendingBackup;
+    const recovering = !isSettingsFileValid();
+    if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const previousAutostart = await isEnabled();
     const previousBackground = getSettings().backgroundEnabled;
@@ -308,17 +332,20 @@ import { locale, locales, t } from "#lib/i18n";
         if (backup.settings.startOnLogin) await enable(); else await disable();
         await invoke("set_background_mode", { enabled: backup.settings.backgroundEnabled });
       }
-      await updateSettings((current) => ({
+      const apply = (current: Settings): Settings => ({
         ...current,
         sources: nextSources,
         backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
         startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
         mainBackups: backup.settings.mainBackups ? { ...current.mainBackups, ...backup.settings.mainBackups } : current.mainBackups,
         plugins: backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
-      }));
+      });
+      if (recovering) {
+        const recovery = await restoreInvalidSettings(apply(oldSettings));
+        if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
+      } else await updateSettings(apply);
     } catch (cause) {
       const rollbackErrors: string[] = [];
-      try { await updateSettings(() => oldSettings); } catch (rollback) { rollbackErrors.push(messageOf(rollback)); }
       if (applyPreferences) {
         for (const restore of [
           () => previousAutostart ? enable() : disable(),
@@ -480,6 +507,8 @@ import { locale, locales, t } from "#lib/i18n";
     await loadSettings();
     void refreshInstallerCache();
     backgroundEnabled = getSettings().backgroundEnabled;
+    portableRoot = getSettings().portableRoot ?? "";
+    try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     releaseNotesTranslationEnabled = getSetting("plugins.releaseNotes.enabled") === true;
     releaseNotesTranslationLanguage = (getSetting("plugins.releaseNotes.language") as string) || "en";
@@ -770,6 +799,15 @@ import { locale, locales, t } from "#lib/i18n";
           {/if}
         </div>
       </section>
+      {#if portableSupported}
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading" style="margin-top: 24px;">
+        <h2 id="portable-root-heading">{t("portable.defaultRoot")}</h2>
+        <p>{portableRoot || defaultPortableRoot}</p>
+        <p>{t("portable.defaultRootHint")}</p>
+        <button type="button" onclick={choosePortableRoot}>{t("portable.chooseFolder")}</button>
+        <button type="button" onclick={resetPortableRoot} disabled={!portableRoot}>{t("portable.resetDefault")}</button>
+      </section>
+      {/if}
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading" style="margin-top: 24px;">
         <h2 id="installer-cache-heading">{t("settingsPage.installerCache")}</h2>
         <div class="group-body">
@@ -821,7 +859,7 @@ import { locale, locales, t } from "#lib/i18n";
           {/if}
           <label class="field">{t("settingsPage.importBehavior")}
             <select bind:value={importMode} disabled={busy}>
-              <option value="merge">{t("settingsPage.mergeOption")}</option>
+              <option value="merge" disabled={!isSettingsFileValid()}>{t("settingsPage.mergeOption")}</option>
               <option value="replace">{t("settingsPage.replaceOption")}</option>
             </select>
           </label>
