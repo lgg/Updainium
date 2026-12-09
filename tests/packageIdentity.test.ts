@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {identityFromRow,packageUrl,validPackageSource,installedPackageVersion,nativeUpdateVersion,packageIdentity} from "../src/lib/packageIdentity.ts";
+import {identityFromRow,packageUrl,validPackageSource,installedPackageVersion,nativeUpdateVersion,packageIdentity,nativeActionSupported,validNativeOptions} from "../src/lib/packageIdentity.ts";
 import {createBackup} from "../src/lib/backup.ts";
 test("native identity distinguishes scopes and refuses ambiguous or injected rows",()=>{
 const a=identityFromRow("flatpak",{id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable"})!;
@@ -23,4 +23,13 @@ const id=identityFromRow("apt",{id:"curl:amd64",scope:"system",source:"apt"})!;
 assert.equal(nativeUpdateVersion({manager:"apt",packages:[{id:id.id,source:id.source,scope:id.scope,version:"1:8.0-2"}],truncated:true},id),"1:8.0-2");
 assert.equal(nativeUpdateVersion({manager:"apt",packages:[],truncated:true},id),undefined);
 assert.equal(nativeUpdateVersion({manager:"apt",packages:[],truncated:false},id),null);
+});
+
+test("native install options and actions stay manager-specific",()=>{
+const apt=identityFromRow("apt",{id:"curl:amd64",scope:"system",source:"apt"})!;
+assert.equal(nativeActionSupported(apt,"install"),false);assert.equal(nativeActionSupported(apt,"uninstall"),false);assert.equal(nativeActionSupported(apt,"update"),true);
+const snap=identityFromRow("snap",{id:"hello-world",scope:"system",source:"snap"})!;
+assert.equal(nativeActionSupported(snap,"install"),true);assert.equal(validNativeOptions({channel:"latest/beta"},snap),true);assert.equal(validNativeOptions({channel:"latest/--devmode"},snap),false);assert.equal(validNativeOptions({interactive:true},snap),false);
+const winget=identityFromRow("winget",{id:"Vendor.App",scope:"user",source:"winget"})!;
+assert.equal(validNativeOptions({installVersion:"1.2.3"},winget),true);assert.equal(validNativeOptions({installVersion:"--force"},winget),false);assert.equal(validNativeOptions({channel:"latest/beta"},winget),false);
 });

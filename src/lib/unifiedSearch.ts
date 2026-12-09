@@ -18,5 +18,22 @@ export async function searchSelected<T>(sources:readonly string[],query:string,r
 }
 export function nativeSearchRows(result:NativeQueryResult,manager:string){
   if(result.manager!==manager||!Array.isArray(result.packages))throw new Error("Invalid native search response.");
-  return result.packages.filter(row=>typeof row.id==="string"&&row.id.length<=256).slice(0,250);
+  return result.packages.filter(row=>typeof row.id==="string"&&row.id.length<=256).slice(0,1000);
+}
+
+export class SearchCache<T>{
+  private entries=new Map<string,{value:T;expires:number}>();
+  constructor(private readonly capacity=12,private readonly ttl=120000,private readonly clock=Date.now){}
+  get(source:string,query:string):T|undefined{
+    const key=JSON.stringify([source,query]),entry=this.entries.get(key);
+    if(!entry)return;
+    if(entry.expires<=this.clock()){this.entries.delete(key);return;}
+    this.entries.delete(key);this.entries.set(key,entry);return entry.value;
+  }
+  put(source:string,query:string,value:T){
+    const key=JSON.stringify([source,query]);this.entries.delete(key);
+    this.entries.set(key,{value,expires:this.clock()+this.ttl});
+    while(this.entries.size>this.capacity){const oldest=this.entries.keys().next();if(oldest.done)break;this.entries.delete(oldest.value);}
+  }
+  clear(){this.entries.clear();}
 }

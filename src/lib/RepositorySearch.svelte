@@ -5,7 +5,7 @@
   import {t} from "./i18n";
   import {searchMode,searchEnabled,parseRepositorySearch,type ProviderPage,type RepositorySearchMode} from "./releaseHistory";
   import {managerEnabled,type NativeQueryResult,type NativePackage,type PackageIdentity,identityFromRow,nativeActionSupported} from "./packageIdentity";
-  import {searchSelected,nativeSearchRows,type SearchOutcome} from "./unifiedSearch";
+  import {searchSelected,nativeSearchRows,SearchCache,type SearchOutcome} from "./unifiedSearch";
   let {onSelect,onTrack}:{onSelect:(url:string)=>void;onTrack?:(items:PackageIdentity[])=>Promise<void>}=$props();
   type Manager={id:string;platformSupported:boolean;executableFound:boolean;capabilities:string[]};
   type GithubResult=ReturnType<typeof parseRepositorySearch>;
@@ -17,6 +17,8 @@
   let results=$state<SearchOutcome<Result>[]>([]);
   let generation=0,disposed=false;
   const requests=new Set<string>();
+  const cache=new SearchCache<Result>();
+  let nativePages=$state<Record<string,number>>({});
   const nativeSources=$derived(managers.filter(row=>row.platformSupported&&row.executableFound&&row.capabilities.includes("search")&&managerEnabled(getSettings().plugins.nativeManagers,row.id)));
   const available=$derived([...(searchEnabled(mode,token)?["github"]:[]),...nativeSources.map(row=>row.id)]);
   function cancel(){
@@ -32,7 +34,7 @@
       if(native.status==="fulfilled")managers=native.value;else error=String(native.reason);
       ready=true;
     });
-    return()=>{disposed=true;cancel();};
+    return()=>{disposed=true;cancel();cache.clear();};
   });
   async function changeMode(value:string){
     cancel();
@@ -41,10 +43,13 @@
   }
   async function nativeRequest(source:string,value:string):Promise<Result>{
     if(!managerEnabled(getSettings().plugins.nativeManagers,source))throw new Error(t("nativeManagers.disabled"));
-    const requestId=crypto.randomUUID();requests.add(requestId);
+    const cached=cache.get(source,value);if(cached)return cached;
+    const requestId=crypto.randomUUID();requests.add(requestId);const requestGeneration=generation;
     try{
       const data=await invoke<NativeQueryResult>("query_package_manager",{manager:source,request:{kind:"search",query:value},requestId});
-      return {kind:"native",rows:nativeSearchRows(data,source),partial:data.truncated||data.packages.length>250};
+      const result:Result={kind:"native",rows:nativeSearchRows(data,source),partial:data.truncated||data.packages.length>1000};
+      if(!disposed&&generation===requestGeneration&&managerEnabled(getSettings().plugins.nativeManagers,source)&&!result.partial)cache.put(source,value,result);
+      return result;
     }finally{requests.delete(requestId);}
   }
   async function githubRequest(value:string,nextPage:number):Promise<Result>{
@@ -55,7 +60,7 @@
     if(busy||!ready||!query.trim())return;
     const value=query.trim(),sources=chosen.filter(id=>available.includes(id));
     if(!sources.length)return;
-    const request=++generation;busy=true;error="";results=[];activeQuery=value;page=1;
+    const request=++generation;busy=true;error="";results=[];nativePages={};activeQuery=value;page=1;
     const active=()=>!disposed&&generation===request;
     try{await searchSelected<Result>(sources,value,(source,q)=>source==="github"?githubRequest(q,1):nativeRequest(source,q),active,result=>{results=[...results,result];});}
     catch(cause){if(active())error=String(cause);}
@@ -78,7 +83,7 @@
     busy=true;error="";
     try{await onTrack([identity]);}catch(cause){error=String(cause);}finally{busy=false;}
   }
-  function close(){cancel();opened=false;results=[];activeQuery="";error="";}
+  function close(){cancel();cache.clear();opened=false;results=[];nativePages={};activeQuery="";error="";}
 </script>
 <section class="repository-search">
   <button type="button" class="link" aria-expanded={opened} onclick={()=>opened?close():opened=true}>{t("unifiedSearch.title")}</button>
@@ -108,7 +113,8 @@
       {:else}
         {#if outcome.value.partial}<p>{t("nativeManagers.truncated")}</p>{/if}
         {#if !outcome.value.rows.length}<p>{t("repositorySearch.noResults")}</p>{/if}
-        <ul>{#each outcome.value.rows as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t("unifiedSearch.trackScope",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
+        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t("unifiedSearch.trackScope",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
+        {#if outcome.value.rows.length>50}<div class="pager"><button type="button" disabled={busy||(nativePages[outcome.source]??1)<=1} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)-1}}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page:nativePages[outcome.source]??1})}</span><button type="button" disabled={busy||(nativePages[outcome.source]??1)*50>=outcome.value.rows.length} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)+1}}>{t("repositorySearch.next")}</button></div>{/if}
       {/if}</section>
     {/each}
   {/if}
