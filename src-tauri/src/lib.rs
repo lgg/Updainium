@@ -12,6 +12,7 @@ use std::{
 };
 pub mod archive;
 mod provider_http;
+mod private_provider;
 mod backup;
 mod cache_permissions;
 mod deep_link;
@@ -322,6 +323,9 @@ pub fn run() {
             github::github_api_token_save,
             github::github_api_token_clear,
             github::github_api_token_validate,
+            private_provider::private_provider_save,
+            private_provider::private_provider_status,
+            private_provider::private_provider_clear,
             get_platform,
             set_background_mode,
             set_tray_update_status,
@@ -645,20 +649,22 @@ fn token_for_host<'a>(url: &reqwest::Url, token: Option<&'a str>) -> Option<&'a 
 #[tauri::command]
 async fn fetch_release_metadata(
     api_urls: Vec<String>,
+    private_access: Option<private_provider::PrivateAccess>,
     token_state: tauri::State<'_, github::ApiTokenState>,
     cache: tauri::State<'_, provider_http::PageCache>,
 ) -> Result<serde_json::Value, String> {
-    provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking)
+    provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access)
         .await.map(|page| page.payload)
 }
 
 #[tauri::command]
 async fn fetch_repository_icon(
     api_url: String,
+    private_access: Option<private_provider::PrivateAccess>,
     token_state: tauri::State<'_, github::ApiTokenState>,
     cache: tauri::State<'_, provider_http::PageCache>,
 ) -> Result<Option<String>, String> {
-    let payload = provider_http::fetch_page(&cache, &token_state, vec![api_url], provider_http::Mode::PublicTracking)
+    let payload = provider_http::fetch_page(&cache, &token_state, vec![api_url], provider_http::Mode::PublicTracking,private_access)
         .await?.payload;
     let icon_url = payload.get("avatar_url").and_then(serde_json::Value::as_str)
         .or_else(|| payload.get("owner").and_then(|owner| owner.get("avatar_url")).and_then(serde_json::Value::as_str));
@@ -1433,12 +1439,14 @@ fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option
 }
 
 #[tauri::command]
-async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String) -> Result<DownloadedAsset, String> {
+async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
     const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
     const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
     let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
+    let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(app.state::<github::ApiTokenState>().inner()).await?)}else{None};
     let digest = normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
     let name = verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
     let directory = cache_directory(&app)?;
@@ -1451,8 +1459,9 @@ async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: S
     }
     let limit = CACHE_LIMIT.saturating_sub(used).min(ASSET_LIMIT);
     if limit == 0 { return Err("Automatic download cache budget is exhausted.".into()); }
-    let mut response = https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium")
-        .send().await.map_err(|e|e.without_url().to_string())?.error_for_status().map_err(|e|e.without_url().to_string())?;
+    let mut response = if let (Some(scope),Some(credential))=(&private_scope,&credential){
+        private_provider::download(scope,credential,parsed,None,None).await?
+    }else{https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium").send().await.map_err(|e|e.without_url().to_string())?}.error_for_status().map_err(|e|e.without_url().to_string())?;
     if response.content_length().is_some_and(|size|size > limit) { return Err("Automatic download exceeds the cache budget.".into()); }
     let destination = directory.join(&name);
     let temporary = directory.join(format!(".{name}.download"));
@@ -1497,7 +1506,7 @@ async fn download_release_asset(
     source_id: Option<String>,
     previous_path: Option<String>,
 ) -> Result<DownloadedAsset, String> {
-    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path).await
+    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,None).await
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
@@ -1570,9 +1579,12 @@ async fn download_release_asset_resilient(
     max_retries: Option<u32>,
     source_id: Option<String>,
     previous_path: Option<String>,
+    private_access: Option<private_provider::PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
     let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
+    let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(scope.credential(app.state::<github::ApiTokenState>().inner()).await?)}else{None};
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
     let safe_name = verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
 
@@ -1663,7 +1675,13 @@ async fn download_release_asset_resilient(
             }
         }
 
-        let mut response = match request.send().await {
+        let response_result=if let (Some(scope),Some(credential))=(&private_scope,&credential){
+            // Authentication failures or ambiguous redirects are never retried anonymously.
+            let range=(received>0).then(||format!("bytes={received}-"));
+            let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
+            Ok(private_provider::download(scope,credential,parsed_url.clone(),range,validator).await?)
+        }else{request.send().await};
+        let mut response = match response_result {
             Ok(resp) => resp,
             Err(error) => {
                 if attempt >= max_retries {

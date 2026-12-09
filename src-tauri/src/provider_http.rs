@@ -1,4 +1,5 @@
 use crate::github::{self, ApiTokenState};
+use crate::private_provider::{self, PrivateAccess, Scope, Credential, Provider};
 use reqwest::{header::{HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, ETAG, LINK}, Client, Url};
 use serde::Serialize;
 use serde_json::Value;
@@ -55,10 +56,10 @@ fn validated_url(value: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-fn client() -> Result<Client,String> {
+fn client(private: bool) -> Result<Client,String> {
     Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() < 4 && attempt.url().scheme() == "https" &&
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if !private && attempt.previous().len() < 4 && attempt.url().scheme() == "https" &&
                 attempt.url().username().is_empty() && attempt.url().password().is_none() &&
                 attempt.previous().first().is_some_and(|url| url.origin() == attempt.url().origin()) {
                 attempt.follow()
@@ -123,7 +124,8 @@ impl Failure {
     }
 }
 
-async fn fetch_one(state: &mut State, client: &Client, url: Url, token: Option<&str>, search: bool) -> Result<Page,Failure> {
+async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool) -> Result<Page,Failure> {
+    let token=credential.map(|value|value.token.as_str());
     let key = format!("{}|{}",url.as_str(),auth_scope(token));
     let budget = rate_key(&url,token,search);
     if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
@@ -141,7 +143,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, token: Option<&
     }
     let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
     let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
-    if let Some(token) = token { request = request.bearer_auth(token); }
+    if let Some(credential) = credential { request = private_provider::apply(request,credential); }
     if let Some(entry) = &old {
         if let Some(etag) = &entry.etag { request = request.header(IF_NONE_MATCH,etag.clone()); }
         if let Some(modified) = &entry.last_modified { request = request.header(IF_MODIFIED_SINCE,modified.clone()); }
@@ -200,14 +202,20 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, token: Option<&
     Ok(page)
 }
 
-pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<String>, mode: Mode) -> Result<Page,String> {
+pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<String>, mode: Mode, private_access: Option<PrivateAccess>) -> Result<Page,String> {
     if urls.is_empty() || urls.len() > 5 { return Err("Invalid provider endpoint list.".into()); }
     let urls = urls.iter().map(|value| validated_url(value)).collect::<Result<Vec<_>,_>>()?;
     let search = matches!(mode,Mode::Search{..});
     if search && urls.iter().any(|url| !github_url(url) || url.path() != "/search/repositories") {
         return Err("Invalid GitHub search endpoint.".into());
     }
-    let token = if urls.iter().any(github_url) {
+    let private_scope=private_access.as_ref().map(Scope::from_access).transpose()?;
+    if let Some(scope)=&private_scope {
+        if search {return Err("Private repository search is not enabled.".into());}
+        for url in &urls {scope.validate_metadata(url)?;}
+    }
+    let private_credential=if let Some(scope)=&private_scope{Some(scope.credential(tokens).await?)}else{None};
+    let token = if private_scope.is_none() && urls.iter().any(github_url) {
         match github::api_token(tokens.clone()).await {
             Ok(token) => token,
             Err(_) if matches!(mode,Mode::PublicTracking) => None,
@@ -217,14 +225,15 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     if let Mode::Search {allow_anonymous:false} = mode {
         if token.is_none() { return Err("Configure a GitHub API token or explicitly enable anonymous search.".into()); }
     }
-    let client = client()?;
+    let public_credential=token.map(|token|Credential{provider:Provider::Github,token});
+    let client = client(private_scope.is_some())?;
     // One bounded request at a time: duplicate callers use the cached page, and concurrent
     // refreshes cannot race past the provider's recorded rate-limit state.
     let mut state = cache.0.lock().await;
     for url in urls {
-        let credential = if github_url(&url) {token.as_deref()} else {None};
+        let credential = private_credential.as_ref().or_else(|| if github_url(&url) {public_credential.as_ref()} else {None});
         let result = fetch_one(&mut state,&client,url.clone(),credential,search).await;
-        let result = if matches!(result,Err(Failure::Unauthorized)) && credential.is_some() && matches!(mode,Mode::PublicTracking) {
+        let result = if matches!(result,Err(Failure::Unauthorized)) && credential.is_some() && private_scope.is_none() && matches!(mode,Mode::PublicTracking) {
             fetch_one(&mut state,&client,url,None,false).await
         } else {result};
         match result {
@@ -237,9 +246,9 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
 }
 
 #[tauri::command]
-pub async fn fetch_provider_page(api_urls: Vec<String>, token_state: tauri::State<'_, ApiTokenState>,
+pub async fn fetch_provider_page(api_urls: Vec<String>, private_access: Option<PrivateAccess>, token_state: tauri::State<'_, ApiTokenState>,
     cache: tauri::State<'_, PageCache>) -> Result<Page,String> {
-    fetch_page(&cache,&token_state,api_urls,Mode::History).await
+    fetch_page(&cache,&token_state,api_urls,Mode::History,private_access).await
 }
 
 #[tauri::command]
@@ -250,8 +259,10 @@ pub async fn search_github_repositories(query: String, page: u32, allow_anonymou
         return Err("Enter a search query of up to 256 bytes and a valid page.".into());
     }
     let mut url = Url::parse("https://api.github.com/search/repositories").map_err(|_| "Invalid search URL.")?;
-    url.query_pairs_mut().append_pair("q",query).append_pair("per_page","20").append_pair("page",&page.to_string());
-    fetch_page(&cache,&token_state,vec![url.to_string()],Mode::Search{allow_anonymous}).await
+    if query.split_whitespace().any(|term|{let term=term.to_ascii_lowercase();term=="is:private"||term=="visibility:private"}){return Err("Repository search is limited to public repositories.".into());}
+    let public_query=format!("{query} is:public");
+    url.query_pairs_mut().append_pair("q",&public_query).append_pair("per_page","20").append_pair("page",&page.to_string());
+    fetch_page(&cache,&token_state,vec![url.to_string()],Mode::Search{allow_anonymous},None).await
 }
 
 #[cfg(test)]
