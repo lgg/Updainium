@@ -23,7 +23,10 @@ export function nativeSearchRows(result:NativeQueryResult,manager:string){
 
 export class SearchCache<T>{
   private entries=new Map<string,{value:T;expires:number}>();
-  constructor(private readonly capacity=12,private readonly ttl=120000,private readonly clock=Date.now){}
+  private readonly capacity:number;
+  private readonly ttl:number;
+  private readonly clock:()=>number;
+  constructor(capacity=12,ttl=120000,clock=Date.now){this.capacity=Math.max(1,Math.floor(capacity)||1);this.ttl=Math.max(0,ttl);this.clock=clock;}
   get(source:string,query:string):T|undefined{
     const key=JSON.stringify([source,query]),entry=this.entries.get(key);
     if(!entry)return;
