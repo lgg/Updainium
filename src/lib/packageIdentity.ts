@@ -2,7 +2,7 @@ export const managerIds=["winget","msstore","scoop","chocolatey","brew","flatpak
 export type ManagerId=typeof managerIds[number];
 export type PackageIdentity={manager:ManagerId;source:string;scope:"user"|"system"|"unknown";id:string};
 export type InstalledPackage={identity:PackageIdentity;version:string};
-export type ManagerInfo={id:ManagerId;name:string;available:boolean;enabled:boolean;inventory:boolean;search:boolean;contractVersion:number};
+export type ManagerInfo={id:ManagerId;name:string;available:boolean;enabled:boolean;inventory:boolean;search:boolean;updateCheck:boolean;contractVersion:number};
 const atom=(s:unknown):s is string=>typeof s==="string"&&/^[a-z0-9][a-z0-9._+:/@-]{0,255}$/i.test(s)&&!s.includes("..")&&!s.includes("://");
 export function validPackageIdentity(value:unknown):value is PackageIdentity{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;

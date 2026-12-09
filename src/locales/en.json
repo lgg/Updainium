@@ -983,6 +983,12 @@
     "nativeUpdate": "Review native update",
     "nativeUninstall": "Review native uninstall",
     "nativeInstall": "Review native install",
-    "confirm": "Confirm {action} for {id} ({scope}) through {manager}? Native arguments: {command}. Dependencies are handled by the manager; no automatic retry."
+    "confirm": "Confirm {action} for {id} ({scope}) through {manager}? Native arguments: {command}. Dependencies are handled by the manager; no automatic retry.",
+    "checkUpdate": "Check native update",
+    "updateState": {
+      "available": "Update available",
+      "current": "No update reported by the manager",
+      "unknown": "Update status unknown"
+    }
   }
 }

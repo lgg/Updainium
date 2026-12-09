@@ -11,3 +11,5 @@ Remaining implementation: authenticated private repository release and asset dow
 Subsequent code review added bounded APT and Homebrew search, selected enabled-source search with per-source errors, and native plan revalidation. Native update detection and the remaining cross-platform/private-repository requirements are still open. No CI or publication claim is made.
 
 Native operation recovery now uses a device-local interlock before process execution and requires explicit acknowledgment for unknown outcomes. Added journal persistence and damaged-journal regression fixtures. Native process termination after an OS crash and actual manager behavior still require platform verification.
+
+Added opt-in native update checks for APT, Flatpak, Homebrew and Pacman, surfaced through adapter capabilities in package detail, library badge and CLI. Unsupported adapters must not claim update availability. Native smoke verification remains outstanding.

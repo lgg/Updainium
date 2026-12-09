@@ -369,6 +369,24 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   );
   const selectedSource = $derived(sources.find((source) => source.id === selectedSourceId));
   let nativeActions=$state<string[]>([]);
+  type NativeUpdate={state:"available"|"current"|"unknown";installedVersion:string|null;candidateVersion:string|null};
+  let nativeUpdateChecks=$state<Record<string,NativeUpdate>>({});
+  let nativeUpdateBusy=$state<string|null>(null);
+  async function checkNativeUpdate(source:TrackedSource){
+    if(!source.package||nativeUpdateBusy||anyOperationInFlight()||updateAllInProgress||installedChecks.has(source.id))return;
+    const identity=source.package;nativeUpdateBusy=source.id;
+    delete nativeUpdateChecks[source.id];
+    try{
+      const result=await invoke<NativeUpdate>("package_manager_check_update",{identity});
+      if(!pageDisposed&&sources.some(item=>item.id===source.id&&item.url===source.url)){
+        nativeUpdateChecks[source.id]=result;
+        installedVersions[source.id]=result.installedVersion;
+        installedObservedAt[source.id]=Date.now();
+        await persistSources();
+      }
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{nativeUpdateBusy=null;}
+  }
   $effect(()=>{
     const identity=selectedSource?.package;
     const blocked=nativePending!==null||nativeJournalError!==""||nativeBusy;
@@ -659,14 +677,15 @@ const downloadStatusLabel = $derived(
     finally{await refreshNativePending();nativeBusy=false;}
   }
   async function nativePackageAction(source:TrackedSource,action:"install"|"update"|"uninstall"){
-    if(!source.package||nativeBusy||nativePending||nativeJournalError||anyOperationInFlight()||unresolvedInstaller()||!isSettingsFileValid())return;
+    if(!source.package||nativeBusy||nativeUpdateBusy||nativePending||nativeJournalError||anyOperationInFlight()||updateAllInProgress||unresolvedInstaller()||!isSettingsFileValid())return;
     nativeBusy=true;
     try{
       const plan=await invoke<NativePlan>("package_manager_plan",{identity:source.package,action});
       if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:plan.command.join(" ")}))))return;
       if(unresolvedInstaller()||!sources.some(item=>item.id===source.id&&item.url===source.url))return;
       const result=await operationCoordinator.run(source.id,action,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("package_manager_apply",{token:plan.token}));
-      installedVersions[source.id]=result.installedVersion;
+      installedVersions[source.id]=result.outcome==="completed"?result.installedVersion:undefined;
+      delete nativeUpdateChecks[source.id];
       installedObservedAt[source.id]=Date.now();
       await recordOperation(source,action,result.outcome,plan.from,result.installedVersion,result.outcome==="completed"?undefined:result.message);
       await persistSources();
@@ -1798,6 +1817,7 @@ const downloadStatusLabel = $derived(
   async function checkInstalledImpl(source: TrackedSource, isCurrent: () => boolean): Promise<void> {
     installedCheckErrors = installedCheckErrors.filter((id) => id !== source.id);
     if(source.package){
+      delete nativeUpdateChecks[source.id];
       installedVersions[source.id]=undefined;
       try{
         const version=await invoke<string|null>("package_manager_installed",{identity:source.package});
@@ -1984,11 +2004,11 @@ const downloadStatusLabel = $derived(
     await recordOperation(source,pending.operation,"reconciliation-required",pending.from,pending.to);
   }
   function operationInFlight(source: TrackedSource): boolean {
-    return nativeBusy || Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return nativeBusy || nativeUpdateBusy!==null || Boolean(pendingExternalInstall(currentOperationHistory(),source.id)) || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
-    return nativeBusy || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return nativeBusy || nativeUpdateBusy!==null || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
@@ -2129,6 +2149,7 @@ const downloadStatusLabel = $derived(
   }
 
   function hasUpdate(source: TrackedSource): boolean {
+    if(source.package)return nativeUpdateChecks[source.id]?.state==="available"&&!isIgnored(source);
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
@@ -2322,6 +2343,7 @@ const downloadStatusLabel = $derived(
     delete portableStates[source.id];
     delete installedVersions[source.id];
     delete installedObservedAt[source.id];
+    delete nativeUpdateChecks[source.id];
     const nextSelection = new Set(selectedAppIds);
     nextSelection.delete(source.id);
     selectedAppIds = nextSelection;
@@ -3142,7 +3164,13 @@ const downloadStatusLabel = $derived(
           <h1 id="package-title">{pkg.id}</h1>
           <p>{pkg.manager} · {pkg.source} · {pkg.scope}</p>
           <p>{t("packageManagers.installed")}: {installedVersions[selectedSource.id]??t("packageManagers.unknown")}</p>
-          {#if nativeActions.length}
+          {#if nativeActions.includes("check-update")}
+            <button type="button" disabled={nativeUpdateBusy!==null||installedChecks.has(selectedSource.id)||anyOperationInFlight()||updateAllInProgress} onclick={()=>checkNativeUpdate(selectedSource!)}>{t("packageManagers.checkUpdate")}</button>
+            {#if nativeUpdateChecks[selectedSource.id]}
+              <p>{t("packageManagers.updateState."+nativeUpdateChecks[selectedSource.id].state)} {nativeUpdateChecks[selectedSource.id].candidateVersion??""}</p>
+            {/if}
+          {/if}
+          {#if nativeActions.some(action=>action!=="check-update")}
             {#if installedVersions[selectedSource.id]}
               {#if nativeActions.includes("update")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"update")}>{t("packageManagers.nativeUpdate")}</button>{/if}
               {#if nativeActions.includes("uninstall")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"uninstall")}>{t("packageManagers.nativeUninstall")}</button>{/if}
