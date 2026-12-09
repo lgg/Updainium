@@ -59,6 +59,7 @@ fn identity_key(p:&PackageIdentity)->(String,String,String,String){
 fn same_identity(a:&PackageIdentity,b:&PackageIdentity)->bool{identity_key(a)==identity_key(b)}
 fn same_installation_slot(a:&PackageIdentity,b:&PackageIdentity)->bool{
     same_identity(a,b)||(a.manager=="dnf"&&b.manager=="dnf"&&a.scope==b.scope&&a.id==b.id)||
+        (matches!(a.manager.as_str(),"pacman"|"aur")&&matches!(b.manager.as_str(),"pacman"|"aur")&&a.scope=="system"&&b.scope=="system"&&a.id==b.id)||
         (matches!(a.manager.as_str(),"winget"|"msstore")&&a.manager==b.manager&&a.source==b.source&&a.id.eq_ignore_ascii_case(&b.id)&&(a.scope=="unknown"||b.scope=="unknown"))
 }
 fn normalize_rows(mut rows:Vec<InstalledPackage>,manager:&str,limit:usize)->Result<Vec<InstalledPackage>,String>{
@@ -81,14 +82,33 @@ pub fn search_at(dir:&Path,manager:&str,enabled:&[String],term:&str)->Result<Vec
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct SearchResult{pub manager:String,pub items:Vec<InstalledPackage>,pub error:Option<String>}
-fn search_many_with(managers:&[String],enabled:&[String],query:impl Fn(&str)->Result<Vec<InstalledPackage>,String>)->Result<Vec<SearchResult>,String>{
+const SEARCH_PARALLELISM:usize=3;
+fn search_many_with(managers:&[String],enabled:&[String],query:impl Fn(&str)->Result<Vec<InstalledPackage>,String>+Sync)->Result<Vec<SearchResult>,String>{
     if managers.is_empty()||managers.len()>28{return Err("Select between one and twenty-eight package sources.".into());}
     let mut seen=std::collections::HashSet::new();
     if managers.iter().any(|id|!seen.insert(id)||!enabled.contains(id)){return Err("Search sources must be unique and enabled on this device.".into());}
-    Ok(managers.iter().map(|manager|match query(manager){
-        Ok(items)=>SearchResult{manager:manager.clone(),items,error:None},
-        Err(error)=>SearchResult{manager:manager.clone(),items:vec![],error:Some(error)}
-    }).collect())
+    let flag=runner::cancel_flag().unwrap_or_else(||Arc::new(AtomicBool::new(false)));
+    let mut results=Vec::with_capacity(managers.len());
+    for batch in managers.chunks(SEARCH_PARALLELISM){
+        std::thread::scope(|scope|{
+            let workers:Vec<_>=batch.iter().map(|manager|{
+                let query=&query;let flag=flag.clone();
+                let worker=scope.spawn(move||runner::with_cancel(flag,||{
+                    if runner::cancelled(){return Err("Package query cancelled.".into());}
+                    query(manager)
+                }));
+                (manager,worker)
+            }).collect();
+            for (manager,worker) in workers{
+                let outcome=worker.join().unwrap_or_else(|_|Err("Package source query failed.".into()));
+                results.push(match outcome{
+                    Ok(items)=>SearchResult{manager:manager.clone(),items,error:None},
+                    Err(error)=>SearchResult{manager:manager.clone(),items:vec![],error:Some(error)}
+                });
+            }
+        });
+    }
+    Ok(results)
 }
 pub fn search_many(managers:&[String],enabled:&[String],term:&str)->Result<Vec<SearchResult>,String>{
     search_many_with(managers,enabled,|manager|search(manager,enabled,term))
@@ -329,16 +349,33 @@ mod tests{
     }
     #[test]fn multi_source_queries_preserve_success_and_do_not_query_disabled_sources(){
         let selected=vec!["apt".to_owned(),"dnf".to_owned()];
-        let called=std::cell::RefCell::new(Vec::new());
+        let called=Mutex::new(Vec::new());
         let results=search_many_with(&selected,&selected,|id|{
-            called.borrow_mut().push(id.to_owned());
+            called.lock().unwrap().push(id.to_owned());
             if id=="dnf"{return Err("fixture unavailable".into());}
             Ok(vec![package("apt","dpkg","system","example","1").unwrap()])
         }).unwrap();
-        assert_eq!(called.into_inner(),selected);
+        let mut called=called.into_inner().unwrap();called.sort();
+        assert_eq!(called,selected);
         assert_eq!(results[0].items.len(),1);
         assert_eq!(results[1].error.as_deref(),Some("fixture unavailable"));
         assert!(search_many_with(&selected,&selected[..1],|_|panic!("disabled source executed")).is_err());
+    }
+    #[test]fn selected_search_is_bounded_and_preserves_input_order(){
+        let ids=(0..8).map(|i|format!("source-{i}")).collect::<Vec<_>>();
+        let active=std::sync::atomic::AtomicUsize::new(0);
+        let peak=std::sync::atomic::AtomicUsize::new(0);
+        let result=search_many_with(&ids,&ids,|_|{
+            let count=active.fetch_add(1,Ordering::SeqCst)+1;
+            peak.fetch_max(count,Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(10));
+            active.fetch_sub(1,Ordering::SeqCst);
+            Ok(vec![])
+        }).unwrap();
+        assert!(peak.load(Ordering::SeqCst)<=SEARCH_PARALLELISM);
+        assert_eq!(result.into_iter().map(|row|row.manager).collect::<Vec<_>>(),ids);
+        let cancelled=runner::with_cancel(Arc::new(AtomicBool::new(true)),||search_many_with(&ids,&ids,|_|panic!("cancelled source executed"))).unwrap();
+        assert!(cancelled.iter().all(|row|row.error.as_deref()==Some("Package query cancelled.")));
     }
     #[test]fn case_insensitive_windows_identity_preserves_scope(){
         let a=package("winget","winget","user","Vendor.App","1").unwrap();

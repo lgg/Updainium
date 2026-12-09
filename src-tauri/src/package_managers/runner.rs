@@ -9,6 +9,7 @@ pub fn with_cancel<T>(flag:Arc<AtomicBool>,work:impl FnOnce()->T)->T{
     let _restore=RestoreCancel(previous);
     work()
 }
+pub fn cancel_flag()->Option<Arc<AtomicBool>>{QUERY_CANCEL.with(|slot|slot.borrow().clone())}
 pub fn cancelled()->bool{QUERY_CANCEL.with(|slot|slot.borrow().as_ref().is_some_and(|flag|flag.load(Ordering::Acquire)))}
 pub struct TempDir(PathBuf);
 impl TempDir{

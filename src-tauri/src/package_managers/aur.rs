@@ -1,7 +1,7 @@
 use super::*;
 // Foreign packages in pacman's database are not proof of AUR provenance.
 pub const ADAPTER:Adapter=Adapter{id:"aur",name:"AUR helper",os:"linux",executables:&["paru","yay"],inventory:Some(inventory),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:None};
-fn valid_name(id:&str)->bool{atom(id)&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b))}
+fn valid_name(id:&str)->bool{atom(id)&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+@".contains(&b))}
 fn valid_record(p:&PackageIdentity)->bool{valid_identity(p)&&p.manager=="aur"&&p.scope=="system"&&matches!(p.source.as_str(),"aur"|"foreign")&&valid_name(&p.id)}
 fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
     if !valid_name(term){return Err("AUR search requires a literal package-name fragment.".into());}
@@ -17,7 +17,7 @@ fn parse_search(output:&str,term:&str)->Result<Vec<InstalledPackage>,String>{
         let target=fields.next().ok_or("Invalid AUR search row.")?;
         let id=target.strip_prefix("aur/").ok_or("AUR helper returned an unsupported search result or diagnostic.")?;
         let version=fields.next().ok_or("Missing AUR version.")?;
-        if !atom(id)||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b)){return Err("Invalid AUR package ID.".into());}
+        if !atom(id)||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+@".contains(&b)){return Err("Invalid AUR package ID.".into());}
         if id.to_ascii_lowercase().contains(term){
             result.push(package("aur","aur","system",id,version).ok_or("Invalid AUR result.")?);
         }

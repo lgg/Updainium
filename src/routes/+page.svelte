@@ -761,7 +761,7 @@ const downloadStatusLabel = $derived(
     try{
       const review=await invoke<{program:"yay"|"paru";command:string[];candidate:string;installedVersion:string|null}>("package_manager_aur_review",{identity:source.package});
       if(nativePolicyBlocked(source,review.candidate)){showSnackbar(t("packageManagers.policyBlocked"),6000,"error");return;}
-      if(!["yay","paru"].includes(review.program)||review.command.some(arg=>!/^[A-Za-z0-9._+-]+$/.test(arg)))throw Error(t("packageManagers.invalidOptions"));
+      if(!["yay","paru"].includes(review.program)||review.command.some(arg=>!/^[A-Za-z0-9._+@-]+$/.test(arg)))throw Error(t("packageManagers.invalidOptions"));
       const command=[review.program,...review.command].join(" ");
       if(!(await requestConfirm(t("packageManagers.aurCommandConfirm",{command,version:review.candidate,installed:review.installedVersion??t("packageManagers.unknown")}),{actionLabel:t("packageManagers.copyCommand")})))return;
       await navigator.clipboard.writeText(command);
@@ -3330,7 +3330,7 @@ const downloadStatusLabel = $derived(
           {/if}
           {#if selectedSource.package.manager==="aur"}
             <p>{t("packageManagers.aurReviewHint")}</p>
-            {#if ["aur","foreign"].includes(selectedSource.package.source)&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,255}$/.test(selectedSource.package.id)}
+            {#if ["aur","foreign"].includes(selectedSource.package.source)&&/^[A-Za-z0-9][A-Za-z0-9._+@-]{0,255}$/.test(selectedSource.package.id)}
               <button type="button" onclick={()=>openDetailLink("https://aur.archlinux.org/packages/"+encodeURIComponent(selectedSource!.package!.id))}>{t("packageManagers.aurReview")}</button>
               {#if nativeActions.includes("review-manual")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>reviewAurCommand(selectedSource!)}>{t("packageManagers.aurCommand")}</button>{/if}
             {/if}
