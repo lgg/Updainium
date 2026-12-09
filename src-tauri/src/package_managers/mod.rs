@@ -1,4 +1,5 @@
 mod runner;
+mod operations;
 mod winget;
 mod scoop;
 mod chocolatey;
@@ -23,7 +24,7 @@ pub struct PackageIdentity{pub manager:String,pub source:String,pub scope:String
 pub struct InstalledPackage{pub identity:PackageIdentity,pub version:String}
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub contract_version:u32}
+pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub search:bool,pub contract_version:u32}
 pub struct Adapter{pub id:&'static str,pub name:&'static str,pub os:&'static str,pub executables:&'static [&'static str],pub inventory:Option<fn(&Path)->Result<Vec<InstalledPackage>,String>>}
 fn adapters()->Vec<Adapter>{vec![winget::ADAPTER,winget::STORE,scoop::ADAPTER,chocolatey::ADAPTER,brew::ADAPTER,flatpak::ADAPTER,snap::ADAPTER,apt::ADAPTER,dnf::ADAPTER,pacman::ADAPTER,aur::ADAPTER,macports::ADAPTER]}
 fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+:/@".contains(&b))&&!s.contains("..")&&!s.contains("://")}
@@ -43,9 +44,9 @@ pub fn enabled_from_settings(dir:&Path)->Result<Vec<String>,String>{
     Ok(root["plugins"]["packageManagers"]["enabled"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned)).collect())
 }
 pub fn discover(enabled:&[String])->Vec<ManagerInfo>{
-    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),contract_version:CONTRACT_VERSION}).collect()
+    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.id=="flatpak",contract_version:CONTRACT_VERSION}).collect()
 }
-fn inventory(manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,String>{
+pub fn inventory(manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,String>{
     if !enabled.iter().any(|s|s==manager){return Err("Enable this package manager on this device first.".into());}
     let adapter=adapters().into_iter().find(|a|a.id==manager&&a.os==std::env::consts::OS).ok_or("Package manager is not supported on this platform.")?;
     let list=adapter.inventory.ok_or("Reliable inventory is not implemented for this manager.")?;
@@ -81,4 +82,19 @@ mod tests{
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}
     #[test]fn disabled_inventory_does_not_execute(){assert!(inventory("apt",&[]).unwrap_err().contains("Enable"));}
+}
+
+pub use operations::{package_manager_plan,package_manager_apply,PackageOperations};
+#[tauri::command]
+pub async fn package_manager_search(app:tauri::AppHandle,manager:String,query:String)->Result<Vec<InstalledPackage>,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    let enabled=enabled_from_settings(&dir)?;
+    if !enabled.iter().any(|id|id==&manager){return Err("Enable the package manager on this device first.".into());}
+    if manager!="flatpak"||std::env::consts::OS!="linux"{return Err("Search is not available for this adapter.".into());}
+    let query=query.trim().to_ascii_lowercase();
+    if query.len()<2||query.len()>128||query.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        let exe=runner::find(&["flatpak"]).ok_or("Flatpak executable is not available.")?;
+        flatpak::search(&exe,&query)
+    }).await.map_err(|_|"Package search task failed.")?
 }

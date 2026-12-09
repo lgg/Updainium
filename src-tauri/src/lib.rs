@@ -318,6 +318,9 @@ pub fn run() {
             package_managers::package_manager_discover,
             package_managers::package_manager_inventory,
             package_managers::package_manager_installed,
+            package_managers::package_manager_search,
+            package_managers::package_manager_plan,
+            package_managers::package_manager_apply,
             get_platform,
             set_background_mode,
             set_tray_update_status,
@@ -355,6 +358,7 @@ pub fn run() {
             clear_installer_cache
         ])
         .manage(DownloadsState::default())
+        .manage(package_managers::PackageOperations::default())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -973,6 +973,11 @@
     "unknown": "Unknown or not in inventory",
     "inventoryOnly": "This adapter currently tracks inventory only. Package modifications and update availability are not implemented.",
     "refresh": "Refresh observed version",
-    "removeTracking": "Remove tracking (keep package)"
+    "removeTracking": "Remove tracking (keep package)",
+    "search": "Search package IDs",
+    "nativeUpdate": "Review native update",
+    "nativeUninstall": "Review native uninstall",
+    "nativeInstall": "Review native install",
+    "confirm": "Confirm {action} for {id} ({scope}) through {manager}? Native arguments: {command}. Dependencies are handled by the manager; no automatic retry."
   }
 }

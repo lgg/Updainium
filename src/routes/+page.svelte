@@ -620,11 +620,29 @@ const downloadStatusLabel = $derived(
       await updateSettings(current=>({...current,sources:[...sources,...added]}));
       sources=[...sources,...added];
       for(const source of added){
-        installedVersions[source.id]=items.find(item=>packageUrl(item.identity)===source.url)?.version;
-        installedObservedAt[source.id]=Date.now();
+        const version=items.find(item=>packageUrl(item.identity)===source.url)?.version;
+        if(version){installedVersions[source.id]=version;installedObservedAt[source.id]=Date.now();}
       }
       await persistSources();showLibrary();showSnackbar(t("packageManagers.imported",{count:added.length}));
     }finally{adding=false;}
+  }
+  type NativePlan={identity:InstalledPackage["identity"];action:string;from:string|null;command:string[];token:string};
+  let nativeBusy=$state(false);
+  async function nativePackageAction(source:TrackedSource,action:"install"|"update"|"uninstall"){
+    if(!source.package||nativeBusy||anyOperationInFlight()||unresolvedInstaller()||!isSettingsFileValid())return;
+    nativeBusy=true;
+    try{
+      const plan=await invoke<NativePlan>("package_manager_plan",{identity:source.package,action});
+      if(!(await requestConfirm(t("packageManagers.confirm",{action,id:source.package.id,scope:source.package.scope,manager:source.package.manager,command:plan.command.join(" ")}))))return;
+      if(unresolvedInstaller()||!sources.some(item=>item.id===source.id&&item.url===source.url))return;
+      const result=await operationCoordinator.run(source.id,action,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("package_manager_apply",{token:plan.token}));
+      installedVersions[source.id]=result.installedVersion;
+      installedObservedAt[source.id]=Date.now();
+      await recordOperation(source,action,result.outcome,plan.from,result.installedVersion,result.outcome==="completed"?undefined:result.message);
+      await persistSources();
+      showSnackbar(result.message,6000,result.outcome==="completed"?"info":"error");
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{nativeBusy=false;}
   }
   function startAdd(url = ""): void {
     editingSourceId = null;
@@ -1939,7 +1957,7 @@ const downloadStatusLabel = $derived(
   }
 
   function anyOperationInFlight(): boolean {
-    return prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return nativeBusy || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
@@ -3086,7 +3104,10 @@ const downloadStatusLabel = $derived(
           <h1 id="package-title">{pkg.id}</h1>
           <p>{pkg.manager} · {pkg.source} · {pkg.scope}</p>
           <p>{t("packageManagers.installed")}: {installedVersions[selectedSource.id]??t("packageManagers.unknown")}</p>
-          <p>{t("packageManagers.inventoryOnly")}</p>
+          {#if (pkg.manager==="flatpak"&&pkg.scope==="user")||(pkg.manager==="winget"&&pkg.scope!=="unknown")}
+            {#if installedVersions[selectedSource.id]}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"update")}>{t("packageManagers.nativeUpdate")}</button><button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"uninstall")}>{t("packageManagers.nativeUninstall")}</button>
+            {:else if pkg.manager==="flatpak"&&installedVersions[selectedSource.id]===null}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"install")}>{t("packageManagers.nativeInstall")}</button>{/if}
+          {:else}<p>{t("packageManagers.inventoryOnly")}</p>{/if}
           <button type="button" disabled={installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>refreshSource(selectedSource!)}>{t("packageManagers.refresh")}</button>
           <button type="button" disabled={anyOperationInFlight()} onclick={()=>removeSource(selectedSource!)}>{t("packageManagers.removeTracking")}</button>
         </section>

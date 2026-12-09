@@ -65,3 +65,14 @@ pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
         thread::sleep(Duration::from_millis(100));
     }
 }
+
+// Mutations run to process exit, never get force-killed on a read-query timeout,
+// and are never automatically repeated. Native prompts and dependency safeguards
+// remain in the manager. No elevated shell or arbitrary command strings.
+pub fn mutate(exe:&Path,args:&[String])->Result<bool,String>{
+    let mut command=Command::new(exe);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .env("LC_ALL","C").env("LANG","C").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
+    let status=command.status().map_err(|_|"Could not execute the native package manager.")?;
+    Ok(status.success())
+}

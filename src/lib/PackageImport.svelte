@@ -11,6 +11,8 @@
   let busy=$state(false);
   let error=$state("");
   let scanned=$state(false);
+  let searching=$state(false);
+  let searchTerm=$state("");
   let filter=$state("");
   let visible=$derived(items.filter(item=>item.identity.id.toLowerCase().includes(filter.trim().toLowerCase())).slice(0,500));
   let chosen=$derived(selectedPackages(items,selected,new Set(existing)));
@@ -23,8 +25,12 @@
     items=[];selected=new Set();manager=undefined;await discover();
   }
   async function inventory(id:ManagerId){
-    manager=id;items=[];selected=new Set();filter="";scanned=false;
+    manager=id;items=[];selected=new Set();filter="";scanned=false;searching=false;
     items=await invoke<InstalledPackage[]>("package_manager_inventory",{manager:id});scanned=true;
+  }
+  async function search(id:ManagerId){
+    manager=id;items=[];selected=new Set();filter="";scanned=false;searching=true;
+    items=await invoke<InstalledPackage[]>("package_manager_search",{manager:id,query:searchTerm});scanned=true;
   }
   function select(key:string,checked:boolean){const next=new Set(selected);if(checked)next.add(key);else next.delete(key);selected=next;}
 </script>
@@ -32,11 +38,13 @@
   <h2>{t("packageManagers.title")}</h2>
   <p>{t("packageManagers.intro")}</p>
   <button type="button" disabled={busy||disabled} onclick={()=>run(discover)}>{t("packageManagers.discover")}</button>
+  {#if managers.some(m=>m.search&&m.enabled&&m.available)}<input type="search" bind:value={searchTerm} placeholder={t("packageManagers.search")} aria-label={t("packageManagers.search")}/>{/if}
   {#each managers as m (m.id)}
     <div class="manager">
       <strong>{m.name}</strong> <span>{m.available?t("packageManagers.available"):t("packageManagers.unavailable")}</span>
       <label><input type="checkbox" checked={m.enabled} disabled={busy||disabled||!m.available||!m.inventory||m.contractVersion!==1} onchange={e=>{const checked=e.currentTarget.checked;void run(()=>toggle(m.id,checked));}} /> {t("packageManagers.enable")}</label>
       <button type="button" disabled={busy||disabled||!m.available||!m.enabled||!m.inventory||m.contractVersion!==1} onclick={()=>run(()=>inventory(m.id))}>{t("packageManagers.inventory")}</button>
+      {#if m.search}<button type="button" disabled={busy||disabled||!m.enabled||!m.available||searchTerm.trim().length<2} onclick={()=>run(()=>search(m.id))}>{t("packageManagers.search")}</button>{/if}
       {#if !m.inventory}<small>{t("packageManagers.noInventory")}</small>{/if}
     </div>
   {/each}
@@ -51,7 +59,7 @@
       </label>
     {/each}
     {#if visible.length===500}<p>{t("packageManagers.limit")}</p>{/if}
-    <button type="button" disabled={busy||disabled||!chosen.length} onclick={()=>run(async()=>{await onImport(chosen);selected=new Set();})}>{t("packageManagers.import",{count:chosen.length})}</button>
+    <button type="button" disabled={busy||disabled||!chosen.length} onclick={()=>run(async()=>{await onImport(searching?chosen.map(item=>({...item,version:""})):chosen);selected=new Set();})}>{t("packageManagers.import",{count:chosen.length})}</button>
   {/if}
   {#if busy}<p role="status">{t("packageManagers.working")}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
