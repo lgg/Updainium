@@ -32,7 +32,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
-  import { removeTrackedSource } from "#lib/settingsModel";
+  import { removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
   import { registerExternalHandler, notifyExternalReady, externalImportUrls, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
@@ -1116,8 +1116,8 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function withCatalogMutation<T>(mutate:()=>Promise<T>):Promise<T>{
-    if(pageDisposed||catalogMutationInProgress||adding||organizationBusy||anyOperationInFlight()||updateAllInProgress)throw new Error(t("operations.notCompleted"));
+  async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
+    if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
     catalogMutationInProgress=true;
     try{await persistSources(true);return await mutate();}
     finally{catalogMutationInProgress=false;scheduleStatusSave();}
@@ -1581,6 +1581,7 @@ const downloadStatusLabel = $derived(
       const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
       const sourceIdForSave = editingSourceId ?? crypto.randomUUID();
+      if(editingSourceId&&!currentSource)throw new Error(t("external.unknownApp"));
       if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
         const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
@@ -1660,19 +1661,25 @@ const downloadStatusLabel = $derived(
         lastKnownInstalledVersion: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url && (currentSource.appIdentifier ?? "") === appIdentifier ? currentSource.lastKnownInstalledVersion : undefined,
         installedVersionSource: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url && (currentSource.appIdentifier ?? "") === appIdentifier ? currentSource.installedVersionSource : undefined,
       };
-      if (editingSourceId) {
-        const previousSource = sources.find((item) => item.id === editingSourceId);
-        if (!previousSource || installedSignature(previousSource) !== installedSignature(source)) {
-          delete installedVersions[source.id];
-          delete installedObservedAt[source.id];
-          delete portableStates[source.id];
-        }
-        source.iconUrl = previousSource?.url === repo.url ? previousSource.iconUrl : undefined;
-        sources = sources.map((item) => (item.id === editingSourceId ? source : item));
-        selectedSourceId = editingSourceId;
-      } else {
-        sources = [source, ...sources];
-      }
+      const expected=currentSource?JSON.stringify([installedSignature(currentSource),releaseSignature(currentSource)]):undefined;
+      await withCatalogMutation(async()=>{
+        const latest=sources.find(item=>item.id===source.id);
+        if(currentSource&&(!latest||JSON.stringify([installedSignature(latest),releaseSignature(latest)])!==expected))throw new Error(t("operations.notCompleted"));
+        source.iconUrl=latest?.url===repo.url?latest.iconUrl:undefined;
+        source.addedAt=latest?.addedAt??new Date().toISOString();
+        await updateSettings(current=>saveTrackedSource(current,source,currentSource?.url));
+        if(currentSource){
+          if(!latest||installedSignature(latest)!==installedSignature(source)){
+            delete installedVersions[source.id];
+            delete installedObservedAt[source.id];
+            delete portableStates[source.id];
+            installWatches.delete(source.id);
+            deleteResumeSession(source.id);
+          }
+          sources=sources.map(item=>item.id===source.id?source:item);
+          selectedSourceId=source.id;
+        }else sources=[source,...sources];
+      },true);
       const sourceId = source.id;
       editingSourceId = null;
       sourceUrl = "";
@@ -1690,7 +1697,6 @@ const downloadStatusLabel = $derived(
       patternPreviewAssets = null;
       patternPreviewError = "";
       showAddSection = false;
-      await persistSources();
       await Promise.all([checkSource(sourceId), checkInstalled(source)]);
     } catch (error) {
       showSnackbar(messageOf(error), 6000, "error");
@@ -1757,7 +1763,7 @@ const downloadStatusLabel = $derived(
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
     setTrayUpdateStatus(sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&hasUpdate(source)).length);
-    const incomplete = !sources.length||sources.some(source=>installedCheckErrors.includes(source.id)|| (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||["unknown","installed"].includes(nativeVersionState(source,installedVersions[source.id])) : source.releaseCheckSucceeded!==true));
+    const incomplete = !sources.length||sources.some(source=>installedCheckErrors.includes(source.id)|| (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||["unknown","installed","blocked"].includes(nativeVersionState(source,installedVersions[source.id])) : source.releaseCheckSucceeded!==true||isReleaseBlocked(source)));
     showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
 

@@ -79,3 +79,13 @@ export function removeTrackedSource(current:Settings,id:string,expectedUrl:strin
   }
   return {...current,sources,plugins};
 }
+
+/** Validate the current catalog at commit time, never silently overwrite an unrelated source. */
+export function saveTrackedSource(current:Settings,source:TrackedSource,expectedUrl?:string):Settings{
+  const previous=current.sources.find(item=>item.id===source.id);
+  if(expectedUrl===undefined?!!previous:!previous||previous.url!==expectedUrl||!!previous.packageIdentity)throw new Error("The tracked source changed; reopen its details and try again.");
+  if(source.packageIdentity)throw new Error("Use native package import to track a package.");
+  if(current.sources.some(item=>item.id!==source.id&&item.url.toLowerCase()===source.url.toLowerCase()))throw new Error("The repository is already tracked.");
+  if(!previous&&current.sources.length>=1000)throw new Error("The catalog limit of 1000 applications has been reached.");
+  return {...current,sources:previous?current.sources.map(item=>item.id===source.id?source:item):[source,...current.sources]};
+}
