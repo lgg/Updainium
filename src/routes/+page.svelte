@@ -664,7 +664,8 @@ const downloadStatusLabel = $derived(
   }
   let nativeActionId=$state<string|null>(null);
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
-    if(!source.packageIdentity||!validNativeOptions(options,source.packageIdentity)||operationInFlight(source)||checking.includes(source.id))return;
+    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id))return;
+    if(!validNativeOptions(options,source.packageIdentity)){showSnackbar(t("nativeManagers.invalidOptions"),6000,"error");return;}
     try{await updateSettings(current=>({...current,sources:current.sources.map(item=>item.id===source.id&&item.url===source.url?{...item,nativeOptions:options}:item)}));sources=[...getSettings().sources];}
     catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
@@ -675,7 +676,7 @@ const downloadStatusLabel = $derived(
     const target=kind==="update"?source.version:undefined;
     const options=JSON.stringify(source.nativeOptions??{});
     if(installed===undefined||kind==="install"&&installed!==null||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
-    if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??"—"})+(source.nativeOptions?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")))return;
+    if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")))return;
     if(anyOperationInFlight()||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="update"&&sources.find(item=>item.id===source.id)?.version!==target)return;
     nativeActionId=source.id;
     try{
@@ -3208,6 +3209,8 @@ const downloadStatusLabel = $derived(
             {#if selectedSource.error}<p role="alert">{selectedSource.error}</p>{/if}
             <p>{t("nativeManagers.noReleaseAsset")}</p>
             {#if selectedSource.packageIdentity.manager==="winget"}<label>{t("nativeManagers.architecture")}<select disabled={anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.architecture??"auto"} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,architecture:event.currentTarget.value as NativeArchitecture})}>{#each nativeArchitectures as architecture}<option value={architecture}>{architecture}</option>{/each}</select></label><label><input type="checkbox" checked={selectedSource.nativeOptions?.interactive===true} disabled={anyOperationInFlight()||checking.includes(selectedSource.id)} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,interactive:event.currentTarget.checked})}/>{t("nativeManagers.interactive")}</label>{/if}
+            {#if installedVersions[selectedSource.id]===null&&selectedSource.packageIdentity.manager==="winget"}<label>{t("nativeManagers.installVersion")}<input type="text" maxlength="256" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.installVersion??""} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,installVersion:event.currentTarget.value.trim()||undefined})}/></label>{/if}
+            {#if installedVersions[selectedSource.id]===null&&selectedSource.packageIdentity.manager==="snap"}<label>{t("nativeManagers.channel")}<input type="text" maxlength="128" placeholder="latest/stable" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.channel??""} onchange={event=>changeNativeOptions(selectedSource,{channel:event.currentTarget.value.trim()||undefined})}/></label>{/if}
             {#if selectedSource.releaseCheckSucceeded&&selectedSource.version&&installedVersions[selectedSource.id]&&selectedSource.version!==installedVersions[selectedSource.id]}<p>{t("nativeManagers.availableVersion",{version:selectedSource.version})}</p>{#if isReleaseBlocked(selectedSource)}<p>{t("detail.releaseBlocked")}</p>{/if}{:else if selectedSource.releaseCheckSucceeded}<p>{t("nativeManagers.noReportedUpdates")}</p>{/if}
             {#if installedVersions[selectedSource.id]}<button type="button" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>setNativePin(selectedSource,!selectedSource.pinnedVersion)}>{t(selectedSource.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>{/if}
             {#if hasUpdate(selectedSource)}<button type="button" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>skipThisVersion(selectedSource)}>{t("nativeManagers.skip")}</button>{/if}

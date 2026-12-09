@@ -150,7 +150,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
     }
     let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
     let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
-    if let Some(credential) = credential { request = private_provider::apply(request,credential); }
+    if let Some(credential) = credential { request = private_provider::apply(request,credential).map_err(Failure::Other)?; }
     if let Some(entry) = &old {
         if let Some(etag) = &entry.etag { request = request.header(IF_NONE_MATCH,etag.clone()); }
         if let Some(modified) = &entry.last_modified { request = request.header(IF_MODIFIED_SINCE,modified.clone()); }

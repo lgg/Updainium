@@ -56,18 +56,22 @@ export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIde
 export type NativeActionKind="install"|"update"|"uninstall";
 export const nativeArchitectures=["auto","x86","x64","arm64"] as const;
 export type NativeArchitecture=typeof nativeArchitectures[number];
-export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean};
+export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean;installVersion?:string;channel?:string};
+export const nativeVersionValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=256&&/^[A-Za-z0-9][A-Za-z0-9.+~:_-]*$/.test(value);
+export const snapChannelValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9.-]*\/(stable|candidate|beta|edge)$/.test(value);
 export function validNativeOptions(value:unknown,identity:PackageIdentity):value is NativeOptions{
-  if(!value||typeof value!=="object"||Array.isArray(value)||identity.manager!=="winget")return false;
+  if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
-  return Object.keys(row).every(key=>key==="architecture"||key==="interactive")&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean");
+  if(identity.manager==="snap")return Object.keys(row).every(key=>key==="channel")&&(row.channel===undefined||snapChannelValid(row.channel));
+  if(identity.manager!=="winget")return false;
+  return Object.keys(row).every(key=>["architecture","interactive","installVersion"].includes(key))&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean")&&(row.installVersion===undefined||nativeVersionValid(row.installVersion));
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(identity.manager==="winget")return true;
   if(identity.manager==="flatpak")return identity.scope==="user";
   if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop"&&kind==="update";
-  if(identity.manager==="snap")return kind!=="install";
-  return ["apt","homebrew","macports"].includes(identity.manager)||identity.manager==="chocolatey"&&identity.id.toLowerCase()!=="chocolatey"&&kind==="update";
+  if(identity.manager==="snap")return /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/.test(identity.id)&&identity.id.length<=40;
+  return kind==="update"&&(["apt","homebrew","macports"].includes(identity.manager)||identity.manager==="chocolatey"&&identity.id.toLowerCase()!=="chocolatey");
 }
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();

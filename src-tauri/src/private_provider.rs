@@ -119,12 +119,12 @@ impl Scope{
         Ok(Credential{provider:self.provider,token})
     }
 }
-pub fn apply(request:RequestBuilder,credential:&Credential)->RequestBuilder{
+pub fn apply(request:RequestBuilder,credential:&Credential)->Result<RequestBuilder,String>{
     match credential.provider{
-        Provider::Github=>request.bearer_auth(&credential.token),
+        Provider::Github=>Ok(request.bearer_auth(&credential.token)),
         Provider::Gitlab|Provider::Gitea=>{
             let (name,value)=if credential.provider==Provider::Gitlab{("PRIVATE-TOKEN",credential.token.clone())}else{("Authorization",format!("token {}",credential.token))};
-            match reqwest::header::HeaderValue::from_str(&value){Ok(mut header)=>{header.set_sensitive(true);request.header(name,header)},Err(_)=>request.header(name,"\n")}
+            let mut header=reqwest::header::HeaderValue::from_str(&value).map_err(|_|"Invalid provider credential header.".to_string())?;header.set_sensitive(true);Ok(request.header(name,header))
         },
     }
 }
@@ -145,7 +145,7 @@ fn client()->Result<Client,String>{
 async fn verify_account(provider:Provider,base:&Url,token:&str)->Result<String,String>{
     let endpoint=api_root(provider,base)?.join("user").map_err(|_|"Invalid provider account endpoint.")?;
     let credential=Credential{provider,token:token.into()};
-    let mut response=apply(client()?.get(endpoint).header(ACCEPT,"application/json"),&credential).send().await.map_err(|_|"Private provider account request failed.")?;
+    let mut response=apply(client()?.get(endpoint).header(ACCEPT,"application/json"),&credential)?.send().await.map_err(|_|"Private provider account request failed.")?;
     if !response.status().is_success(){return Err(format!("Private provider rejected the account request (HTTP {}).",response.status().as_u16()));}
     let mut data=Vec::new();
     while let Some(chunk)=response.chunk().await.map_err(|_|"Could not read provider account response.")?{
@@ -197,7 +197,7 @@ pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Opti
     let mut url=initial;let mut authenticate=true;
     for _ in 0..6{
         let mut request=client.get(url.clone()).header(ACCEPT,"application/octet-stream");
-        if authenticate{request=apply(request,credential);}
+        if authenticate{request=apply(request,credential).map_err(DownloadError::Rejected)?;}
         if let Some(value)=&range{request=request.header(RANGE,value.as_str());}
         if let Some(value)=&if_range{request=request.header(IF_RANGE,value.as_str());}
         let response=request.send().await.map_err(|error|if error.is_timeout()||error.is_connect(){DownloadError::Transient("Private asset connection failed or timed out.".into())}else{DownloadError::Rejected("Private asset download request failed.".into())})?;

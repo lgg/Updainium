@@ -21,7 +21,10 @@ pub struct NativeActionRequest {
 }
 #[derive(Debug,Clone,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct NativeOptions{architecture:Option<String>,interactive:Option<bool>}
+struct NativeOptions{architecture:Option<String>,interactive:Option<bool>,install_version:Option<String>,channel:Option<String>}
+fn valid_channel(value:&str)->bool{
+    value.len()<=128&&value.split_once('/').is_some_and(|(track,risk)|!track.is_empty()&&track.as_bytes()[0].is_ascii_alphanumeric()&&track.bytes().all(|b|b.is_ascii_alphanumeric()||b".-".contains(&b))&&matches!(risk,"stable"|"candidate"|"beta"|"edge"))
+}
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
@@ -51,7 +54,11 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
         request.kind==Kind::Update && request.target.is_none() ||
         request.kind!=Kind::Update && request.target.is_some(){return Err("Invalid native operation state.".into());}
     if let Some(options)=&request.options{
-        if id.manager!="winget"||options.architecture.as_deref().is_some_and(|v|!matches!(v,"auto"|"x86"|"x64"|"arm64")){return Err("Unsupported native installation options.".into());}
+        let valid=match id.manager.as_str(){
+            "winget"=>options.channel.is_none()&&!options.architecture.as_deref().is_some_and(|v|!matches!(v,"auto"|"x86"|"x64"|"arm64"))&&!options.install_version.as_deref().is_some_and(|v|!version_safe(v)||!v.as_bytes()[0].is_ascii_alphanumeric()),
+            "snap"=>options.architecture.is_none()&&options.interactive.is_none()&&options.install_version.is_none()&&!options.channel.as_deref().is_some_and(|v|!valid_channel(v)),
+            _=>false,
+        };if !valid{return Err("Unsupported native installation options.".into());}
     }
     let mut out:Vec<String>=Vec::new();
     let mut push=|arg:&str|out.push(arg.into());
@@ -67,15 +74,16 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
         },
         "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && id.variant.is_none() && !id.id.contains('/')=>{
             push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
-            if request.kind==Kind::Install{push("--no-upgrade");}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);}
+            if request.kind==Kind::Install{push("--no-upgrade");if let Some(version)=request.options.as_ref().and_then(|v|v.install_version.as_deref()){push("--version");push(version);}}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);}
             if request.kind!=Kind::Uninstall{if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}}
             if request.options.as_ref().and_then(|v|v.interactive)==Some(true){push("--interactive");}else{push("--disable-interactivity");}
         },
         "scoop" if id.scope=="user" && id.variant.is_none() && !id.id.contains('/') && !id.source.contains('/') && !id.id.eq_ignore_ascii_case("scoop") && request.kind==Kind::Update=>{
             push("update");push(&id.id);
         },
-        "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && request.kind!=Kind::Install=>{
-            push(if request.kind==Kind::Update{"refresh"}else{"remove"});push(&id.id);
+        "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && id.id.len()<=40 && id.id.bytes().any(|b|b.is_ascii_lowercase()) && !id.id.starts_with('-') && !id.id.ends_with('-') && !id.id.contains("--")=>{
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"refresh",Kind::Uninstall=>"remove"});push(&id.id);
+            if request.kind==Kind::Install{if let Some(channel)=request.options.as_ref().and_then(|v|v.channel.as_deref()){push(&format!("--channel={channel}"));}}
         },
         "apt" if id.source=="apt" && id.scope=="system" && id.variant.is_none() && id.id.split(':').count()==2 && !id.id.contains('/') && request.kind==Kind::Update=>{
             push("--assume-yes");push("--no-remove");push("install");push("--only-upgrade");
@@ -117,12 +125,13 @@ fn execute(request:NativeActionRequest)->Result<NativeActionResult,String>{
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let exit=command.status().map_err(|_|"Could not start the native package manager.")?;
-    let after=match inventory(identity,false).and_then(|result|observed(&result,identity)){
+    let after_inventory=inventory(identity,false);
+    let after=match after_inventory.as_ref().map_err(|e|e.clone()).and_then(|result|observed(result,identity)){
         Ok(version)=>version,
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
     };
     let matches=match request.kind{
-        Kind::Install=>after.is_some(),
+        Kind::Install=>after.is_some()&&request.options.as_ref().and_then(|v|v.install_version.as_ref()).map_or(true,|version|after.as_ref()==Some(version))&&request.options.as_ref().and_then(|v|v.channel.as_ref()).map_or(true,|channel|after_inventory.as_ref().ok().is_some_and(|result|result.packages.iter().any(|row|row.id==identity.id&&row.source.as_deref()==Some(identity.source.as_str())&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.channel.as_ref()==Some(channel)))),
         Kind::Update=>after==request.target,
         Kind::Uninstall=>after.is_none(),
     };
@@ -145,6 +154,12 @@ mod tests{
     #[test]fn exact_user_flatpak_reference(){
         assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
         let mut r=request();r.identity.scope="system".into();assert!(args(&r).is_err());
+    }
+    #[test]fn install_options_are_exact_and_never_implicit_upgrade(){
+        let mut r=request();r.identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};r.kind=Kind::Install;r.expected_installed=None;r.target=None;r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:Some("1.2.3".into()),channel:None});
+        let argv=args(&r).unwrap();assert!(argv.windows(2).any(|p|p==["--version","1.2.3"]));assert!(argv.contains(&"--no-upgrade".into()));
+        r.options.as_mut().unwrap().install_version=Some("--force".into());assert!(args(&r).is_err());
+        r.identity=Identity{manager:"snap".into(),id:"example".into(),source:"snap".into(),scope:"system".into(),variant:None};r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:None,channel:Some("latest/beta".into())});assert_eq!(args(&r).unwrap(),vec!["install","example","--channel=latest/beta"]);r.options.as_mut().unwrap().channel=Some("latest/--devmode".into());assert!(args(&r).is_err());
     }
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());
