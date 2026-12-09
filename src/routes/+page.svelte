@@ -2367,20 +2367,26 @@ const downloadStatusLabel = $derived(
   async function pauseDownload(source: TrackedSource): Promise<void> {
     if (downloadCancelling || downloadManager.getState(source.id).status !== "downloading") return;
     await downloadManager.pause(source.id);
-    downloadPaused = downloadManager.getState(source.id).status === "paused";
+    const state = downloadManager.getState(source.id);
+    downloadPaused = state.status === "paused";
+    if(state.error)showSnackbar(state.error,6000,"error");
   }
 
   async function resumeDownload(source: TrackedSource): Promise<void> {
     if (downloadCancelling || downloadManager.getState(source.id).status !== "paused") return;
     await downloadManager.resume(source.id);
-    downloadPaused = false;
+    const state = downloadManager.getState(source.id);
+    downloadPaused = state.status === "paused";
+    if(state.error)showSnackbar(state.error,6000,"error");
   }
 
   async function cancelDownload(source: TrackedSource): Promise<void> {
     if (downloadCancelling || !["downloading", "paused"].includes(downloadManager.getState(source.id).status)) return;
     downloadCancelling = true;
     await downloadManager.cancel(source.id);
-    downloadPaused = false;
+    const state = downloadManager.getState(source.id);
+    downloadPaused = state.status === "paused";
+    if(state.error && state.status !== "idle" && state.status !== "cancelling"){downloadCancelling=false;showSnackbar(state.error,6000,"error");}
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {

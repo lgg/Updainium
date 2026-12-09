@@ -15,7 +15,7 @@
   let managers=$state<Manager[]>([]),chosen=$state<string[]>([]);
   let query=$state(""),activeQuery=$state(""),page=$state(1),error=$state("");
   let results=$state<SearchOutcome<Result>[]>([]);
-  let generation=0,disposed=false;
+  let generation=0,disposed=false,discoveryGeneration=0;
   const requests=new Set<string>();
   const cache=new SearchCache<Result>();
   let nativePages=$state<Record<string,number>>({});
@@ -27,15 +27,19 @@
     requests.clear();
   }
   onMount(()=>{
-    mode=searchMode(getSetting("plugins.repositorySearch.mode"));
-    void Promise.allSettled([invoke<boolean>("github_api_token_status"),invoke<Manager[]>("discover_package_managers")]).then(([auth,native])=>{
-      if(disposed)return;
-      if(auth.status==="fulfilled")token=auth.value;else error=t("repositorySearch.tokenStatusError");
-      if(native.status==="fulfilled")managers=native.value;else error=String(native.reason);
-      ready=true;
-    });
-    return()=>{disposed=true;cancel();cache.clear();};
+    return()=>{disposed=true;discoveryGeneration++;cancel();cache.clear();};
   });
+  async function open(){
+    opened=true;ready=false;error="";token=false;managers=[];
+    mode=searchMode(getSetting("plugins.repositorySearch.mode"));
+    const request=++discoveryGeneration;
+    const [auth,native]=await Promise.allSettled([invoke<boolean>("github_api_token_status"),invoke<Manager[]>("discover_package_managers")]);
+    if(disposed||!opened||request!==discoveryGeneration)return;
+    if(auth.status==="fulfilled")token=auth.value;else error=t("repositorySearch.tokenStatusError");
+    if(native.status==="fulfilled")managers=native.value;else error=String(native.reason);
+    ready=true;
+    chosen=chosen.filter(id=>available.includes(id));
+  }
   async function changeMode(value:string){
     cancel();
     try{await setSetting("plugins.repositorySearch.mode",searchMode(value));mode=searchMode(value);chosen=chosen.filter(id=>available.includes(id));results=[];}
@@ -62,7 +66,7 @@
     if(!sources.length)return;
     const request=++generation;busy=true;error="";results=[];nativePages={};activeQuery=value;page=1;
     const active=()=>!disposed&&generation===request;
-    try{await searchSelected<Result>(sources,value,(source,q)=>source==="github"?githubRequest(q,1):nativeRequest(source,q),active,result=>{results=[...results,result];});}
+    try{await searchSelected<Result>(sources,value,(source,q)=>source==="github"?githubRequest(q,1):nativeRequest(source,q),active,result=>{if(available.includes(result.source))results=[...results,result];});}
     catch(cause){if(active())error=String(cause);}
     finally{if(active())busy=false;}
   }
@@ -85,10 +89,10 @@
     busy=true;error="";
     try{await onTrack([identity]);}catch(cause){error=String(cause);}finally{busy=false;}
   }
-  function close(){cancel();cache.clear();opened=false;results=[];nativePages={};activeQuery="";error="";}
+  function close(){discoveryGeneration++;cancel();cache.clear();opened=false;ready=false;results=[];nativePages={};activeQuery="";error="";}
 </script>
 <section class="repository-search">
-  <button type="button" class="link" aria-expanded={opened} onclick={()=>opened?close():opened=true}>{t("unifiedSearch.title")}</button>
+  <button type="button" class="link" aria-expanded={opened} onclick={()=>opened?close():void open()}>{t("unifiedSearch.title")}</button>
   {#if opened}
     <label>{t("repositorySearch.mode")}<select value={mode} disabled={!ready||busy} onchange={event=>changeMode(event.currentTarget.value)}>
       <option value="auto">{t("repositorySearch.tokenOnly")}</option><option value="anonymous">{t("repositorySearch.allowAnonymous")}</option><option value="disabled">{t("repositorySearch.disabled")}</option>
@@ -102,7 +106,7 @@
     {/if}
     {#if busy}<p role="status">{t("repositorySearch.loading")}</p><button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-    {#each results as outcome (outcome.source)}
+    {#each results.filter(result=>available.includes(result.source)) as outcome (outcome.source)}
       <section class="search-group"><strong>{outcome.source==="github"?"GitHub":outcome.source}</strong>
       {#if outcome.error!==undefined}<p class="error" role="alert">{outcome.error}</p>
       {:else if outcome.value.kind==="github"}

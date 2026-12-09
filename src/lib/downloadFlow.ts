@@ -108,6 +108,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           message: t("download.selfUpdateManual"),
         };
       }
+      if (getState(source.id).status === "cancelling") return { ok: false, message: t("download.cancelled") };
       if (!state.running) return { ok: true, session: null };
       const exited = await dependencies.invoke<boolean>("quit_running_app", {
         appName,
@@ -166,7 +167,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     if (["downloading", "paused", "cancelling", "installing"].includes(existing)) {
       return { source, ok: false, error: "An operation for this application is already in progress." };
     }
-    setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0 });
+    setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0, error: undefined });
 
     const previousDownloadPath = source.downloadPath;
     let working: TrackedSource = {
@@ -184,7 +185,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       try {
         const prepared = await prepareUpdateSession(working);
         if (!prepared.ok) {
-          setState(source.id, { status: "error", error: prepared.message });
+          setState(source.id, { status: prepared.message === t("download.cancelled") ? "idle" : "error", error: prepared.message });
           return { source: { ...working, error: prepared.message }, ok: false, error: prepared.message };
         }
         if (prepared.session) {
@@ -263,7 +264,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           return { source: working, ok: false, error: t("download.cancelled") };
         }
 
-        if (working.sha256 && (!downloaded.verified || downloaded.sha256.toLowerCase() !== working.sha256.replace(/^sha256:/i, "").toLowerCase())) {
+        if (!/^[a-f0-9]{64}$/i.test(downloaded.sha256) || (working.sha256 && (!downloaded.verified || downloaded.sha256.toLowerCase() !== working.sha256.replace(/^sha256:/i, "").toLowerCase()))) {
           const message = "The published checksum could not be verified.";
           setState(source.id, { status: "error", error: message });
           return { source: { ...working, hashVerified:false, verificationStatus:"failed", error: message }, ok: false, error: message };
@@ -337,29 +338,33 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
 
   async function pause(downloadId: string): Promise<void> {
     if (getState(downloadId).status !== "downloading") return;
-    setState(downloadId, { status: "paused" });
+    setState(downloadId, { status: "paused", error: undefined });
     try {
       await dependencies.invoke("pause_download", { downloadId });
-    } catch {
+    } catch (error) {
+      if (getState(downloadId).status === "paused") setState(downloadId, { status: "downloading", error: error instanceof Error ? error.message : String(error) });
     }
   }
 
   async function resume(downloadId: string): Promise<void> {
     if (getState(downloadId).status !== "paused") return;
-    setState(downloadId, { status: "downloading" });
+    setState(downloadId, { status: "downloading", error: undefined });
     try {
       await dependencies.invoke("resume_download", { downloadId });
-    } catch {
+    } catch (error) {
+      if (getState(downloadId).status === "downloading") setState(downloadId, { status: "paused", error: error instanceof Error ? error.message : String(error) });
     }
   }
 
   async function cancel(downloadId: string): Promise<void> {
     if (submitted.has(downloadId) && operationCoordinator.cancelQueued(downloadId)) return;
-    if (!["downloading", "paused"].includes(getState(downloadId).status)) return;
-    setState(downloadId, { status: "cancelling" });
+    const previous = getState(downloadId).status;
+    if (previous !== "downloading" && previous !== "paused") return;
+    setState(downloadId, { status: "cancelling", error: undefined });
     try {
       await dependencies.invoke("cancel_download", { downloadId });
-    } catch {
+    } catch (error) {
+      if (getState(downloadId).status === "cancelling") setState(downloadId, { status: previous, error: error instanceof Error ? error.message : String(error) });
     }
   }
 

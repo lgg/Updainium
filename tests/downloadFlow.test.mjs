@@ -204,3 +204,40 @@ test("opening a completed download receives the exact integrity digest",async()=
     assert.deepEqual(opened,[["/tmp/app.msi",source.sha256]]);
   }
 });
+
+test("failed native pause, resume and cancel restore the prior state", async()=>{
+  const manager=createDownloadManager({invoke:async()=>{throw Error("IPC unavailable");},openPath:async()=>{}});
+  manager.setState(source.id,{status:"downloading"});
+  await manager.pause(source.id);
+  assert.equal(manager.getState(source.id).status,"downloading");
+  assert.equal(manager.getState(source.id).error,"IPC unavailable");
+  manager.setState(source.id,{status:"paused"});
+  await manager.resume(source.id);
+  assert.equal(manager.getState(source.id).status,"paused");
+  await manager.cancel(source.id);
+  assert.equal(manager.getState(source.id).status,"paused");
+});
+
+test("cancel during running-app detection does not close or install the app",async()=>{
+  let resolveState;
+  const calls=[];
+  const manager=createDownloadManager({invoke:async command=>{
+    calls.push(command);
+    if(command==="get_running_app_state")return new Promise(resolve=>{resolveState=resolve;});
+    if(command==="cancel_download")return;
+    assert.fail("Unexpected command "+command);
+  },openPath:async()=>assert.fail("Unexpected installer")});
+  const pending=manager.downloadAndOpen({...source,appIdentifier:"com.owner.app"});
+  await manager.cancel(source.id);
+  resolveState({running:true,isSelf:false});
+  assert.equal((await pending).ok,false);
+  assert.equal(manager.getState(source.id).status,"idle");
+  assert.deepEqual(calls,["get_running_app_state","cancel_download"]);
+});
+
+test("an invalid backend integrity digest cannot open an unsigned installer",async()=>{
+  const manager=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:"invalid",verified:false}),openPath:async()=>assert.fail("Must not open")});
+  const result=await manager.downloadAndOpen({...source,sha256:undefined});
+  assert.equal(result.ok,false);
+  assert.equal(result.source.verificationStatus,"failed");
+});

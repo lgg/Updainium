@@ -190,6 +190,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   const deps: UpdateAllDependencies = { ...dependencies };
   const downloadManager = createDownloadManager(deps as DownloadDependencies);
   let cancelled = false;
+  let running = false;
   let currentId: string | null = null;
 
   function isCancelledNow(): boolean {
@@ -210,6 +211,9 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     sourcesInput: TrackedSource[],
     options: UpdateAllOptions | Record<string, string | null> = {},
   ): Promise<UpdateAllResult> {
+    if (running) throw new Error("An update batch is already running.");
+    running = true;
+    try {
     cancelled = false;
     let resolvedOptions: UpdateAllOptions = (options as UpdateAllOptions) ?? {};
     const optionValues = Object.values(options ?? {});
@@ -237,13 +241,13 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
 
     let skipped = allSources.length - eligible.length;
 
-    let proceedWithMajor = true;
+    let proceedWithMajor = majorUpdates.length === 0;
     const confirmFn =
       deps.confirmMajor ?? deps.confirm ?? deps.requestConfirm;
     if (majorUpdates.length > 0 && typeof confirmFn === "function") {
       try {
         const result = await confirmFn(majorUpdates);
-        proceedWithMajor = result !== false;
+        proceedWithMajor = result === true;
       } catch {
         proceedWithMajor = false;
       }
@@ -439,6 +443,10 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     });
 
     return finalResult;
+    } finally {
+      currentId = null;
+      running = false;
+    }
   }
 
   function cancel(): void {
