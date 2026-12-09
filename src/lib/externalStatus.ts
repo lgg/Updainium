@@ -3,12 +3,18 @@ import { hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion }
 import { comparableVersion, releaseMatchesPreferences } from "./releasePolicy.ts";
 
 export type NativeUpdate={state:"available"|"current"|"unknown";installedVersion:string|null;candidateVersion:string|null};
+export function nativePolicyBlocked(source:TrackedSource,candidate:string|null|undefined,mutation=false):boolean{
+  if(source.pinnedVersion)return true;
+  const skipped=[...(source.skippedVersions??[]),...(source.skippedVersion?[source.skippedVersion]:[])];
+  if(!skipped.length)return false;
+  return !candidate||skipped.includes(candidate)||(mutation&&!(source.package&&["winget","apt"].includes(source.package.manager)));
+}
 export function externalStatusFor(source: TrackedSource, observedAt: number | undefined,
   detected: string | null | undefined, now = Date.now(), native?:NativeUpdate): ExternalStatus {
   if(source.package){
     const installedVersion=typeof detected==="string"&&detected.trim()?detected:undefined;
     const valid=observedAt!==undefined&&native?.installedVersion===detected&&!!installedVersion;
-    const blocked=!!source.pinnedVersion||!!source.skippedVersion||!!source.skippedVersions?.length;
+    const blocked=nativePolicyBlocked(source,native?.candidateVersion);
     return {
       installedVersion,latestVersion:valid?(native?.candidateVersion??undefined):undefined,
       installedCheckedAt:observedAt,releaseCheckedAt:valid||detected===null?observedAt:undefined,

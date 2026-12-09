@@ -35,3 +35,21 @@ test("WinGet options are validated and local directory is not backed up",()=>{
  const backup=createBackup({sources:[{id:"w",repo:"winget/Vendor.App",url:packageUrl(identity),package:identity,packageOptions}],backgroundEnabled:false},false);
  assert.deepEqual(backup.sources[0].packageOptions,{architecture:"x64",version:"1.2.3"});
 });
+
+import {nativePolicyBlocked,externalStatusFor} from "../src/lib/externalStatus.ts";
+import {validManagerId} from "../src/lib/packageIdentity.ts";
+test("skip is exact and new candidates remain visible",()=>{
+ const source={package:{manager:"apt",source:"dpkg",scope:"system",id:"foo"},skippedVersions:["2"]};
+ assert.equal(nativePolicyBlocked(source,"2"),true);
+ assert.equal(nativePolicyBlocked(source,"3",true),false);
+ assert.equal(nativePolicyBlocked(source,null),true);
+ assert.equal(nativePolicyBlocked({...source,pinnedVersion:"1"},"3"),true);
+ assert.equal(externalStatusFor(source,10,"1",11,{state:"available",installedVersion:"1",candidateVersion:"3"}).updateState,"update-available");
+ assert.equal(externalStatusFor(source,10,"1",11,{state:"available",installedVersion:"1",candidateVersion:"2"}).updateState,"unknown");
+});
+test("external adapter IDs are namespaced and cannot use built-in identity aliases",()=>{
+ assert.equal(validManagerId("ext-example"),true);
+ assert.equal(validManagerId("ext-../foo"),false);
+ assert.equal(validManagerId("ext-A"),false);
+ assert.equal(validManagerId("example"),false);
+});

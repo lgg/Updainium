@@ -93,7 +93,14 @@ fn update_status(p:&PackageIdentity,installed:String)->Result<UpdateCheck,String
     let row=installed_row(p)?.ok_or("WinGet installed state is unknown.")?;
     if row["version"].as_str()!=Some(installed.as_str()){return Err("WinGet installed version changed or is ambiguous.".into());}
     let update=row["update"].as_bool().ok_or("WinGet did not report update availability.")?;
-    Ok(UpdateCheck{state:if update{"available"}else{"current"},installed_version:Some(installed),candidate_version:None})
+    let candidate=if update{
+        let rows=search_source(&p.source,&p.id)?;
+        let mut found=rows.iter().filter(|row|row.identity.id.eq_ignore_ascii_case(&p.id)&&row.identity.source==p.source);
+        let candidate=found.next().map(|row|row.version.clone());
+        if found.next().is_some(){return Err("WinGet returned an ambiguous update candidate.".into());}
+        candidate
+    }else{None};
+    Ok(UpdateCheck{state:if update{"available"}else{"current"},installed_version:Some(installed),candidate_version:candidate})
 }
 fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     let installed=observed(exe,p)?.ok_or("WinGet package is not installed.")?;

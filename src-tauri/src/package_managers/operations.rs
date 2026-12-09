@@ -75,6 +75,20 @@ pub fn package_manager_acknowledge(app:tauri::AppHandle,token:String)->Result<()
 #[derive(Clone,Debug,Default,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 struct PackageOptions{architecture:Option<String>,version:Option<String>,location:Option<String>}
+#[derive(Debug)]
+struct SourcePolicy{options:PackageOptions,pinned:bool,skipped:Vec<String>}
+impl SourcePolicy{
+    fn validate(&self,identity:&PackageIdentity,action:&str,candidate:Option<&str>)->Result<(),String>{
+        if action=="uninstall"{return Ok(());}
+        if self.pinned{return Err("Unpin the installed package before changing its version.".into());}
+        if self.skipped.is_empty(){return Ok(());}
+        let version=candidate.ok_or("The native candidate is unknown; skipped versions cannot be excluded safely.")?;
+        if self.skipped.iter().any(|v|v==version){return Err("This exact native version is skipped.".into());}
+        if !exact_version_target(identity){return Err("This adapter cannot lock a native candidate against changes. Clear skipped versions explicitly before the operation.".into());}
+        Ok(())
+    }
+}
+fn exact_version_target(p:&PackageIdentity)->bool{matches!(p.manager.as_str(),"winget"|"apt")}
 fn valid_option_version(v:&str)->bool{
     !v.is_empty()&&v.len()<=128&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+:-~".contains(&b))
 }
@@ -146,17 +160,17 @@ fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>)->
     }
     Ok((exe.to_owned(),command))
 }
-fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<PackageOptions,String>{
+fn checked_source(dir:&Path,identity:&PackageIdentity,_action:&str)->Result<SourcePolicy,String>{
     if read_pending(dir)?.is_some(){return Err("Reconcile the unfinished native package operation first.".into());}
     let text=crate::external_store::read_settings(dir)?.ok_or("Library unavailable.")?;
     let root:serde_json::Value=serde_json::from_str(&text).map_err(|_|"Invalid library.")?;
     let source=root["sources"].as_array().and_then(|sources|sources.iter().find(|s|
         serde_json::from_value::<PackageIdentity>(s["package"].clone()).ok().as_ref()==Some(identity)
     )).ok_or("Package is not tracked.")?;
-    if action!="uninstall"&&(source["pinnedVersion"].as_str().is_some_and(|s|!s.is_empty())||
-        source["skippedVersion"].as_str().is_some_and(|s|!s.is_empty())||source["skippedVersions"].as_array().is_some_and(|a|!a.is_empty())){
-        return Err("Clear the package version policy explicitly before native changes.".into());
-    }
+    let pinned=source["pinnedVersion"].as_str().is_some_and(|s|!s.is_empty());
+    let mut skipped:Vec<String>=source["skippedVersions"].as_array().into_iter().flatten().map(|v|v.as_str().map(str::to_owned).ok_or("Invalid skipped native version.")).collect::<Result<_,_>>()?;
+    if let Some(version)=source["skippedVersion"].as_str(){if !version.is_empty(){skipped.push(version.to_owned());}}
+    if skipped.len()>1001||skipped.iter().any(|v|v.is_empty()||v.len()>1024||v.chars().any(char::is_control)){return Err("Invalid native version policy.".into());}
     // A previous external installer must be reconciled before using another manager.
     if let Some(history)=root["operationHistory"].as_array(){
         let mut seen=std::collections::HashSet::new();
@@ -165,7 +179,7 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<Packa
             return Err("Reconcile the unfinished external installer first.".into());
         }
     }
-    options_from(source,identity)
+    Ok(SourcePolicy{options:options_from(source,identity)?,pinned,skipped})
 }
 pub(super) fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
     let (a,exe)=active_adapter(&identity.manager,enabled)?;
@@ -232,13 +246,14 @@ fn revision_marker(exe:&Path,identity:&PackageIdentity)->Result<Option<String>,S
 }
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
-    let options=checked_source(dir,&identity,&action)?;
+    let policy=checked_source(dir,&identity,&action)?;
      let enabled=enabled_from_settings(dir)?;
     let from=observed(&identity,&enabled)?;
     if (action=="install"&&from.is_some())||(action!="install"&&from.is_none()){return Err("Package installation state does not match the requested action.".into());}
     let (a,exe)=active_adapter(&identity.manager,&enabled)?;
-    let candidate=review_candidate(&a,&exe,&identity,&action,&from,&options)?;
-    let (program,command)=execution(&exe,&identity,&action,operation_args(&identity,&action,&options,from.as_deref(),candidate.as_deref())?)?;
+    let candidate=review_candidate(&a,&exe,&identity,&action,&from,&policy.options)?;
+    policy.validate(&identity,&action,candidate.as_deref())?;
+    let (program,command)=execution(&exe,&identity,&action,operation_args(&identity,&action,&policy.options,from.as_deref(),candidate.as_deref())?)?;
     let program=program.to_str().ok_or("Unsupported native executable path.")?.to_owned();
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
@@ -272,14 +287,15 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
             slot.take().ok_or("No pending native plan.")?
         };
         let p=stored.plan;
-        let options=checked_source(&dir,&p.identity,&p.action)?;
+        let policy=checked_source(&dir,&p.identity,&p.action)?;
         let enabled=enabled_from_settings(&dir)?;
         let from=observed(&p.identity,&enabled)?;
         if from!=p.from{return Err("Installed version changed. Review a new plan.".into());}
         let (a,exe)=active_adapter(&p.identity.manager,&enabled)?;
-        let candidate=review_candidate(&a,&exe,&p.identity,&p.action,&from,&options)?;
+        let candidate=review_candidate(&a,&exe,&p.identity,&p.action,&from,&policy.options)?;
+        policy.validate(&p.identity,&p.action,candidate.as_deref())?;
         if candidate!=p.candidate{return Err("The native candidate changed. Review a new plan.".into());}
-        let (program,args)=execution(&exe,&p.identity,&p.action,operation_args(&p.identity,&p.action,&options,from.as_deref(),candidate.as_deref())?)?;
+        let (program,args)=execution(&exe,&p.identity,&p.action,operation_args(&p.identity,&p.action,&policy.options,from.as_deref(),candidate.as_deref())?)?;
         if exe!=stored.executable||program.to_str()!=Some(p.program.as_str())||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
         if let Some(commit)=&stored.commit{
             if revision_marker(&exe,&p.identity)?.as_ref()!=Some(commit){return Err("Installed native revision changed. Review a new plan.".into());}
@@ -290,7 +306,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let after=observed(&p.identity,&enabled);
         match (success,after){
             (Ok(true),Ok(after))=>{
-                let version_matches=!matches!(p.identity.manager.as_str(),"winget"|"apt")||candidate.as_ref().is_none_or(|version|after.as_ref()==Some(version));
+                let version_matches=!exact_version_target(&p.identity)||candidate.as_ref().is_none_or(|version|after.as_ref()==Some(version));
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some()&&version_matches,
                     "update"=>after.is_some()&&version_matches&&(after!=from||stored.commit.as_ref().is_some_and(|before|revision_marker(&exe,&p.identity).is_ok_and(|after|after.is_some_and(|v|v!=*before)))),
@@ -323,6 +339,17 @@ mod journal_tests{
     #[test]fn installer_options_reject_argument_and_path_injection(){
         assert!(valid_location(r"C:\Program Files\Example"));assert!(!valid_location(r"C:\..\Example"));assert!(!valid_location(r"\\server\share"));
         assert!(valid_option_version("1.2.3-beta"));assert!(!valid_option_version("--force"));
+    }
+    #[test]fn skipped_version_does_not_block_new_exact_candidate(){
+        let p=package("winget","winget","user","Vendor.App","1").unwrap().identity;
+        let mut policy=SourcePolicy{options:PackageOptions::default(),pinned:false,skipped:vec!["2".into()]};
+        assert!(policy.validate(&p,"update",Some("2")).is_err());
+        assert!(policy.validate(&p,"update",None).is_err());
+        assert!(policy.validate(&p,"update",Some("3")).is_ok());
+        let brew=package("brew","formula:homebrew/core","unknown","foo","1").unwrap().identity;
+        assert!(policy.validate(&brew,"update",Some("3")).is_err());
+        policy.pinned=true;assert!(policy.validate(&p,"update",Some("3")).is_err());
+        assert!(policy.validate(&p,"uninstall",None).is_ok());
     }
     #[test]fn corrupt_journal_fails_closed(){
         let dir=runner::TempDir::new().unwrap();
