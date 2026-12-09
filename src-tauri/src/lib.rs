@@ -19,6 +19,7 @@ pub mod external;
 pub mod external_store;
 pub mod package_managers;
 mod github;
+mod gist_git;
 mod process;
 mod portable;
 pub mod self_update;
@@ -309,6 +310,7 @@ pub fn run() {
             github::github_cancel_request,
             github::github_list_backups,
             github::github_backup_info,
+            github::github_atomic_backup_available,
             github::github_backup_history,
             github::github_read_backup,
             github::github_write_backup,

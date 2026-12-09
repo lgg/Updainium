@@ -209,7 +209,7 @@ fn verify_revision(value: &Value, expected: &str) -> Result<(), String> {
 fn verify_no_interleaving(value: &Value, expected: &str) -> Result<(), String> {
     let history = match value["history"].as_array() {
         Some(history) if !history.is_empty() => history,
-        _ => return Ok(()),
+        _ => return Err("GitHub did not return verifiable backup history; refresh the remote state.".into()),
     };
     if history
         .iter()
@@ -282,21 +282,13 @@ struct ApiResponse {
 async fn response_json(response: reqwest::Response) -> Result<ApiResponse, String> {
     let status = response.status();
     if !status.is_success() {
-        let message = response
-            .text()
-            .await
-            .ok()
-            .and_then(|body| serde_json::from_str::<Value>(&body).ok())
-            .and_then(|body| body["message"].as_str().map(str::to_owned));
         return Err(match status.as_u16() {
             401 => "GitHub credentials expired or are invalid. Sign in again.".into(),
             403 => "GitHub denied this request. Check gist permissions or try again after the rate limit resets.".into(),
             404 => "GitHub could not find this gist or you do not have access.".into(),
             412 => "This backup changed on GitHub since you reviewed it. Refresh and review the latest update before uploading.".into(),
-            _ => match message {
-                Some(message) => format!("GitHub request failed (HTTP {status}): {message}"),
-                None => format!("GitHub request failed (HTTP {status})."),
-            },
+            429 => "GitHub rate limit reached. Retry later.".into(),
+            _ => format!("GitHub request failed (HTTP {status})."),
         });
     }
     let mut response = response;
@@ -352,7 +344,7 @@ async fn api_request(
 
         let status = response.status();
 
-        if status.as_u16() == 429 && retries < 3 {
+        if method == Method::GET && status.as_u16() == 429 && retries < 3 {
             let reset_secs = response
                 .headers()
                 .get("X-RateLimit-Reset")
@@ -457,6 +449,7 @@ fn restore_saved_session(state: &GithubState) -> Result<Option<Account>, String>
 
 #[tauri::command]
 pub async fn github_disconnect(state: State<'_, GithubState>) -> Result<(), String> {
+    cancel_request(&state)?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || disconnect_session(&state))
         .await
@@ -700,6 +693,7 @@ pub async fn github_read_backup(
     state: State<'_, GithubState>,
     id: String,
     revision: Option<String>,
+    authenticated: Option<bool>,
 ) -> Result<String, String> {
     github_operation(&state, async {
         gist_id(&id)?;
@@ -709,7 +703,8 @@ pub async fn github_read_backup(
         } else {
             format!("/gists/{id}")
         };
-        let value = api("", Method::GET, &path, None).await?;
+        let credential = if authenticated == Some(true) { token(&state)? } else { String::new() };
+        let value = api(&credential, Method::GET, &path, None).await?;
         let file = &value["files"][FILE_NAME];
         if file["truncated"].as_bool() == Some(true) {
             let raw_url = file["raw_url"]
@@ -758,6 +753,11 @@ pub async fn github_read_backup(
 }
 
 #[tauri::command]
+pub async fn github_atomic_backup_available() -> Result<bool,String> {
+    tauri::async_runtime::spawn_blocking(crate::gist_git::available).await.map_err(|_| "Could not detect Git.".into())
+}
+
+#[tauri::command]
 pub async fn github_write_backup(
     state: State<'_, GithubState>,
     id: Option<String>,
@@ -782,10 +782,20 @@ pub async fn github_write_backup(
             if existing.value["owner"]["login"].as_str() != Some(login(&state)?.as_str()) {
                 return Err("You can only update your own backup gists.".into());
             }
-            let updated =
-                api_request(&token, Method::PATCH, &format!("/gists/{id}"), Some(body)).await?;
-            verify_no_interleaving(&updated.value, expected)?;
-            updated.value
+            let cancel = crate::gist_git::Cancel::new();
+            let flag = cancel.flag();
+            let owned_id = id.clone();
+            let owned_expected = expected.to_owned();
+            let owned_token = token.clone();
+            let written = tauri::async_runtime::spawn_blocking(move || crate::gist_git::update(&owned_id,&owned_expected,&owned_token,&content,flag)).await
+                .map_err(|_| "Gist update did not complete; refresh remote state.")??;
+            drop(cancel);
+            let updated = api(&token, Method::GET, &format!("/gists/{id}"), None).await?;
+            if updated["history"][0]["version"].as_str()!=Some(written.as_str()) {
+                return Err("Gist update was sent but the latest remote revision differs. Refresh before retrying.".into());
+            }
+            verify_no_interleaving(&updated, expected)?;
+            updated
         } else {
             api(&token, Method::POST, "/gists", Some(body)).await?
         };
@@ -830,8 +840,8 @@ mod tests {
         assert!(verify_no_interleaving(&clobbered, &base)
             .unwrap_err()
             .contains("while your update was uploading"));
-        assert!(verify_no_interleaving(&json!({}), &base).is_ok());
-        assert!(verify_no_interleaving(&json!({ "history": [] }), &base).is_ok());
+        assert!(verify_no_interleaving(&json!({}), &base).is_err());
+        assert!(verify_no_interleaving(&json!({ "history": [] }), &base).is_err());
     }
 
     #[test]

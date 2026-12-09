@@ -34,9 +34,7 @@ With a main backup selected, **Update backup** becomes the primary action. Updat
 reuse the same gist, preserve its visibility, and retain older revisions in GitHub's
 history. Before confirmation, the app fetches the latest update time. Before
 uploading, it checks that the revision has not changed since that review; a newer
-revision asks you to refresh and review again. The update is sent with the reviewed
-revision's `If-Match` ETag and the returned history is re-checked, so a simultaneous
-write from another device is reported instead of silently overwritten.
+revision asks you to refresh and review again. Existing Gists are updated using an installed Git executable and a single-branch exact revision lease. The new commit is a child of the reviewed revision, preserves other Gist files, and is pushed only if the remote branch still has the reviewed revision. No remote files are checked out. GitHub does not guarantee conditional REST PATCH for Gists, so the app does not fall back to a potentially destructive REST update. Creating a new Gist still uses the REST API. If Git is unavailable, install it separately or export JSON; the app never installs Git automatically. After a cancelled or ambiguous push, refresh before retrying.
 
 **Restore backup** loads revision history. Choose **Latest version** or a dated
 older revision and click **Preview restore**. The existing import preview lets you
