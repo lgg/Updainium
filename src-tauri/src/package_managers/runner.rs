@@ -28,7 +28,7 @@ pub fn bounded_read(path:&Path)->Result<String,String>{
     if bytes.len() as u64>LIMIT{return Err("Package manager output exceeds the size limit.".into());}
     String::from_utf8(bytes).map_err(|_|"Package manager returned unsupported output encoding.".into())
 }
-#[cfg(target_os="linux")]
+#[cfg(unix)]
 pub(super) fn protected_system_program(path:&str)->Result<PathBuf,String>{
     use std::os::unix::fs::MetadataExt;
     let path=fs::canonicalize(path).map_err(|_|"Required system executable is unavailable.")?;

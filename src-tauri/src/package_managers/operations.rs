@@ -150,6 +150,10 @@ fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Op
         let version=candidate.ok_or("An exact RPM candidate is required.")?;
         *result.last_mut().ok_or("Missing RPM target.")?=dnf::version_target(p,version)?;
     }
+    if p.manager=="macports"&&action=="uninstall"{
+        let version=from.filter(|v|macports::version_base(v).is_some()).ok_or("Exact MacPorts installed version is required.")?;
+        result.push(format!("@{version}"));
+    }
     if p.manager=="chocolatey"&&action=="uninstall"{
         let version=from.filter(|v|valid_option_version(v)).ok_or("An exact installed Chocolatey version is required.")?;
         result.extend(["--version".into(),version.into()]);
@@ -191,6 +195,22 @@ fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>,ca
             return Ok((pkexec,command));
         }
         #[cfg(not(target_os="linux"))]{return Err("System mutation is unavailable on this platform.".into());}
+    }
+    #[cfg(target_os="macos")]
+    if p.manager=="macports"{
+        use std::os::unix::fs::MetadataExt;
+        let native=std::fs::canonicalize(exe).map_err(|_|"Cannot resolve MacPorts executable.")?;
+        let meta=std::fs::metadata(&native).map_err(|_|"Cannot inspect MacPorts executable.")?;
+        if meta.uid()==0{
+            let native=runner::protected_system_program(native.to_str().ok_or("Unsupported MacPorts executable path.")?)?;
+            let sudo=runner::protected_system_program("/usr/bin/sudo")?;
+            let path=native.to_str().ok_or("Unsupported MacPorts executable path.")?;
+            let mut probe=args(&["-n","-l","--",path]);probe.extend(command.iter().cloned());
+            runner::run(&sudo,&probe,Duration::from_secs(10)).map_err(|_|"MacPorts requires existing administrator authorization. Use the native terminal workflow if authorization is not available.")?;
+            command.insert(0,path.to_owned());command.insert(0,"--".into());command.insert(0,"-n".into());
+            return Ok((sudo,command));
+        }
+        return Ok((native,command));
     }
     Ok((exe.to_owned(),command))
 }
@@ -240,6 +260,7 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
                 apt::validate_new_install(identity,&version)?;
                 return Ok(Some(version));
             }
+            if identity.manager=="macports"{return Ok(Some(macports::exact_candidate(exe,identity)?));}
             let search=a.search.ok_or("Installation requires exact remote lookup.")?;
             let rows=search(exe,&lookup_term(identity))?;
             let mut rows=rows.iter().filter(|row|remote_matches(&row.identity,identity));
@@ -255,6 +276,7 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
         },
         "uninstall"=>{
             if identity.manager=="apt"{apt::protect_remove(exe,identity)?;}
+            if identity.manager=="macports"{macports::removal_allowed(exe,identity)?;}
             Ok(None)
         },
         _=>Err("Unsupported native action.".into())
@@ -342,7 +364,9 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let after=observed(&p.identity,&enabled);
         match (success,after){
             (Ok(true),Ok(after))=>{
-                let version_matches=!exact_version_target(&p.identity)||candidate.as_ref().is_none_or(|version|after.as_ref()==Some(version));
+                let version_matches=if p.identity.manager=="macports"&&p.action!="uninstall"{
+                    candidate.as_deref().is_some_and(|version|after.as_deref().and_then(macports::version_base)==Some(version))
+                }else{!exact_version_target(&p.identity)||candidate.as_ref().is_none_or(|version|after.as_ref()==Some(version))};
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some()&&version_matches,
                     "update"=>after.is_some()&&version_matches&&(after!=from||stored.commit.as_ref().is_some_and(|before|revision_marker(&exe,&p.identity).is_ok_and(|after|after.is_some_and(|v|v!=*before)))),
