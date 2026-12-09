@@ -62,7 +62,8 @@ fn discover_with(platform: &str, dirs: &[PathBuf], check: impl Fn(&Path) -> bool
             manager.executables.iter().find(|name| dirs.iter().any(|dir| dir.is_absolute() && check(&dir.join(name)))).cloned()
         } else { None };
         let capabilities=found.as_deref().map(|name|adapters::capabilities(id,name)).unwrap_or_default();
-        let operations=if found.is_some(){manager.operations.clone()}else{Default::default()};
+        let mut operations=if found.is_some(){manager.operations.clone()}else{Default::default()};
+        if id=="scoop"&&found.as_deref()!=Some("scoop.ps1"){for kinds in operations.values_mut(){kinds.retain(|kind|kind!="update");}}
         Discovery { id:id.clone(), platform: manager.platform.clone(), platform_supported: supported, executable_found: found.is_some(), executable_name: found, capabilities, operations }
     }).collect()
 }

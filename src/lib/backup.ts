@@ -253,7 +253,8 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
       ["portableDirectory","portableExecutable","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
         .filter(key => Object.hasOwn(local,key)&&(local.portableDirectory||!source.appIdentifier||local.appIdentifier===source.appIdentifier)).map(key => [key,local[key]])
     ) : local&&source.packageIdentity&&validNativeOptions(local.nativeOptions,source.packageIdentity)?{nativeOptions:local.nativeOptions}:{};
-    result.push({ ...source, ...localOnly, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    const privacy=local&&!source.packageIdentity&&isPrivateProvider(local.privateProvider)?{privateProvider:local.privateProvider}:{};
+    result.push({ ...source, ...localOnly, ...privacy, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   return result;
 }

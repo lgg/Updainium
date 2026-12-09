@@ -8,8 +8,8 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Exact{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("rpm",&["-qa","--qf","%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"],Output::RpmInventory,Some("rpm"),Some("system"))],
-        ManagerQuery::Updates=>vec![plan(executable,&["--cacheonly","repoquery","--upgrades","--queryformat","%{name}.%{arch}\t%{evr}"],Output::RpmInventory,Some("rpm"),Some("system"))],
-        ManagerQuery::Search{query}=>vec![plan(executable,&["--cacheonly","repoquery","--available","--queryformat","%{name}.%{arch}\t%{evr}",&format!("*{query}*")],Output::RpmInventory,Some("rpm"),Some("system"))],
+        ManagerQuery::Updates=>vec![plan(executable,&["--cacheonly","repoquery","--upgrades","--queryformat","%{name}.%{arch}\t%{evr}\n"],Output::RpmInventory,Some("rpm"),Some("system"))],
+        ManagerQuery::Search{query}=>vec![plan(executable,&["--cacheonly","repoquery","--available","--queryformat","%{name}.%{arch}\t%{evr}\n",&format!("*{query}*")],Output::RpmInventory,Some("rpm"),Some("system"))],
     })
 }
 

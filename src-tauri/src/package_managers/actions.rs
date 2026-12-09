@@ -42,6 +42,18 @@ fn safe(value:&str)->bool{
         value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&
         !value.split('/').any(|p|p=="."||p=="..")
 }
+fn token(value:&str,extra:&[u8])->bool{
+    !value.is_empty()&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||extra.contains(&b))
+}
+fn identity_tokens(id:&Identity)->bool{
+    match id.manager.as_str(){
+        "winget"|"msstore"=>token(&id.id,b"._+-"),
+        "scoop"=>token(&id.id,b"._+-")&&token(&id.source,b"._-"),
+        "flatpak"=>token(&id.source,b"._-")&&id.id.split('.').all(|v|token(v,b"_-"))&&id.variant.as_deref().is_some_and(|v|v.split('/').count()==2&&v.split('/').all(|p|token(p,b"._-"))),
+        "homebrew"=>id.id.split('/').count()==3&&id.id.split('/').all(|p|token(p,b"._+@-")),
+        _=>true,
+    }
+}
 fn version_safe(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&!value.starts_with('-')&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
 }
@@ -55,7 +67,7 @@ fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,Strin
 }
 fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
     let id=&request.identity;
-    if !safe(&id.id)||!safe(&id.source)||!safe(&id.scope)||id.variant.as_deref().is_some_and(|v|!safe(v))||
+    if !identity_tokens(id)||!safe(&id.id)||!safe(&id.source)||!safe(&id.scope)||id.variant.as_deref().is_some_and(|v|!safe(v))||
         request.expected_installed.as_deref().is_some_and(|v|!version_safe(v))||request.target.as_deref().is_some_and(|v|!version_safe(v)){return Err("Invalid native package identity or version.".into());}
     if request.kind==Kind::Install && request.expected_installed.is_some() ||
         request.kind!=Kind::Install && request.expected_installed.is_none() ||
@@ -87,6 +99,10 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
+    if request.kind==Kind::Update{
+        let target=request.target.as_deref().ok_or("Missing update version.")?;
+        if row["pinnedVersion"].as_str().is_some_and(|pin|pin!=target)||row["skippedVersion"].as_str()==Some(target)||row["skippedVersions"].as_array().is_some_and(|versions|versions.iter().any(|v|v.as_str()==Some(target))){return Err("The approved version is pinned or skipped. Review the catalog again.".into());}
+    }
     Ok(())
 }
 pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<NativeActionResult,String>{
@@ -99,11 +115,17 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
     let installed_inventory=inventory(identity,false)?;
     if identity.manager=="scoop"&&(installed_inventory.truncated||installed_inventory.packages.iter().any(|row|row.id.eq_ignore_ascii_case(&identity.id)&&(row.source.as_deref()!=Some(identity.source.as_str())||row.scope.as_deref()!=Some(identity.scope.as_str())))){return Err("Scoop installation ownership is ambiguous or inventory is incomplete.".into());}
+    if identity.manager=="flatpak"&&installed_inventory.packages.iter().any(|row|row.id==identity.id&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant&&row.source.as_deref()!=Some(identity.source.as_str())){return Err("A Flatpak reference is installed from another remote. Review the catalog identity.".into());}
+    if identity.manager=="homebrew"&&installed_inventory.packages.iter().any(|row|row.id!=identity.id&&row.id.rsplit('/').next()==identity.id.rsplit('/').next()&&row.source.as_deref()==Some(identity.source.as_str())){return Err("A Homebrew package with the same name is installed from another tap.".into());}
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
     if request.kind==Kind::Update{
         let offered=observed(&inventory(identity,true)?,identity)?;
         if offered!=request.target{return Err("Available version changed. Refresh and review the operation again.".into());}
+    }
+    if identity.manager=="flatpak"&&request.kind==Kind::Install{
+        let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
+        query::verify_flatpak_reference(&executable,&identity.scope,&identity.source,&reference)?;
     }
     approved_catalog(directory,&request)?;
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
@@ -151,6 +173,11 @@ mod tests{
     #[test]fn location_is_absolute_non_device_and_not_a_root(){
         assert!(valid_install_location(r"C:\Apps\Example Folder"));
         for value in [r"C:\",r"C:\..\Other",r"C:\Apps\CON",r"\\server\share",r"C:\Apps\name:stream",r"C:\Apps\trail.",r"C:\Apps\COM1 .txt"]{assert!(!valid_install_location(value),"{value}");}
+    }
+    #[test]fn rejects_native_source_and_path_like_tokens(){
+        let mut r=request();r.identity.source="https:".into();assert!(args(&r).is_err());
+        r.identity=Identity{manager:"scoop".into(),id:"C:evil".into(),source:"main".into(),scope:"user".into(),variant:None};assert!(args(&r).is_err());
+        r.identity=Identity{manager:"homebrew".into(),id:"owner//formula".into(),source:"formula".into(),scope:"prefix".into(),variant:None};assert!(args(&r).is_err());
     }
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());

@@ -163,6 +163,18 @@ fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:boo
     }
 }
 
+pub(super) fn verify_flatpak_reference(executable:&Path,scope:&str,remote:&str,reference:&str)->Result<(),String>{
+    let scope=match scope{"user"=>"--user","system"=>"--system",_=>return Err("Unsupported Flatpak scope.".into())};
+    let output=run(executable,&["remote-info".into(),scope.into(),"--show-ref".into(),remote.into(),reference.into()],Instant::now()+TIMEOUT,false,None)?;
+    if output.trim()!=reference{return Err("The remote did not confirm the exact application reference.".into());}
+    Ok(())
+}
+fn flatpak_search_arch(row:&mut Package,arch:&str){
+    if let Some(branch)=row.channel.take(){
+        let valid=|v:&str|!v.is_empty()&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b));
+        if valid(arch)&&valid(&branch)&&row.source.as_deref().is_some_and(valid){row.variant=Some(format!("{arch}/{branch}"));}
+    }
+}
 pub(super) fn valid_search(value: &str) -> bool {
     !value.is_empty() && value.len()<=128 && !value.starts_with('-') &&
         value.bytes().all(|b|b.is_ascii_alphanumeric() || b" ._+-".contains(&b)) && value.trim()==value
@@ -388,6 +400,7 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
         output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
     }else{None};
     let plans=adapters::plans(manager,&primary,&request,major)?;
+    let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(run(&primary,&["--default-arch".into()],deadline,false,cancel)?.trim().to_owned())}else{None};
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();
     for plan in plans {
         let exe=find_executable(plan.executable,&dirs)?;
@@ -396,7 +409,7 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
         } else {
-            let rows=match plan.output {
+            let mut rows=match plan.output {
                 Output::Winget|Output::WingetUpdates=>{let (rows,partial)=parse_winget(&output,&plan)?;truncated|=partial;rows},
                 Output::Scoop=>{let (rows,partial)=parse_scoop(&output)?;truncated|=partial;rows},
                 Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
@@ -417,6 +430,9 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
                 };
                 if output.lines().filter(|line|!non_data(line)).count()>rows.len(){truncated=true;}
             }
+            if matches!(plan.output,Output::FlatpakSearch){if let Some(arch)=&flatpak_arch{for row in &mut rows{flatpak_search_arch(row,arch);}}}
+            // Cache-only RPM queries cannot prove there are no updates when repositories have no cached metadata.
+            if manager=="dnf"&&matches!(&request,ManagerQuery::Updates)&&rows.is_empty(){truncated=true;}
             packages.extend(rows);
             if packages.len()>MAX_ROWS {packages.truncate(MAX_ROWS);truncated=true;break;}
         }
@@ -448,6 +464,11 @@ mod tests {
         let (_,partial)=parse_brew(r#"{"formulae":[{"name":"curl","installed":[]}],"casks":[]}"#,false).unwrap();assert!(partial);
         let plan=Plan{executable:"dnf",args:vec![],output:Output::RpmInventory,source:Some("rpm"),scope:Some("system")};
         let rows=parse("curl.x86_64\t8.1-1\ncurl.i686\t2:8.1-1",&plan);assert_eq!(rows[0].version.as_deref(),Some("0:8.1-1"));assert_eq!(rows[1].version.as_deref(),Some("2:8.1-1"));
+    }
+    #[test] fn flatpak_search_preserves_candidate_reference(){
+        let plan=Plan{executable:"flatpak",args:vec![],output:Output::FlatpakSearch,source:None,scope:Some("user")};
+        let mut rows=parse("org.example.App\t1.2\tstable\tflathub",&plan);flatpak_search_arch(&mut rows[0],"x86_64");assert_eq!(rows[0].variant.as_deref(),Some("x86_64/stable"));
+        let mut rows=parse("org.example.App\t1.2\tstable\tbad:remote",&plan);flatpak_search_arch(&mut rows[0],"x86_64");assert!(rows[0].variant.is_none());
     }
     #[test] fn snap_inventory_preserves_tracking_channel(){
         let plan=Plan{executable:"snap",args:vec![],output:Output::Snap,source:Some("snap"),scope:Some("system")};
