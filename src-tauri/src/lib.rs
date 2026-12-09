@@ -25,6 +25,7 @@ mod gist_git;
 mod process;
 mod portable;
 mod startup;
+mod storage;
 pub mod self_update;
 #[cfg(windows)]
 mod window_focus;
@@ -369,7 +370,10 @@ pub fn run() {
             portable::portable_launch,
             open_in_editor,
             get_installer_cache_info,
-            clear_installer_cache
+            storage::storage_inventory,
+            storage::cancel_storage_inventory,
+            storage::cache_cleanup_preview,
+            storage::cache_cleanup_selected
         ])
         .manage(DownloadsState::default())
         .run(tauri::generate_context!())
@@ -2131,60 +2135,6 @@ fn get_installer_cache_info(app: tauri::AppHandle) -> Result<InstallerCacheInfo,
         directory: directory.to_string_lossy().to_string(),
         installers,
         total_size,
-    })
-}
-
-#[tauri::command]
-fn clear_installer_cache(app: tauri::AppHandle) -> Result<InstallerCacheCleanup, String> {
-    let state = app.state::<DownloadsState>();
-    let _transfer = state.transfer.try_lock().map_err(|_| "A download is active; clear the cache after it finishes.")?;
-    let directory = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-    if !directory.is_dir() {
-        return Ok(InstallerCacheCleanup {
-            removed_count: 0,
-            freed_bytes: 0,
-        });
-    }
-
-    let mut installer_names = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        if is_cached_installer(&path) {
-            if let Some(file_name) = path.file_name().and_then(|name| name.to_str()) {
-                installer_names.push(file_name.to_owned());
-            }
-        }
-    }
-
-    let mut removed_count = 0;
-    let mut freed_bytes = 0;
-    for file_name in installer_names {
-        let removed = remove_cached_installer(&directory, &file_name);
-        if removed.installer {
-            removed_count += 1;
-        }
-        freed_bytes += removed.bytes;
-    }
-
-    // Remove partial downloads and orphaned metadata left behind by interrupted downloads.
-    for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        if path.is_file() && is_installer_sidecar(&path) {
-            let size = file_size(&path);
-            if fs::remove_file(&path).is_ok() {
-                freed_bytes += size;
-            }
-        }
-    }
-
-    Ok(InstallerCacheCleanup {
-        removed_count,
-        freed_bytes,
     })
 }
 

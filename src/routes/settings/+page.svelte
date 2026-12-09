@@ -70,12 +70,9 @@ import { locale, locales, t } from "#lib/i18n";
     installers: { fileName: string; path: string; size: number }[];
     totalSize: number;
   };
-  type InstallerCacheCleanup = { removedCount: number; freedBytes: number };
   let installerCacheDirectory = $state("");
   let installerCacheSize = $state(0);
   let installerCacheCount = $state(0);
-  let installerCacheBusy = $state(false);
-  let installerCacheStatus = $state("");
 
   function clearTranslationCache(): void {
     const removed = clearReleaseNotesTranslationCache();
@@ -100,28 +97,7 @@ import { locale, locales, t } from "#lib/i18n";
     }
   }
 
-  async function clearInstallerCache(): Promise<void> {
-    if (installerCacheBusy) return;
-    installerCacheBusy = true;
-    installerCacheStatus = "";
-    try {
-      const result = await invoke<InstallerCacheCleanup>("clear_installer_cache");
-      if (result.removedCount === 0 && result.freedBytes > 0) {
-        installerCacheStatus = t("settingsPage.installerCacheClearedLeftovers", { size: formatBytes(result.freedBytes) });
-      } else if (result.removedCount === 0) {
-        installerCacheStatus = t("settingsPage.installerCacheNothingToDelete");
-      } else if (result.removedCount === 1) {
-        installerCacheStatus = t("settingsPage.installerCacheClearedOne", { size: formatBytes(result.freedBytes) });
-      } else {
-        installerCacheStatus = t("settingsPage.installerCacheClearedMany", { count: result.removedCount, size: formatBytes(result.freedBytes) });
-      }
-      await refreshInstallerCache();
-    } catch (cause) {
-      installerCacheStatus = t("settingsPage.installerCacheClearFailed", { error: messageOf(cause) });
-    } finally {
-      installerCacheBusy = false;
-    }
-  }
+
   let releaseNotesTranslationConfirmOpen = $state(false);
   let releaseNotesTranslationPending = $state(false);
   let releaseNotesTranslationDownloadProgress = $state<string | null>(null);
@@ -879,13 +855,8 @@ import { locale, locales, t } from "#lib/i18n";
             <p class="installer-cache-path">{installerCacheDirectory}</p>
           {/if}
           <div class="actions">
-            <button class="secondary" type="button" disabled={!ready || installerCacheBusy} onclick={() => void clearInstallerCache()}>
-              {installerCacheBusy ? t("settingsPage.installerCacheClearing") : t("settingsPage.clearInstallerCacheBtn")}
-            </button>
+            <a href="/storage">{t("storage.preview")}</a>
           </div>
-          {#if installerCacheStatus}
-            <p role="status" aria-live="polite" style="font-size: 13px;">{installerCacheStatus}</p>
-          {/if}
         </div>
       </section>
       <section class="settings-group backup-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="backup-heading">

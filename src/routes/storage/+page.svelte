@@ -1,0 +1,40 @@
+<script lang="ts">
+ import {onMount,onDestroy} from "svelte";
+ import {invoke} from "@tauri-apps/api/core";
+ import {listen} from "@tauri-apps/api/event";
+ import {confirm} from "@tauri-apps/plugin-dialog";
+ import {storageTotals,storageBytes,type StorageInventory,type CachePreview} from "#lib/storageModel";
+ import {t} from "#lib/i18n";
+ let result=$state<StorageInventory|null>(null),preview=$state<CachePreview|null>(null),request=$state<string|null>(null),busy=$state(false),selected=$state<string[]>([]),error=$state(""),message=$state(""),progress=$state({completed:0,total:0});
+ let disposed=false;
+ const totals=$derived(storageTotals(result?.apps??[]));
+ const chosen=$derived(preview?.entries.filter(e=>selected.includes(e.fileName))??[]);
+ onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;completed:number;total:number}>("storage-progress",e=>{if(e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>stop?.();});
+ async function cancel(){if(request)await invoke("cancel_storage_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+ onDestroy(()=>{disposed=true;void cancel();});
+ async function scan(verifyFiles:boolean){
+  if(request||busy)return;const id=crypto.randomUUID();request=id;result=null;error="";progress={completed:0,total:0};
+  try{const data=await invoke<StorageInventory>("storage_inventory",{requestId:id,verifyFiles});if(!disposed&&request===id)result=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
+ }
+ async function cache(){
+  if(request||busy)return;busy=true;error="";message="";preview=null;selected=[];
+  try{const data=await invoke<CachePreview>("cache_cleanup_preview");if(!disposed)preview=data;}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
+ }
+ async function cleanup(){
+  if(!preview?.complete||!chosen.length||request||busy)return;busy=true;error="";message="";
+  try{if(!await confirm(t("storage.confirm",{count:chosen.length,size:storageBytes(chosen.reduce((sum,e)=>sum+e.bytes,0))}),{title:t("storage.cache")}))return;if(disposed)return;const data=await invoke<{removed:number;freedBytes:number;failed:number}>("cache_cleanup_selected",{entries:chosen});if(!disposed){preview=null;selected=[];message=t("storage.cleaned",{count:data.removed,size:storageBytes(data.freedBytes),failed:data.failed});}}
+  catch(e){if(!disposed){error=String(e);preview=null;selected=[];}}finally{busy=false;}
+ }
+</script>
+<main class="storage"><header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("storage.title")}</h1><p>{t("storage.description")}</p></header>
+ <section><h2>{t("storage.apps")}</h2><div class="controls"><button type="button" disabled={!!request||busy} onclick={()=>scan(false)}>{t("storage.measure")}</button><button type="button" disabled={!!request||busy} onclick={()=>scan(true)}>{t("storage.verify")}</button>{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{progress.completed}/{progress.total||"?"}</span>{/if}</div>
+ {#if result}<p role="status">{result.complete?t("startup.complete"):t("startup.partial")} · {t("storage.unknown",{count:totals.unknown})}</p>
+  {#each totals.volumes as v}<p><strong>{v.volume}</strong> · {t("storage.managed")}: {storageBytes(v.managed)} · {t("storage.rollback")}: {storageBytes(v.rollback)} {v.partial?t("startup.partial"):""}</p>{/each}
+  {#each result.apps as app (app.sourceId)}<article><strong>{app.name}</strong><p>{t("storage.managed")}: {app.managed?storageBytes(app.managed.bytes):"—"} {app.managed&&!app.managed.complete?t("startup.partial"):""} · {t("storage.rollback")}: {app.rollback?storageBytes(app.rollback.bytes):"—"} {app.rollback&&!app.rollback.complete?t("startup.partial"):""}</p>{#if app.integrity}<p>{t("storage.integrity",{checked:app.integrity.checked,missing:app.integrity.missing,modified:app.integrity.modified})} {app.integrity.complete?"":t("startup.partial")}</p>{/if}{#if app.error}<p role="status">{app.error}</p>{/if}</article>{/each}
+ {/if}</section>
+ <section><h2>{t("storage.cache")}</h2><button type="button" disabled={!!request||busy} onclick={cache}>{t("storage.preview")}</button>
+ {#if preview}<p>{t("storage.protected",{size:storageBytes(preview.protectedBytes)})} · {preview.complete?t("startup.complete"):t("startup.partial")}</p>{#each preview.entries as e (e.fileName)}<label><input type="checkbox" disabled={busy||!preview.complete} checked={selected.includes(e.fileName)} onchange={event=>{selected=event.currentTarget.checked?[...selected,e.fileName]:selected.filter(name=>name!==e.fileName);}}/>{e.fileName} · {storageBytes(e.bytes)}</label>{/each}
+ <button type="button" disabled={busy||!!request||!chosen.length||!preview.complete} onclick={cleanup}>{t("storage.cleanup")}</button>{/if}</section>
+ {#if error}<p role="alert">{error}</p>{/if}{#if message}<p role="status">{message}</p>{/if}
+</main>
+<style>.storage{max-width:980px;margin:auto;padding:20px;display:grid;gap:14px}section{display:grid;gap:8px}article,label{padding:10px;border:1px solid var(--border);border-radius:8px;overflow-wrap:anywhere}label{display:flex;align-items:center;gap:8px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}p{margin:4px 0}button{font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}button:disabled{opacity:.5}</style>

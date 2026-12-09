@@ -1076,5 +1076,22 @@
     "disable": "Disable",
     "unsupported": "Unsupported startup contract version.",
     "confirm": "Change startup for {name} from {from} to {to}? This does not start or stop the application."
+  },
+  "storage": {
+    "title": "Application storage",
+    "description": "Measure tracked managed directories and retained versions on demand. Values are logical file sizes; unknown or partial results are not zero. Integrity checks compare package-owned files with the local manifest and do not overwrite user changes.",
+    "apps": "Tracked applications and volumes",
+    "measure": "Measure storage",
+    "verify": "Measure and verify managed files",
+    "managed": "Current directory",
+    "rollback": "Retained versions",
+    "unknown": "{count} apps with unknown size",
+    "integrity": "Checked: {checked} · Missing: {missing} · Changed: {modified}",
+    "cache": "Installer cache",
+    "preview": "Preview reclaimable installers",
+    "protected": "Protected known installers: {size}",
+    "cleanup": "Remove selected installers",
+    "confirm": "Remove {count} unreferenced cached installers ({size})? Active and recovery-related files are excluded.",
+    "cleaned": "Removed: {count} · Reclaimed: {size} · Failed: {failed}"
   }
 }

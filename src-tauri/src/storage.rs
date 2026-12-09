@@ -1,0 +1,271 @@
+//! Bounded, explicitly requested inspection of tracked managed storage.
+use serde::{Deserialize,Serialize};
+use serde_json::Value;
+use sha2::{Sha256,Digest};
+use std::{collections::{HashSet,BTreeMap},fs,io::Read,path::{Path,PathBuf,Component},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration,UNIX_EPOCH}};
+use tauri::{Manager,Emitter};
+const MAX_ENTRIES:usize=100_000;
+const MAX_MANIFEST:u64=8*1024*1024;
+const MAX_HASH_BYTES:u64=8*1024*1024*1024;
+const TIMEOUT:Duration=Duration::from_secs(30);
+const MARKER:&str=".updainium-portable.json";
+#[derive(Serialize,Clone,Default)]
+#[serde(rename_all="camelCase")]
+struct Size {bytes:u64,files:usize,complete:bool}
+#[derive(Serialize,Clone)]
+#[serde(rename_all="camelCase")]
+pub struct AppStorage{source_id:String,name:String,volume:Option<String>,managed:Option<Size>,rollback:Option<Size>,integrity:Option<Integrity>,error:Option<String>}
+#[derive(Serialize,Clone,Default)]
+#[serde(rename_all="camelCase")]
+struct Integrity{checked:usize,missing:usize,modified:usize,complete:bool}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct StorageInventory{apps:Vec<AppStorage>,cancelled:bool,complete:bool}
+struct Budget<'a>{deadline:Instant,cancel:&'a AtomicBool,entries:usize,hashed:u64}
+impl Budget<'_>{
+    fn check(&self)->Result<(),String>{if self.cancel.load(Ordering::Acquire){Err("Storage scan cancelled.".into())}else if Instant::now()>=self.deadline{Err("Storage scan time budget exceeded.".into())}else{Ok(())}}
+    fn entry(&mut self)->Result<(),String>{self.check()?;self.entries+=1;if self.entries>MAX_ENTRIES{return Err("Storage entry budget exceeded.".into());}Ok(())}
+}
+static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
+fn active()->&'static Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
+struct Lease{flag:std::sync::Arc<AtomicBool>}
+impl Lease{
+    fn acquire(id:String)->Result<Self,String>{
+        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid storage request identifier.".into());}
+        let mut a=active().lock().map_err(|_|"Storage registry unavailable.")?;
+        if a.is_some(){return Err("Another storage operation is active.".into());}
+        let flag=std::sync::Arc::new(AtomicBool::new(false));*a=Some((id,flag.clone()));Ok(Self{flag})
+    }
+}
+impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+fn settings(dir:&Path)->Result<Vec<Value>,String>{
+    let raw=crate::external_store::read_settings(dir)?.ok_or("No catalog is available.")?;
+    let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    let rows=value.get("sources").and_then(Value::as_array).filter(|a|a.len()<=1000).ok_or("Invalid catalog.")?;
+    Ok(rows.clone())
+}
+fn safe_meta(path:&Path)->Result<fs::Metadata,String>{
+    let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if meta.file_type().is_symlink()||(!meta.is_dir()&&!meta.is_file()){return Err("Unsafe link or special file.".into());}
+    #[cfg(windows)] {use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("Reparse point is not supported.".into());}}
+    Ok(meta)
+}
+fn safe_dir(path:&Path)->Result<(),String>{
+    if !path.is_absolute()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid absolute directory.".into());}
+    for p in path.ancestors(){if !safe_meta(p)?.is_dir(){return Err("Invalid directory ancestor.".into());}}
+    Ok(())
+}
+#[cfg(windows)]
+fn fixed_drive(path:&Path)->Result<String,String>{
+    use std::{path::Prefix,os::windows::ffi::OsStrExt};
+    let Some(Component::Prefix(prefix))=path.components().next() else{return Err("Local drive required.".into());};
+    let Prefix::Disk(letter)=prefix.kind()else{return Err("Local drive required.".into());};
+    let volume=format!("{}:\\",letter.to_ascii_uppercase() as char);
+    let wide:Vec<u16>=std::ffi::OsStr::new(&volume).encode_wide().chain(Some(0)).collect();
+    // DRIVE_FIXED = 3; removable and network volumes are not scanned.
+    if unsafe{windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr())}!=3{return Err("Only fixed local drives are supported.".into());}
+    Ok(volume)
+}
+fn relative(raw:&str)->Result<PathBuf,String>{
+    if raw.is_empty()||raw.len()>4096{return Err("Invalid manifest path.".into());}
+    let mut path=PathBuf::new();
+    for p in raw.split(['/', '\\']){
+        if p.is_empty()||p=="."||p==".."||p.eq_ignore_ascii_case(MARKER)||p.ends_with(['.',' '])||p.chars().any(|c|c.is_control()||"<>:\"|?*".contains(c)){return Err("Unsafe manifest path.".into());}
+        let stem=p.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        if matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$")||((stem.starts_with("COM")||stem.starts_with("LPT"))&&stem[3..].chars().count()==1&&stem[3..].chars().all(|c|c.is_ascii_digit()||"¹²³".contains(c))){return Err("Reserved manifest path.".into());}
+        path.push(p);
+    }Ok(path)
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Manifest{schema:u32,source_url:String,directory_key:String,version:Option<String>,executable:Option<String>,files:Vec<Owned>}
+#[derive(Deserialize)]
+struct Owned{path:String,sha256:String}
+fn manifest(root:&Path,url:&str,key:&str)->Result<Manifest,String>{
+    safe_dir(root)?;
+    let path=root.join(MARKER);let meta=safe_meta(&path)?;
+    if !meta.is_file()||meta.len()>MAX_MANIFEST{return Err("Managed manifest is unavailable or oversized.".into());}
+    let mut raw=Vec::new();crate::open_regular_file(&path)?.take(MAX_MANIFEST+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len() as u64>MAX_MANIFEST{return Err("Managed manifest exceeds limit.".into());}
+    let m:Manifest=serde_json::from_slice(&raw).map_err(|_|"Invalid managed manifest.")?;
+    let same=if url.starts_with("https://github.com/"){m.source_url.eq_ignore_ascii_case(url)}else{m.source_url==url};
+    if m.schema!=1||!same||!m.directory_key.eq_ignore_ascii_case(key)||m.version.is_some()!=m.executable.is_some()||m.files.len()>MAX_ENTRIES{return Err("Manifest ownership or schema is not confirmed.".into());}
+    let mut seen=HashSet::new();
+    for file in &m.files{relative(&file.path)?;if file.sha256.len()!=64||!file.sha256.bytes().all(|b|b.is_ascii_hexdigit())||!seen.insert(file.path.replace('\\',"/").to_lowercase()){return Err("Invalid managed file manifest.".into());}}
+    if let Some(exe)=&m.executable{relative(exe)?;if !seen.contains(&exe.replace('\\',"/").to_lowercase()){return Err("Executable is not package-owned.".into());}}
+    Ok(m)
+}
+fn measure(root:&Path,budget:&mut Budget<'_>)->Size{
+    let mut size=Size{complete:true,..Default::default()};
+    let mut pending=vec![(root.to_path_buf(),0usize)];
+    while let Some((dir,depth))=pending.pop(){
+        if budget.check().is_err()||depth>32||pending.len()>MAX_ENTRIES{size.complete=false;break;}
+        if safe_dir(&dir).is_err(){size.complete=false;continue;}
+        let entries=match fs::read_dir(&dir){Ok(v)=>v,Err(_)=>{size.complete=false;continue;}};
+        for entry in entries{
+            if budget.entry().is_err(){size.complete=false;return size;}
+            let Ok(entry)=entry else{size.complete=false;continue;};let path=entry.path();
+            match safe_meta(&path){
+                Ok(meta) if meta.is_dir()=>pending.push((path,depth+1)),
+                Ok(meta) if meta.is_file()=>{size.bytes=size.bytes.saturating_add(meta.len());size.files+=1;},
+                _=>size.complete=false,
+            }
+        }
+    }
+    size
+}
+fn verify(root:&Path,m:&Manifest,budget:&mut Budget<'_>)->Integrity{
+    let mut result=Integrity{complete:true,..Default::default()};
+    for owned in &m.files{
+        if budget.entry().is_err(){result.complete=false;break;}
+        let Ok(rel)=relative(&owned.path)else{result.complete=false;continue;};let path=root.join(rel);
+        if !path.parent().is_some_and(|p|safe_dir(p).is_ok()){result.complete=false;continue;}
+        let meta=match fs::symlink_metadata(&path){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{result.missing+=1;result.checked+=1;continue;},Err(_)=>{result.complete=false;continue;}};
+        if !meta.is_file()||safe_meta(&path).is_err(){result.complete=false;continue;}
+        if budget.hashed.saturating_add(meta.len())>MAX_HASH_BYTES{result.complete=false;break;}
+        let Ok(mut file)=crate::open_regular_file(&path)else{result.complete=false;continue;};
+        let mut sha=Sha256::new();let mut buf=[0u8;65536];let mut bytes=0u64;let mut ok=true;
+        loop{
+            if budget.check().is_err(){ok=false;break;}
+            match file.read(&mut buf){
+                Ok(0)=>break,
+                Ok(n)=>{bytes+=n as u64;budget.hashed=budget.hashed.saturating_add(n as u64);if budget.hashed>MAX_HASH_BYTES||bytes>meta.len(){ok=false;break;}sha.update(&buf[..n]);},
+                Err(_)=>{ok=false;break;}
+            }
+        }
+        if !ok||bytes!=meta.len(){result.complete=false;continue;}
+        result.checked+=1;if !format!("{:x}",sha.finalize()).eq_ignore_ascii_case(&owned.sha256){result.modified+=1;}
+    }
+    result
+}
+#[cfg(windows)]
+fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<PathBuf>,output:&mut AppStorage)->Result<(),String>{
+    let raw=row.get("portableDirectory").and_then(Value::as_str).ok_or("No managed installation.")?;
+    let url=row.get("url").and_then(Value::as_str).ok_or("No repository identity.")?;
+    crate::external::repository_url(url)?;
+    let root=PathBuf::from(raw.replace('/',"\\").trim_end_matches('\\'));
+    output.volume=Some(fixed_drive(&root)?);
+    if root.parent().is_none()||root.file_name().is_none()||root.ancestors().skip(1).any(|p|p.join(MARKER).exists()){return Err("Invalid or nested managed directory.".into());}
+    safe_dir(&root)?;
+    let canonical=fs::canonicalize(&root).map_err(|e|e.to_string())?;
+    if seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping managed directory excluded from totals.".into());}
+    let key=format!("{:X}",Sha256::digest(root.to_string_lossy().to_uppercase().as_bytes()));
+    let lock=crate::portable::directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+    let parent=root.parent().ok_or("Missing parent.")?;
+    if parent.join(format!(".updainium-txn-{key}")).exists(){return Err("Portable transaction requires recovery.".into());}
+    let m=manifest(&root,url,&key)?;
+    seen.push(canonical);
+    output.managed=Some(measure(&root,budget));
+    if verify_files&&m.version.is_some(){output.integrity=Some(verify(&root,&m,budget));}
+    let mut rollback=Size{complete:true,..Default::default()};
+    let prefix=format!(".updainium-snapshot-{key}-");
+    let previous=format!(".updainium-previous-{key}");
+    let legacy=format!(".updainium-previous-{}",output.source_id);
+    for item in fs::read_dir(parent).map_err(|e|e.to_string())?{
+        if budget.entry().is_err(){rollback.complete=false;break;}
+        let Ok(item)=item else{rollback.complete=false;continue;};let name=item.file_name().to_string_lossy().into_owned();
+        if name!=previous&&name!=legacy&&!name.starts_with(&prefix){continue;}
+        let path=item.path();
+        if manifest(&path,url,&key).is_err(){rollback.complete=false;continue;}
+        let size=measure(&path,budget);rollback.bytes=rollback.bytes.saturating_add(size.bytes);rollback.files+=size.files;rollback.complete &= size.complete;
+    }
+    output.rollback=Some(rollback);Ok(())
+}
+#[cfg(not(windows))]
+fn managed(_: &Value,_:&mut Budget<'_>,_:bool,_:&mut Vec<PathBuf>,_:&mut AppStorage)->Result<(),String>{Err("Managed portable storage is currently Windows-only.".into())}
+#[tauri::command]
+pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_files:bool)->Result<StorageInventory,String>{
+    let lease=Lease::acquire(request_id.clone())?;
+    let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let rows=settings(&dir)?;
+        let mut budget=Budget{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag,entries:0,hashed:0};
+        let mut apps=Vec::new();let mut seen=Vec::new();
+        let count=rows.len();
+        for row in rows{
+            if budget.check().is_err(){break;}
+            let Some(id)=row.get("id").and_then(Value::as_str)else{continue;};
+            let mut item=AppStorage{source_id:id.into(),name:row.get("repo").and_then(Value::as_str).unwrap_or(id).into(),volume:None,managed:None,rollback:None,integrity:None,error:None};
+            if row.get("portableDirectory").and_then(Value::as_str).is_some(){if let Err(e)=managed(&row,&mut budget,verify_files,&mut seen,&mut item){item.error=Some(e);}}
+            apps.push(item);
+            let _=app.emit("storage-progress",serde_json::json!({"requestId":request_id,"completed":apps.len(),"total":count}));
+        }
+        let complete=apps.len()==count&&apps.iter().all(|a|a.error.is_none()&&a.managed.as_ref().is_none_or(|s|s.complete)&&a.rollback.as_ref().is_none_or(|s|s.complete)&&a.integrity.as_ref().is_none_or(|s|s.complete));
+        Ok(StorageInventory{apps,cancelled:lease.flag.load(Ordering::Acquire),complete})
+    }).await.map_err(|_|"Storage worker failed.".to_owned())?
+}
+#[tauri::command]
+pub fn cancel_storage_inventory(request_id:String)->Result<bool,String>{
+    let a=active().lock().map_err(|_|"Storage registry unavailable.")?;
+    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+}
+#[derive(Serialize,Deserialize,Clone)]
+#[serde(rename_all="camelCase")]
+pub struct CacheCandidate{file_name:String,bytes:u64,revision:String}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete:bool}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct CleanupResult{removed:usize,freed_bytes:u64,failed:usize}
+fn owned_cache_name(name:&str)->bool{
+    name.strip_prefix("asset-").and_then(|v|v.split_once('-')).is_some_and(|(key,tail)|key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit())&&!tail.is_empty()&&tail.len()<=160&&!tail.contains(['/', '\\'])&&!tail.chars().any(char::is_control)&&!crate::is_installer_sidecar(Path::new(name)))
+}
+fn revision(meta:&fs::Metadata)->Option<String>{
+    let time=meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!("{:x}",Sha256::digest(format!("{}:{}",meta.len(),time.as_nanos()).as_bytes())))
+}
+fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
+    let mut result=CachePreview{entries:vec![],protected_bytes:0,complete:true};
+    if !cache.exists(){return Ok(result);}
+    safe_dir(cache)?;
+    let deadline=Instant::now()+TIMEOUT;
+    let protected:HashSet<String>=rows.iter().filter_map(|row|row.get("downloadPath").and_then(Value::as_str)).filter_map(|p|Path::new(p).file_name()?.to_str().map(|v|v.to_lowercase())).collect();
+    for (index,entry) in fs::read_dir(cache).map_err(|e|e.to_string())?.enumerate(){
+        if index>=MAX_ENTRIES||Instant::now()>=deadline{result.complete=false;break;}
+        let Ok(entry)=entry else{result.complete=false;continue;};
+        let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
+        if !owned_cache_name(&name){continue;}
+        let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};if !meta.is_file(){continue;}
+        if protected.contains(&name.to_lowercase())||cache.join(format!("{name}.meta")).exists()||cache.join(format!(".{name}.download")).exists(){result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;}
+        let Some(rev)=revision(&meta)else{result.complete=false;continue;};
+        result.entries.push(CacheCandidate{file_name:name,bytes:meta.len(),revision:rev});
+    }
+    result.entries.sort_by(|a,b|b.bytes.cmp(&a.bytes).then(a.file_name.cmp(&b.file_name)));
+    Ok(result)
+}
+#[tauri::command]
+pub async fn cache_cleanup_preview(app:tauri::AppHandle)->Result<CachePreview,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"A download or cache operation is active.")?;
+        let cache=app.path().app_cache_dir().map_err(|_|"Cache unavailable.")?;
+        let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+        cache_preview(&cache,&settings(&dir)?)
+    }).await.map_err(|_|"Cache worker failed.".to_owned())?
+}
+#[tauri::command]
+pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandidate>)->Result<CleanupResult,String>{
+    if entries.is_empty()||entries.len()>MAX_ENTRIES{return Err("Invalid cleanup selection.".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"A download or cache operation is active.")?;
+        let cache=app.path().app_cache_dir().map_err(|_|"Cache unavailable.")?;
+        let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+        let preview=cache_preview(&cache,&settings(&dir)?)?;
+        if !preview.complete{return Err("Cache inventory incomplete; nothing deleted.".into());}
+        let current:BTreeMap<_,_>=preview.entries.into_iter().map(|e|(e.file_name.clone(),e)).collect();
+        let mut seen=HashSet::new();
+        for e in &entries{
+            if !seen.insert(&e.file_name)||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision){return Err("Cache changed or selection is protected; nothing deleted.".into());}
+        }
+        let mut result=CleanupResult{removed:0,freed_bytes:0,failed:0};
+        for e in entries{
+            let path=cache.join(&e.file_name);
+            if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()==Some(e.revision.as_str())&&fs::remove_file(path).is_ok(){result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);}else{result.failed+=1;}
+        }
+        Ok(result)
+    }).await.map_err(|_|"Cache worker failed.".to_owned())?
+}
+#[cfg(test)]mod tests{use super::*;
+#[test]fn paths_and_cache_names_are_narrow(){for p in ["../a","C:/a","a/../b","CON.txt","a\\NUL","a/.updainium-portable.json","a/b."]{assert!(relative(p).is_err(),"{p}");}assert!(relative("bin/app.exe").is_ok());assert!(owned_cache_name(&format!("asset-{}-app.exe","a".repeat(64))));assert!(!owned_cache_name("app.exe"));assert!(!owned_cache_name(&format!("asset-{}-app.meta","a".repeat(64))));}
+#[test]fn cancellation_is_checked_before_traversal(){let flag=AtomicBool::new(true);let mut b=Budget{deadline:Instant::now()+TIMEOUT,cancel:&flag,entries:0,hashed:0};assert!(b.entry().is_err());assert!(!measure(Path::new("not-used"),&mut b).complete);}
+}

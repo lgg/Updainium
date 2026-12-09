@@ -156,7 +156,7 @@ fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<Po
     Ok(None)
 }
 
-fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, String> {
+pub(crate) fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, String> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Weak<DirectoryLock>>>> = OnceLock::new();
     let key = directory.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
     let mut locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock()
