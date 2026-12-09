@@ -22,7 +22,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import PrivateRepositoryAccess from "#lib/PrivateRepositoryAccess.svelte";
   import {metadataRequest,privateAccess,type PrivateProvider} from "#lib/privateRepositories";
   import {packageUrl,validPackageOptions,type PackageOptions,type InstalledPackage} from "#lib/packageIdentity";
-  import {packageMatches,canReplaceTracking} from "#lib/packageMatches";
+  import {packageMatches,canRequestTrackingMigration} from "#lib/packageMatches";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -659,15 +659,14 @@ const downloadStatusLabel = $derived(
         let replaced=false;
         if(item.version&&platform?.os==="linux"&&possible.length===1){
           const original=possible[0].source;
-          if(!replacements.has(original.id)&&!operationInFlight(original)&&!installedChecks.has(original.id)&&canReplaceTracking(original,item.identity,platform.os,item.version,item.version)){
-            const nativeVersion=await invoke<string|null>("package_manager_installed",{identity:item.identity});
-            const directVersion=await invoke<string|null>("get_installed_app_version",{identifier:original.appIdentifier});
-            if(canReplaceTracking(original,item.identity,platform.os,directVersion,nativeVersion)){
-              if(!(await requestConfirm(t("packageManagers.replaceTrackingConfirm",{name:original.repo,id:item.identity.id,version:nativeVersion}),{title:t("packageManagers.replaceTracking"),actionLabel:t("packageManagers.replaceTracking")})))continue;
-              const afterNative=await invoke<string|null>("package_manager_installed",{identity:item.identity});
-              const afterDirect=await invoke<string|null>("get_installed_app_version",{identifier:original.appIdentifier});
-              if(afterNative!==nativeVersion||afterDirect!==directVersion)throw Error(t("packageManagers.migrationChanged"));
-              replacements.set(original.id,{original,next:nativeRecord(item,original.id),version:nativeVersion!});replaced=true;
+          if(!replacements.has(original.id)&&!operationInFlight(original)&&!installedChecks.has(original.id)&&canRequestTrackingMigration(original,item.identity,platform.os)){
+            const nativeVersion=await invoke<string|null>("package_manager_migration_preview",{sourceId:original.id,identity:item.identity});
+            if(nativeVersion){
+              if(!(await requestConfirm(t("packageManagers.replaceTrackingConfirm",{name:original.repo,id:item.identity.id,version:nativeVersion,manager:item.identity.manager}),{title:t("packageManagers.replaceTracking"),actionLabel:t("packageManagers.replaceTracking")})))continue;
+              const afterNative=await invoke<string|null>("package_manager_migration_preview",{sourceId:original.id,identity:item.identity});
+              if(afterNative!==nativeVersion)throw Error(t("packageManagers.migrationChanged"));
+              const next={...nativeRecord(item,original.id),favorite:original.favorite,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely,addedAt:original.addedAt};
+              replacements.set(original.id,{original,next,version:nativeVersion});replaced=true;
             }
           }
         }
@@ -680,7 +679,7 @@ const downloadStatusLabel = $derived(
       if(sources.length+added.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
       for(const [id,replacement] of replacements){
         const current=sources.find(s=>s.id===id);
-        if(!current||installedSignature(current)!==installedSignature(replacement.original)||releaseSignature(current)!==releaseSignature(replacement.original)||operationInFlight(current)||installedChecks.has(id))throw Error(t("packageManagers.migrationChanged"));
+        if(!current||JSON.stringify(current)!==JSON.stringify(replacement.original)||operationInFlight(current)||installedChecks.has(id))throw Error(t("packageManagers.migrationChanged"));
       }
       const next=[...sources.map(s=>replacements.get(s.id)?.next??s),...added];
       if(new Set(next.map(s=>s.url)).size!==next.length)throw Error(t("backup.duplicateApps"));

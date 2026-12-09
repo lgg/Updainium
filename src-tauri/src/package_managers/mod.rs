@@ -234,6 +234,33 @@ pub async fn package_manager_installed(app:tauri::AppHandle,identity:PackageIden
     let enabled=enabled_from_settings(&dir)?;
     tauri::async_runtime::spawn_blocking(move||observed_at(&dir,&identity,&enabled)).await.map_err(|_|"Package observation failed.")?
 }
+#[tauri::command]
+pub async fn package_manager_migration_preview(app:tauri::AppHandle,source_id:String,identity:PackageIdentity)->Result<Option<String>,String>{
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        if std::env::consts::OS!="linux"||!valid_identity(&identity)||identity.scope!="system"{return Ok(None);}
+        let text=crate::external_store::read_settings(&dir)?.ok_or("Library unavailable.")?;
+        let root:serde_json::Value=serde_json::from_str(&text).map_err(|_|"Invalid library.")?;
+        let sources=root["sources"].as_array().ok_or("Invalid library sources.")?;
+        let mut matches=sources.iter().filter(|source|source["id"].as_str()==Some(source_id.as_str()));
+        let source=matches.next().ok_or("Source no longer exists.")?;
+        if matches.next().is_some(){return Err("Ambiguous source identity.".into());}
+        if !source["package"].is_null()||!source["privateProvider"].is_null()||!source["portableDirectory"].is_null()||source["managedPortable"].as_bool()==Some(true)||source["installedVersionSource"].as_str()==Some("manual"){return Ok(None);}
+        if sources.iter().any(|source|serde_json::from_value::<PackageIdentity>(source["package"].clone()).ok().as_ref()==Some(&identity)){return Ok(None);}
+        let Some(identifier)=source["appIdentifier"].as_str() else{return Ok(None);};
+        let enabled=enabled_from_settings(&dir)?;
+        let _=active_adapter(&identity.manager,&enabled)?;
+        match (identity.manager.as_str(),identity.source.as_str()){
+            ("apt","dpkg") if identifier==identity.id=>{
+                let native=observed_at(&dir,&identity,&enabled)?;
+                let direct=crate::get_installed_app_version(identifier.to_owned())?;
+                Ok(native.filter(|v|direct.as_ref()==Some(v)))
+            }
+            ("dnf","rpmdb")=>dnf::migration_version(&identity,identifier),
+            _=>Ok(None)
+        }
+    }).await.map_err(|_|"Migration observation failed.")?
+}
 #[cfg(test)]
 mod tests{
     use super::*;

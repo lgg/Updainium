@@ -6,7 +6,8 @@ function normalized(value:string):string{return value.toLowerCase().replace(/[^a
 function names(p:PackageIdentity):string[]{
   const id=p.manager==="flatpak"?p.id.split("/")[1]??p.id:p.id;
   const last=id.split("/").at(-1)??id;
-  return [id,last,last.split(".").at(-1)??last,last.split(":")[0]].map(normalized).filter(n=>n.length>=3);
+  const rpmName=p.manager==="dnf"?last.slice(0,last.lastIndexOf(".")):last;
+  return [id,last,last.split(".").at(-1)??last,last.split(":")[0],rpmName].map(normalized).filter(n=>n.length>=3);
 }
 export function packageMatches(identity:PackageIdentity,sources:TrackedSource[]):{source:TrackedSource;kind:"exact"|"possible"}[]{
   const keys=new Set(names(identity));

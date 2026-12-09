@@ -1010,7 +1010,7 @@
     "invalidOptions": "Invalid architecture, version or local install directory.",
     "possibleMatch": "Possible existing application: {names}. Identity is not established by name alone.",
     "replaceTracking": "Switch tracking source",
-    "replaceTrackingConfirm": "Replace direct release tracking for {name} with the verified installed APT package {id} ({version})? The installation, data and files will not be changed, and no reinstall is needed. Release-specific rules and download metadata are discarded; the library record ID and organization preferences are kept.",
+    "replaceTrackingConfirm": "Replace direct release tracking for {name} with the verified installed {manager} package {id} ({version})? The installation, data and files will not be changed, and no reinstall is needed. Release-specific rules and download metadata are discarded; the library record ID and organization preferences are kept.",
     "migrationChanged": "Application or installed package state changed. Review the migration again.",
     "separateTrackingConfirm": "{id} may match {names}, but ownership or compatibility cannot be established. Keep both records separately? No installation or source switching will occur.",
     "trackSeparately": "Track separately",
