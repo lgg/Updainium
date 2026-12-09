@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {identityFromRow,packageUrl,validPackageSource,installedPackageVersion,packageIdentity} from "../src/lib/packageIdentity.ts";
+import {identityFromRow,packageUrl,validPackageSource,installedPackageVersion,nativeUpdateVersion,packageIdentity} from "../src/lib/packageIdentity.ts";
 import {createBackup} from "../src/lib/backup.ts";
 test("native identity distinguishes scopes and refuses ambiguous or injected rows",()=>{
 const a=identityFromRow("flatpak",{id:"org.example.App",source:"flathub",scope:"user"})!;
@@ -15,4 +15,11 @@ assert.equal(validPackageSource({...source,url:packageUrl(b)}),false);
 assert.deepEqual(createBackup({sources:[source],backgroundEnabled:false}).sources[0].packageIdentity,a);
 assert.equal(installedPackageVersion({manager:"flatpak",packages:[{...b,version:"2"}],truncated:false},a),null);
 assert.equal(installedPackageVersion({manager:"flatpak",packages:[],truncated:true},a),undefined);
+});
+
+test("native update inventory must not infer absence from partial results",()=>{
+const id=identityFromRow("apt",{id:"curl:amd64",scope:"system",source:"apt"})!;
+assert.equal(nativeUpdateVersion({manager:"apt",packages:[{id:id.id,source:id.source,scope:id.scope,version:"1:8.0-2"}],truncated:true},id),"1:8.0-2");
+assert.equal(nativeUpdateVersion({manager:"apt",packages:[],truncated:true},id),undefined);
+assert.equal(nativeUpdateVersion({manager:"apt",packages:[],truncated:false},id),null);
 });

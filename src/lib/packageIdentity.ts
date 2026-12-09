@@ -41,6 +41,10 @@ export function installedPackageVersion(result:NativeQueryResult,identity:Packag
   if(matched.length===1)return matched[0].version||undefined;
   return result.truncated?undefined:null;
 }
+export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","chocolatey","apt","pacman","macports","snap"]);
+export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
+  return installedPackageVersion(result,identity);
+}
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();
   return sources.filter(source=>(source.packageIdentity?.id.split("/").at(-1)??source.repo.split("/").at(-1))?.toLowerCase()===name).map(source=>source.repo);

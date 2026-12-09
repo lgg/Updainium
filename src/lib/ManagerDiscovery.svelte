@@ -27,7 +27,7 @@
     try{managers=await invoke<Manager[]>("discover_package_managers");loaded=true;if(!managers.some(row=>row.id===selected&&row.executableFound))selected="";}
     catch(cause){error=String(cause);}finally{busy=false;}
   }
-  async function run(next:"version"|"installed"|"search"){
+  async function run(next:"version"|"installed"|"updates"|"search"){
     if(busy||!manager?.capabilities.includes(next))return;
     busy=true;error="";result=null;selectedKeys=[];kind=next;
     try{result=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next}});}
@@ -51,6 +51,7 @@
       <div class="controls">
         {#if manager.capabilities.includes("version")}<button type="button" disabled={busy} onclick={()=>run("version")}>{t("nativeManagers.version")}</button>{/if}
         {#if manager.capabilities.includes("installed")}<button type="button" disabled={busy} onclick={()=>run("installed")}>{t("nativeManagers.installed")}</button>{/if}
+        {#if manager.capabilities.includes("updates")}<button type="button" disabled={busy} onclick={()=>run("updates")}>{t("nativeManagers.updates")}</button>{/if}
       </div>
       {#if manager.capabilities.includes("search")}
         <form onsubmit={event=>{event.preventDefault();void run("search");}}>
@@ -70,10 +71,10 @@
       <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
         {#each result.packages.slice(0,250) as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if onImport && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if onImport && kind==="installed" && identity}<label><input type="checkbox" value={packageUrl(identity)} bind:group={selectedKeys} disabled={busy||existing.includes(packageUrl(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
-      {#if onImport && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
+      {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
       {#if onImport}<p>{t("nativeManagers.importHint")}</p>{/if}
     {/if}
   {/if}

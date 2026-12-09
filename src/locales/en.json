@@ -951,7 +951,7 @@
     "search": "Search",
     "unsupported": "No verified queries are available for this executable.",
     "count": "{count} packages",
-    "truncated": "Result limit reached",
+    "truncated": "Partial results; missing rows are not proof of absence.",
     "previewLimit": "Showing the first 250 rows. Use the CLI for the full result.",
     "results": "Package query results",
     "importHeading": "Add packages from a local manager",
@@ -962,8 +962,12 @@
     "imported": "Package tracking entries added.",
     "unknownInstalled": "Installed state is not confirmed.",
     "installedVersion": "Installed version",
-    "noReleaseAsset": "Native package tracking does not use direct release downloads. Update availability is unknown until a manager-specific update check is implemented.",
-    "removeTracking": "Remove tracking (keep installed package)"
+    "noReleaseAsset": "Native package tracking uses the manager's own inventory, not direct release assets.",
+    "removeTracking": "Remove tracking (keep installed package)",
+    "updates": "Check reported updates",
+    "noReportedUpdates": "No updates reported by the package manager",
+    "availableVersion": "Available version: {version}",
+    "incompleteUpdates": "The package manager did not return a complete update inventory."
   },
   "gistSync": {
     "title": "Automatic Gist backup",

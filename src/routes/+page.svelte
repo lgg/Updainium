@@ -20,7 +20,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
-  import { packageIdentity, packageUrl, installedPackageVersion, possiblePackageDuplicates, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, possiblePackageDuplicates, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -627,11 +627,39 @@ const downloadStatusLabel = $derived(
     showSnackbar(t("nativeManagers.imported"));
   }
 
-  const nativeInstalledQueries=new Map<string,Promise<NativeQueryResult>>();
-  function queryNativeInstalled(manager:string):Promise<NativeQueryResult>{
-    const existing=nativeInstalledQueries.get(manager);if(existing)return existing;
-    const promise=invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind:"installed"}}).finally(()=>{if(nativeInstalledQueries.get(manager)===promise)nativeInstalledQueries.delete(manager);});
-    nativeInstalledQueries.set(manager,promise);return promise;
+  const nativeQueries=new Map<string,Promise<NativeQueryResult>>();
+  function queryNative(manager:string,kind:"installed"|"updates"):Promise<NativeQueryResult>{
+    const key=manager+":"+kind;
+    const existing=nativeQueries.get(key);if(existing)return existing;
+    const promise=invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind}}).finally(()=>{if(nativeQueries.get(key)===promise)nativeQueries.delete(key);});
+    nativeQueries.set(key,promise);return promise;
+  }
+  async function checkNativeUpdates(source:TrackedSource):Promise<void>{
+    const identity=source.packageIdentity;
+    if(!identity)return;
+    const id=source.id;
+    if(checking.includes(id))return;
+    checking=[...checking,id];
+    try{
+      await checkInstalled(source);
+      if(!installedSourceIsCurrent(source))return;
+      const installed=installedVersions[id];
+      if(installed===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
+      if(installed===null || !nativeUpdateManagers.has(identity.manager)){
+        sources=sources.map(item=>item.id===id?{...item,version:"",releaseCheckSucceeded:false,checkedAt:new Date().toISOString()}:item);
+        return;
+      }
+      const result=await queryNative(identity.manager,"updates");
+      if(!installedSourceIsCurrent(source))return;
+      const version=nativeUpdateVersion(result,identity);
+      if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
+      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseCheckSucceeded:true,checkedAt:new Date().toISOString(),error:""}:item);
+    }catch(error){
+      if(installedSourceIsCurrent(source))sources=sources.map(item=>item.id===id?{...item,version:"",releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
+    }finally{
+      checking=checking.filter(item=>item!==id);
+      scheduleStatusSave();
+    }
   }
 
   function startAdd(url = ""): void {
@@ -1128,7 +1156,7 @@ const downloadStatusLabel = $derived(
     const source = sources.find((item) => item.id === id);
     const device = platform;
     if (pageDisposed || !source || !device || (source.portableDirectory && anyOperationInFlight())) return Promise.resolve();
-    if(source.packageIdentity)return checkInstalled(source);
+    if(source.packageIdentity)return checkNativeUpdates(source);
     const signature = releaseSignature(source);
     const previous = releaseChecks.get(id);
     if (previous?.signature === signature) return previous.promise;
@@ -1727,6 +1755,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function refreshSource(source: TrackedSource): Promise<void> {
+    if(source.packageIdentity){await checkSource(source.id);return;}
     await Promise.all([checkSource(source.id), checkInstalled(source)]);
     scheduleStatusSave();
   }
@@ -1765,7 +1794,7 @@ const downloadStatusLabel = $derived(
     if(source.packageIdentity){
       installedVersions[source.id]=undefined;
       try{
-        const result=await queryNativeInstalled(source.packageIdentity.manager);
+        const result=await queryNative(source.packageIdentity.manager,"installed");
         if(!isCurrent())return;
         const version=installedPackageVersion(result,source.packageIdentity);
         installedVersions[source.id]=version;
@@ -2091,6 +2120,7 @@ const downloadStatusLabel = $derived(
   }
 
   function hasUpdate(source: TrackedSource): boolean {
+    if(source.packageIdentity)return source.releaseCheckSucceeded===true && !!installedVersions[source.id] && !!source.version && source.version!==installedVersions[source.id] && !isReleaseBlocked(source);
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
@@ -2320,7 +2350,7 @@ const downloadStatusLabel = $derived(
   function sourceStatusLabel(source: TrackedSource): string {
     if (checking.includes(source.id)) return t("sourceStatus.checking");
     if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
-    if(source.packageIdentity)return t(installedVersions[source.id]===undefined?"nativeManagers.unknownInstalled":installedVersions[source.id]===null?"sourceStatus.notInstalled":"nativeManagers.installed");
+    if(source.packageIdentity)return t(installedVersions[source.id]===undefined?"nativeManagers.unknownInstalled":installedVersions[source.id]===null?"sourceStatus.notInstalled":hasUpdate(source)?"sourceStatus.updateAvailable":source.releaseCheckSucceeded?"nativeManagers.noReportedUpdates":"nativeManagers.installed");
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
     if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
     if (source.version && isInstalled(source) && !hasUpdate(source)) return t("sourceStatus.upToDate");
@@ -3100,7 +3130,8 @@ const downloadStatusLabel = $derived(
             <p>{installedVersions[selectedSource.id]??t(installedVersions[selectedSource.id]===null?"sourceStatus.notInstalled":"nativeManagers.unknownInstalled")}</p>
             {#if selectedSource.error}<p role="alert">{selectedSource.error}</p>{/if}
             <p>{t("nativeManagers.noReleaseAsset")}</p>
-            <button type="button" disabled={installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>checkInstalled(selectedSource)}>{t("cards.checkAgain")}</button>
+            {#if hasUpdate(selectedSource)}<p>{t("nativeManagers.availableVersion",{version:selectedSource.version})}</p>{:else if selectedSource.releaseCheckSucceeded}<p>{t("nativeManagers.noReportedUpdates")}</p>{/if}
+            <button type="button" disabled={checking.includes(selectedSource.id)||installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>checkSource(selectedSource.id)}>{t("cards.checkAgain")}</button>
             <button type="button" disabled={operationInFlight(selectedSource)} onclick={async()=>{if(await removeSource(selectedSource))selectedSourceId=null;}}>{t("nativeManagers.removeTracking")}</button>
           </section>
         </section>
