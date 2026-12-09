@@ -101,7 +101,7 @@ export function parseBackup(text: string): Backup {
   const ids = new Set<string>();
   const urls = new Set<string>();
   const sources = value.sources.map((source: unknown): BackupSource => {
-    if (!record(source) || typeof source.id !== "string" || !source.id.trim() ||
+    if (!record(source) || typeof source.id !== "string" || !source.id.trim() || source.id.length > 256 || /[\u0000-\u001f\u007f]/.test(source.id) || ["__proto__", "prototype", "constructor"].includes(source.id) ||
         typeof source.repo !== "string" || !source.repo.trim() || typeof source.url !== "string") {
       throw new Error(t("backup.invalidApp"));
     }
@@ -204,16 +204,25 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 
 export function restoreSources(backup: Backup, current: unknown, mode: "merge" | "replace") {
   if (!Array.isArray(current)) throw new Error(t("backup.invalidCatalog"));
-  const restored = backup.sources.map((source) => ({ ...source, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" }));
-  if (mode === "replace") return restored;
   if (!current.every((source) => record(source) && typeof source.id === "string" && typeof source.url === "string")) {
     throw new Error(t("backup.invalidCatalogExport"));
   }
-  const result = [...current];
-  for (const source of restored) {
-    if (result.some((existing) => sourceKey(existing.url) === sourceKey(source.url))) continue;
-    if (result.some((existing) => existing.id === source.id)) source.id = crypto.randomUUID();
-    result.push(source);
+  const byUrl = new Map(current.map(source => [sourceKey(source.url), source]));
+  const used = new Set(current.map(source => source.id));
+  const result = mode === "merge" ? [...current] : [];
+  for (const source of backup.sources) {
+    const local = byUrl.get(sourceKey(source.url));
+    if (mode === "merge" && local) continue;
+    let id = local?.id ?? source.id;
+    if (!local && used.has(id)) {
+      do { id = crypto.randomUUID(); } while (used.has(id));
+    }
+    used.add(id);
+    const localOnly = local ? Object.fromEntries(
+      ["portableDirectory","portableExecutable","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
+        .filter(key => Object.hasOwn(local,key)).map(key => [key,local[key]])
+    ) : {};
+    result.push({ ...source, ...localOnly, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   return result;
 }
@@ -234,16 +243,18 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
     const org = normalizeOrganization(incoming.libraryOrganization, backup.sources.map(source => source.id));
     const local = normalizeOrganization(mode === "merge" ? current.libraryOrganization : undefined, ids);
     const categories = [...local.categories];
+    const assignments = new Map(Object.entries(local.assignments));
+    const tags = new Map(Object.entries(local.tags));
     for (const category of org.categories) if (!categories.some(name => name.toLowerCase() === category.toLowerCase())) categories.push(category);
     for (const [id, names] of Object.entries(org.assignments)) {
       const target = remap.get(id);
-      if (target) local.assignments[target] = [...new Set([...(local.assignments[target] ?? []), ...names.map(name => categories.find(category => category.toLowerCase() === name.toLowerCase()) ?? name)])];
+      if (target) assignments.set(target, [...new Set([...(assignments.get(target) ?? []), ...names.map(name => categories.find(category => category.toLowerCase() === name.toLowerCase()) ?? name)])]);
     }
     for (const [id, names] of Object.entries(org.tags)) {
       const target = remap.get(id);
-      if (target) local.tags[target] = [...new Set([...(local.tags[target] ?? []), ...names])];
+      if (target) tags.set(target, [...new Set([...(tags.get(target) ?? []), ...names])]);
     }
-    result.libraryOrganization = normalizeOrganization({ ...local, categories }, ids);
+    result.libraryOrganization = normalizeOrganization({ categories, assignments: Object.fromEntries(assignments), tags: Object.fromEntries(tags) }, ids);
   }
   for (const key of ["sort", "applicationView"]) if (Object.hasOwn(incoming,key)) result[key] = incoming[key];
   return result;

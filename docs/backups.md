@@ -1,7 +1,7 @@
 # Settings backups
 
 Open **Settings → Import and export** to save or load `updainium-settings.json`.
-Version 2 backups contain tracked repository URLs, app identifiers, asset and release preferences, library organization, favorites, sorting and rollback retention. Release caches, downloaded files, local paths, launch arguments and environment, arbitrary plugin data, account selections, and credentials are excluded. Startup, background and automatic download permissions stay local. Version 1 JSON and Gists remain readable, but unsafe legacy fields are discarded. Imports validate before preview; merge keeps matching URLs, and replace replaces the catalog after confirmation. Applying portable library preferences is optional. Review file preferences when moving to another operating system. Backups are limited to 5 MB.
+Version 2 backups contain tracked repository URLs, app identifiers, asset and release preferences, library organization, favorites, sorting and rollback retention. Release caches, downloaded files, local paths, launch arguments and environment, arbitrary plugin data, account selections, and credentials are excluded. Startup, background and automatic download permissions stay local. Version 1 JSON and Gists remain readable, but unsafe legacy fields are discarded. Imports validate before preview; merge keeps matching URLs, and replace replaces the catalog after confirmation, preserving the local managed-installation identity and launch configuration of matching sources. Unrelated applications never inherit another local application’s ID. Applying portable library preferences is optional. Review file preferences when moving to another operating system. Backups are limited to 5 MB.
 
 ## GitHub token connection
 

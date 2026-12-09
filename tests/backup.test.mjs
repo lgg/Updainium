@@ -148,3 +148,22 @@ test("portable preferences remap IDs on merge, without replacing local automatio
   assert.equal(backup.settings.portableRollbackRetention,3);
   assert.throws(()=>parseBackup(JSON.stringify({...backup,settings:{...backup.settings,portableRollbackRetention:6}})));
 });
+
+test("replacement preserves matching local ownership and never reuses unrelated IDs", () => {
+  const backup = parseBackup(JSON.stringify(fixture()));
+  const local = [{id:"local-1",url:"https://github.com/OWNER/APP/",portableDirectory:"D:/Apps/Example",launchEnvironment:"TOKEN=local"},
+    {id:"app-1",url:"https://github.com/owner/other",portableDirectory:"D:/Apps/Other"}];
+  const [matching] = restoreSources(backup,local,"replace");
+  assert.equal(matching.id,"local-1");
+  assert.equal(matching.portableDirectory,"D:/Apps/Example");
+  assert.equal(matching.launchEnvironment,"TOKEN=local");
+  const [unrelated] = restoreSources(backup,[local[1]],"replace");
+  assert.notEqual(unrelated.id,"app-1");
+  assert.equal(unrelated.portableDirectory,undefined);
+});
+
+test("rejects prototype and control-character identities in imported backups", () => {
+  for (const id of ["__proto__","constructor","prototype","a\u0000b"]) {
+    assert.throws(()=>parseBackup(JSON.stringify({...fixture(),sources:[{...fixture().sources[0],id}]})));
+  }
+});

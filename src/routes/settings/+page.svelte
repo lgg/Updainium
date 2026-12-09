@@ -355,6 +355,7 @@ import { locale, locales, t } from "#lib/i18n";
       if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
     } else await updateSettings(apply);
     const nextSources = getSettings().sources;
+    portableRetention = getSettings().portableRollbackRetention ?? 1;
     pendingBackup = null;
     showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
   }

@@ -62,13 +62,17 @@ test("portable source rejects an installer without downloading it", async () => 
   assert.equal((await manager.downloadAndOpen({ ...source, assetName: "setup.exe" })).ok, false);
 });
 
-test("portable fields survive validation and backup restore; versions are local", () => {
+test("portable fields stay local across backups and matching catalog replacement", () => {
   assert.equal(isValidTrackedSource(source), true);
   assert.equal(isValidTrackedSource({ ...source, portableDirectory: 10 }), false);
   const backup = createBackup({ sources: [source], backgroundEnabled: false }, false);
   const [restored] = restoreSources(backup, [], "replace");
-  assert.equal(restored.portableDirectory, directory);
-  assert.equal(restored.portableExecutable, source.portableExecutable);
+  assert.equal(restored.portableDirectory, undefined);
+  assert.equal(restored.portableExecutable, undefined);
+  const [sameMachine] = restoreSources(backup, [source], "replace");
+  assert.equal(sameMachine.portableDirectory, directory);
+  assert.equal(sameMachine.portableExecutable, source.portableExecutable);
+  assert.equal(sameMachine.id, source.id);
   assert.equal(resolveInstalledForSource({ ...source, lastKnownInstalledVersion: "v0.1.0", installedVersionSource: "manual" }, {}), null);
   assert.equal(resolveInstalledForSource(source, { [source.id]: "v0.2.0" }), "v0.2.0");
 });
