@@ -5,7 +5,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
+  import { createBackup, parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
   import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
@@ -313,9 +313,9 @@ import { locale, locales, t } from "#lib/i18n";
     return JSON.stringify(createBackup({
       sources: getSettings().sources,
       backgroundEnabled: getSettings().backgroundEnabled,
-      mainBackups: getSettings().mainBackups,
+      portableRollbackRetention: getSettings().portableRollbackRetention,
       plugins: getSettings().plugins,
-    }, await isEnabled()), null, 2);
+    }), null, 2);
   }
 
   async function exportJson(): Promise<void> {
@@ -341,43 +341,20 @@ import { locale, locales, t } from "#lib/i18n";
     const recovering = !isSettingsFileValid();
     if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
-    const previousAutostart = await isEnabled();
-    const previousBackground = getSettings().backgroundEnabled;
-    const current = importMode === "merge" ? getSettings().sources : [];
-    const nextSources = restoreSources(backup, current, importMode);
-    try {
-      if (applyPreferences) {
-        if (backup.settings.startOnLogin) await enable(); else await disable();
-        await invoke("set_background_mode", { enabled: backup.settings.backgroundEnabled });
-      }
-      const apply = (current: Settings): Settings => ({
+    const apply = (current: Settings): Settings => {
+      const sources = restoreSources(backup, current.sources, importMode);
+      return {
         ...current,
-        sources: nextSources,
-        backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
-        startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
-        mainBackups: backup.settings.mainBackups ? { ...current.mainBackups, ...backup.settings.mainBackups } : current.mainBackups,
-        plugins: backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
-      });
-      if (recovering) {
-        const recovery = await restoreInvalidSettings(apply(oldSettings));
-        if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
-      } else await updateSettings(apply);
-    } catch (cause) {
-      const rollbackErrors: string[] = [];
-      if (applyPreferences) {
-        for (const restore of [
-          () => previousAutostart ? enable() : disable(),
-          () => invoke("set_background_mode", { enabled: previousBackground }),
-        ]) {
-          try { await restore(); } catch (rollback) { rollbackErrors.push(messageOf(rollback)); }
-        }
-      }
-      throw new Error(t("settingsPage.importFailed", { cause: messageOf(cause), rollbackErrors: rollbackErrors.length ? ` Some settings could not be restored: ${rollbackErrors.join("; ")}` : " Your previous settings were restored." }));
-    }
-    if (applyPreferences) {
-      backgroundEnabled = backup.settings.backgroundEnabled;
-      startOnLogin = backup.settings.startOnLogin;
-    }
+        sources,
+        portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
+        plugins: applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode) : current.plugins,
+      };
+    };
+    if (recovering) {
+      const recovery = await restoreInvalidSettings(apply(oldSettings));
+      if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
+    } else await updateSettings(apply);
+    const nextSources = getSettings().sources;
     pendingBackup = null;
     showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
   }
@@ -894,7 +871,7 @@ import { locale, locales, t } from "#lib/i18n";
           </label>
           {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
-          <p>{t("settingsPage.backupPrefs", { background: pendingBackup.settings.backgroundEnabled ? "on" : "off", startOnLogin: pendingBackup.settings.startOnLogin ? "on" : "off" })}</p>
+          <p>{t("settingsPage.backupPrefs")}</p>
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">
             <button disabled={busy} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>

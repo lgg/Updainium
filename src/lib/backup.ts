@@ -1,4 +1,5 @@
 import { t } from "./i18n.ts";
+import { normalizeOrganization } from "./libraryOrganization.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
@@ -26,10 +27,6 @@ export type BackupSource = {
   repo: string;
   url: string;
   appIdentifier?: string;
-  portableDirectory?: string;
-  portableExecutable?: string;
-  launchArguments?: string;
-  launchEnvironment?: string;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   assetPattern?: string;
@@ -47,18 +44,19 @@ export type BackupSource = {
 export type BackupSettings = {
   backgroundEnabled: boolean;
   startOnLogin: boolean;
-  mainBackups?: Record<string, string>;
+  portableRollbackRetention?: number;
   plugins?: Record<string, unknown>;
 };
 export type BackupConfig = {
   sources: unknown;
   backgroundEnabled: boolean;
   mainBackups?: Record<string, string>;
+  portableRollbackRetention?: number;
   plugins?: Record<string, unknown>;
 };
 export type Backup = {
   format: "updainium-backup";
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
   settings: BackupSettings;
   sources: BackupSource[];
@@ -68,26 +66,38 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function safePreferences(input: unknown, ids: string[]): Record<string, unknown> {
+  if (!record(input)) return {};
+  const output: Record<string, unknown> = {};
+  const known = new Set(ids);
+  for (const key of ["favorites", "pinned"]) {
+    if (Array.isArray(input[key])) output[key] = [...new Set(input[key].filter((id): id is string => typeof id === "string" && known.has(id)))];
+  }
+  if (record(input.libraryOrganization)) output.libraryOrganization = normalizeOrganization(input.libraryOrganization, ids);
+  if (input.applicationView === "all" || input.applicationView === "ignored") output.applicationView = input.applicationView;
+  if (record(input.sort) && ["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(String(input.sort.sortBy)) &&
+      (input.sort.sortDirection === "asc" || input.sort.sortDirection === "desc")) {
+    output.sort = { sortBy: input.sort.sortBy, sortDirection: input.sort.sortDirection };
+  }
+  return output;
+}
+
+function sourceKey(url: string): string {
+  const parsed = new URL(url);
+  const key = parsed.href.replace(/\/$/, "");
+  return parsed.hostname === "github.com" ? key.toLowerCase() : key;
+}
+
 export function parseBackup(text: string): Backup {
   if (new TextEncoder().encode(text).length > maxBackupBytes) throw new Error(t("backup.exceedsLimit"));
   const value: unknown = JSON.parse(text);
-  if (!record(value) || value.format !== "updainium-backup" || value.version !== 1 ||
+  if (!record(value) || value.format !== "updainium-backup" || (value.version !== 1 && value.version !== 2) ||
       typeof value.exportedAt !== "string" || !record(value.settings) ||
       typeof value.settings.backgroundEnabled !== "boolean" || typeof value.settings.startOnLogin !== "boolean" ||
       !Array.isArray(value.sources)) throw new Error(t("backup.notSupportedBackup"));
   if (value.sources.length > maxBackupSources) {
     throw new Error(t("backup.tooManyApps", { max: maxBackupSources }));
   }
-  let mainBackups: Record<string, string> | undefined;
-  if (value.settings.mainBackups !== undefined) {
-    if (!record(value.settings.mainBackups)) throw new Error(t("backup.invalidMainBackups"));
-    mainBackups = {};
-    for (const [login, id] of Object.entries(value.settings.mainBackups)) {
-      if (typeof id !== "string") throw new Error(t("backup.invalidMainBackupId"));
-      mainBackups[login.toLowerCase()] = id;
-    }
-  }
-  const plugins = record(value.settings.plugins) ? value.settings.plugins : undefined;
   const ids = new Set<string>();
   const urls = new Set<string>();
   const sources = value.sources.map((source: unknown): BackupSource => {
@@ -99,18 +109,17 @@ export function parseBackup(text: string): Backup {
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.split("/").filter(Boolean).length < 2) {
       throw new Error(t("backup.sourcesMustBeHttps"));
     }
-    const key = url.hostname === "github.com" ? url.href.toLowerCase().replace(/\/$/, "") : url.href.replace(/\/$/, "");
+    const key = sourceKey(url.href);
     if (ids.has(source.id) || urls.has(key)) throw new Error(t("backup.duplicateApps"));
     ids.add(source.id);
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
-    for (const key of ["appIdentifier", "portableDirectory", "portableExecutable", "launchArguments", "launchEnvironment", "assetExtension", "assetPattern"] as const) {
+    for (const key of ["appIdentifier", "assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
         result[key] = source[key];
       }
     }
-    if (result.portableDirectory !== undefined && !result.portableDirectory.trim()) throw new Error(t("backup.invalidField", { field: "portableDirectory" }));
     if (source.assetArchitecture !== undefined) {
       if (!["auto", "x86_64", "aarch64", "x86", "arm"].includes(String(source.assetArchitecture))) {
         throw new Error(t("backup.invalidArchitecture"));
@@ -157,19 +166,24 @@ export function parseBackup(text: string): Backup {
     }
     return result;
   });
-  return { format: "updainium-backup", version: 1, exportedAt: value.exportedAt,
+  const plugins = safePreferences(value.settings.plugins, [...ids]);
+  const retention = value.settings.portableRollbackRetention;
+  if (retention !== undefined && (typeof retention !== "number" || !Number.isInteger(retention) || retention < 1 || retention > 5)) {
+    throw new Error(t("backup.invalidField", {field: "portableRollbackRetention"}));
+  }
+  return { format: "updainium-backup", version: value.version, exportedAt: value.exportedAt,
     settings: {
-      backgroundEnabled: value.settings.backgroundEnabled, startOnLogin: value.settings.startOnLogin,
-      ...(mainBackups ? { mainBackups } : {}),
-      ...(plugins ? { plugins } : {}),
+      backgroundEnabled: false, startOnLogin: false,
+      ...(typeof retention === "number" ? { portableRollbackRetention: retention } : {}),
+      ...(Object.keys(plugins).length ? { plugins } : {}),
     }, sources };
 }
 
-export function createBackup(config: BackupConfig, startOnLogin: boolean): Backup {
-  return parseBackup(JSON.stringify({ format: "updainium-backup", version: 1,
+export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Backup {
+  return parseBackup(JSON.stringify({ format: "updainium-backup", version: 2,
     exportedAt: new Date().toISOString(),
-    settings: { backgroundEnabled: config.backgroundEnabled, startOnLogin,
-      mainBackups: config.mainBackups, plugins: config.plugins },
+    settings: { backgroundEnabled: false, startOnLogin: false,
+      portableRollbackRetention: config.portableRollbackRetention, plugins: config.plugins },
     sources: config.sources }));
 }
 
@@ -197,9 +211,40 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
   }
   const result = [...current];
   for (const source of restored) {
-    if (result.some((existing) => existing.url === source.url)) continue;
+    if (result.some((existing) => sourceKey(existing.url) === sourceKey(source.url))) continue;
     if (result.some((existing) => existing.id === source.id)) source.id = crypto.randomUUID();
     result.push(source);
   }
+  return result;
+}
+
+/** Map portable library preferences to the IDs of the actual restored catalog. */
+export function restoreLibraryPreferences(backup: Backup, sources: { id: string; url: string }[], current: Record<string, unknown>, mode: "merge" | "replace"): Record<string, unknown> {
+  const ids = sources.map(source => source.id);
+  const byUrl = new Map(sources.map(source => [sourceKey(source.url), source.id]));
+  const remap = new Map(backup.sources.map(source => [source.id, byUrl.get(sourceKey(source.url))]));
+  const incoming = safePreferences(backup.settings.plugins, backup.sources.map(source => source.id));
+  const result = { ...current };
+  for (const key of ["favorites", "pinned"]) {
+    if (!Array.isArray(incoming[key])) continue;
+    const existing = mode === "merge" && Array.isArray(current[key]) ? current[key] : [];
+    result[key] = [...new Set([...existing, ...incoming[key].map(id => remap.get(id))].filter(id => typeof id === "string" && ids.includes(id)))];
+  }
+  if (incoming.libraryOrganization) {
+    const org = normalizeOrganization(incoming.libraryOrganization, backup.sources.map(source => source.id));
+    const local = normalizeOrganization(mode === "merge" ? current.libraryOrganization : undefined, ids);
+    const categories = [...local.categories];
+    for (const category of org.categories) if (!categories.some(name => name.toLowerCase() === category.toLowerCase())) categories.push(category);
+    for (const [id, names] of Object.entries(org.assignments)) {
+      const target = remap.get(id);
+      if (target) local.assignments[target] = [...new Set([...(local.assignments[target] ?? []), ...names.map(name => categories.find(category => category.toLowerCase() === name.toLowerCase()) ?? name)])];
+    }
+    for (const [id, names] of Object.entries(org.tags)) {
+      const target = remap.get(id);
+      if (target) local.tags[target] = [...new Set([...(local.tags[target] ?? []), ...names])];
+    }
+    result.libraryOrganization = normalizeOrganization({ ...local, categories }, ids);
+  }
+  for (const key of ["sort", "applicationView"]) if (Object.hasOwn(incoming,key)) result[key] = incoming[key];
   return result;
 }

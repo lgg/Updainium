@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createBackup, parseBackup, parseGistId, restoreSources, maxBackupBytes, maxBackupSources } from "../src/lib/backup.ts";
+import { createBackup, parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, maxBackupBytes, maxBackupSources } from "../src/lib/backup.ts";
 
 function fixture() {
   return {
@@ -32,10 +32,12 @@ test("exports portable app preferences and omits credentials and local caches", 
     backgroundEnabled: values["updainium.background.v1"] === "true",
   }, true);
   const text = JSON.stringify(backup);
-  assert.equal(backup.settings.startOnLogin, true);
+  assert.equal(backup.version, 2);
+  assert.equal(backup.settings.startOnLogin, false);
+  assert.equal(backup.settings.backgroundEnabled, false);
   assert.equal(backup.sources[0].appIdentifier, "org.app");
-  assert.equal(backup.sources[0].launchArguments, "--ozone-platform=wayland");
-  assert.equal(backup.sources[0].launchEnvironment, "ELECTRON_OZONE_PLATFORM_HINT=auto");
+  assert.equal(backup.sources[0].launchArguments, undefined);
+  assert.equal(backup.sources[0].launchEnvironment, undefined);
   assert.equal(backup.sources[0].assetExtension, ".dmg");
   assert.equal(backup.sources[0].assetPattern, "^app_.*\\.dmg$");
   assert.equal(backup.sources[0].assetPatternMode, "regex");
@@ -47,7 +49,7 @@ test("exports portable app preferences and omits credentials and local caches", 
 
 test("rejects unsupported, malformed, duplicate, and oversized backups", () => {
   const invalid = [
-    { ...fixture(), version: 2 },
+    { ...fixture(), version: 3 },
     { ...fixture(), format: "other" },
     { ...fixture(), settings: { backgroundEnabled: "true", startOnLogin: false } },
     { ...fixture(), sources: [null] },
@@ -55,7 +57,6 @@ test("rejects unsupported, malformed, duplicate, and oversized backups", () => {
     { ...fixture(), sources: [{ ...fixture().sources[0], url: "https://token@github.com/owner/app" }] },
     { ...fixture(), sources: [{ ...fixture().sources[0], assetArchitecture: "bad" }] },
     { ...fixture(), sources: [{ ...fixture().sources[0], appIdentifier: 42 }] },
-    { ...fixture(), sources: [{ ...fixture().sources[0], launchEnvironment: 42 }] },
     { ...fixture(), sources: [...fixture().sources, ...fixture().sources] },
     { ...fixture(), sources: Array.from({ length: maxBackupSources + 1 }, (_, i) => ({
       id: `app-${i}`, repo: `owner/app-${i}`, url: `https://github.com/owner/app-${i}`,
@@ -87,7 +88,7 @@ test("imported unknown OAuth and token fields never reach restored settings", ()
   const output = JSON.stringify({ parsed, restored });
   assert.ok(!output.includes("private"));
   assert.ok(!output.includes("downloadPath"));
-  assert.deepEqual(parsed.settings, fixture().settings);
+  assert.deepEqual(parsed.settings, { backgroundEnabled: false, startOnLogin: false });
 });
 
 test("merge keeps existing app details, skips matching URLs, and resolves ID collisions", () => {
@@ -122,4 +123,28 @@ test("backup preserves release preferences and rejects credential-bearing URL pa
   assert.equal(restored.ignoredUntil,"2027-01-01");
   assert.equal(restored.ignoreIndefinitely,false);
   assert.throws(() => parseBackup(JSON.stringify({...fixture(),sources:[{...source,url:source.url+"?token=private"}]})));
+});
+
+test("legacy backups cannot import machine paths, credentials, or execution preferences", () => {
+  const input = fixture();
+  input.settings.plugins = { custom: { token: "secret-value" }, updateChecks: { prefetch: true }, favorites: ["app-1", "unknown"] };
+  input.settings.mainBackups = { alice: "private-gist" };
+  Object.assign(input.sources[0], { portableDirectory: "C:/private", portableExecutable: "evil.exe", launchEnvironment: "TOKEN=secret-value", launchArguments: "--secret=secret-value" });
+  const parsed = parseBackup(JSON.stringify(input));
+  assert.deepEqual(parsed.settings.plugins, { favorites: ["app-1"] });
+  assert.equal(parsed.settings.backgroundEnabled, false);
+  for (const text of ["secret-value","private-gist","C:/private","evil.exe"]) assert.ok(!JSON.stringify(parsed).includes(text));
+});
+
+test("portable preferences remap IDs on merge, without replacing local automation", () => {
+  const backup = createBackup({ sources: fixture().sources, backgroundEnabled: true,
+    portableRollbackRetention: 3, plugins: { favorites: ["app-1"], libraryOrganization: { categories: ["Tools"], assignments: {"app-1":["Tools"]}, tags: {"app-1":["work"]} }, updateChecks: { prefetch: true } } });
+  const local = [{id:"local-id",url:"https://github.com/OWNER/APP/"}];
+  assert.deepEqual(restoreSources(backup,local,"merge"),local);
+  const prefs = restoreLibraryPreferences(backup,local,{updateChecks:{prefetch:false}},"merge");
+  assert.deepEqual(prefs.favorites,["local-id"]);
+  assert.deepEqual(prefs.libraryOrganization,{categories:["Tools"],assignments:{"local-id":["Tools"]},tags:{"local-id":["work"]}});
+  assert.deepEqual(prefs.updateChecks,{prefetch:false});
+  assert.equal(backup.settings.portableRollbackRetention,3);
+  assert.throws(()=>parseBackup(JSON.stringify({...backup,settings:{...backup.settings,portableRollbackRetention:6}})));
 });

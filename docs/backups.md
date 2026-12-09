@@ -1,13 +1,7 @@
 # Settings backups
 
 Open **Settings → Import and export** to save or load `updainium-settings.json`.
-Backups contain tracked repository URLs, app identifiers, file and architecture
-preferences, and startup/background settings. Release caches, downloaded files,
-local file paths, and GitHub credentials are excluded. Imports validate the whole
-backup before showing a preview. Merge keeps existing apps with matching URLs;
-replace replaces the catalog after confirmation. Applying startup preferences is
-optional. Review file preferences if the destination uses another operating system.
-The versioned JSON format supports up to 5 MB.
+Version 2 backups contain tracked repository URLs, app identifiers, asset and release preferences, library organization, favorites, sorting and rollback retention. Release caches, downloaded files, local paths, launch arguments and environment, arbitrary plugin data, account selections, and credentials are excluded. Startup, background and automatic download permissions stay local. Version 1 JSON and Gists remain readable, but unsafe legacy fields are discarded. Imports validate before preview; merge keeps matching URLs, and replace replaces the catalog after confirmation. Applying portable library preferences is optional. Review file preferences when moving to another operating system. Backups are limited to 5 MB.
 
 ## GitHub token connection
 
@@ -46,7 +40,7 @@ write from another device is reported instead of silently overwritten.
 
 **Restore backup** loads revision history. Choose **Latest version** or a dated
 older revision and click **Preview restore**. The existing import preview lets you
-add missing apps or clean and replace the catalog, and optionally apply startup
+add missing apps or clean and replace the catalog, and optionally apply portable library
 preferences. Restoring an older version only changes local data; it does not rewind
 the gist. **Open gist** opens the main backup in your default browser.
 
@@ -56,7 +50,7 @@ unlisted but anyone with their link can read them; public gists are visible to
 everyone and discoverable on GitHub.
 
 To import someone else's catalog, paste a gist URL or ID under **Import from a
-shared gist**, without signing in. Shared imports default to keeping your startup
+shared gist**, without signing in. Shared imports default to keeping your portable library
 preferences. Upload and restore are manual. Disconnecting removes the local
 session and saved credentials without deleting gists or revoking the token on
 GitHub. All GitHub requests show a cancellable progress dialog.
