@@ -6,7 +6,10 @@
  import {t} from "#lib/i18n";
  let result=$state<StartupInventory|null>(null),query=$state(""),section=$state<"all"|"application"|"service">("all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
  let disposed=false;
+ let page=$state(1);const pageSize=100;
  const rows=$derived(startupRows(result,section,query));
+ const visible=$derived(rows.slice((page-1)*pageSize,page*pageSize));
+ $effect(()=>{query;section;page=1;});
  async function refresh(){
   if(request||mutating)return;
   const id=crypto.randomUUID();request=id;error="";result=null;
@@ -16,6 +19,11 @@
  }
  async function cancel(){if(request)await invoke("cancel_startup_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
  onDestroy(()=>{disposed=true;void cancel();});
+ async function review(row:StartupEntry){
+  if(request||mutating||!row.canReview)return;mutating=true;error="";
+  try{const updated=await invoke<StartupEntry>("startup_review_entry",{adapter:row.adapter,id:row.id});if(!disposed&&result)result={...result,adapters:result.adapters.map(a=>a.adapter===row.adapter?{...a,entries:a.entries.map(e=>e.id===row.id?updated:e)}:a)};}
+  catch(e){if(!disposed)error=String(e);}finally{mutating=false;}
+ }
  async function toggle(row:StartupEntry){
   if(request||mutating||!canToggleStartup(row))return;
   const enabled=row.configured==="disabled";mutating=true;error="";
@@ -34,9 +42,9 @@
  {#if error}<p role="alert">{error}</p>{/if}
  {#if result}
   {#each result.adapters as adapter}<p class="status">{adapter.adapter}: {adapter.complete?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}
-  <p>{t("nativeManagers.count",{count:rows.length})}</p>
-  {#each rows as row (row.adapter+":"+row.id)}
-   <article><div><strong>{row.name}</strong><p>{row.adapter} · {row.scope} · {row.trigger}</p><p>{row.id}</p>{#if row.target}<p>{row.target}</p>{/if}</div><div><p>{t("startup.configured")}: {row.configured}</p><p>{t("startup.runtime")}: {row.runtime}</p>{#if canToggleStartup(row)}<button type="button" disabled={!!request||mutating} onclick={()=>toggle(row)}>{t(row.configured==="disabled"?"startup.enable":"startup.disable")}</button>{:else}<p>{row.limitation??t("startup.partial")}</p>{/if}</div></article>
+  <p>{t("nativeManagers.count",{count:rows.length})}</p>{#if rows.length>pageSize}<div class="controls"><button type="button" disabled={page<=1} onclick={()=>page--}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page})}</span><button type="button" disabled={page*pageSize>=rows.length} onclick={()=>page++}>{t("repositorySearch.next")}</button></div>{/if}
+  {#each visible as row (row.adapter+":"+row.id)}
+   <article><div><strong>{row.name}</strong><p>{row.adapter} · {row.scope} · {row.trigger}</p><p>{row.id}</p>{#if row.target}<p>{row.target}</p>{/if}</div><div><p>{t("startup.configured")}: {row.configured}</p><p>{t("startup.runtime")}: {row.runtime}</p>{#if canToggleStartup(row)}<button type="button" disabled={!!request||mutating} onclick={()=>toggle(row)}>{t(row.configured==="disabled"?"startup.enable":"startup.disable")}</button>{:else if row.canReview}<button type="button" disabled={!!request||mutating} onclick={()=>review(row)}>{t("startup.review")}</button><p>{row.limitation??""}</p>{:else}<p>{row.limitation??t("startup.partial")}</p>{/if}</div></article>
   {/each}
  {/if}
 </main>

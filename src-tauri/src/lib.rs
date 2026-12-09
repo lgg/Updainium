@@ -350,6 +350,7 @@ pub fn run() {
             open_cached_installer,
             startup::startup_inventory,
             startup::cancel_startup_inventory,
+            startup::startup_review_entry,
             startup::startup_set_enabled,
             portable::portable_default_root,
             portable::portable_validate_root,

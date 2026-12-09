@@ -1078,7 +1078,8 @@
     "enable": "Enable",
     "disable": "Disable",
     "unsupported": "Unsupported startup contract version.",
-    "confirm": "Change startup for {name} from {from} to {to}? This does not start or stop the application."
+    "confirm": "Change startup for {name} from {from} to {to}? This does not start or stop the application.",
+    "review": "Review exact service eligibility"
   },
   "storage": {
     "title": "Application storage",

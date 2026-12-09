@@ -3,6 +3,7 @@ use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration}};
 mod xdg;
 mod systemd;
+mod openrc;
 mod windows;
 mod macos;
 const CONTRACT_VERSION:u32=1;
@@ -13,7 +14,7 @@ const TIMEOUT:Duration=Duration::from_secs(30);
 pub struct Entry {
     pub adapter:String,pub id:String,pub name:String,pub scope:String,pub kind:String,pub trigger:String,
     pub configured:String,pub runtime:String,pub target:Option<String>,pub revision:Option<String>,
-    pub can_toggle:bool,pub limitation:Option<String>,
+    pub can_toggle:bool,pub can_review:bool,pub limitation:Option<String>,
 }
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
@@ -36,17 +37,19 @@ impl Context<'_>{
 }
 type Scan=fn(&Context<'_>)->Result<(Vec<Entry>,bool),String>;
 type Toggle=fn(&Context<'_>,&str,&str,bool)->Result<Entry,String>;
-struct Adapter {id:&'static str,platform:&'static str,scan:Scan,toggle:Option<Toggle>}
+type Review=fn(&Context<'_>,&str)->Result<Entry,String>;
+struct Adapter {id:&'static str,platform:&'static str,scan:Scan,toggle:Option<Toggle>,review:Option<Review>}
 const ADAPTERS:&[Adapter]=&[
-    Adapter{id:"xdg",platform:"linux",scan:xdg::scan,toggle:Some(xdg::toggle)},
-    Adapter{id:"systemd-user",platform:"linux",scan:systemd::user,toggle:None},
-    Adapter{id:"systemd-system",platform:"linux",scan:systemd::system,toggle:None},
-    Adapter{id:"windows-startup-folder",platform:"windows",scan:windows::folders,toggle:None},
-    Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None},
-    Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:None},
-    Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None},
-    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:None},
-    Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None},
+    Adapter{id:"xdg",platform:"linux",scan:xdg::scan,toggle:Some(xdg::toggle),review:None},
+    Adapter{id:"systemd-user",platform:"linux",scan:systemd::user,toggle:Some(systemd::toggle),review:Some(systemd::review)},
+    Adapter{id:"systemd-system",platform:"linux",scan:systemd::system,toggle:None,review:None},
+    Adapter{id:"openrc",platform:"linux",scan:openrc::scan,toggle:None,review:None},
+    Adapter{id:"windows-startup-folder",platform:"windows",scan:windows::folders,toggle:None,review:None},
+    Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None,review:None},
+    Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:None,review:None},
+    Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None,review:None},
+    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:None,review:None},
+    Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None,review:None},
 ];
 static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
 fn active()->&'static Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
@@ -74,7 +77,7 @@ fn scan_inventory(cancel:&AtomicBool)->Inventory{
                 entries.retain(|e|e.adapter==a.id&&clean(&e.id)&&clean(&e.name)&&ids.insert(e.id.clone()));
                 let complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
                 entries.truncate(MAX_ROWS);
-                if !complete||a.toggle.is_none(){for row in &mut entries{row.can_toggle=false;}}
+                if !complete||a.toggle.is_none(){for row in &mut entries{row.can_toggle=false;row.can_review=false;}}
                 AdapterResult{adapter:a.id.into(),entries,complete,error:None}
             },
             Err(error)=>AdapterResult{adapter:a.id.into(),entries:vec![],complete:false,error:Some(error)}
@@ -94,6 +97,17 @@ pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
     if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
 }
 #[tauri::command]
+pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String>{
+    if !clean(&id){return Err("Invalid startup identity.".into());}
+    let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
+    let review=a.review.ok_or("This startup source does not support additional review.")?;
+    let lease=Lease::acquire("review".into())?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
+        review(&ctx,&id)
+    }).await.map_err(|_|"Startup review worker failed.".to_owned())?
+}
+#[tauri::command]
 pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
     if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid startup identity or revision.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
@@ -101,9 +115,12 @@ pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enable
     let lease=Lease::acquire("mutation".into())?;
     tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
-        let (rows,complete)=(a.scan)(&ctx)?;
-        let row=rows.iter().find(|e|e.id==id).ok_or("Startup entry no longer exists.")?;
-        if !complete||!row.can_toggle||row.revision.as_deref()!=Some(revision.as_str()){return Err("Startup inventory changed or is incomplete; refresh and review again.".into());}
+        let row=if let Some(review)=a.review{review(&ctx,&id)?}else{
+            let (rows,complete)=(a.scan)(&ctx)?;
+            if !complete{return Err("Startup inventory is incomplete.".into());}
+            rows.into_iter().find(|e|e.id==id).ok_or("Startup entry no longer exists.")?
+        };
+        if !row.can_toggle||row.revision.as_deref()!=Some(revision.as_str()){return Err("Startup entry changed; refresh and review again.".into());}
         toggle(&ctx,&id,&revision,enabled)
     }).await.map_err(|_|"Startup mutation worker failed.".to_owned())?
 }
@@ -116,13 +133,13 @@ fn safe_directory(path:&Path)->bool{
 }
 fn home()->Option<PathBuf>{std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute())}
 fn readonly(adapter:&str,id:&str,name:&str,scope:&str,kind:&str,trigger:&str,configured:&str,runtime:&str,limitation:&str)->Entry{
-    Entry{adapter:adapter.into(),id:id.into(),name:name.into(),scope:scope.into(),kind:kind.into(),trigger:trigger.into(),configured:configured.into(),runtime:runtime.into(),target:None,revision:None,can_toggle:false,limitation:Some(limitation.into())}
+    Entry{adapter:adapter.into(),id:id.into(),name:name.into(),scope:scope.into(),kind:kind.into(),trigger:trigger.into(),configured:configured.into(),runtime:runtime.into(),target:None,revision:None,can_toggle:false,can_review:false,limitation:Some(limitation.into())}
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
-        let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),a.id=="xdg");}
+        let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"));assert_eq!(a.review.is_some(),a.id=="systemd-user");}
     }
     #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }
