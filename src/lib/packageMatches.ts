@@ -14,6 +14,8 @@ export function packageMatches(identity:PackageIdentity,sources:TrackedSource[])
   const keys=new Set(names(identity));
   return sources.flatMap<{source:TrackedSource;kind:"exact"|"possible"}>(source=>{
     if(source.package&&packageIdentityKey(source.package)===packageIdentityKey(identity))return [{source,kind:"exact" as const}];
+    if(source.package&&source.package.manager===identity.manager&&
+      (["winget","msstore","scoop","chocolatey"].includes(identity.manager)?source.package.id.toLowerCase()===identity.id.toLowerCase():source.package.id===identity.id))return [{source,kind:"possible" as const}];
     const raw=source.package?names(source.package):[source.appIdentifier??"",source.repo.split("/").at(-1)??""].map(normalized);
     return raw.some(n=>keys.has(n))?[{source,kind:"possible" as const}]:[];
   });

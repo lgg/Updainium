@@ -58,7 +58,9 @@ fn identity_key(p:&PackageIdentity)->(String,String,String,String){
 }
 fn same_identity(a:&PackageIdentity,b:&PackageIdentity)->bool{identity_key(a)==identity_key(b)}
 fn same_installation_slot(a:&PackageIdentity,b:&PackageIdentity)->bool{
-    same_identity(a,b)||(a.manager=="dnf"&&b.manager=="dnf"&&a.scope==b.scope&&a.id==b.id)||
+    same_identity(a,b)||
+        (a.manager==b.manager&&a.scope==b.scope&&matches!(a.manager.as_str(),"dnf"|"flatpak"|"snap")&&a.id==b.id)||
+        (a.manager==b.manager&&a.scope==b.scope&&matches!(a.manager.as_str(),"chocolatey"|"scoop")&&a.id.eq_ignore_ascii_case(&b.id))||
         (matches!(a.manager.as_str(),"pacman"|"aur")&&matches!(b.manager.as_str(),"pacman"|"aur")&&a.scope=="system"&&b.scope=="system"&&a.id==b.id)||
         (matches!(a.manager.as_str(),"winget"|"msstore")&&a.manager==b.manager&&a.source==b.source&&a.id.eq_ignore_ascii_case(&b.id)&&(a.scope=="unknown"||b.scope=="unknown"))
 }
@@ -417,4 +419,24 @@ pub async fn package_manager_search(app:tauri::AppHandle,manager:String,query:St
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
     tauri::async_runtime::spawn_blocking(move||search_at(&dir,&manager,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
+}
+
+#[cfg(test)]
+mod installation_slot_regressions {
+    use super::*;
+    #[test]
+    fn conflicting_source_aliases_do_not_bypass_operation_policy() {
+        for (manager,first,second,id,scope) in [
+            ("dnf","rpmdb","repo:updates","demo.x86_64","system"),
+            ("flatpak","flathub","other","org.demo.App","user"),
+            ("snap","stable","edge","demo","system"),
+            ("scoop","main","extras","Demo","user"),
+            ("chocolatey","local","community","Demo","system"),
+        ] {
+            let a=PackageIdentity{manager:manager.into(),source:first.into(),id:id.into(),scope:scope.into()};
+            let b=PackageIdentity{source:second.into(),..a.clone()};
+            assert!(same_installation_slot(&a,&b));
+            assert!(!same_installation_slot(&a,&PackageIdentity{scope:if scope=="user"{"system".into()}else{"user".into()},..b}));
+        }
+    }
 }
