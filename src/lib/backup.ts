@@ -296,7 +296,8 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
       const apps=record(old.apps)?{...old.apps}:{};
       for(const [id,value] of Object.entries(incoming.updateChecks.apps)){
         const target=remap.get(id);if(!target||!record(value))continue;
-        apps[target]={...(record(apps[target])?apps[target]:{}),interval:value.interval};
+        const previous=apps[target];
+        apps[target]={...(record(previous)?previous:{}),interval:value.interval};
       }
       checks.apps=apps;
     }

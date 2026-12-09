@@ -1,50 +1,52 @@
 import { invoke } from "@tauri-apps/api/core";
 import { portableBackupContent } from "./portableBackup.svelte";
 import { getSettings,loadSettings,setSetting,updateSettings,isSettingsFileValid } from "./settings.svelte";
-import { backupHash,normalizeSyncConfig,syncDecision,syncDue,syncIdentity,type SyncConfig,type SyncInterval } from "./gistSync.ts";
+import { backupHash,normalizeSyncConfig,syncDecision,syncDue,syncIdentity,syncTargetsMain,type SyncConfig,type SyncInterval } from "./gistSync.ts";
 
 const key="plugins.gistSync";
 let busy=$state(false);
 let generation=0;
 let running:Promise<void>|undefined;
-let manual=false;
+let manual=0;
 export function getSyncConfig(){return normalizeSyncConfig(getSettings().plugins.gistSync);}
 export function syncBusy(){return busy;}
-function current(identity:string,attempt:number){const config=getSyncConfig();return attempt===generation&&config&&syncIdentity(config)===identity;}
+function current(identity:string,attempt:number){const config=getSyncConfig();return attempt===generation&&config&&syncTargetsMain(config,getSettings().mainBackups)&&syncIdentity(config)===identity;}
 async function patch(identity:string,attempt:number,changes:Partial<SyncConfig>){
   if(!current(identity,attempt))return;
   await updateSettings(settings=>{
     const config=normalizeSyncConfig(settings.plugins.gistSync);
-    if(!config||attempt!==generation||syncIdentity(config)!==identity)return settings;
+    if(!config||attempt!==generation||!syncTargetsMain(config,settings.mainBackups)||syncIdentity(config)!==identity)return settings;
     return {...settings,plugins:{...settings.plugins,gistSync:{...config,...changes}}};
   });
 }
 export async function stopSync(){
   generation++;
-  if(running)await invoke("github_cancel_sync");
-  if(running)await running;
+  const active=running;
+  if(active){try{await invoke("github_cancel_sync");}finally{await active;}}
+}
+export async function withManualSync<T>(action:()=>Promise<T>):Promise<T>{
+  manual++;
+  try{await stopSync();return await action();}finally{manual--;}
 }
 export async function disableSync(){
-  manual=true;
-  try{await stopSync();}finally{try{if(getSyncConfig()&&isSettingsFileValid())await setSetting(key,null);}finally{manual=false;}}
+  await withManualSync(async()=>{if(getSyncConfig()&&isSettingsFileValid())await setSetting(key,null);});
 }
 export async function configureSync(login:string,gistId:string,interval:SyncInterval){
   const candidate=normalizeSyncConfig({login,gistId,interval,status:"idle"});
   if(!candidate)throw new Error("Select an account and Gist before enabling synchronization.");
   if(!await invoke<boolean>("github_atomic_backup_available"))throw new Error("Install Git separately before enabling automatic Gist backups.");
-  manual=true;
-  try{
-    await stopSync();
+  await withManualSync(async()=>{
+    if(!syncTargetsMain(candidate,getSettings().mainBackups))throw new Error("Synchronization requires the selected main Gist.");
     const old=getSyncConfig();
     const same=old?.login===candidate.login&&old?.gistId===candidate.gistId;
     await setSetting(key,same?{...old,interval}:candidate);
-  }finally{manual=false;}
+  });
 }
 export async function runSync(force=false):Promise<void>{
   if(running)return running;
   if(manual)return;
   const config=getSyncConfig();
-  if(!config||(!force&&!syncDue(config,Date.now())))return;
+  if(!config||!syncTargetsMain(config,getSettings().mainBackups)||(!force&&!syncDue(config,Date.now())))return;
   const identity=syncIdentity(config),attempt=++generation;
   busy=true;
   const work=async()=>{
@@ -91,15 +93,14 @@ export async function runSync(force=false):Promise<void>{
 export async function acknowledgeManualUpload(login:string,gistId:string,content:string){
   const config=getSyncConfig();
   if(!config||config.login!==login.toLowerCase()||config.gistId!==gistId.toLowerCase())return;
-  manual=true;
-  try{
-    await stopSync();
+  await withManualSync(async()=>{
+    if(!syncTargetsMain(config,getSettings().mainBackups))return;
     const identity=syncIdentity(config),attempt=++generation;
     const remote=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:gistId,accountLogin:login});
     const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(remote.content)]);
     if(localHash===remoteHash)await patch(identity,attempt,{baselineHash:localHash,baselineRevision:remote.revision,lastChecked:Date.now(),lastSync:Date.now(),status:"synced",failures:0,error:undefined});
     else await patch(identity,attempt,{status:"conflict",lastChecked:Date.now()});
-  }finally{manual=false;}
+  });
 }
 export function startSyncScheduler(onError:(error:unknown)=>void){
   const tick=()=>{void runSync().catch(onError);};

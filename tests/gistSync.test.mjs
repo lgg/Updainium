@@ -35,3 +35,6 @@ const sources=[{id:"a",repo:"a/b",url:"https://github.com/a/b"},{id:"b",repo:"a/
 const first=createBackup({sources,backgroundEnabled:false,plugins:{favorites:["a"],libraryOrganization:{categories:["Tools"],assignments:{a:["Tools"]},tags:{b:["work"]}},updateChecks:{apps:{a:{interval:"daily"}}}}});
 const second=createBackup({sources:[{...sources[1],id:"local-b"},{...sources[0],id:"local-a"}],backgroundEnabled:false,plugins:{favorites:["local-a"],libraryOrganization:{categories:["Tools"],assignments:{"local-a":["Tools"]},tags:{"local-b":["work"]}},updateChecks:{apps:{"local-a":{interval:"daily"}}}}});
 assert.equal(await backupHash(JSON.stringify(first)),await backupHash(JSON.stringify(second)));});
+
+
+test("automatic sync is tied to the selected main backup", async()=>{const {syncTargetsMain,normalizeSyncConfig}=await import("../src/lib/gistSync.ts");const config=normalizeSyncConfig({login:"Owner",gistId:"abc",interval:"daily"});assert.equal(syncTargetsMain(config,{owner:"ABC"}),true);assert.equal(syncTargetsMain(config,{owner:"def"}),false);assert.equal(syncTargetsMain(config,{}),false);});

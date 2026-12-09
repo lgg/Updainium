@@ -1,10 +1,10 @@
 export type AppearanceFiles={theme?:string;customCss?:string;keymap?:Record<string,string>;themes:Record<string,string>};
 export type PortableAppearance=AppearanceFiles&{locale?:string};
 const bytes=(text:string)=>new TextEncoder().encode(text).length;
-const themeName=(name:unknown):name is string=>typeof name==="string"&&/^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}\.css$/i.test(name)&&!name.includes("..");
+const themeName=(name:unknown):name is string=>typeof name==="string"&&/^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}\.css$/i.test(name)&&!name.includes("..")&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[. ]|$)/i.test(name);
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 export function safeCss(css:string):boolean{
-  if(bytes(css)>128*1024||/[\\\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(css))return false;
+  if(bytes(css)>128*1024||/[\\\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(css))return false;
   const compact=css.replace(/\/\*[\s\S]*?\*\//g,"").replace(/\s/g,"").toLowerCase();
   return !/\/\*|@|url\(|image\(|image-set\(|paint\(|expression\(|behavior:|-moz-binding|https?:|file:|data:|\/\//.test(compact);
 }

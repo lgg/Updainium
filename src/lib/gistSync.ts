@@ -19,6 +19,7 @@ export function normalizeSyncConfig(value:unknown):SyncConfig|null{
     failures:typeof raw.failures==="number"&&Number.isInteger(raw.failures)?Math.max(0,Math.min(10,raw.failures)):0,status,
     error:typeof raw.error==="string"?raw.error.slice(0,256):undefined};
 }
+export function syncTargetsMain(config:SyncConfig,mainBackups:Record<string,string>):boolean{return mainBackups[config.login]?.toLowerCase()===config.gistId;}
 export function syncIdentity(config:SyncConfig):string{return [config.login,config.gistId,config.interval].join("|");}
 export function syncDue(config:SyncConfig,now:number):boolean{
   if(config.status==="review"||config.status==="incoming"||config.status==="conflict")return false;

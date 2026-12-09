@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
-  import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUpload } from "#lib/gistSync.svelte";
+  import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUpload, withManualSync } from "#lib/gistSync.svelte";
   import { syncIntervals, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
@@ -243,7 +243,7 @@ import { locale, locales, t } from "#lib/i18n";
       if (cached !== undefined) {
         gists = cached;
         backupsLoaded = true;
-        selectMainBackup(chooseMainBackup(gists, getSettings().mainBackups[login.toLowerCase()] ?? ""));
+        return selectMainBackup(chooseMainBackup(gists, getSettings().mainBackups[login.toLowerCase()] ?? ""));
       }
     }).catch((cause) => {
       if (!disposed) showSnackbar(messageOf(cause), 6000, "error");
@@ -348,7 +348,8 @@ import { locale, locales, t } from "#lib/i18n";
     if (content !== null) previewImport(content);
   }
 
-  async function applyImport(): Promise<void> {
+  async function applyImport(): Promise<void> {await withManualSync(()=>applyImportLocked());}
+  async function applyImportLocked(): Promise<void> {
     if (!pendingBackup) return;
     const backup = pendingBackup;
     const recovering = !isSettingsFileValid();
@@ -388,21 +389,25 @@ import { locale, locales, t } from "#lib/i18n";
     cacheGists(login, loaded);
     backupsLoaded = true;
     const remembered = getSettings().mainBackups[login.toLowerCase()] ?? "";
-    selectMainBackup(chooseMainBackup(gists, remembered));
+    await selectMainBackup(chooseMainBackup(gists, remembered));
   }
 
-  function selectMainBackup(id: string): void {
+  async function selectMainBackup(id: string): Promise<void> {
+    const account=login.toLowerCase();
+    await withManualSync(async()=>{
+    if(account!==login.toLowerCase())return;
     selectedGist = id;
     confirmUpload = false;
     expectedRevision = "";
     showRestore = false;
     revisions = [];
     selectedRevision = "";
-    void updateSettings((current) => {
+    await updateSettings((current) => {
       const mainBackups = { ...current.mainBackups };
-      if (id) mainBackups[login.toLowerCase()] = id;
-      else delete mainBackups[login.toLowerCase()];
+      if (id) mainBackups[account] = id;
+      else delete mainBackups[account];
       return { ...current, mainBackups };
+    });
     });
   }
 
@@ -492,7 +497,8 @@ import { locale, locales, t } from "#lib/i18n";
     await openUrl(`https://gist.github.com/${parseGistId(input)}`);
   }
 
-  async function uploadGist(id: string | null): Promise<void> {
+  async function uploadGist(id: string | null): Promise<void> {await withManualSync(()=>uploadGistLocked(id));}
+  async function uploadGistLocked(id: string | null): Promise<void> {
     const attempt = githubAttempt;
     connectionStatus = t("settingsPage.uploadingBackup");
     const content = await backupContent();
@@ -501,7 +507,7 @@ import { locale, locales, t } from "#lib/i18n";
     try{await acknowledgeManualUpload(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
-    selectMainBackup(gist.id);
+    await selectMainBackup(gist.id);
     await loadGists();
     showSnackbar(t("settingsPage.backupSavedToGist", { visibility: gist.public ? "public" : "secret", url: `https://gist.github.com/${gist.id}` }));
   }
@@ -929,7 +935,7 @@ import { locale, locales, t } from "#lib/i18n";
             {:else}
               {#if gists.length > 1}
                 <label class="field">{t("settingsPage.mainBackup")}
-                  <select value={selectedGist} disabled={busy} onchange={(event) => selectMainBackup(event.currentTarget.value)}>
+                  <select value={selectedGist} disabled={busy} onchange={(event) => {const id=event.currentTarget.value;void run(()=>selectMainBackup(id));}}>
                     <option value="">{t("settingsPage.chooseMainBackup")}</option>
                     {#each gists as gist}<option value={gist.id}>{t("settingsPage.backupDescription", { description: gist.description || t("settingsPage.updainiumBackup"), date: new Date(gist.updated_at).toLocaleString(), id: gist.id.slice(0, 8), visibility: gist.public ? t("settingsPage.public") : t("settingsPage.secret") })}</option>{/each}
                   </select>
