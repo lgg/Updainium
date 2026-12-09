@@ -137,3 +137,8 @@ Pin the installed version (or the selected release when no installed version is 
 ### Managed portable ZIP archives (Windows)
 
 Portable packages use native Rust extraction (Store 0, Deflate 8, BZIP2 12, LZMA 14 and Zstandard 20/93). Encrypted entries, links, reparse points, special files, duplicate/case-conflicting paths, reserved Windows names and malformed archives are rejected. The extraction limit is 100,000 entries and 8 GiB of expanded data; LZMA dictionaries and Zstandard windows are capped at 128 MiB. The archive is verified using the SHA-256 of the same open file handle before extraction. No installed archive utility is required. PowerShell continues coordinating the existing owned-directory transaction and rollback, but does not decompress ZIP data. Failed extraction is confined to the transaction stage; no downloaded program is executed by extraction.
+
+
+### Repository search and release history
+
+Add App offers deliberate GitHub repository searches by name, description and qualifiers such as `user:owner`. Search is enabled automatically with a configured API token, disabled without one unless anonymous search is explicitly enabled, and can be disabled regardless of token status. Public results are paged in groups of twenty. Release history is loaded only when opened and supports paging through the provider contract. A compatible asset from a specific tagged release can be selected after confirmation; managed portable installation uses the existing transaction while external installers remain responsible for downgrade support. Opening an installer is not proof of installation. Historical downloads do not overwrite the latest release metadata. Pins and skips block historical installations until explicitly changed.

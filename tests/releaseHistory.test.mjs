@@ -1,0 +1,44 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fetchHistoryPage, historicalSource, parseRepositorySearch, searchEnabled, searchMode } from "../src/lib/releaseHistory.ts";
+const platform={os:"windows",arch:"x86_64"};
+const source={id:"app",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v3",assetName:"b-win-x64.exe",assetUrl:"https://github.com/a/b/releases/download/v3/b.exe",checkedAt:"",error:""};
+const asset={name:"b-win-x64.exe",browser_download_url:"https://github.com/a/b/releases/download/v2/b.exe"};
+const release={tag_name:"v2",assets:[asset,{name:"b-linux-x64.exe",browser_download_url:"https://example.com/linux.exe"},{name:"b-win-arm64.exe",browser_download_url:"https://example.com/arm.exe"}]};
+test("history requests only the requested page and excludes drafts and incompatible assets",async()=>{
+  let calls=0;
+  const page=await fetchHistoryPage(source,platform,3,async urls=>{
+    calls++;
+    assert.deepEqual(urls,["https://api.github.com/repos/a/b/releases?per_page=20&page=3"]);
+    return {payload:[release,{...release,tag_name:"draft",draft:true}],hasNext:true,fetchedAt:10,cached:false};
+  });
+  assert.equal(calls,1);
+  assert.equal(page.entries.length,1);
+  assert.deepEqual(page.entries[0].assets.map(x=>x.name),[asset.name]);
+  assert.equal(page.entries[0].url,"https://github.com/a/b/releases/tag/v2");
+  assert.equal(page.hasNext,true);
+});
+test("historical install isolates verification metadata and respects pin/skip",()=>{
+  const candidate=historicalSource({...source,hashVerified:true,downloadPath:"old"},release,asset,platform);
+  assert.equal(candidate.version,"v2");
+  assert.equal(candidate.downloadPath,undefined);
+  assert.equal(candidate.hashVerified,undefined);
+  assert.equal(source.version,"v3");
+  assert.equal(historicalSource({...source,pinnedVersion:"v3"},release,asset,platform),undefined);
+  assert.equal(historicalSource({...source,skippedVersions:["v2"]},release,asset,platform),undefined);
+  assert.equal(historicalSource(source,release,release.assets[1],platform),undefined);
+});
+test("search is opt-in without a token and preserves an explicit disable",()=>{
+  assert.equal(searchEnabled(searchMode(undefined),false),false);
+  assert.equal(searchEnabled(searchMode(undefined),true),true);
+  assert.equal(searchEnabled("disabled",true),false);
+  assert.equal(searchEnabled("anonymous",false),true);
+  const page=parseRepositorySearch({payload:{incomplete_results:true,items:[
+    {full_name:"a/b",html_url:"https://github.com/a/b",private:false},
+    {full_name:"a/private",html_url:"https://github.com/a/private",private:true},
+    {full_name:"a/b",html_url:"https://evil.example/a/b",private:false},
+  ]},hasNext:true,fetchedAt:1,cached:false});
+  assert.equal(page.items.length,1);
+  assert.equal(page.hasNext,true);
+  assert.equal(page.incomplete,true);
+});

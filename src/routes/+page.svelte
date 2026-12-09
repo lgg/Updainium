@@ -15,6 +15,11 @@
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease } from "#lib/releaseCheck";
+  import { historicalSource } from "#lib/releaseHistory";
+  import RepositorySearch from "#lib/RepositorySearch.svelte";
+  import ReleaseHistory from "#lib/ReleaseHistory.svelte";
+  import type { Release } from "#lib/providers/types";
+  import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, repositoryChildUrl, resolveReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
@@ -911,7 +916,7 @@ const downloadStatusLabel = $derived(
     if (!session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
     if (downloading === source.id || uninstalling === source.id) return;
     const installedVersion = installedVersions[source.id];
-    if (!installedVersion?.trim() || hasUpdate(source)) return;
+    if (!installedVersion?.trim() || !versionsEqual(installedVersion, session.targetVersion)) return;
     resumeLaunching = true;
     try {
       const launched = await invoke<boolean>("open_installed_app", {
@@ -1874,6 +1879,40 @@ const downloadStatusLabel = $derived(
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
+  async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset): Promise<void> {
+    if (!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source)) return;
+    const candidate = historicalSource(source,release,asset,platform);
+    if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
+    if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
+    const description = candidate.portableDirectory ? t("history.confirmPortable",{version:candidate.version,asset:candidate.assetName}) :
+      t("history.confirmInstaller",{version:candidate.version,asset:candidate.assetName});
+    if (!(await requestConfirm(description,{title:t("history.heading"),actionLabel:t("history.install")}))) return;
+    const current = sources.find(item => item.id === source.id);
+    if (!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
+        installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source)) return;
+    const target = historicalSource(current,release,asset,platform);
+    if (!target || isSelfPortable(current)) return;
+    downloading = target.id; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
+    try {
+      const result = await downloadManager.downloadAndOpen(target);
+      if (!result.ok) {
+        if (result.error !== t("download.cancelled")) setSourceError(target.id,result.error ?? t("errors.downloadFailed"));
+        return;
+      }
+      await checkInstalled(current);
+      if (target.portableDirectory) {
+        if (installedVersions[target.id] !== target.version) throw new Error(t("history.verifyFailed"));
+        showSnackbar(t("history.installed",{version:target.version}),6000);
+      } else {
+        showSnackbar(t("history.installerOpened"),8000);
+        if (!installedVersions[target.id]) void watchForInstallCompletion(current);
+      }
+    } finally {
+      downloading = null; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
+      await persistSources();
+    }
+  }
+
   async function downloadAndOpen(source: TrackedSource): Promise<void> {
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
@@ -2565,6 +2604,9 @@ const downloadStatusLabel = $derived(
               <p class="add-intro">{editingSourceId ? t("addApp.introEdit") : t("addApp.introAdd")}</p>
             </div>
           </div>
+          {#if !editingSourceId && ready}
+            <RepositorySearch onSelect={(url) => { sourceUrl = url; }} />
+          {/if}
           <form class="add-form" onsubmit={saveSource}>
             <label class="add-field">
               <span class="visually-hidden">{t("addApp.sourceUrl")}</span>
@@ -2909,6 +2951,14 @@ const downloadStatusLabel = $derived(
               {:else}
                 <p class="release-notes-empty">{t("cards.noReleaseNotes")}</p>
               {/if}
+            </section>
+          {/if}
+          {#if platform}
+            <section class="detail-card" aria-label={t("history.heading")}>
+              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory])}
+                <ReleaseHistory source={selectedSource} {platform} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource)}
+                  onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
+              {/key}
             </section>
           {/if}
           <section class="detail-card hash-card" aria-label={t("detail.hashCertificate")}>

@@ -22,7 +22,7 @@
     "tauri": "node scripts/tauri.mjs",
     "test": "node --test",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "test:portable:windows": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/portable-windows.ps1"
+    "test:portable:windows": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/portable-windows.ps1 -ExtractorPath src-tauri/target/debug/updainium.exe"
   },
   "license": "GPL-3.0-only",
   "dependencies": {

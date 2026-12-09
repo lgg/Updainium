@@ -1,0 +1,100 @@
+import type { Platform, ReleaseAsset } from "./assets.ts";
+import { assetMatchesArchitecture } from "./assets.ts";
+import type { TrackedSource } from "./catalog.ts";
+import type { Release } from "./providers/types.ts";
+import { resolveProvider } from "./providers/registry.ts";
+import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
+import { selectReleaseAsset } from "./releaseCheck.ts";
+import { isReleaseBlocked, validVersionIdentity } from "./versionComparison.ts";
+
+export type ProviderPage = { payload: unknown; hasNext: boolean | null; fetchedAt: number; cached: boolean };
+export type HistoryEntry = { release: Release; url?: string; assets: ReleaseAsset[] };
+export type HistoryPage = { entries: HistoryEntry[]; hasNext: boolean; fetchedAt: number; cached: boolean };
+export type RepositorySearchMode = "auto" | "disabled" | "anonymous";
+export type RepositorySearchItem = { name: string; url: string; description?: string };
+
+export function searchMode(value: unknown): RepositorySearchMode {
+  return value === "disabled" || value === "anonymous" ? value : "auto";
+}
+export function searchEnabled(mode: RepositorySearchMode, token: boolean): boolean {
+  return mode !== "disabled" && (token || mode === "anonymous");
+}
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function https(value: unknown): URL | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url : undefined;
+  } catch { return undefined; }
+}
+export function parseRepositorySearch(page: ProviderPage): {
+  items: RepositorySearchItem[]; hasNext: boolean; incomplete: boolean; fetchedAt: number; cached: boolean
+} {
+  const payload = page.payload;
+  if (!record(payload) || !Array.isArray(payload.items)) throw new Error("Invalid GitHub search response.");
+  const items: RepositorySearchItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of payload.items) {
+    if (!record(raw) || raw.private !== false || typeof raw.full_name !== "string") continue;
+    const url = https(raw.html_url);
+    if (!url || url.hostname !== "github.com" || url.port || url.search || url.hash ||
+        url.pathname.split("/").filter(Boolean).length !== 2 ||
+        url.pathname.slice(1).toLowerCase() !== raw.full_name.toLowerCase() ||
+        seen.has(url.href.toLowerCase())) continue;
+    seen.add(url.href.toLowerCase());
+    items.push({name:raw.full_name,url:url.href,description:typeof raw.description === "string" ? raw.description.slice(0,500) : undefined});
+  }
+  return {items,hasNext:page.hasNext === true,incomplete:payload.incomplete_results === true,fetchedAt:page.fetchedAt,cached:page.cached};
+}
+export function compatibleHistoryAssets(source: TrackedSource, release: Release, platform: Platform): ReleaseAsset[] {
+  const foreign = {
+    windows: /(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios)(?:$|[^a-z0-9])/i,
+    linux: /(?:^|[^a-z0-9])(?:win(?:dows|32|64)?|darwin|macos|osx|mac|android|ios)(?:$|[^a-z0-9])/i,
+    macos: /(?:^|[^a-z0-9])(?:win(?:dows|32|64)?|linux|android|ios)(?:$|[^a-z0-9])/i,
+  }[platform.os as "windows" | "linux" | "macos"];
+  if (!foreign) return [];
+  const incompatibleExtension = {
+    windows: /\.(?:dmg|pkg|appimage|deb|rpm)$/i,
+    linux: /\.(?:exe|msi|dmg|pkg)$/i,
+    macos: /\.(?:exe|msi|appimage|deb|rpm)$/i,
+  }[platform.os as "windows" | "linux" | "macos"];
+  return (release.assets ?? []).filter(asset => typeof asset.name === "string" &&
+    asset.name.length <= 1024 && !foreign.test(asset.name) && !incompatibleExtension.test(asset.name) &&
+    Boolean(https(asset.browser_download_url)) &&
+    assetMatchesArchitecture(asset.name,source.assetArchitecture ?? "auto",platform) &&
+    Boolean(selectReleaseAsset(source,[asset],platform)));
+}
+
+export async function fetchHistoryPage(source: TrackedSource, platform: Platform, page: number,
+  fetchPage: (urls: string[]) => Promise<ProviderPage>): Promise<HistoryPage> {
+  if (!Number.isInteger(page) || page < 1 || page > 1000) throw new Error("Invalid release-history page.");
+  const {provider,reference} = resolveProvider(source.url);
+  if (!provider.releasePageApiUrls) throw new Error("This provider does not implement release history.");
+  const pageSize = 20;
+  const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));
+  if (!Array.isArray(response.payload)) throw new Error("Provider returned an invalid release page.");
+  const seen = new Set<string>();
+  const entries: HistoryEntry[] = [];
+  for (const raw of response.payload) {
+    if (!record(raw) || raw.draft === true) continue;
+    const release = provider.normalize(raw);
+    if (release.draft || !validVersionIdentity(release.tag_name) || seen.has(release.tag_name)) continue;
+    seen.add(release.tag_name);
+    entries.push({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)});
+  }
+  return {entries,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
+    fetchedAt:response.fetchedAt,cached:response.cached};
+}
+export function historicalSource(source: TrackedSource, release: Release, asset: ReleaseAsset, platform: Platform): TrackedSource | undefined {
+  if (!validVersionIdentity(release.tag_name) || release.draft ||
+      !compatibleHistoryAssets(source,release,platform).some(candidate => candidate.name === asset.name &&
+        candidate.browser_download_url === asset.browser_download_url && candidate.sha256 === asset.sha256)) return undefined;
+  const candidate: TrackedSource = {...source,version:release.tag_name,releaseTag:release.tag_name,
+    releaseDate:release.published_at ?? undefined,releaseNotes:release.body ?? undefined,
+    assetName:asset.name,assetUrl:asset.browser_download_url,sha256:asset.sha256 ?? undefined,
+    releaseCheckSucceeded:true,error:"",downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,
+    verificationStatus:asset.sha256 ? "pending" : "unavailable",signatureStatus:undefined,signatureIdentity:undefined};
+  return isReleaseBlocked(candidate) ? undefined : candidate;
+}

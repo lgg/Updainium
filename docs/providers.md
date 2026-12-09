@@ -373,3 +373,8 @@ and confirm the plugin command appears.
 
 
 The runtime and release-check flow share one provider registry. Registering a plugin provider affects both paths; resetting the registry restores the built-in providers. Installed-version release notes require an exact tag match and are not substituted with the latest release's notes.
+
+
+### Provider contract v1
+
+Existing providers without an explicit contract version remain valid. A provider may expose `contractVersion: 1`, `releasePageApiUrls(reference, page, pageSize)` and `releasePageUrl(reference, release)`. The UI discovers release-history capability from the optional pagination method. Each history request fetches a single requested page and uses Link/X-Next-Page response metadata when available; a full page on a provider without pagination metadata permits a user-requested next page. Normalized releases include tag, publication date, draft/prerelease flags, assets and validated release-page URLs. Native transport keeps tokens in the system keychain, attaches them only to the official GitHub API, scopes in-memory caches to credentials and endpoint, and respects rate limits. Requests time out; dismissed views discard late responses. No background history fetching or external plugin access to credential values is introduced.

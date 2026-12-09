@@ -796,5 +796,40 @@
     "code": "en",
     "nativeName": "English",
     "englishName": "English"
+  },
+  "repositorySearch": {
+    "heading": "Search GitHub repositories",
+    "mode": "Repository search",
+    "tokenOnly": "Automatic with configured API token",
+    "allowAnonymous": "Allow search without a token",
+    "disabled": "Search disabled",
+    "tokenRequired": "Configure an API token in Settings, or explicitly enable anonymous search. Direct repository URLs still work.",
+    "tokenStatusError": "Could not read the GitHub API token status.",
+    "query": "Name, description or owner (user:owner)",
+    "placeholder": "e.g. photo editor user:owner",
+    "search": "Search",
+    "loading": "Loading…",
+    "queryTooLong": "Search queries are limited to 256 UTF-8 bytes.",
+    "noResults": "No matching public repositories on this page.",
+    "incomplete": "GitHub reported incomplete search results.",
+    "previous": "Previous",
+    "next": "Next",
+    "page": "Page {page}",
+    "cached": "Cached result checked at {date}",
+    "previousResults": "The request failed; previously loaded results are shown."
+  },
+  "history": {
+    "heading": "Release history",
+    "unsupported": "This provider does not support paginated release history.",
+    "hint": "Only the requested page is loaded. Select a compatible asset to install a specific release.",
+    "noReleases": "No published tagged releases on this page.",
+    "asset": "Compatible asset",
+    "install": "Install selected release",
+    "noCompatibleAssets": "No compatible download on this release.",
+    "confirmPortable": "Install {version} from {asset}? This replaces the managed portable package using its existing transaction and backup; it is not the local rollback action.",
+    "confirmInstaller": "Download {asset} for {version} and open its installer? The installer determines whether a downgrade is supported; opening it does not confirm installation.",
+    "verifyFailed": "The requested portable version could not be verified after installation.",
+    "installed": "Installed and detected {version}.",
+    "installerOpened": "Installer opened. Its completion and version have not been verified."
   }
 }
