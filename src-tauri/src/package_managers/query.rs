@@ -652,6 +652,9 @@ mod tests {
             Ok(r#"{"formulae":[{"name":"git","tap":"homebrew/core","versions":{"stable":"2.50"}}],"casks":[]}"#.into())
         }).unwrap();
         assert_eq!(result.packages[0].id,"homebrew/core/git");
+        let cask=parse_brew_resolve(r#"{"formulae":[],"casks":[{"token":"firefox","tap":"homebrew/cask","version":"130"}]}"#,"firefox","cask").unwrap();
+        assert_eq!(cask[0].id,"homebrew/cask/firefox");assert_eq!(cask[0].source.as_deref(),Some("cask"));
+        assert!(parse_brew_resolve(r#"{"formulae":[{"name":"git","tap":"other/tools"}]}"#,"homebrew/core/git","formula").is_err());
         assert!(parse_brew_resolve(r#"{"formulae":[{"name":"other","tap":"homebrew/core"}]}"#,"git","formula").is_err());
         for id in ["--help","../git","https://example.com/a","git;ls"]{assert!(!valid_resolve_id("homebrew",id));assert!(!valid_resolve_id("apt",id));}
         assert!(adapters::plans("winget",Path::new("winget.exe"),&ManagerQuery::Resolve{id:"git".into(),source:"winget".into()},None).is_err());

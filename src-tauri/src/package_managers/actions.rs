@@ -139,6 +139,12 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
         let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
         query::verify_flatpak_reference(&executable,&identity.scope,&identity.source,&reference)?;
     }
+    if identity.manager=="homebrew"&&request.kind==Kind::Install{
+        let resolved=query::query(&identity.manager,ManagerQuery::Resolve{id:identity.id.clone(),source:identity.source.clone()})?;
+        if resolved.truncated||resolved.packages.len()!=1||resolved.packages[0].id!=identity.id||resolved.packages[0].source.as_deref()!=Some(identity.source.as_str())||resolved.packages[0].scope.as_deref()!=Some(identity.scope.as_str()){
+            return Err("The selected Homebrew tap did not confirm the exact package identity.".into());
+        }
+    }
     approved_catalog(directory,&request)?;
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
     // The blocking worker waits for the manager; the GUI remains responsive.
