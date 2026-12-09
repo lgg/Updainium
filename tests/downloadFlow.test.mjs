@@ -170,3 +170,28 @@ test("DownloadManager pauses and resumes downloads", async () => {
 
   unsub();
 });
+
+test("external installer cannot be opened when the published digest is not verified", async () => {
+  for (const downloaded of [
+    {path:"/tmp/app.msi",sha256:source.sha256,verified:false},
+    {path:"/tmp/app.msi",sha256:"b".repeat(64),verified:true},
+  ]) {
+    const manager=createDownloadManager({invoke:async()=>downloaded,openPath:async()=>assert.fail("Must not open")});
+    const result=await manager.downloadAndOpen(source);
+    assert.equal(result.ok,false);
+    assert.equal(result.source.verificationStatus,"failed");
+  }
+});
+
+test("cancel of another manager cannot remove a queued operation", async()=>{
+  let finish;
+  const first=createDownloadManager({invoke:async()=>new Promise(resolve=>{finish=resolve;}),openPath:async()=>{}});
+  const second=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+  const other=createDownloadManager({invoke:async()=>assert.fail("Unexpected native command"),openPath:async()=>assert.fail()});
+  const active=first.downloadAndOpen(source);
+  const queued=second.downloadAndOpen({...source,id:"queued"});
+  await other.cancel("queued");
+  finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+  assert.equal((await active).ok,true);
+  assert.equal((await queued).ok,true);
+});

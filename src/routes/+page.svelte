@@ -177,7 +177,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   function appPreference(id:string): AppUpdatePreference {return Object.hasOwn(updatePreferences,id) ? updatePreferences[id] : {};}
   async function saveAppPreference(id:string,patch:AppUpdatePreference) {
     const next={...updatePreferences,[id]:{...appPreference(id),...patch}};
-    try{await setSetting("plugins.updateChecks.apps",next);updatePreferences=next;}catch(error){showSnackbar(messageOf(error),6000,"error");}
+    const before=updatePreferences;
+    updatePreferences=next;
+    try{await setSetting("plugins.updateChecks.apps",next);}catch(error){if(updatePreferences===next)updatePreferences=before;showSnackbar(messageOf(error),6000,"error");}
   }
   function dueSources(): TrackedSource[] {
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
@@ -247,13 +249,12 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     if (id !== tagDraftSource) { tagDraftSource = id; tagDraft = (organization.tags[id] ?? []).join(", "); }
   });
   async function saveOrganization(next: Organization) {
-    if (organizationBusy || !ready) return;
+    if (organizationBusy || !ready) throw new Error(t("operations.notCompleted"));
     organizationBusy = true;
     try {
       await setSetting("plugins.libraryOrganization", next);
       organization = next;
-    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
-    finally { organizationBusy = false; }
+    } finally { organizationBusy = false; }
   }
   async function editCategory(remove = false) {
     const old = categoryEditing || null;
@@ -267,10 +268,10 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
   function toggleCategory(id: string,name: string) {
     const current = organization.assignments[id] ?? [];
-    void saveOrganization(setAppLabels(organization,id,current.includes(name) ? current.filter(item=>item!==name) : [...current,name],organization.tags[id] ?? []));
+    void saveOrganization(setAppLabels(organization,id,current.includes(name) ? current.filter(item=>item!==name) : [...current,name],organization.tags[id] ?? [])).catch(error=>showSnackbar(messageOf(error),6000,"error"));
   }
   function saveTags(id: string) {
-    void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],tagDraft.split(",")));
+    void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],tagDraft.split(","))).catch(error=>showSnackbar(messageOf(error),6000,"error"));
   }
   let appPinned = $state<Set<string>>(new Set());
 
@@ -1870,7 +1871,7 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id;
+    return prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
@@ -2043,7 +2044,7 @@ const downloadStatusLabel = $derived(
         showSnackbar(t("history.installed",{version:target.version}),6000);
       } else {
         showSnackbar(t("history.installerOpened"),8000);
-        if (!installedVersions[target.id]) void watchForInstallCompletion(current);
+        // Historical installers must not restart an app based on the latest release's identity.
       }
     } finally {
       downloading = null; downloadPaused = false; downloadCancelling = false; downloadProgress = null;

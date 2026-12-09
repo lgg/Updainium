@@ -13,7 +13,7 @@ export class OperationCoordinator {
       const start=()=>{
         this.active={id,kind};
         const release=()=>{this.active=null;this.pending.shift()?.start();};
-        void Promise.resolve().then(operation).then(value=>{release();resolve(value);},error=>{release();reject(error);});
+        void (async () => operation())().then(value=>{release();resolve(value);},error=>{release();reject(error);});
       };
       if(this.active)this.pending.push({id,kind,start,reject});else start();
     });

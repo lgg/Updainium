@@ -39,7 +39,8 @@ export function capturedVersion(pattern: string, value: string): string | undefi
     throw new Error("Version extraction requires one capture group or a named version group.");
   }
   const match = expression.exec(value);
-  return match?.groups?.version ?? match?.[1] ?? undefined;
+  const index = expression.namedGroups().version ?? 1;
+  return match?.[index] ?? undefined;
 }
 export function validVersionPattern(pattern: string): boolean {
   if (!pattern.trim()) return true;

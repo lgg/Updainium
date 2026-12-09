@@ -1544,6 +1544,7 @@ async fn download_release_asset_resilient(
     let destination = directory.join(&safe_name);
     let temporary = destination.with_extension("download");
 
+    let result = async {
     let mut received: u64 = 0;
     let mut etag: Option<String> = None;
     let mut last_modified: Option<String> = None;
@@ -1565,7 +1566,6 @@ async fn download_release_asset_resilient(
 
     let mut attempt = 0;
 
-    let result = async {
     loop {
         if attempt >= max_retries { return Err("Download retry budget exhausted.".into()); }
         if control.cancelled.load(Ordering::SeqCst) {
@@ -1653,13 +1653,20 @@ async fn download_release_asset_resilient(
             .get(reqwest::header::LAST_MODIFIED)
             .and_then(|v| v.to_str().ok().map(|s| s.to_owned()));
 
-        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let expected_total = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             let range = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok()).unwrap_or("");
-            if !range.starts_with(&format!("bytes {received}-")) || received == 0 {
+            let Some((end,full_size)) = parse_resume_range(range,received,total) else {
                 cleanup_partial(&directory,&safe_name);
                 return Err("Server returned an invalid resume range.".into());
+            };
+            let validator_changed = if let Some(old)=etag.as_deref() { response_etag.as_deref()!=Some(old) } else { response_last_modified.as_deref()!=last_modified.as_deref() };
+            if validator_changed || end.checked_add(1)!=Some(full_size) {
+                received=0; etag=None; last_modified=None;
+                cleanup_partial(&directory,&safe_name);
+                continue;
             }
-        }
+            Some(full_size)
+        } else {total};
         let mut file: fs::File = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             fs::OpenOptions::new()
                 .append(true)
@@ -1673,7 +1680,6 @@ async fn download_release_asset_resilient(
 
         let start_received = received;
 
-        let mut hasher = Sha256::new();
         let mut chunk_received: u64 = 0;
         let mut last_emit = std::time::Instant::now();
         emit_download_progress(&app, &download_id, "downloading", start_received, total);
@@ -1697,7 +1703,6 @@ async fn download_release_asset_resilient(
                 download_cancelled = true;
                 break;
             }
-            hasher.update(&chunk);
             file.write_all(&chunk).map_err(|error| error.to_string())?;
             chunk_received += chunk.len() as u64;
             if last_emit.elapsed() >= Duration::from_millis(100) {
@@ -1715,13 +1720,13 @@ async fn download_release_asset_resilient(
         file.sync_all().map_err(|error| error.to_string())?;
         drop(file);
 
-        if download_cancelled {
+        if download_cancelled || control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
             return Err("Download cancelled".into());
         }
 
         let final_received = start_received + chunk_received;
-        if interrupted {
+        if interrupted || expected_total.is_some_and(|size|size!=final_received) {
             if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
             received = final_received;
             etag = response_etag;
@@ -1731,6 +1736,8 @@ async fn download_release_asset_resilient(
             tokio::time::sleep(backoff_delay(attempt)).await;
             continue;
         }
+        while control.paused.load(Ordering::SeqCst) && !control.cancelled.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; }
+        if control.cancelled.load(Ordering::SeqCst) { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
         let mut file_hasher = Sha256::new();
         let mut hash_file = fs::File::open(&temporary).map_err(|error| error.to_string())?;
         let mut buffer = [0u8; 8192];
@@ -1765,6 +1772,7 @@ async fn download_release_asset_resilient(
             }
         }
 
+        if control.cancelled.load(Ordering::SeqCst) { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
         if destination.exists() {
             fs::remove_file(&destination).map_err(|error| error.to_string())?;
         }
@@ -1795,6 +1803,24 @@ async fn download_release_asset_resilient(
     }.await;
     state.downloads.lock().await.remove(&download_id);
     result
+}
+
+fn parse_resume_range(header:&str, received:u64, length:Option<u64>)->Option<(u64,u64)> {
+    let (range,size)=header.strip_prefix("bytes ")?.split_once('/')?;
+    let (start,end)=range.split_once('-')?;
+    let (start,end,size)=(start.parse::<u64>().ok()?,end.parse::<u64>().ok()?,size.parse::<u64>().ok()?);
+    if received==0 || start!=received || end<start || end>=size || length.is_some_and(|n|n!=end-start+1){return None;}
+    Some((end,size))
+}
+
+#[cfg(test)]
+#[test]
+fn resume_range_checks_full_response_bounds(){
+    assert_eq!(parse_resume_range("bytes 5-9/10",5,Some(5)),Some((9,10)));
+    for header in ["bytes 0-9/10","bytes 5-10/10","bytes 5-4/10","bytes 5-9/*","bytes 5-x/10"]{
+        assert_eq!(parse_resume_range(header,5,Some(5)),None);
+    }
+    assert_eq!(parse_resume_range("bytes 5-9/10",5,Some(4)),None);
 }
 
 fn cleanup_partial(directory: &std::path::Path, safe_name: &str) {

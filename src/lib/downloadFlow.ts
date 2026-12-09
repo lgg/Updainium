@@ -52,6 +52,7 @@ function appNameFor(source: TrackedSource): string {
 
 export function createDownloadManager(dependencies: DownloadDependencies) {
   const states = new Map<string, DownloadState>();
+  const submitted = new Set<string>();
   const listeners = new Set<(downloadId: string, status: DownloadStatus) => void>();
 
   function getState(downloadId: string): DownloadState {
@@ -131,11 +132,14 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean } = {}): Promise<DownloadResult> {
+    if (submitted.has(source.id)) return {source,ok:false,error:"An operation for this application is already queued or running."};
+    submitted.add(source.id);
     const from = dependencies.installedVersion?.(source);
     const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
     let result:DownloadResult;
     try { result=await operationCoordinator.run(source.id,kind,()=>executeDownload(source,options)); }
     catch(error){ result={source,ok:false,error:error instanceof Error?error.message:String(error)}; }
+    finally { submitted.delete(source.id); }
     // History failure must not change the result of an already finished native operation.
     try { await dependencies.onOutcome?.(source,kind,from,result); } catch (error) { console.error("Could not record operation outcome", error instanceof Error ? error.name : "Error"); }
     return result;
@@ -159,7 +163,6 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
     setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0 });
 
-    const now = dependencies.now ?? (() => Date.now());
     const previousDownloadPath = source.downloadPath;
     let working: TrackedSource = {
       ...source,
@@ -254,12 +257,17 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           return { source: working, ok: false, error: t("download.cancelled") };
         }
 
+        if (working.sha256 && (!downloaded.verified || downloaded.sha256.toLowerCase() !== working.sha256.replace(/^sha256:/i, "").toLowerCase())) {
+          const message = "The published checksum could not be verified.";
+          setState(source.id, { status: "error", error: message });
+          return { source: { ...working, hashVerified:false, verificationStatus:"failed", error: message }, ok: false, error: message };
+        }
+        while (getState(source.id).status === "paused") await new Promise(resolve=>setTimeout(resolve,200));
+        if (getState(source.id).status === "cancelling") {
+          setState(source.id,{status:"idle",error:t("download.cancelled")});
+          return {source:working,ok:false,error:t("download.cancelled")};
+        }
         if (working.portableDirectory) {
-          if (working.sha256 && !downloaded.verified) {
-            const message = "The published ZIP checksum could not be verified.";
-            setState(source.id, { status: "error", error: message });
-            return { source: { ...working, error: message }, ok: false, error: message };
-          }
           setState(source.id, { status: "installing" });
           try {
             if (options.downloadOnly) {
@@ -340,7 +348,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function cancel(downloadId: string): Promise<void> {
-    if (operationCoordinator.cancelQueued(downloadId)) return;
+    if (submitted.has(downloadId) && operationCoordinator.cancelQueued(downloadId)) return;
     if (!["downloading", "paused"].includes(getState(downloadId).status)) return;
     setState(downloadId, { status: "cancelling" });
     try {

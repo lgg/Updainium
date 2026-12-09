@@ -47,9 +47,9 @@
     else { opened = true; void load(1); }
   }
   async function install(release: Release, asset: ReleaseAsset) {
-    if (disabled || busy || !historicalSource(source,release,asset,platform)) return;
+    if (disabled || busy) return;
     busy = true; error = "";
-    try { await onInstall(release,asset); }
+    try { if (historicalSource(source,release,asset,platform)) await onInstall(release,asset); }
     catch (e) { if (!disposed) error = e instanceof Error ? e.message : String(e); }
     finally { if (!disposed) busy = false; }
   }
