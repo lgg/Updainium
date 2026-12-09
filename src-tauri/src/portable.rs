@@ -172,6 +172,7 @@ fn run_locked(input: serde_json::Value) -> Result<PortableState, String> {
     let output = Command::new(powershell)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))"])
         .env("UPDAINIUM_PORTABLE_SCRIPT", include_str!("portable.ps1"))
+        .env("UPDAINIUM_EXTRACTOR", std::env::current_exe().map_err(|error| error.to_string())?)
         .env("UPDAINIUM_PORTABLE_INPUT", input.to_string())
         .creation_flags(0x08000000)
         .output().map_err(|error| error.to_string())?;

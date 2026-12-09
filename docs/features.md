@@ -132,3 +132,8 @@ This project aims to be a fast, reliable, and hackable tool for developers. It w
 ### Version preferences
 
 Pin the installed version (or the selected release when no installed version is known) from application details to prevent installing a different release. Skipped releases are stored as exact release identities, and multiple skips can coexist; restore each from application details. Pin and skip preferences apply to individual and bulk installs and are included in backups. Release metadata remains visible when an installation is blocked; later releases with different identities are not blocked by a skip. Catalogs with the previous single skipped-version field remain readable.
+
+
+### Managed portable ZIP archives (Windows)
+
+Portable packages use native Rust extraction (Store 0, Deflate 8, BZIP2 12, LZMA 14 and Zstandard 20/93). Encrypted entries, links, reparse points, special files, duplicate/case-conflicting paths, reserved Windows names and malformed archives are rejected. The extraction limit is 100,000 entries and 8 GiB of expanded data; LZMA dictionaries and Zstandard windows are capped at 128 MiB. The archive is verified using the SHA-256 of the same open file handle before extraction. No installed archive utility is required. PowerShell continues coordinating the existing owned-directory transaction and rollback, but does not decompress ZIP data. Failed extraction is confined to the transaction stage; no downloaded program is executed by extraction.

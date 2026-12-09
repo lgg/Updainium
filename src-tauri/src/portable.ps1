@@ -120,50 +120,25 @@ function Preserve-Data([string]$old, $manifest, [string]$stage) {
     }
 }
 function Extract-Zip([string]$archive, [string]$stage, [string]$expectedHash) {
-    if ($expectedHash -notmatch '^[a-fA-F0-9]{64}$') { Fail 'Invalid ZIP checksum.' }
-    Add-Type -AssemblyName System.IO.Compression
-    if (![IO.Compression.ZipArchiveEntry].GetProperty('ExternalAttributes')) { Fail 'Portable ZIP extraction requires .NET Framework 4.7.2 or newer.' }
-    $stream = [IO.File]::Open($archive, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    if (!$env:UPDAINIUM_EXTRACTOR) { Fail 'Native ZIP extractor is unavailable.' }
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $env:UPDAINIUM_EXTRACTOR
+    $startInfo.Arguments = '--internal-extract-zip'
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.EnvironmentVariables['UPDAINIUM_ZIP_ARCHIVE'] = $archive
+    $startInfo.EnvironmentVariables['UPDAINIUM_ZIP_STAGE'] = $stage
+    $startInfo.EnvironmentVariables['UPDAINIUM_ZIP_SHA256'] = $expectedHash
+    $process = [Diagnostics.Process]::Start($startInfo)
     try {
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') } finally { $sha.Dispose() }
-        if ($digest -ne $expectedHash) { Fail 'Downloaded ZIP checksum changed.' }
-        $stream.Position = 0
-        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
-        try {
-        if ($zip.Entries.Count -gt 100000) { Fail 'ZIP has too many entries.' }
-        $total = [long]0
-        $names = @{}
-        $buffer = New-Object byte[] 65536
-        foreach ($entry in $zip.Entries) {
-            $name = $entry.FullName.Replace('/', '\')
-            $isDir = $name.EndsWith('\')
-            $relative = Relative-Path $name.TrimEnd('\')
-            $kind = ($entry.ExternalAttributes -shr 16) -band 0xf000
-            if ($kind -notin @(0, 0x4000, 0x8000) -or ($entry.ExternalAttributes -band 0x400)) { Fail "Unsupported ZIP link or special file: $relative" }
-            if ($names.ContainsKey($relative)) { Fail "Duplicate ZIP path: $relative" }
-            $names[$relative] = $true
-            $target = Join-Path $stage $relative
-            if ($isDir) { [IO.Directory]::CreateDirectory($target) | Out-Null; continue }
-            if ($entry.Length -lt 0 -or $entry.Length -gt (8GB - $total)) { Fail 'ZIP exceeds the 8 GiB extraction limit.' }
-            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
-            $src = $entry.Open()
-            try {
-                $dst = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-                try {
-                    $written = [long]0
-                    while (($n = $src.Read($buffer, 0, $buffer.Length)) -gt 0) {
-                        $written += $n
-                        if ($written -gt $entry.Length -or $n -gt (8GB - $total)) { Fail 'ZIP exceeded its declared size or extraction limit.' }
-                        $total += $n
-                        $dst.Write($buffer, 0, $n)
-                    }
-                    if ($written -ne $entry.Length) { Fail 'Incomplete ZIP entry.' }
-                } finally { $dst.Dispose() }
-            } finally { $src.Dispose() }
+        $message = $process.StandardError.ReadToEnd().Trim()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) {
+            if (!$message) { $message = "Native ZIP extraction exited with code $($process.ExitCode)." }
+            Fail $message
         }
-        } finally { $zip.Dispose() }
-    } finally { $stream.Dispose() }
+    } finally { $process.Dispose() }
 }
 function Choose-Executable([string]$root, [string]$requested, $old) {
     if (!$requested -and $old -and $old.executable -and (Test-Path -LiteralPath (Join-Path $root $old.executable) -PathType Leaf)) { $requested = $old.executable }

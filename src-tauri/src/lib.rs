@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+pub mod archive;
 mod backup;
 mod cache_permissions;
 mod deep_link;

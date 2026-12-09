@@ -1,3 +1,5 @@
+param([Parameter(Mandatory=$true)][string]$ExtractorPath)
+$env:UPDAINIUM_EXTRACTOR = (Resolve-Path -LiteralPath $ExtractorPath).Path
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')

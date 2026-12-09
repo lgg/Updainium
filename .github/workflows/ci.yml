@@ -33,15 +33,6 @@ jobs:
       - run: npm ci
       - run: npm test
 
-  portable-windows:
-    name: Portable ZIP integration (Windows)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test Windows PowerShell portable operations
-        shell: powershell
-        run: ./tests/portable-windows.ps1
-
   build-tauri:
     name: Build Tauri (${{ matrix.target }})
     needs: [typecheck, test]
@@ -98,6 +89,11 @@ jobs:
 
       - name: Build Tauri app
         run: npm run tauri -- build --target ${{ matrix.target }}
+
+      - name: Test Windows portable transactions with native extractor
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/${{ matrix.target }}/release/updainium.exe"
 
       - name: Test Windows CLI contract
         if: runner.os == 'Windows'
