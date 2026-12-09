@@ -14,7 +14,7 @@ Contract v1. Discovery checks executable availability without running a manager.
 | Flatpak | Installed refs | Remote refs | Native update listing | User scope, exact origin |
 | Snap | Installed list | Store search | Native refresh listing | Exact system identity/channel |
 | APT | dpkg database | Cached candidates | Debian version comparison | Exact install/update; guarded removal |
-| DNF | RPM database | Repository query | Native update query | Not exposed |
+| DNF | RPM database | Repository query | Native update query | Exact RPM upgrade from one reviewed repository |
 | Pacman | Local database | Cached sync database | Native update query | Guarded exact removal; no partial upgrades |
 | AUR helper | Not exposed | Helper query | Not exposed | Not exposed |
 | MacPorts | Installed list | Native search | Native outdated | Not exposed |
@@ -23,7 +23,7 @@ These are code-level capabilities, not claims of successful native-platform veri
 
 ## Operations and identity
 
-The selected-source search is bounded and cancellable, with separate errors and paged results. Native actions require a reviewed plan, then revalidate executable, identity, installed state and candidate. Exact supported installer options are passed as separate arguments. WinGet architecture/version can be portable preferences, but a custom install location stays on the device. Unknown scope or provenance blocks unsafe operations. Pins block version-changing mutations until removed. For APT and WinGet, a newer exact candidate can proceed when it is not skipped. Other adapters conservatively block mutations if a skip cannot be respected safely.
+The selected-source search is bounded and cancellable, with separate errors and paged results. Native actions require a reviewed plan, then revalidate executable, identity, installed state and candidate. Exact supported installer options are passed as separate arguments. WinGet architecture/version can be portable preferences, but a custom install location stays on the device. Unknown scope or provenance blocks unsafe operations. Pins block version-changing mutations until removed. For APT, DNF and WinGet, a newer exact candidate can proceed when it is not skipped. Other adapters conservatively block mutations if a skip cannot be respected safely.
 
 A device-local `native-package-pending.json` interlock is flushed before starting a mutating process and survives restart. A failed or ambiguous result requires reconciliation or explicit acknowledgment that the process has stopped; acknowledgment is not proof of success. Damaged journals fail closed. Native exit codes alone are insufficient to establish completion. Direct and native mutations share an exclusive backend gate; the native recovery journal also blocks direct mutations. External installers persist an unresolved launch intent before opening, and ambiguous launch failures retain that intent.
 
@@ -58,4 +58,4 @@ Example manifest (adjust the platform and absolute path):
 
 The application passes separate arguments: `--updainium-contract 1 version`, `inventory`, `search TERM`, or `check-update SOURCE SCOPE ID`. Every successful response is UTF-8 JSON with `contractVersion: 1`. Version responses contain `version`; inventory and search responses contain `items` of `{identity:{manager,source,scope,id},version}` with the approved manager ID. Update responses contain the exact `identity`, `installedVersion`, `state` (available/current/unknown), and optional `candidateVersion`. The app rejects mismatched identities and versions. Inventory and search have limits of 20,000 and 500 items respectively. Nonzero exits, invalid output and timeouts are errors. Cancellation stops the directly launched query process; do not spawn detached children.
 
-Native smoke tests and complete build verification remain outstanding. DNF and MacPorts mutations, AUR provenance and mutations, and Microsoft Store mutations are not advertised. The bulk release-update flow is distinct from individually confirmed native plans.
+Native smoke tests and complete build verification remain outstanding. DNF upgrades require an exact NEVRA and unique enabled repository; core and install-only system packages, installs and removals are not exposed. MacPorts mutations, AUR provenance and mutations, and Microsoft Store mutations are not advertised. The bulk release-update flow is distinct from individually confirmed native plans.

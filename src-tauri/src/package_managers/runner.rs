@@ -28,7 +28,23 @@ pub fn bounded_read(path:&Path)->Result<String,String>{
     if bytes.len() as u64>LIMIT{return Err("Package manager output exceeds the size limit.".into());}
     String::from_utf8(bytes).map_err(|_|"Package manager returned unsupported output encoding.".into())
 }
+#[cfg(target_os="linux")]
+pub(super) fn protected_system_program(path:&str)->Result<PathBuf,String>{
+    use std::os::unix::fs::MetadataExt;
+    let path=fs::canonicalize(path).map_err(|_|"Required system executable is unavailable.")?;
+    let meta=fs::metadata(&path).map_err(|_|"Cannot inspect system executable.")?;
+    if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0||meta.mode()&0o111==0{return Err("System executable is not root-owned and protected.".into());}
+    for parent in path.ancestors().skip(1){
+        let meta=fs::metadata(parent).map_err(|_|"Cannot inspect system executable directory.")?;
+        if !meta.is_dir()||meta.uid()!=0||meta.mode()&0o022!=0{return Err("System executable directory is not protected.".into());}
+    }
+    Ok(path)
+}
 pub fn find(names:&[&str])->Option<PathBuf>{
+    #[cfg(target_os="linux")]
+    if !names.is_empty()&&names.iter().all(|name|matches!(*name,"dpkg-query"|"dpkg"|"apt-cache"|"apt-get"|"dnf"|"dnf5"|"rpm"|"pacman")){
+        return names.iter().find_map(|name|protected_system_program(&format!("/usr/bin/{name}")).ok());
+    }
     let mut dirs:Vec<PathBuf>=env::var_os("PATH").map(|p|env::split_paths(&p).filter(|p|p.is_absolute()).collect()).unwrap_or_default();
     #[cfg(target_os="macos")] dirs.extend(["/opt/homebrew/bin","/usr/local/bin","/opt/local/bin"].iter().map(PathBuf::from));
     #[cfg(unix)] dirs.extend(["/usr/bin","/bin"].iter().map(PathBuf::from));

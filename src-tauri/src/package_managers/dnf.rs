@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"dnf",name:"DNF / RPM",os:"linux",executables:&["dnf5","dnf"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"dnf",name:"DNF / RPM",os:"linux",executables:&["dnf5","dnf"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
 fn list(_exe:&Path)->Result<Vec<InstalledPackage>,String>{Ok(unambiguous_rows(installed_rows()?))}
 fn unambiguous_rows(rows:Vec<InstalledPackage>)->Vec<InstalledPackage>{
     let mut counts=std::collections::HashMap::new();
@@ -10,15 +10,20 @@ fn unambiguous_rows(rows:Vec<InstalledPackage>)->Vec<InstalledPackage>{
 pub(super) fn safe_name(value:&str)->bool{atom(value)&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b))}
 fn repoquery(exe:&Path,extra:&[&str])->Result<Vec<InstalledPackage>,String>{
     // Query only existing configured repositories; no refresh or package mutation.
-    let mut command=args(&["-C","repoquery","--queryformat","%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}"]);
+    let mut command=args(&["-C","-q","repoquery","--queryformat","%{name}\t%{epoch}:%{version}-%{release}\t%{arch}\t%{repoid}\\n"]);
     command.extend(args(extra));
     let output=runner::run(exe,&command,Duration::from_secs(90))?;
+    parse_repoquery(&output)
+}
+fn parse_repoquery(output:&str)->Result<Vec<InstalledPackage>,String>{
     let mut result=vec![];
     for line in output.lines().filter(|l|!l.trim().is_empty()){
         let fields:Vec<_>=line.split('\t').collect();
         if fields.len()!=4||!safe_name(fields[0])||!safe_name(fields[2])||!safe_name(fields[3]){return Err("Unexpected DNF query output.".into());}
         let version=fields[1].replace("(none):","0:");
-        if let Some(row)=package("dnf",&format!("repo:{}",fields[3]),"system",&format!("{}.{}",fields[0],fields[2]),&version){result.push(row);}
+        let row=package("dnf",&format!("repo:{}",fields[3]),"system",&format!("{}.{}",fields[0],fields[2]),&version).ok_or("Invalid DNF package row.")?;
+        result.push(row);
+        if result.len()>20_000{return Err("DNF query exceeds its result limit.".into());}
     }
     Ok(result)
 }
@@ -94,5 +99,51 @@ pub(super) fn migration_version(p:&PackageIdentity,identifier:&str)->Result<Opti
         assert!(strict_rows("bad\trow\n").is_err());
         assert!(exact_observation(strict_rows("example\t0:1-1\tx86_64\nexample\t0:2-1\tx86_64\n").unwrap(),&p).is_err());
         assert_eq!(exact_observation(vec![],&p).unwrap(),None);
+    }
+}
+
+fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
+    if !exact_local(p)||action!="update"{return Err("Only upgrades of exact installed RPM identities are supported.".into());}
+    let name=p.id.rsplit_once('.').unwrap().0;
+    if name=="kernel"||name.starts_with("kernel-")||matches!(name,"dnf"|"dnf5"|"rpm"|"glibc"|"systemd"){
+        return Err("Update core system packages through the native system update workflow.".into());
+    }
+    Ok(args(&["--assumeyes","--setopt=allow_vendor_change=False","--setopt=obsoletes=False","upgrade",&p.id]))
+}
+pub(super) fn version_target(p:&PackageIdentity,version:&str)->Result<String,String>{
+    if !exact_local(p){return Err("Invalid RPM upgrade identity.".into());}
+    let (name,arch)=p.id.rsplit_once('.').unwrap();
+    let (epoch,vr)=version.split_once(':').ok_or("RPM candidate epoch is missing.")?;
+    let (v,release)=vr.rsplit_once('-').ok_or("RPM candidate release is missing.")?;
+    if epoch.is_empty()||!epoch.bytes().all(|b|b.is_ascii_digit())||epoch.parse::<u32>().is_err()||
+        [v,release].iter().any(|s|s.is_empty()||!s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+~^".contains(&b))){
+        return Err("Invalid exact RPM version.".into());
+    }
+    Ok(format!("{name}-{epoch}:{v}-{release}.{arch}"))
+}
+fn unique_repository(rows:Vec<InstalledPackage>,p:&PackageIdentity,version:&str)->Result<String,String>{
+    let mut repos=std::collections::BTreeSet::new();
+    for row in rows.into_iter().filter(|row|row.identity.id==p.id){
+        if row.version!=version{return Err("DNF upgrade candidate changed.".into());}
+        let repo=row.identity.source.strip_prefix("repo:").filter(|r|safe_name(r)).ok_or("Unknown DNF candidate repository.")?;
+        repos.insert(repo.to_owned());
+    }
+    if repos.len()!=1{return Err("DNF candidate repository is absent or ambiguous.".into());}
+    Ok(repos.into_iter().next().unwrap())
+}
+pub(super) fn upgrade_repository(exe:&Path,p:&PackageIdentity,version:&str)->Result<String,String>{
+    unique_repository(repoquery(exe,&["--upgrades","--latest-limit","1",&p.id])?,p,version)
+}
+#[cfg(test)]mod mutation_tests{
+    use super::*;
+    #[test]fn exact_nevra_and_repository(){
+        let p=package("dnf","rpmdb","system","example.x86_64","0:1-1").unwrap().identity;
+        assert_eq!(version_target(&p,"2:1.0~rc-4.fc43").unwrap(),"example-2:1.0~rc-4.fc43.x86_64");
+        assert!(version_target(&p,"2:--bad").is_err());
+        assert!(mutation_args(&p,"uninstall").is_err());
+        let rows=parse_repoquery("example\t2:1-2\tx86_64\tupdates\nother\t0:3-1\tnoarch\tfedora\n").unwrap();
+        assert_eq!(unique_repository(rows,&p,"2:1-2").unwrap(),"updates");
+        let rows=parse_repoquery("example\t2:1-2\tx86_64\tupdates\nexample\t2:1-2\tx86_64\tthirdparty\n").unwrap();
+        assert!(unique_repository(rows,&p,"2:1-2").is_err());
     }
 }

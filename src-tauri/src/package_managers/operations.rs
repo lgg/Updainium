@@ -108,7 +108,7 @@ impl SourcePolicy{
         Ok(())
     }
 }
-fn exact_version_target(p:&PackageIdentity)->bool{matches!(p.manager.as_str(),"winget"|"apt")}
+fn exact_version_target(p:&PackageIdentity)->bool{matches!(p.manager.as_str(),"winget"|"apt"|"dnf")}
 fn valid_option_version(v:&str)->bool{
     !v.is_empty()&&v.len()<=128&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+:-~".contains(&b))
 }
@@ -146,6 +146,10 @@ fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Op
         let version=candidate.filter(|v|valid_option_version(v)).ok_or("An exact APT candidate is required.")?;
         *result.last_mut().ok_or("Missing APT target.")?=format!("{}={version}",p.id);
     }
+    if p.manager=="dnf"&&action=="update"{
+        let version=candidate.ok_or("An exact RPM candidate is required.")?;
+        *result.last_mut().ok_or("Missing RPM target.")?=dnf::version_target(p,version)?;
+    }
     if p.manager=="chocolatey"&&action=="uninstall"{
         let version=from.filter(|v|valid_option_version(v)).ok_or("An exact installed Chocolatey version is required.")?;
         result.extend(["--version".into(),version.into()]);
@@ -154,24 +158,34 @@ fn operation_args(p:&PackageIdentity,action:&str,options:&PackageOptions,from:Op
 }
 #[cfg(target_os="linux")]
 fn privileged_program(path:&str)->Result<std::path::PathBuf,String>{
-    use std::os::unix::fs::MetadataExt;
-    let path=std::fs::canonicalize(path).map_err(|_|"Required system executable is unavailable.")?;
-    let meta=std::fs::metadata(&path).map_err(|_|"Cannot inspect system executable.")?;
-    if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0||meta.mode()&0o111==0{return Err("System executable is not root-owned and protected.".into());}
-    Ok(path)
+    runner::protected_system_program(path)
 }
 pub(super) fn mutation_environment_available(p:&PackageIdentity)->bool{
-    if !matches!(p.manager.as_str(),"apt"|"pacman"){return true;}
+    if !matches!(p.manager.as_str(),"apt"|"pacman"|"dnf"){return true;}
     #[cfg(target_os="linux")]{
-        privileged_program("/usr/bin/pkexec").is_ok()&&if p.manager=="apt"{privileged_program("/usr/bin/apt-get").is_ok()&&privileged_program("/usr/bin/dpkg").is_ok()}else{privileged_program("/usr/bin/pacman").is_ok()}
+        privileged_program("/usr/bin/pkexec").is_ok()&&match p.manager.as_str(){
+            "apt"=>privileged_program("/usr/bin/apt-get").is_ok()&&privileged_program("/usr/bin/dpkg").is_ok(),
+            "pacman"=>privileged_program("/usr/bin/pacman").is_ok(),
+            "dnf"=>privileged_program("/usr/bin/dnf5").is_ok()||privileged_program("/usr/bin/dnf").is_ok(),
+            _=>false,
+        }
     }
     #[cfg(not(target_os="linux"))]{false}
 }
-fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>)->Result<(std::path::PathBuf,Vec<String>),String>{
-    if matches!(p.manager.as_str(),"apt"|"pacman"){
+fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>,candidate:Option<&str>)->Result<(std::path::PathBuf,Vec<String>),String>{
+    if matches!(p.manager.as_str(),"apt"|"pacman"|"dnf"){
         #[cfg(target_os="linux")]{
-            let program=if p.manager=="pacman"{"/usr/bin/pacman"}else if action=="uninstall"{"/usr/bin/dpkg"}else{"/usr/bin/apt-get"};
-            let native=privileged_program(program)?;
+            let native=match p.manager.as_str(){
+                "dnf"=>{
+                    let detected=std::fs::canonicalize(exe).map_err(|_|"Cannot resolve DNF executable.")?;
+                    let native=["/usr/bin/dnf5","/usr/bin/dnf"].iter().filter_map(|path|privileged_program(path).ok()).find(|path|*path==detected).ok_or("DNF must resolve to a protected system executable.")?;
+                    let repo=dnf::upgrade_repository(&native,p,candidate.ok_or("Missing exact RPM candidate.")?)?;
+                    command.insert(0,format!("--repo={repo}"));
+                    native
+                },
+                "pacman"=>privileged_program("/usr/bin/pacman")?,
+                _=>privileged_program(if action=="uninstall"{"/usr/bin/dpkg"}else{"/usr/bin/apt-get"})?,
+            };
             let pkexec=privileged_program("/usr/bin/pkexec")?;
             command.insert(0,native.to_str().ok_or("Unsupported system executable path.")?.to_owned());
             return Ok((pkexec,command));
@@ -273,7 +287,7 @@ fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,Strin
     let (a,exe)=active_adapter(&identity.manager,&enabled)?;
     let candidate=review_candidate(&a,&exe,&identity,&action,&from,&policy.options)?;
     policy.validate(&identity,&action,candidate.as_deref())?;
-    let (program,command)=execution(&exe,&identity,&action,operation_args(&identity,&action,&policy.options,from.as_deref(),candidate.as_deref())?)?;
+    let (program,command)=execution(&exe,&identity,&action,operation_args(&identity,&action,&policy.options,from.as_deref(),candidate.as_deref())?,candidate.as_deref())?;
     let program=program.to_str().ok_or("Unsupported native executable path.")?.to_owned();
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
@@ -317,7 +331,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let candidate=review_candidate(&a,&exe,&p.identity,&p.action,&from,&policy.options)?;
         policy.validate(&p.identity,&p.action,candidate.as_deref())?;
         if candidate!=p.candidate{return Err("The native candidate changed. Review a new plan.".into());}
-        let (program,args)=execution(&exe,&p.identity,&p.action,operation_args(&p.identity,&p.action,&policy.options,from.as_deref(),candidate.as_deref())?)?;
+        let (program,args)=execution(&exe,&p.identity,&p.action,operation_args(&p.identity,&p.action,&policy.options,from.as_deref(),candidate.as_deref())?,candidate.as_deref())?;
         if exe!=stored.executable||program.to_str()!=Some(p.program.as_str())||args!=p.command{return Err("The native executable or command changed. Review a new plan.".into());}
         if let Some(commit)=&stored.commit{
             if revision_marker(&exe,&p.identity)?.as_ref()!=Some(commit){return Err("Installed native revision changed. Review a new plan.".into());}
