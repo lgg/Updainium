@@ -1557,11 +1557,9 @@ async fn download_release_asset_resilient(
         }
         etag = meta.etag;
         last_modified = meta.last_modified;
-    } else if temporary.exists() {
-        received = fs::metadata(&temporary)
-            .map_err(|error| error.to_string())?
-            .len();
     }
+    if received > 0 && etag.is_none() && last_modified.is_none() { received = 0; }
+    if received > 0 { fs::OpenOptions::new().write(true).open(&temporary).map_err(|e|e.to_string())?.set_len(received).map_err(|e|e.to_string())?; }
 
     let mut attempt = 0;
 

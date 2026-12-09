@@ -31,12 +31,14 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerExternalHandler, notifyExternalReady, externalImportUrls, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
-  import { createDownloadManager } from "#lib/downloadFlow";
+  import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
+  import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
+  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
-  import { availableUpdateSignature, isUpdateCheckDue, normalizeUpdateCheckInterval } from "#lib/updateSchedule";
+  import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
   import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
   import Button from "@smui/button";
   import Card from "@smui/card";
@@ -127,7 +129,24 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
   const openInstaller = (path: string) => invoke<void>("open_cached_installer", { path });
+  async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
+    try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
+    catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
+  }
+  async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult) {
+    const outcome:OperationOutcome=result.ok ? kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
+    await recordOperation(source,kind,outcome,from,source.normalizedVersion??source.version,result.error);
+  }
+  async function reconcileDetected(source:TrackedSource,detected:string) {
+    const before=normalizeHistory(getSettings().operationHistory);
+    if(reconcileHistory(before,source.id,detected).length===before.length && !before.some(item=>item.sourceId===source.id&&item.outcome==="installer-opened"))return;
+    if(JSON.stringify(reconcileHistory(before,source.id,detected).map(item=>item.outcome))===JSON.stringify(before.map(item=>item.outcome)))return;
+    try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected)}));}
+    catch{showSnackbar(t("operations.historyError"),6000,"error");}
+  }
   const downloadManager = createDownloadManager({
+    installedVersion:installedVersionForComparison,
+    onOutcome:recordDownloadOutcome,
     portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     invoke,
     openPath: openInstaller,
@@ -1312,12 +1331,16 @@ const downloadStatusLabel = $derived(
   async function rollbackPortable(source: TrackedSource, snapshotId = "previous"): Promise<void> {
     if (!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
     if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
+    if(anyOperationInFlight())return;
+    const from=installedVersionForComparison(source);
+    const target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
     downloading = source.id;
     try {
-      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1 });
+      const result=await operationCoordinator.run(source.id,"rollback",()=>invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1 }));
+      await recordOperation(source,"rollback","completed",from,result.version??target);
       await checkInstalled(source);
       await persistSources();
-    } catch (error) { setSourceError(source.id, messageOf(error)); }
+    } catch (error) { setSourceError(source.id, messageOf(error)); await recordOperation(source,"rollback","failed",from,target,error); }
     finally { downloading = null; }
   }
 
@@ -1577,9 +1600,10 @@ const downloadStatusLabel = $derived(
         if(pageDisposed || anyOperationInFlight())break;
         prefetching=true;
         try{
-          const asset=await invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id});
+          const asset=await operationCoordinator.run(source.id,"predownload",()=>invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id}));
           if(asset.verified && !pageDisposed) sources=sources.map(item=>item.id===source.id&&item.assetUrl===source.assetUrl&&item.sha256===source.sha256?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
-        }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");}
+          await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
+        }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
       }
       await persistSources();
@@ -1597,6 +1621,8 @@ const downloadStatusLabel = $derived(
     updateAllProgress = null;
     try {
       const manager = createUpdateAllManager({
+        installedVersion:installedVersionForComparison,
+        onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
         invoke,
         openPath: openInstaller,
@@ -1706,7 +1732,7 @@ const downloadStatusLabel = $derived(
       });
       if (!isCurrent()) return;
       installedVersions[source.id] = installedVersion;
-      if (installedVersion?.trim()) rememberInstalledVersion(source.id, installedVersion, "detected");
+      if (installedVersion?.trim()) { rememberInstalledVersion(source.id, installedVersion, "detected"); await reconcileDetected(source,installedVersion); }
       await maybeResumeApp(source);
     } catch (error) {
       if (!isCurrent()) return;
@@ -1958,11 +1984,12 @@ const downloadStatusLabel = $derived(
     if (!canUninstall(source)) return;
     const appName = source.repo.split("/").at(-1) ?? source.repo;
     if (!(await requestConfirm(t("dialogs.uninstallConfirm", { appName }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
+    if(!canUninstall(source))return;
+    const from=installedVersionForComparison(source);
     uninstalling = source.id;
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
-      if (source.portableDirectory) await invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
-      else await invoke("uninstall_app", { identifier: source.appIdentifier });
+      await operationCoordinator.run(source.id,"uninstall",()=>source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1 }):invoke("uninstall_app", { identifier: source.appIdentifier }));
       deleteResumeSession(source.id);
       sources = sources.map((item) =>
         item.id === source.id
@@ -1972,9 +1999,12 @@ const downloadStatusLabel = $derived(
       await persistSources();
       installedVersions[source.id] = undefined;
       await checkInstalled(source);
-      showSnackbar(t("snackbar.appUninstalled", { appName }));
+      const removed=installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);
+      await recordOperation(source,"uninstall",removed?"completed":"reconciliation-required",from);
+      showSnackbar(removed?t("snackbar.appUninstalled",{appName}):t("operations.reconcile"),6000,removed?"info":"error");
     } catch (error) {
       setSourceError(source.id, t("errors.couldNotUninstallApp", { error: messageOf(error) }));
+      await recordOperation(source,"uninstall","failed",from,undefined,error);
     } finally {
       uninstalling = null;
     }
@@ -2018,13 +2048,13 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource): Promise<void> {
+  async function downloadAndOpen(source: TrackedSource): Promise<boolean> {
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
-        (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
+        (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     const selfUpdate = isSelfPortable(source);
-    if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return;
+    if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
-        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return;
+        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return false;
     downloading = source.id;
     downloadPaused = false;
     downloadCancelling = false;
@@ -2051,16 +2081,18 @@ const downloadStatusLabel = $derived(
       if (!result.ok) {
         if (result.error !== t("download.cancelled")) setSourceError(source.id, result.error ?? t("errors.downloadFailed"));
         if (source.portableDirectory) await checkInstalled(source);
-        return;
+        return false;
       }
       await checkInstalled(source);
       if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
       else if (!source.portableDirectory) void watchForInstallCompletion(source);
+      return true;
     } catch (error) {
       const message = messageOf(error);
       if (message !== t("download.cancelled")) {
         setSourceError(source.id, t("errors.downloadError", { error: message }));
       }
+      return false;
     } finally {
       downloading = null;
       downloadPaused = false;
@@ -2085,6 +2117,7 @@ const downloadStatusLabel = $derived(
       sources = sources.map((item) => (item.id === source.id ? { ...item, appIdentifier: result.identifier } : item));
     }
     rememberInstalledVersion(source.id, result.installedVersion, "detected");
+    await reconcileDetected(source,result.installedVersion);
     await persistSources();
   }
 
@@ -2414,8 +2447,8 @@ const downloadStatusLabel = $derived(
           };
         }
         try {
-          await runPrimaryAction(source);
-          return { sourceId: id, ok: true };
+          const ok=await downloadAndOpen(source);
+          return {sourceId:id,ok,error:ok?undefined:t("operations.notCompleted")};
         } catch (error: unknown) {
           return {
             sourceId: id,
@@ -3106,6 +3139,13 @@ const downloadStatusLabel = $derived(
               {/key}
             </section>
           {/if}
+          <section class="detail-card" aria-label={t("operations.title")}>
+            <strong>{t("operations.title")}</strong>
+            <div class="detail-section-label">{t("operations.localOnly")}</div>
+            {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===selectedSource.id).reverse().slice(0,20) as entry (entry.id)}
+              <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
+            {:else}<p>{t("operations.empty")}</p>{/each}
+          </section>
           <section class="detail-card" aria-label={t("automation.title")}>
             <strong>{t("automation.title")}</strong>
             <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(selectedSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(selectedSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>

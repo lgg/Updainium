@@ -1,0 +1,29 @@
+export type OperationKind = "install" | "update" | "rollback" | "uninstall" | "predownload" | "self-update";
+type Pending = {id:string; kind:OperationKind; start:()=>void; reject:(reason:Error)=>void};
+export class OperationCoordinator {
+  private active: {id:string;kind:OperationKind} | null = null;
+  private pending: Pending[] = [];
+  constructor(private readonly capacity=32) {}
+  get snapshot(){return {active:this.active?{...this.active}:null,queued:this.pending.map(({id,kind})=>({id,kind}))};}
+  run<T>(id:string,kind:OperationKind,operation:()=>Promise<T>):Promise<T>{
+    if(this.active?.id===id || this.pending.some(item=>item.id===id))return Promise.reject(new Error("An operation for this application is already queued or running."));
+    if(this.pending.length>=this.capacity)return Promise.reject(new Error("Operation queue is full."));
+    return new Promise<T>((resolve,reject)=>{
+      const start=()=>{
+        this.active={id,kind};
+        void Promise.resolve().then(operation).then(resolve,reject).finally(()=>{
+          this.active=null;
+          this.pending.shift()?.start();
+        });
+      };
+      if(this.active)this.pending.push({id,kind,start,reject});else start();
+    });
+  }
+  cancelQueued(id:string):boolean{
+    const index=this.pending.findIndex(item=>item.id===id);
+    if(index<0)return false;
+    this.pending.splice(index,1)[0].reject(new Error("Operation cancelled before execution."));
+    return true;
+  }
+}
+export const operationCoordinator = new OperationCoordinator();

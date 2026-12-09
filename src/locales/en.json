@@ -893,5 +893,41 @@
       "weekly": "Weekly",
       "monthly": "Monthly"
     }
+  },
+  "operations": {
+    "title": "Operation history",
+    "localOnly": "Local only · last 200 operations across the library",
+    "empty": "No recorded operations.",
+    "historyError": "The operation history could not be saved.",
+    "notCompleted": "The operation did not complete.",
+    "reconcile": "Uninstall was requested, but removal could not be confirmed. Refresh installed state before repeating.",
+    "kind": {
+      "install": "Install",
+      "update": "Update",
+      "rollback": "Rollback",
+      "uninstall": "Uninstall",
+      "predownload": "Pre-download",
+      "self-update": "Self-update"
+    },
+    "outcome": {
+      "completed": "Completed",
+      "installer-opened": "Installer opened (not verified)",
+      "verified": "Installed version verified",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "downloaded": "Downloaded",
+      "reconciliation-required": "Reconciliation required"
+    },
+    "error": {
+      "checksum": "Checksum mismatch",
+      "network": "Network failure",
+      "rate-limit": "Rate limit",
+      "permission": "Permissions",
+      "conflict": "File conflict",
+      "running": "Application running",
+      "unsupported": "Unsupported operation",
+      "cancelled": "Cancelled",
+      "other": "Other error (see current error details)"
+    }
   }
 }

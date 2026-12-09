@@ -1,11 +1,13 @@
 import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "./catalog.ts";
 import { t } from "./i18n.ts";
+import { normalizeHistory, type HistoryEntry } from "./operationHistory.ts";
 
 export type Settings = {
   version: 1;
   sources: TrackedSource[];
   portableRoot?: string;
   portableRollbackRetention?: number;
+  operationHistory?: HistoryEntry[];
   backgroundEnabled: boolean;
   startOnLogin: boolean;
   mainBackups: Record<string, string>;
@@ -46,6 +48,7 @@ export function parseSettings(input: unknown): Settings {
     version: 1,
     sources,
     portableRoot: typeof input.portableRoot === "string" && input.portableRoot.trim() ? input.portableRoot.trim() : undefined,
+    operationHistory: normalizeHistory(input.operationHistory),
     portableRollbackRetention: typeof input.portableRollbackRetention === "number" && Number.isInteger(input.portableRollbackRetention) && input.portableRollbackRetention >= 1 && input.portableRollbackRetention <= 5 ? input.portableRollbackRetention : undefined,
     backgroundEnabled: input.backgroundEnabled === true,
     startOnLogin: input.startOnLogin === true,

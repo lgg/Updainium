@@ -1,6 +1,7 @@
 import type { TrackedSource } from "./catalog.ts";
 import { t } from "./i18n.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
+import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -33,6 +34,8 @@ export type DownloadDependencies = {
   deleteResumeSession?: (sourceId: string) => void;
   now?: () => number;
   portableRetention?: () => number;
+  installedVersion?: (source:TrackedSource)=>string|null|undefined;
+  onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult)=>Promise<void>|void;
 };
 
 export type DownloadResult = {
@@ -137,6 +140,16 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean } = {}): Promise<DownloadResult> {
+    const from = dependencies.installedVersion?.(source);
+    const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
+    let result:DownloadResult;
+    try { result=await operationCoordinator.run(source.id,kind,()=>executeDownload(source,options)); }
+    catch(error){ result={source,ok:false,error:error instanceof Error?error.message:String(error)}; }
+    await dependencies.onOutcome?.(source,kind,from,result);
+    return result;
+  }
+
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean }): Promise<DownloadResult> {
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
@@ -277,6 +290,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
             return { source: { ...working, error: message }, ok: false, error: message };
           }
         } else {
+          setState(source.id,{status:"installing"});
           await dependencies.openPath(downloaded.path);
         }
         const completedState = getState(source.id);
@@ -312,7 +326,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           };
         }
 
-        if (!isRetryableError(error) || retryCount > MAX_RETRIES) {
+        if (working.downloadPath || getState(source.id).status === "installing" || !isRetryableError(error) || retryCount > MAX_RETRIES) {
           const downloadedPath = working.downloadPath;
           const detail = downloadedPath
             ? `The installer downloaded, but it could not be opened (${downloadedPath}): ${message}`
@@ -356,6 +370,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function cancel(downloadId: string): Promise<void> {
+    if (operationCoordinator.cancelQueued(downloadId)) return;
     if (!["downloading", "paused"].includes(getState(downloadId).status)) return;
     setState(downloadId, { status: "cancelling" });
     try {

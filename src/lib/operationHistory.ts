@@ -1,0 +1,40 @@
+import type { TrackedSource } from "./catalog.ts";
+import type { OperationKind } from "./operationCoordinator.ts";
+import { versionsEqual } from "./versionComparison.ts";
+export const historyLimit=200;
+const kinds=["install","update","rollback","uninstall","predownload","self-update"] as const;
+const outcomes=["completed","installer-opened","verified","failed","cancelled","downloaded","reconciliation-required"] as const;
+export type OperationOutcome=typeof outcomes[number];
+export type HistoryEntry={id:string;sourceId:string;operation:OperationKind;outcome:OperationOutcome;at:number;from?:string;to?:string;errorCode?:string};
+const codes=["checksum","network","rate-limit","permission","conflict","running","unsupported","cancelled","other"] as const;
+function safeLabel(value:unknown):string|undefined{
+  if(typeof value!=="string"||!value||value.length>128||/[\u0000-\u001f\u007f]/.test(value)||/https?:|(?:gh[pousr]_|github_pat_|Bearer\s)|(?:token|secret|password)\s*[:=]/i.test(value))return undefined;
+  return value;
+}
+export function historyError(error:unknown):string{
+  const text=error instanceof Error?error.message:String(error);
+  if(/cancel/i.test(text))return "cancelled";
+  if(/sha-256|checksum|digest|verification/i.test(text))return "checksum";
+  if(/rate.limit|429/i.test(text))return "rate-limit";
+  if(/network|timed out|connection|download interrupted/i.test(text))return "network";
+  if(/access denied|permission|not writable/i.test(text))return "permission";
+  if(/conflict|overwrite|modified|recovery/i.test(text))return "conflict";
+  if(/running|close the/i.test(text))return "running";
+  if(/unsupported|not supported/i.test(text))return "unsupported";
+  return "other";
+}
+export function normalizeHistory(input:unknown):HistoryEntry[]{
+  if(!Array.isArray(input))return [];
+  return input.slice(-historyLimit).flatMap(raw=>{
+    if(!raw||typeof raw!=="object"||typeof raw.id!=="string"||!safeLabel(raw.id)||!safeLabel(raw.sourceId)||!kinds.includes(raw.operation)||!outcomes.includes(raw.outcome)||typeof raw.at!=="number"||!Number.isFinite(raw.at)||raw.at<0)return [];
+    return [{id:raw.id,sourceId:raw.sourceId,operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from),to:safeLabel(raw.to),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
+  });
+}
+export function historyEntry(source:TrackedSource,operation:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown):HistoryEntry{
+  return {id:crypto.randomUUID(),sourceId:safeLabel(source.id)??"unknown",operation,outcome,at:Date.now(),from:safeLabel(from),to:safeLabel(to),errorCode:error===undefined?undefined:historyError(error)};
+}
+export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected:string):HistoryEntry[]{
+  const last=[...entries].reverse().find(item=>item.sourceId===sourceId&&["install","update"].includes(item.operation));
+  if(!last||last.outcome!=="installer-opened"||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
+  return [...entries,{...last,id:crypto.randomUUID(),at:Date.now(),outcome:"verified" as const}].slice(-historyLimit);
+}
