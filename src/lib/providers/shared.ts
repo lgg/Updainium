@@ -57,6 +57,7 @@ export function normalizeRelease(payload: unknown): Release {
 
   return {
     tag_name: stringField(value, "tag_name"),
+    webUrl: stringField(value, "html_url") ?? stringField(value._links, "self"),
     name: stringField(value, "name"),
     published_at:
       stringField(value, "published_at") ??

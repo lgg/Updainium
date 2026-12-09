@@ -19,6 +19,7 @@
     "installer": "Installer (EXE / MSI)",
     "zip": "Portable (ZIP, managed folder)",
     "folder": "Portable installation folder",
+    "openFolder": "Open portable installation folder",
     "chooseFolder": "Choose folder",
     "useDefault": "Use default folder",
     "executable": "Executable relative to extracted folder (optional)",
@@ -579,6 +580,8 @@
     "recoveredOriginal": "The original settings were preserved as {file}."
   },
   "detail": {
+    "openRepository": "Open repository in browser",
+    "openRelease": "Open exact release in browser",
     "releaseUnavailable": "Release unavailable",
     "latestRelease": "Latest release",
     "installedVersion": "Installed version",

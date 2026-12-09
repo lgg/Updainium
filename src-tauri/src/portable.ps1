@@ -341,6 +341,13 @@ try {
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { Fail 'Another portable operation is in progress.' }
+        if ($inputData.operation -eq 'open-folder') {
+            if (Check-Item $txn) { Fail 'A portable transaction requires recovery before opening the folder.' }
+            $owned = Read-Manifest $root
+            if (!$owned -or !$owned.version) { Fail 'No managed portable version is installed.' }
+            @{ version = [string]$owned.version; executable = $null; rollback = $false } | ConvertTo-Json -Compress
+            exit 0
+        }
         if (Check-Item $legacyBackup) {
             if (Check-Item $backup) { Fail 'Two portable backup locations exist; resolve them before continuing.' }
             $legacy = Read-Manifest $legacyBackup

@@ -1,5 +1,6 @@
 import type { Provider } from "./types.ts";
 import { createReference, normalizeRelease } from "./shared.ts";
+import { taggedReleasePage } from "./releaseLinks.ts";
 
 export const gitlabProvider: Provider = {
   id: "gitlab",
@@ -28,6 +29,9 @@ export const gitlabProvider: Provider = {
     return [
       `${origin}/api/v4/projects/${encodeURIComponent(reference.repositoryPath)}/releases/${encodeURIComponent(tag)}`,
     ];
+  },
+  releasePageUrl(reference, release) {
+    return release.tag_name ? taggedReleasePage(reference, release.tag_name, "gitlab") : undefined;
   },
   normalize: normalizeRelease,
 };

@@ -53,6 +53,9 @@ try {
     Assert ((Run-Operation status).version -eq 'v1') 'GitHub repository case change broke ownership'
     $sourceUrl = 'https://github.com/example/portable-test'
     Assert ($state.version -eq 'v1') 'Initial version was not saved'
+    Assert ((Run-Operation open-folder).version -eq 'v1') 'Owned folder was not recognized'
+    Run-Operation open-folder '' '' (Join-Path $root 'Missing') $true
+    Run-Operation open-folder '' '' (Join-Path $directory '..') $true
     $launchState = Run-Operation launch
     Assert (!$launchState.running -and @($launchState.processIds).Count -eq 0) 'Stopped app must not report a running process'
     Assert ((Get-Content (Join-Path $directory 'App.exe') -Raw) -eq 'version 1') 'Wrapper folder was not flattened'
@@ -95,6 +98,7 @@ try {
     Assert ((Run-Operation status).version -eq 'v1') 'Re-added repository could not reattach to managed folder'
     $sourceUrl = 'https://github.com/example/different-app'
     Run-Operation status '' '' $directory $true
+    Run-Operation open-folder '' '' $directory $true
     $sourceUrl = 'https://github.com/example/portable-test'
     Run-Operation install $v2 'v2' $directory $true ('0' * 64)
     Assert ((Run-Operation status).version -eq 'v1') 'Invalid checksum changed installation'
@@ -110,10 +114,12 @@ try {
     $foreign = Join-Path $root 'Foreign'
     [IO.Directory]::CreateDirectory($foreign) | Out-Null
     Set-Content -LiteralPath (Join-Path $foreign 'keep.txt') -Value 'keep'
+    Run-Operation open-folder '' '' $foreign $true
     Run-Operation install $v2 'v2' $foreign $true
     Assert (Test-Path (Join-Path $foreign 'keep.txt')) 'Foreign folder was modified'
     $state = Run-Operation uninstall
     Assert (!$state.version) 'Uninstalled version still detected'
+    Run-Operation open-folder '' '' $directory $true
     Assert (Test-Path (Join-Path $directory 'user.txt')) 'Uninstall deleted user data'
     Assert (Test-Path (Join-Path $directory 'config.ini')) 'Uninstall deleted modified package data'
     $sourceUrl = 'https://github.com/webtorrent/webtorrent-desktop'

@@ -238,6 +238,51 @@ pub async fn portable_install(
     }).await.map_err(|e| e.to_string())?
 }
 
+#[cfg(windows)]
+fn checked_folder(directory: &str) -> Result<std::path::PathBuf, String> {
+    use std::{os::windows::fs::MetadataExt, path::{Component, Path}};
+    let path = Path::new(directory);
+    if !path.is_absolute() || path.parent().is_none() ||
+        path.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir)) {
+        return Err("Invalid portable installation folder.".into());
+    }
+    for ancestor in path.ancestors() {
+        let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| error.to_string())?;
+        if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
+            return Err("Portable folder contains a reparse point or non-directory.".into());
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
+#[tauri::command]
+pub async fn portable_open_folder(directory: String, source_id: String, source_url: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::external::repository_url(&source_url)?;
+            let lock = directory_lock(&directory)?;
+            let _guard = lock.lock().map_err(|_| "Portable directory lock is poisoned.")?;
+            let path = checked_folder(&directory)?;
+            let state = match current_portable_state(&directory, &source_url)? {
+                Some(state) => state,
+                None => run_locked(serde_json::json!({
+                    "operation": "open-folder", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
+                }))?,
+            };
+            if state.version.is_none() { return Err("No managed portable version is installed.".into()); }
+            checked_folder(&directory)?;
+            tauri_plugin_opener::open_path(path.to_string_lossy().into_owned(), None::<&str>)
+                .map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (directory, source_id, source_url);
+        Err("Portable ZIP management is currently supported on Windows only.".into())
+    }
+}
+
 #[tauri::command]
 pub async fn portable_rollback(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {

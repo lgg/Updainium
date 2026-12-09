@@ -15,6 +15,7 @@
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
   import { selectCompatibleRelease } from "#lib/releaseCheck";
+  import { repositoryPageUrl, repositoryChildUrl, resolveReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
@@ -1085,6 +1086,7 @@ const downloadStatusLabel = $derived(
               ...item,
               version: release.tag_name || release.name || t("cards.unversionedRelease"),
               releaseDate: release.published_at ?? undefined,
+              releasePageUrl: resolveReleasePageUrl(provider, reference, release),
               releaseNotes: release.body ?? undefined,
               assetName: asset.name,
               assetUrl: asset.browser_download_url,
@@ -1979,6 +1981,18 @@ const downloadStatusLabel = $derived(
     return true;
   }
 
+  async function openDetailLink(url: string): Promise<void> {
+    try { await openUrl(url); }
+    catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  async function openPortableFolder(source: TrackedSource): Promise<void> {
+    if (!source.portableDirectory) return;
+    try {
+      await invoke<void>("portable_open_folder", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
   function releaseDateLabel(value?: string): string {
     if (!value) return t("status.dateUnavailable");
     const date = new Date(value);
@@ -2722,6 +2736,8 @@ const downloadStatusLabel = $derived(
           </form>
         </section>
       {:else if selectedSource}
+        {@const repoLink = repositoryPageUrl(selectedSource.url)}
+        {@const releaseLink = repositoryChildUrl(selectedSource.url, selectedSource.releasePageUrl)}
         <section class="app-detail" aria-labelledby="detail-title">
           <div class="detail-identity">
             <button class="back-button" type="button" aria-label={t("dialogs.backToApps")} data-tooltip={t("dialogs.backToApps")} onclick={() => (selectedSourceId = null)}>
@@ -2735,22 +2751,42 @@ const downloadStatusLabel = $derived(
             </div>
             <div class="detail-name">
               <h1 id="detail-title">{selectedSource.repo.split("/").at(-1)}</h1>
-              <span>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })}</span>
+              {#if repoLink}
+                <a class="detail-external-link" href={repoLink} onclick={(event) => { event.preventDefault(); void openDetailLink(repoLink); }} title={t("detail.openRepository")}>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })} <span aria-hidden="true">↗</span></a>
+              {:else}
+                <span>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })}</span>
+              {/if}
             </div>
           </div>
 
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
-              <div class="detail-section-label">{t("detail.latestRelease")}</div>
-              <h2>{selectedSource.version || (checking.includes(selectedSource.id) ? t("sourceStatus.checking") : selectedSource.releaseCheckSucceeded === false ? t("detail.releaseUnavailable") : t("cards.releaseNotChecked"))}</h2>
+              <div class="detail-section-label">
+                {#if releaseLink && selectedSource.version}
+                  <a class="detail-external-link" href={releaseLink} onclick={(event) => { event.preventDefault(); void openDetailLink(releaseLink); }} title={t("detail.openRelease")}>{t("detail.latestRelease")} <span aria-hidden="true">↗</span></a>
+                {:else}{t("detail.latestRelease")}{/if}
+              </div>
+              <h2>
+                {#if releaseLink && selectedSource.version}
+                  <a class="detail-external-link" href={releaseLink} onclick={(event) => { event.preventDefault(); void openDetailLink(releaseLink); }} title={t("detail.openRelease")}>{selectedSource.version} <span aria-hidden="true">↗</span></a>
+                {:else}
+                  {selectedSource.version || (checking.includes(selectedSource.id) ? t("sourceStatus.checking") : selectedSource.releaseCheckSucceeded === false ? t("detail.releaseUnavailable") : t("cards.releaseNotChecked"))}
+                {/if}
+              </h2>
               {#if selectedSource.error}
                 <p class="detail-error" role="status">{selectedSource.error}</p>
+              {/if}
+              {#if selectedSource.releaseDate}
+                <div class="release-published">{t("cards.releaseDateLabel", { date: releaseDateLabel(selectedSource.releaseDate) })}</div>
               {/if}
               {#if selectedSource.assetName || selectedSource.releaseCheckSucceeded !== false}
                 <div class="detail-asset">{selectedSource.assetName || (selectedSource.assetExtension ? t("cards.lookingForAsset", { extension: selectedSource.assetExtension }) : t("cards.lookingForAssetGeneric"))}</div>
               {/if}
-              {#if selectedSource.releaseDate}
-                <div class="release-published">{t("cards.releaseDateLabel", { date: releaseDateLabel(selectedSource.releaseDate) })}</div>
+              {#if selectedSource.portableDirectory}
+                <div class="detail-asset portable-folder-row">
+                  <span>{t("portable.folder")}: {selectedSource.portableDirectory}</span>
+                  <button class="mark-current-button" type="button" disabled={!portableStates[selectedSource.id]?.version || anyOperationInFlight()} title={t("portable.openFolder")} aria-label={t("portable.openFolder")} onclick={() => openPortableFolder(selectedSource)}><span aria-hidden="true">↗</span></button>
+                </div>
               {/if}
             </div>
             {#if isInstalled(selectedSource)}
@@ -2796,7 +2832,6 @@ const downloadStatusLabel = $derived(
             {/if}
             {/if}
             {#if selectedSource.portableDirectory}
-              <div class="detail-asset">{t("portable.folder")}: {selectedSource.portableDirectory}</div>
               {#if isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable}
                 <p class="detail-hint">{t("portable.repairHint")}</p>
                 <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
@@ -3377,6 +3412,11 @@ aria-label={t("dialogs.checkForUpdates")}
 </div>
 
 <style>
+  .detail-external-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
+  .detail-external-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  .portable-folder-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .portable-folder-row span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+
   @font-face {
     font-family: "Roboto";
     font-style: normal;

@@ -9,6 +9,7 @@ export type SourceReference = {
 
 export type Release = {
   tag_name?: string;
+  webUrl?: string;
   name?: string;
   published_at?: string | null;
   body?: string | null;
@@ -23,5 +24,6 @@ export type Provider = {
   releaseApiUrls(reference: SourceReference, channel?: "stable" | "pre-release"): string[];
   releaseByTagApiUrls?(reference: SourceReference, tag: string): string[];
   normalize(payload: unknown): Release;
+  releasePageUrl?(reference: SourceReference, release: Release): string | undefined;
   assetScore?(asset: ReleaseAsset, platform: Platform): number;
 };

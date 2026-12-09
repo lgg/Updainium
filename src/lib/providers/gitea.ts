@@ -1,5 +1,6 @@
 import type { Provider } from "./types.ts";
 import { createReference, normalizeRelease } from "./shared.ts";
+import { taggedReleasePage } from "./releaseLinks.ts";
 
 export const giteaProvider: Provider = {
   id: "gitea",
@@ -33,6 +34,12 @@ export const giteaProvider: Provider = {
       `${origin}/api/v1/repos/${repositoryPath}/releases/tags/${encodeURIComponent(tag)}`,
       `${origin}/api/v3/repos/${reference.repositoryPath}/releases/tags/${encodeURIComponent(tag)}`,
     ];
+  },
+  releasePageUrl(reference, release) {
+    if (!release.tag_name) return undefined;
+    const gitlab = taggedReleasePage(reference, release.tag_name, "gitlab");
+    if (gitlab && release.webUrl === gitlab) return gitlab;
+    return taggedReleasePage(reference, release.tag_name, "github");
   },
   normalize: normalizeRelease,
 };

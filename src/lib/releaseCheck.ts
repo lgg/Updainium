@@ -14,6 +14,7 @@ import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
 import { getUpdateChannel } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
+import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 
 export type ReleaseCheckDependencies = {
   fetchReleaseMetadata: (apiUrls: string[]) => Promise<unknown>;
@@ -215,6 +216,7 @@ export async function checkSourceFlow(
       ...source,
       version: release.tag_name || release.name || t("cards.unversionedRelease"),
       releaseDate: release.published_at ?? undefined,
+      releasePageUrl: resolveReleasePageUrl(provider, reference, release),
       releaseNotes: release.body ?? undefined,
       assetName: asset.name,
       assetUrl: asset.browser_download_url,

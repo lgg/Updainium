@@ -1,5 +1,6 @@
 import type { Provider } from "./types.ts";
 import { createReference, normalizeRelease } from "./shared.ts";
+import { taggedReleasePage } from "./releaseLinks.ts";
 
 export const githubProvider: Provider = {
   id: "github",
@@ -18,6 +19,9 @@ export const githubProvider: Provider = {
   },
   releaseByTagApiUrls(reference, tag) {
     return [`https://api.github.com/repos/${reference.repositoryPath}/releases/tags/${encodeURIComponent(tag)}`];
+  },
+  releasePageUrl(reference, release) {
+    return release.tag_name ? taggedReleasePage(reference, release.tag_name, "github") : undefined;
   },
   normalize: normalizeRelease,
 };

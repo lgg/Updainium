@@ -26,6 +26,7 @@ export type TrackedSource = {
   assetPatternMode?: AssetPatternMode;
   version: string;
   releaseDate?: string;
+  releasePageUrl?: string;
   releaseNotes?: string;
   installedReleaseNotes?: string;
   installedReleaseNotesVersion?: string;
@@ -157,6 +158,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
       source.assetPatternMode === "regex") &&
     typeof source.version === "string" &&
     (source.releaseDate === undefined || typeof source.releaseDate === "string") &&
+    (source.releasePageUrl === undefined || typeof source.releasePageUrl === "string") &&
     (source.releaseNotes === undefined || typeof source.releaseNotes === "string") &&
     (source.installedReleaseNotes === undefined || typeof source.installedReleaseNotes === "string") &&
     (source.installedReleaseNotesVersion === undefined || typeof source.installedReleaseNotesVersion === "string") &&
