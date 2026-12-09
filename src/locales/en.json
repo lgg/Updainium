@@ -1,4 +1,19 @@
 {
+  "external": {
+    "deliveryError": "Could not deliver the external command. Focus Updainium to retry.",
+    "rejected": "The external command or import was invalid.",
+    "invalidCatalog": "The catalog could not be loaded. Restore it before using external commands.",
+    "discardDraft": "Discard the current app form and open the external command?",
+    "continue": "Continue",
+    "unknownApp": "The requested application is not in the library.",
+    "notInstalled": "The requested application is not installed.",
+    "noConfirmedUpdates": "No updates are currently shown. Refresh the library to check.",
+    "launchConfirm": "Launch {name}?",
+    "launch": "Launch",
+    "noNewApps": "All imported applications are already tracked.",
+    "importConfirm": "Add {count} repositories to the library? Nothing will be installed.",
+    "import": "Add to library"
+  },
   "portable": {
     "mode": "Installation mode",
     "installer": "Installer (EXE / MSI)",

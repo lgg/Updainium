@@ -179,7 +179,7 @@ jobs:
           $out = "src-tauri/target/${{ matrix.target }}/release/bundle/portable"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $arch = if ("${{ matrix.target }}".StartsWith("aarch64")) { "arm64" } else { "x64" }
-          Compress-Archive -Path "src-tauri/target/${{ matrix.target }}/release/updainium.exe" -DestinationPath "$out/Updainium_${version}_${arch}_portable.zip" -Force
+          Compress-Archive -Path "src-tauri/target/${{ matrix.target }}/release/updainium.exe","src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe" -DestinationPath "$out/Updainium_${version}_${arch}_portable.zip" -Force
       - name: Verify Linux glibc baseline
         if: runner.os == 'Linux'
         run: |

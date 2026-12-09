@@ -5160,6 +5160,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "url",
+ "windows-registry",
  "zstd",
 ]
 

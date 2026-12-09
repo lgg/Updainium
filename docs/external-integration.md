@@ -1,0 +1,87 @@
+# External integration API v1
+
+The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables together. No administrator access, HTTP server or daemon is needed. The GUI remains the sole installer and update manager.
+
+## CLI
+```powershell
+.\updainium-cli.exe --version
+.\updainium-cli.exe capabilities --json
+.\updainium-cli.exe list --json
+.\updainium-cli.exe updates --json
+.\updainium-cli.exe status --json
+.\updainium-cli.exe open
+.\updainium-cli.exe library
+.\updainium-cli.exe add https://github.com/webtorrent/webtorrent-desktop
+.\updainium-cli.exe search "Web Torrent"
+.\updainium-cli.exe refresh --all
+.\updainium-cli.exe review --id <catalog-id>
+.\updainium-cli.exe launch --id <catalog-id>
+.\updainium-cli.exe remove --id <catalog-id>
+.\updainium-cli.exe settings
+.\updainium-cli.exe protocol-status --json
+.\updainium-cli.exe register-protocol
+```
+
+install is an alias for add: it opens the form, never installs unattended. review --all opens the updates view, not Update All. launch and remove show a confirmation in the GUI; remove removes the catalog entry only. IDs are stable catalog IDs, not repository names or installed package IDs. Unknown IDs and invalid inputs do not mutate anything.
+
+Exit codes: 0 = success (interactive requests were handed to the OS, not necessarily completed in the GUI); 2 = invalid arguments; 3 = dispatch/registration failure; 4 = unreadable, corrupt or incompatible local catalog. Diagnostics go to stderr. Read-only verbs output JSON only, even when no catalog exists. capabilities returns apiVersion and supported verbs.
+
+Set UPDAINIUM_GUI to an absolute executable path if the GUI is not adjacent to the CLI. This direct launch works even when no URI handler is registered. On Windows, register-protocol is an explicit per-user registration/repair command; it refuses existing unrelated or machine-wide associations. Installer-created associations are recognized when pointing to the same executable. On macOS/Linux registration is managed by the platform installer.
+
+## Deep links
+
+Canonical form: updainium://action/<verb> with URL-encoded query values.
+```text
+updainium://action/open
+updainium://action/library
+updainium://action/add
+updainium://action/add?url=https%3A%2F%2Fgithub.com%2Fwebtorrent%2Fwebtorrent-desktop
+updainium://action/search?q=Web%20Torrent
+updainium://action/refresh
+updainium://action/review?id=CATALOG_ID
+updainium://action/launch?id=CATALOG_ID
+updainium://action/remove?id=CATALOG_ID
+updainium://action/settings
+```
+
+Legacy host/path forms such as updainium://open/add?url=... and app/apps JSON payloads remain accepted. app imports one object; apps imports an array. Each object must provide a repository URL. Import is confirmed, adds tracking entries only and ignores untrusted execution fields, paths and secrets. Other URLs must be HTTPS repository URLs without credentials, queries or fragments. Duplicate or unknown query fields, invalid IDs, malformed encoding and oversized inputs are rejected.
+
+The application queues valid external commands in the single running process until the library is ready; delivery is FIFO with explicit acknowledgement. Repeated intentional commands have distinct delivery IDs. Queue capacity is 128 requests and 8 MiB of payloads. Queue persists across UI navigation/reload, not process termination. Interactive commands may wait for an in-progress operation or dialog. A rejected or cancelled request is consumed; no automatic installation or uninstallation occurs.
+
+## Read-only JSON
+```json
+{
+  "apiVersion": 1,
+  "state": "ready",
+  "total": 1,
+  "unknown": 0,
+  "updateCount": 1,
+  "apps": [
+    {
+      "id": "catalog-id",
+      "name": "webtorrent-desktop",
+      "sourceUrl": "https://github.com/webtorrent/webtorrent-desktop",
+      "installedVersion": "v0.23.0",
+      "latestVersion": "v0.24.0",
+      "updateState": "update-available",
+      "portable": true,
+      "lastCheckedAt": 1796803200000,
+      "stale": false
+    }
+  ]
+}
+```
+
+list returns all valid entries in stable case-insensitive name/ID order. updates returns confirmed update-available entries only; status returns counts with an empty apps array. state is ready, partial, missing or error. Unknown/stale items are not represented as up-to-date. Cached version checks expire after 24 hours; lastCheckedAt is Unix milliseconds or null. updateState is unknown, not-installed, up-to-date or update-available. installedVersion/latestVersion may be null. sourceUrl is optional; only simple repository URLs on recognized public hosting domains are exposed. No asset URLs, secrets, launch arguments, environment variables or filesystem paths are returned.
+
+The CLI reads the existing settings.json, written atomically by the GUI. There is no competing catalog database, network call or GUI launch for read-only commands. Default Windows location is %APPDATA%\com.livrasand.updainium; for a custom data directory set UPDAINIUM_CONFIG_DIR to the absolute directory holding settings.json. Missing/corrupt data is not repaired or overwritten by a query.
+
+## Windows smoke test
+
+1. Build the installer and portable ZIP. Verify the GUI and CLI are both present; run capabilities --json with the GUI closed.
+2. Run list/status with no catalog, then add a repository through the CLI; confirm the normal Add form opens and allows selecting Portable ZIP and a custom folder.
+3. Refresh, install manually in the GUI, check list and updates, then close the GUI and repeat read-only queries. Confirm no window opens.
+4. While the GUI is open, minimized and hidden in the tray, send two distinct search/review commands. Confirm one window is restored and commands are processed once in order.
+5. Try invalid IDs, malformed percent encoding, duplicate query keys and launch/remove. Confirm invalid requests do not mutate the catalog and actions require confirmation.
+6. On an unregistered portable copy, use direct CLI invocation. Inspect protocol-status; register-protocol only if desired. Verify a conflicting handler is left unchanged.
+7. Test a portable update/rollback using the existing UI. Run the Windows integration suite and native/JS unit tests.

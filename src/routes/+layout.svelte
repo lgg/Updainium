@@ -1,5 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { goto } from "$app/navigation";
+  import { page } from "$app/state";
+  import { listen } from "@tauri-apps/api/event";
+  import { createExternalConsumer, dispatchToLibrary, onExternalReady, type PendingAction } from "#lib/externalActions";
   import { fly } from "svelte/transition";
   import type { Snippet } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -46,6 +50,37 @@
 
   onMount(() => {
     void initThemeSystem();
+  });
+
+  onMount(() => {
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    const consumer = createExternalConsumer({
+      peek: () => invoke<PendingAction | null>("peek_pending_deep_link"),
+      ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
+      dispatch: async (action) => {
+        if (page.url.pathname === "/settings" && action.kind === "settings") return true;
+        if (page.url.pathname !== "/") await goto("/");
+        return dispatchToLibrary(action);
+      },
+      onError: () => showSnackbar(t("external.deliveryError"), 6000, "error"),
+    });
+    const unregister = onExternalReady(() => { void consumer.wake(); });
+    const register = (promise: Promise<() => void>) => promise.then((stop) => {
+      if (disposed) stop(); else unlisteners.push(stop);
+    }).catch(() => { if (!disposed) showSnackbar(t("external.deliveryError"), 6000, "error"); });
+    void Promise.all([
+      register(listen("deep-link://action", () => { void consumer.wake(); })),
+      register(listen("external-command-error", () => showSnackbar(t("external.rejected"), 6000, "error"))),
+    ]).then(() => { if (!disposed) void consumer.wake(); });
+    const window = getCurrentWindow();
+    void register(window.onFocusChanged(({ payload }) => { if (payload) void consumer.wake(); }));
+    return () => {
+      disposed = true;
+      consumer.stop();
+      unregister();
+      unlisteners.forEach((stop) => stop());
+    };
   });
 
   onMount(() => {

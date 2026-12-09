@@ -1,5 +1,6 @@
-import { appConfigDir, BaseDirectory } from "@tauri-apps/api/path";
-import { exists, mkdir, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { BaseDirectory } from "@tauri-apps/api/path";
+import { exists, readTextFile } from "@tauri-apps/plugin-fs";
+import { invoke } from "@tauri-apps/api/core";
 import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "./catalog";
 import { t } from "./i18n.ts";
 
@@ -163,11 +164,7 @@ export function loadSettings(): Promise<void> {
     } catch {}
     settings = migrateSettings();
     try {
-      const dir = await appConfigDir();
-      await mkdir(dir, { recursive: true });
-      await writeTextFile("settings.json", JSON.stringify(settings, null, 2), {
-        baseDir: BaseDirectory.AppConfig,
-      });
+      await invoke("write_settings_atomic", { content: JSON.stringify(settings, null, 2) });
       removeLegacyKeys();
     } catch {}
     loaded = true;
@@ -178,13 +175,7 @@ export function loadSettings(): Promise<void> {
 export function saveSettings(): Promise<void> {
   const snapshot = JSON.parse(JSON.stringify(settings)) as Settings;
   const next = saveQueue.then(async () => {
-    const dir = await appConfigDir();
-    try {
-      await mkdir(dir, { recursive: true });
-    } catch {}
-    await writeTextFile("settings.json", JSON.stringify(snapshot, null, 2), {
-      baseDir: BaseDirectory.AppConfig,
-    });
+    await invoke("write_settings_atomic", { content: JSON.stringify(snapshot, null, 2) });
   });
   saveQueue = next.catch(() => {});
   return next;

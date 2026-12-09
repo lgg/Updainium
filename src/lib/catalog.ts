@@ -1,5 +1,14 @@
 import type { Architecture, AssetPatternMode } from "./assets";
 
+export type ExternalStatus = {
+  installedVersion?: string;
+  latestVersion?: string;
+  releaseCheckedAt?: number;
+  installedCheckedAt?: number;
+  releaseSucceeded: boolean;
+  updateState: "unknown" | "not-installed" | "up-to-date" | "update-available";
+};
+
 export type TrackedSource = {
   id: string;
   repo: string;
@@ -7,6 +16,8 @@ export type TrackedSource = {
   appIdentifier?: string;
   portableDirectory?: string;
   portableExecutable?: string;
+  releaseCheckSucceeded?: boolean;
+  externalStatus?: ExternalStatus;
   launchArguments?: string;
   launchEnvironment?: string;
   assetExtension?: string;
@@ -134,6 +145,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&
     (source.portableExecutable === undefined || typeof source.portableExecutable === "string") &&
+    (source.releaseCheckSucceeded === undefined || typeof source.releaseCheckSucceeded === "boolean") &&
     (source.launchArguments === undefined || typeof source.launchArguments === "string") &&
     (source.launchEnvironment === undefined || typeof source.launchEnvironment === "string") &&
     (source.assetExtension === undefined || typeof source.assetExtension === "string") &&

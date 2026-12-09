@@ -104,6 +104,10 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
+      - name: Test Windows CLI contract
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

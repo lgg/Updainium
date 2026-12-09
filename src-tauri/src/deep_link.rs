@@ -1,156 +1,96 @@
-use std::sync::Mutex;
-
+use std::{collections::VecDeque, sync::Mutex};
 use serde::Serialize;
-use tauri::{Emitter, Manager, Runtime, WindowEvent};
+use tauri::{Emitter, Manager, Runtime};
+use crate::external::{parse_uri, Action};
+
+const MAX_PENDING: usize = 128;
+const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct DeepLinkAction {
-    pub kind: DeepLinkKind,
-    pub payload: Option<String>,
+pub struct PendingAction { pub delivery_id: u64, pub action: Action }
+
+#[derive(Default)]
+struct Queue { entries: VecDeque<PendingAction>, next: u64, bytes: usize }
+
+impl Queue {
+    fn push(&mut self, action: Action) -> Result<(), String> {
+        let size = action.payload.as_ref().map_or(0, String::len);
+        if self.entries.len() >= MAX_PENDING || self.bytes.saturating_add(size) > MAX_QUEUED_BYTES {
+            return Err("External command queue is full.".into());
+        }
+        self.next = self.next.checked_add(1).ok_or("External command sequence exhausted.")?;
+        self.bytes += size;
+        self.entries.push_back(PendingAction { delivery_id: self.next, action });
+        Ok(())
+    }
+    fn peek(&self) -> Option<PendingAction> { self.entries.front().cloned() }
+    fn ack(&mut self, id: u64) -> bool {
+        if self.entries.front().is_none_or(|entry| entry.delivery_id != id) { return false; }
+        if let Some(entry) = self.entries.pop_front() {
+            self.bytes -= entry.action.payload.as_ref().map_or(0, String::len);
+        }
+        true
+    }
 }
 
 #[derive(Default)]
-pub struct PendingDeepLinks(Mutex<Vec<DeepLinkAction>>);
+pub struct PendingDeepLinks(Mutex<Queue>);
 
-#[derive(Serialize, Clone, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum DeepLinkKind {
-    Open,
-    Add,
-    App,
-    Apps,
-    Refresh,
-}
-
-pub const SCHEME: &str = "updainium";
-
-const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
-
-pub fn parse_deep_link(url: &str) -> Option<DeepLinkAction> {
-    let parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != SCHEME {
-        return None;
-    }
-    let host = parsed.host_str().unwrap_or("");
-    let path = parsed.path();
-    if host.is_empty() || path.is_empty() || path == "/" {
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::Open,
-            payload: None,
-        });
-    }
-    if path == "/add" {
-        let payload = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "url")
-            .map(|(_, value)| value.into_owned());
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::Add,
-            payload,
-        });
-    }
-    if path == "/refresh" {
-        let payload = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "id")
-            .map(|(_, value)| value.into_owned());
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::Refresh,
-            payload,
-        });
-    }
-    if path == "/app" {
-        let payload = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "json")
-            .map(|(_, value)| value.into_owned());
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::App,
-            payload,
-        });
-    }
-    if path == "/apps" {
-        let payload = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "json")
-            .map(|(_, value)| value.into_owned());
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::Apps,
-            payload,
-        });
-    }
-    if path.starts_with("/app/") {
-        let payload = path.trim_start_matches("/app/").to_string();
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::App,
-            payload: Some(payload),
-        });
-    }
-    if path.starts_with("/apps/") {
-        let payload = path.trim_start_matches("/apps/").to_string();
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::Apps,
-            payload: Some(payload),
-        });
-    }
-    if path.starts_with("/add/") {
-        let payload = path.trim_start_matches("/add/").to_string();
-        return Some(DeepLinkAction {
-            kind: DeepLinkKind::Add,
-            payload: Some(payload),
-        });
-    }
-    None
-}
-
-pub fn validate_payload_size(payload: &str) -> Result<(), String> {
-    if payload.len() > MAX_PAYLOAD_BYTES {
-        return Err("The deep link payload is too large.".to_owned());
-    }
-    Ok(())
-}
-
-pub fn emit_deep_link<R: Runtime>(app: &tauri::AppHandle<R>, action: DeepLinkAction) {
-    if let Some(pending) = app.try_state::<PendingDeepLinks>() {
-        if let Ok(mut queue) = pending.0.lock() {
-            queue.push(action.clone());
-        }
-    }
-    let _ = app.emit("deep-link://action", action);
+#[tauri::command]
+pub fn peek_pending_deep_link(pending: tauri::State<'_, PendingDeepLinks>) -> Result<Option<PendingAction>, String> {
+    Ok(pending.0.lock().map_err(|_| "External command queue unavailable.")?.peek())
 }
 
 #[tauri::command]
-pub fn take_pending_deep_links(pending: tauri::State<'_, PendingDeepLinks>) -> Vec<DeepLinkAction> {
-    pending
-        .0
-        .lock()
-        .map(|mut queue| std::mem::take(&mut *queue))
-        .unwrap_or_default()
+pub fn ack_pending_deep_link(pending: tauri::State<'_, PendingDeepLinks>, delivery_id: u64) -> Result<(), String> {
+    if pending.0.lock().map_err(|_| "External command queue unavailable.")?.ack(delivery_id) { Ok(()) }
+    else { Err("External command acknowledgment out of order.".into()) }
 }
 
 pub fn handle_urls<R: Runtime>(app: &tauri::AppHandle<R>, urls: &[String]) {
+    let Some(pending) = app.try_state::<PendingDeepLinks>() else { return };
     for url in urls {
-        let Some(action) = parse_deep_link(url) else {
-            continue;
-        };
-        if let Some(payload) = action.payload.as_deref() {
-            if let Err(error) = validate_payload_size(payload) {
-                eprintln!("Ignoring deep link: {error}");
-                continue;
-            }
+        if !url.starts_with("updainium:") { continue; }
+        let result = parse_uri(url).and_then(|action| {
+            pending.0.lock().map_err(|_| "External command queue unavailable.".to_owned())?.push(action)
+        });
+        if let Err(error) = result {
+            eprintln!("External command rejected: {error}");
+            let _ = app.emit("external-command-error", error);
+        } else {
+            // The event only wakes the UI; the queue remains the source of truth until ack.
+            let _ = app.emit("deep-link://action", ());
         }
-        emit_deep_link(app, action);
     }
 }
 
-pub fn install<R: Runtime>(app: &mut tauri::App<R>) {
-    if let Some(window) = app.get_webview_window("main") {
-        let app_handle = app.app_handle().clone();
-        let _ = window.on_window_event(move |event| {
-            if let WindowEvent::Focused(true) = event {
-                let _ = app_handle.emit("deep-link://focus", ());
-            }
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::external::Kind;
+    #[test]
+    fn queue_peek_ack_is_ordered_and_repeated_commands_are_distinct() {
+        let mut q = Queue::default();
+        let action = Action::new(Kind::Open, None).unwrap();
+        q.push(action.clone()).unwrap();
+        q.push(action).unwrap();
+        let a = q.peek().unwrap();
+        assert_eq!(q.peek().unwrap().delivery_id, a.delivery_id);
+        assert!(!q.ack(a.delivery_id + 1));
+        assert!(q.ack(a.delivery_id));
+        let b = q.peek().unwrap();
+        assert_ne!(a.delivery_id, b.delivery_id);
+        assert!(q.ack(b.delivery_id));
+        assert!(q.peek().is_none());
+    }
+    #[test]
+    fn queue_bounded_and_recovers_capacity() {
+        let mut q = Queue::default();
+        for _ in 0..MAX_PENDING { q.push(Action::new(Kind::Open,None).unwrap()).unwrap(); }
+        assert!(q.push(Action::new(Kind::Open,None).unwrap()).is_err());
+        let id = q.peek().unwrap().delivery_id;
+        assert!(q.ack(id));
+        assert!(q.push(Action::new(Kind::Open,None).unwrap()).is_ok());
     }
 }

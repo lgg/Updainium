@@ -7,6 +7,7 @@ $sourceId = 'portable-test'
 $sourceUrl = 'https://github.com/example/portable-test'
 function Assert([bool]$condition, [string]$message) { if (!$condition) { throw $message } }
 function New-Zip([string]$name, [hashtable]$entries) {
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $path = Join-Path $root $name
     $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Create)
