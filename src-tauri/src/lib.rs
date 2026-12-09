@@ -326,6 +326,7 @@ pub fn run() {
             package_managers::package_manager_check_update,
             package_managers::package_manager_search,
             package_managers::package_manager_search_many,
+            package_managers::package_manager_search_cancel,
             package_managers::package_manager_actions,
             package_managers::operations::package_manager_plan,
             package_managers::operations::package_manager_apply,
@@ -369,6 +370,7 @@ pub fn run() {
         ])
         .manage(DownloadsState::default())
         .manage(package_managers::PackageOperations::default())
+        .manage(package_managers::SearchState::default())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

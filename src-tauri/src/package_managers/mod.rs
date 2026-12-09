@@ -45,6 +45,7 @@ fn active_adapter(manager:&str,enabled:&[String])->Result<(Adapter,std::path::Pa
     Ok((a,exe))
 }
 pub fn search(manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
+    if runner::cancelled(){return Err("Package query cancelled.".into());}
     let term=term.trim().to_ascii_lowercase();
     if term.len()<2||term.len()>128||term.starts_with('-')||term.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
     let (a,exe)=active_adapter(manager,enabled)?;
@@ -70,10 +71,40 @@ pub fn search_many(managers:&[String],enabled:&[String],term:&str)->Result<Vec<S
     }).collect())
 }
 #[tauri::command]
-pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<String>,query:String)->Result<Vec<SearchResult>,String>{
+pub async fn package_manager_search_many(app:tauri::AppHandle,managers:Vec<String>,query:String,request_id:Option<String>)->Result<Vec<SearchResult>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    tauri::async_runtime::spawn_blocking(move||search_many(&managers,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
+    let ticket=match request_id{Some(id)=>Some(app.state::<SearchState>().begin(id)?),None=>None};
+    tauri::async_runtime::spawn_blocking(move||{
+        if let Some(ticket)=ticket{
+            runner::with_cancel(ticket.flag.clone(),||search_many(&managers,&enabled,&query))
+        }else{search_many(&managers,&enabled,&query)}
+    }).await.map_err(|_|"Package search task failed.")?
+}
+use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
+type SearchJobs=Arc<Mutex<std::collections::HashMap<String,Arc<AtomicBool>>>>;
+#[derive(Default)]
+pub struct SearchState(SearchJobs);
+struct SearchTicket{jobs:SearchJobs,id:String,flag:Arc<AtomicBool>}
+impl Drop for SearchTicket{
+    fn drop(&mut self){if let Ok(mut jobs)=self.jobs.lock(){jobs.remove(&self.id);}}
+}
+impl SearchState{
+    fn begin(&self,id:String)->Result<SearchTicket,String>{
+        if id.len()!=36||!id.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'){return Err("Invalid search request identity.".into());}
+        let mut jobs=self.0.lock().map_err(|_|"Cannot reserve package search.")?;
+        if jobs.len()>=4||jobs.contains_key(&id){return Err("Another search with this ID is active, or the search limit was reached.".into());}
+        let flag=Arc::new(AtomicBool::new(false));jobs.insert(id.clone(),flag.clone());
+        Ok(SearchTicket{jobs:self.0.clone(),id,flag})
+    }
+    fn cancel(&self,id:&str)->Result<bool,String>{
+        let jobs=self.0.lock().map_err(|_|"Cannot cancel package search.")?;
+        if let Some(flag)=jobs.get(id){flag.store(true,Ordering::Release);Ok(true)}else{Ok(false)}
+    }
+}
+#[tauri::command]
+pub fn package_manager_search_cancel(request_id:String,state:tauri::State<'_,SearchState>)->Result<bool,String>{
+    state.cancel(&request_id)
 }
 pub fn check_update(identity:&PackageIdentity,enabled:&[String])->Result<UpdateCheck,String>{
     if !valid_identity(identity){return Err("Invalid package identity.".into());}
@@ -152,6 +183,14 @@ pub async fn package_manager_installed(app:tauri::AppHandle,identity:PackageIden
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn search_request_cancellation_is_scoped(){
+        let state=SearchState::default();let a="00000000-0000-0000-0000-000000000001".to_owned();let b="00000000-0000-0000-0000-000000000002".to_owned();
+        let first=state.begin(a.clone()).unwrap();let second=state.begin(b.clone()).unwrap();
+        assert!(state.begin(a.clone()).is_err());assert!(state.cancel(&a).unwrap());
+        assert!(runner::with_cancel(first.flag.clone(),runner::cancelled));
+        assert!(!runner::with_cancel(second.flag.clone(),runner::cancelled));
+        assert!(!runner::cancelled());drop(first);assert!(!state.cancel(&a).unwrap());
+    }
     #[test]fn registry_is_unique(){let a=adapters();let ids:std::collections::HashSet<_>=a.iter().map(|a|a.id).collect();assert_eq!(ids.len(),12);assert_eq!(a.len(),12);}
     #[test]fn identifiers_reject_command_arguments_and_urls(){for id in ["-x","foo bar","x;cmd","https://u@h/x?token=secret","../foo"]{assert!(package("apt","dpkg","system",id,"1").is_none());}assert!(package("apt","dpkg","system","libc6:amd64","2:1.0").is_some());}
     #[test]fn disabled_inventory_does_not_execute(){assert!(inventory("apt",&[]).unwrap_err().contains("Enable"));}

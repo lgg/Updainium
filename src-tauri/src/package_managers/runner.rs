@@ -1,6 +1,15 @@
-use std::{env,fs,io::Read,path::{Path,PathBuf},process::{Command,Stdio},sync::atomic::{AtomicU64,Ordering},thread,time::{Duration,Instant}};
+use std::{env,fs,io::Read,path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 const LIMIT:u64=8*1024*1024;
 static NEXT:AtomicU64=AtomicU64::new(0);
+thread_local!{static QUERY_CANCEL:std::cell::RefCell<Option<Arc<AtomicBool>>>=const{std::cell::RefCell::new(None)};}
+struct RestoreCancel(Option<Arc<AtomicBool>>);
+impl Drop for RestoreCancel{fn drop(&mut self){QUERY_CANCEL.with(|slot|{slot.replace(self.0.take());});}}
+pub fn with_cancel<T>(flag:Arc<AtomicBool>,work:impl FnOnce()->T)->T{
+    let previous=QUERY_CANCEL.with(|slot|slot.replace(Some(flag)));
+    let _restore=RestoreCancel(previous);
+    work()
+}
+pub fn cancelled()->bool{QUERY_CANCEL.with(|slot|slot.borrow().as_ref().is_some_and(|flag|flag.load(Ordering::Acquire)))}
 pub struct TempDir(PathBuf);
 impl TempDir{
     pub fn new()->Result<Self,String>{
@@ -52,6 +61,7 @@ pub fn run(exe:&Path,args:&[String],timeout:Duration)->Result<String,String>{
     Ok(out)
 }
 pub fn run_status(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32])->Result<(i32,String),String>{
+    if cancelled(){return Err("Package query cancelled.".into());}
     let tmp=TempDir::new()?;
     let out=tmp.path().join("stdout");
     let err=tmp.path().join("stderr");
@@ -65,6 +75,7 @@ pub fn run_status(exe:&Path,args:&[String],timeout:Duration,accepted:&[i32])->Re
     let mut child=command.spawn().map_err(|_|"Could not start the package manager.")?;
     let started=Instant::now();
     loop{
+        if cancelled(){let _=child.kill();let _=child.wait();return Err("Package query cancelled.".into());}
         match child.try_wait(){
             Ok(Some(status))=>{
                 let code=status.code().ok_or("Package manager was terminated.")?;

@@ -989,7 +989,17 @@
       "available": "Update available",
       "current": "No update reported by the manager",
       "unknown": "Update status unknown"
-    }
+    },
+    "searchSources": "Choose enabled search sources",
+    "searchSelected": "Search selected sources",
+    "cancelSearch": "Cancel search",
+    "searchPreview": "Search results are available packages, not evidence of installed applications. Import only creates tracking records.",
+    "installScope": "Installation scope",
+    "scopeUnknown": "Track only (unknown scope)",
+    "scopeUser": "Current user",
+    "scopeSystem": "System",
+    "previousPage": "Previous",
+    "nextPage": "Next"
   },
   "privateRepository": {
     "mode": "Repository access",
