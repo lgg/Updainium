@@ -35,7 +35,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
-  import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
+  import { appUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -1012,7 +1012,7 @@ const downloadStatusLabel = $derived(
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
     const session = resumeSessions[source.id];
     if (!session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
-    if (downloading === source.id || uninstalling === source.id) return;
+    if (anyOperationInFlight()) return;
     const installedVersion = installedVersions[source.id];
     if (Date.now()-session.savedAt > 24*60*60*1000) { deleteResumeSession(source.id); return; }
     if (!installedVersion?.trim() || !versionsEqual(installedVersion, session.targetVersion)) return;
@@ -1601,7 +1601,7 @@ const downloadStatusLabel = $derived(
         await setSetting("plugins.updateChecks.notified",Object.fromEntries(sources.map(source=>[source.id,notified.some(item=>item.id===source.id)?source.releaseTag||source.version:previous[source.id] ?? ""])));
       }
       const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
-      for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&source.sha256&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
+      for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&needsVerifiedPrefetch(source)&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
         if(pageDisposed || anyOperationInFlight())break;
         prefetching=true;
         try{
@@ -1645,7 +1645,9 @@ const downloadStatusLabel = $derived(
           updateAllProgress = progress;
         },
       });
-      const result = await manager.run(sources.filter((source) => !checking.includes(source.id) && !installedCheckErrors.includes(source.id) && !isSelfPortable(source)));
+      const targets=sources.filter(source=>!checking.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source));
+      for(const source of getEligibleUpdates(targets,installedVersions))installWatches.delete(source.id);
+      const result = await manager.run(targets);
       for (const item of result.results.filter((item) => !item.skipped && !item.cancelled)) {
         sources = sources.map((source) => source.id === item.source.id && source.assetUrl===item.source.assetUrl && source.sha256===item.source.sha256 ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
         if(item.ok) {
@@ -1661,6 +1663,7 @@ const downloadStatusLabel = $derived(
       updateAllInProgress = false;
       downloading = null;
       updateAllProgress = null;
+      for(const source of sources)await maybeResumeApp(source);
     }
   }
 
@@ -2056,6 +2059,8 @@ const downloadStatusLabel = $derived(
     } finally {
       downloading = null; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
       await persistSources();
+      const tracked=sources.find(item=>item.id===source.id);
+      if(tracked)await maybeResumeApp(tracked);
     }
   }
 
@@ -2116,6 +2121,9 @@ const downloadStatusLabel = $derived(
       downloadPaused = false;
       downloadCancelling = false;
       downloadProgress = null;
+      const tracked=sources.find(item=>item.id===source.id);
+      if(tracked)await maybeResumeApp(tracked);
+      await persistSources();
     }
   }
 
@@ -2128,6 +2136,8 @@ const downloadStatusLabel = $derived(
       const currentVersion=installedVersions[source.id];
       if(currentVersion && versionsEqual(currentVersion,target)) {
         await reconcileDetected(source,currentVersion);
+        const tracked=sources.find(item=>item.id===source.id);
+        if(tracked)await maybeResumeApp(tracked);
         return;
       }
       const result = await watchForInstalledVersion(source, {
@@ -2177,6 +2187,7 @@ const downloadStatusLabel = $derived(
     if(!digest || !/^[a-f0-9]{64}$/i.test(digest)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
+    installWatches.delete(source.id);
     downloading=source.id;
     try {
       await operationCoordinator.run(source.id,isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install",()=>openInstaller(source.downloadPath!,digest));
@@ -2190,7 +2201,7 @@ const downloadStatusLabel = $derived(
         sources=sources.map(item=>item.id===source.id?{...item,downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,verificationStatus:item.sha256?"pending":"unavailable"}:item);
       }
       setSourceError(source.id,t("errors.couldNotOpenInstaller",{error:messageOf(error)}));
-    } finally { downloading=null;await persistSources(); }
+    } finally { downloading=null;await persistSources();const tracked=sources.find(item=>item.id===source.id);if(tracked)await maybeResumeApp(tracked); }
   }
 
   async function removeSource(source: TrackedSource): Promise<boolean> {

@@ -152,6 +152,7 @@ export async function watchForInstalledVersion(
 
     if (!working.appIdentifier) {
       for (const appName of appNames) {
+        if (isCancelled()) return {source:working,detected:false,installedVersion:null,identifier:working.appIdentifier,attempts:completedAttempts,cancelled:true};
         try {
           const identifier = await dependencies.invoke<string | null>(
             "identify_installed_app_identifier",

@@ -1447,6 +1447,13 @@ async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: S
     if response.content_length().is_some_and(|size|size > limit) { return Err("Automatic download exceeds the cache budget.".into()); }
     let destination = directory.join(&name);
     let temporary = directory.join(format!(".{name}.download"));
+    for path in [&destination,&temporary,&meta_path_for(&directory,&name)] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => check_regular_file(path)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
     if temporary.exists() { fs::remove_file(&temporary).map_err(|e|e.to_string())?; }
     let result: Result<(),String> = async {
         let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temporary).map_err(|e|e.to_string())?;

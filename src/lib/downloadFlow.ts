@@ -136,14 +136,17 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     submitted.add(source.id);
     const from = dependencies.installedVersion?.(source);
     const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
-    let result:DownloadResult;
-    try { result=await operationCoordinator.run(source.id,kind,()=>executeDownload(source,options)); }
-    catch(error){ result={source,ok:false,error:error instanceof Error?error.message:String(error)}; }
+    try {
+      return await operationCoordinator.run(source.id,kind,async()=>{
+        const result=await executeDownload(source,options);
+        if(!result.ok) dependencies.deleteResumeSession?.(source.id);
+        // Keep the application operation reserved until its outcome is recorded.
+        try { await dependencies.onOutcome?.(source,kind,from,result); }
+        catch(error) { console.error("Could not record operation outcome",error instanceof Error?error.name:"Error"); }
+        return result;
+      });
+    } catch(error) { return {source,ok:false,error:error instanceof Error?error.message:String(error)}; }
     finally { submitted.delete(source.id); }
-    if(!result.ok) dependencies.deleteResumeSession?.(source.id);
-    // History failure must not change the result of an already finished native operation.
-    try { await dependencies.onOutcome?.(source,kind,from,result); } catch (error) { console.error("Could not record operation outcome", error instanceof Error ? error.name : "Error"); }
-    return result;
   }
 
   async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean }): Promise<DownloadResult> {

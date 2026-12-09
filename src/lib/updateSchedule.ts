@@ -46,3 +46,9 @@ export function scheduledSourceDue(source: TrackedSource, pref: AppUpdatePrefere
 export function newNotificationOffers(updates: TrackedSource[], previous: Record<string,string>): TrackedSource[] {
   return updates.filter(source=>!Object.hasOwn(previous,source.id) || previous[source.id] !== (source.releaseTag || source.version));
 }
+
+export function needsVerifiedPrefetch(source: TrackedSource): boolean {
+  const digest=source.sha256?.toLowerCase();
+  if(!digest || !/^[a-f0-9]{64}$/.test(digest) || !source.assetUrl || source.releaseCheckSucceeded!==true || source.verificationStatus==="failed" || source.hashVerified===false)return false;
+  return !(source.downloadPath && source.hashVerified===true && source.downloadedSha256?.toLowerCase()===digest);
+}
