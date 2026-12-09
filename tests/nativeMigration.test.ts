@@ -1,6 +1,23 @@
-import {test} from "node:test";import assert from "node:assert/strict";import {previewNativeMigration} from "../src/lib/nativeMigration.ts";import {validNativeOptions} from "../src/lib/packageIdentity.ts";
-const source={id:"app",repo:"a/b",url:"https://github.com/a/b",appIdentifier:"app.id",version:"2",assetName:"a.exe",assetUrl:"https://github.com/a/b/releases/a.exe",checkedAt:"",error:"",launchEnvironment:"SECRET=value"};const target={manager:"winget",id:"A.B",source:"winget",scope:"user"} as const;
-test("source switch keeps library identity and clears incompatible direct execution data",()=>{const p=previewNativeMigration(source,target,"1","1",[source]);assert.equal(p.replacement.id,"app");assert.equal(p.replacement.assetUrl,"");assert.equal(p.replacement.launchEnvironment,undefined);assert.equal(p.replacement.appIdentifier,undefined);assert.throws(()=>previewNativeMigration(source,target,"1","2",[source]));assert.throws(()=>previewNativeMigration({...source,portableDirectory:"C:/app"},target,"1","1",[]));assert.throws(()=>previewNativeMigration(source,target,"1","1",[{...p.replacement,id:"other"}]));});
+import {test} from "node:test";import assert from "node:assert/strict";import {previewNativeMigration,migrationTargetVersion,migrationSourceSignature} from "../src/lib/nativeMigration.ts";import {validNativeOptions} from "../src/lib/packageIdentity.ts";
+const source={id:"app",repo:"a/b",url:"https://github.com/a/b",appIdentifier:"A.B",version:"2",assetName:"a.exe",assetUrl:"https://github.com/a/b/releases/a.exe",checkedAt:"",error:"",launchEnvironment:"SECRET=value"};const target={manager:"winget",id:"A.B",source:"winget",scope:"user"} as const;
+const inventory={manager:"winget",packages:[{id:"A.B",source:"winget",scope:"user",version:"1"}],truncated:false};
+test("source switch keeps library identity and clears incompatible direct execution data",()=>{const p=previewNativeMigration(source,target,"1","1",[source],inventory);assert.equal(p.replacement.id,"app");assert.equal(p.replacement.assetUrl,"");assert.equal(p.replacement.launchEnvironment,undefined);assert.equal(p.replacement.appIdentifier,undefined);assert.throws(()=>previewNativeMigration(source,target,"1","2",[source],inventory));assert.throws(()=>previewNativeMigration({...source,portableDirectory:"C:/app"},target,"1","1",[],inventory));assert.throws(()=>previewNativeMigration(source,target,"1","1",[{...p.replacement,id:"other"}],inventory));});
 test("native options reject arbitrary command arguments and unsupported managers",()=>{assert.equal(validNativeOptions({architecture:"arm64",interactive:true},target),true);assert.equal(validNativeOptions({architecture:"--force"},target),false);assert.equal(validNativeOptions({args:["--force"]},target),false);assert.equal(validNativeOptions({interactive:true},{...target,manager:"msstore"}),false);});
-
-test("source switch cannot create a case-equivalent native duplicate",()=>{const preview=previewNativeMigration(source,target,"1","1",[source]);const existing={...preview.replacement,id:"other",packageIdentity:{...target,id:"a.b"},url:"pkg://winget/a.b?source=winget&scope=user"};assert.throws(()=>previewNativeMigration(source,target,"1","1",[existing]));});
+test("source switch cannot create a case-equivalent native duplicate",()=>{const preview=previewNativeMigration(source,target,"1","1",[source],inventory);const existing={...preview.replacement,id:"other",packageIdentity:{...target,id:"a.b"},url:"pkg://winget/a.b?source=winget&scope=user"};assert.throws(()=>previewNativeMigration(source,target,"1","1",[existing],inventory));});
+test("source switch requires positive ownership evidence, a complete inventory and a unique scope",()=>{
+  assert.equal(migrationTargetVersion(source,target,inventory),"1");
+  assert.throws(()=>migrationTargetVersion({...source,appIdentifier:"Unrelated.App"},target,inventory));
+  assert.throws(()=>migrationTargetVersion(source,target,{...inventory,truncated:true}));
+  assert.throws(()=>migrationTargetVersion(source,target,{...inventory,packages:[...inventory.packages,{...inventory.packages[0],scope:"machine"}]}));
+  assert.throws(()=>migrationTargetVersion(source,target,{...inventory,packages:[]}));
+  assert.throws(()=>migrationTargetVersion(source,{manager:"snap",id:"example",scope:"system",source:"snap"},{manager:"snap",packages:[],truncated:false}));
+});
+test("Debian migration rejects ambiguous unqualified architectures",()=>{
+  const id={manager:"apt",id:"curl:amd64",scope:"system",source:"apt"} as const;
+  const rows={manager:"apt",packages:[{id:id.id,source:id.source,scope:id.scope,version:"8.0"},{id:"curl:i386",source:id.source,scope:id.scope,version:"8.0"}],truncated:false};
+  assert.throws(()=>migrationTargetVersion({...source,appIdentifier:"curl"},id,rows));
+  assert.equal(migrationTargetVersion({...source,appIdentifier:"curl:amd64"},id,rows),"8.0");
+});
+test("migration confirmation becomes stale when a local execution or version policy changes",()=>{
+  for(const changed of [{launchEnvironment:"OTHER=1"},{privateProvider:"github" as const},{pinnedVersion:"1"},{assetPattern:"other"}])assert.notEqual(migrationSourceSignature({...source,...changed}),migrationSourceSignature(source));
+});

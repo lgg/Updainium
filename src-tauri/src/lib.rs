@@ -1290,6 +1290,7 @@ fn installed_windows_version(identifier: &str) -> Result<Option<String>, String>
         r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
         r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
     ];
+    let mut matched=None;
     for root in roots {
         let key = format!(r"{root}\{identifier}");
         let entry = Command::new("reg")
@@ -1297,38 +1298,37 @@ fn installed_windows_version(identifier: &str) -> Result<Option<String>, String>
             .creation_flags(0x08000000)
             .output()
             .map_err(|error| error.to_string())?;
-        if !entry.status.success() {
-            continue;
-        }
-        let version = Command::new("reg")
-            .args(["query", &key, "/v", "DisplayVersion"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let value = String::from_utf8_lossy(&version.stdout)
-            .lines()
-            .find(|line| line.contains("DisplayVersion"))
-            .and_then(|line| line.split_whitespace().last())
-            .unwrap_or("")
-            .to_owned();
-        return Ok(Some(value));
+        if !entry.status.success() {continue;}
+        if matched.is_some(){return Err("Multiple Windows uninstall registry entries match this identifier. Select an unambiguous installation.".into());}
+        let value=String::from_utf8_lossy(&entry.stdout).lines().find_map(|line|{
+            let trimmed=line.trim();
+            let rest=trimmed.strip_prefix("DisplayVersion")?;
+            if !rest.starts_with(char::is_whitespace){return None;}
+            let rest=rest.trim_start().strip_prefix("REG_SZ")?;
+            if !rest.starts_with(char::is_whitespace){return None;}
+            Some(rest.trim().to_owned())
+        }).unwrap_or_default();
+        matched=Some(value);
     }
-    Ok(None)
+    Ok(matched)
 }
 
 #[cfg(target_os = "linux")]
 fn installed_linux_version(identifier: &str) -> Result<Option<String>, String> {
     let mut package_manager_found = false;
     let dpkg = Command::new("dpkg-query")
-        .args(["--show", "--showformat=${Version}", "--", identifier])
+         .args(["--show", "--showformat=${db:Status-Status}\t${Version}\n", "--", identifier])
         .output();
     match dpkg {
         Ok(output) => {
             package_manager_found = true;
             if output.status.success() {
-                return Ok(Some(
-                    String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-                ));
+                let text=String::from_utf8_lossy(&output.stdout);
+                let mut versions=text.lines().filter_map(|line|line.split_once('\t')).filter(|(status,version)|*status=="installed"&&!version.is_empty()).map(|(_,version)|version.to_owned());
+                if let Some(version)=versions.next(){
+                    if versions.next().is_some(){return Err("Multiple installed Debian packages match this identifier. Specify the architecture.".into());}
+                    return Ok(Some(version));
+                }
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

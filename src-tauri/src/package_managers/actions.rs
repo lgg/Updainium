@@ -48,9 +48,10 @@ fn same_identity(left:&Identity,right:&Identity)->bool{
 }
 fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
     if result.manager!=identity.manager{return Err("Package result belongs to another manager.".into());}
+    if result.truncated{return Err("Package inventory is incomplete; the requested operation cannot be verified.".into());}
     let mut matched=result.packages.iter().filter(|row|identity_eq(&identity.manager,&row.id,&identity.id)&&row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
     let Some(row)=matched.next()else{
-        return if result.truncated{Err("Package inventory is incomplete; absence cannot be verified.".into())}else{Ok(None)};
+        return Ok(None);
     };
     if matched.next().is_some(){return Err("Package identity is ambiguous.".into());}
     row.version.clone().map(Some).ok_or("Package version is unavailable.".into())

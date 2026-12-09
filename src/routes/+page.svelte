@@ -20,7 +20,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
-  import {previewNativeMigration} from "#lib/nativeMigration";
+  import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
   import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
@@ -602,19 +602,19 @@ const downloadStatusLabel = $derived(
     if(items.length!==1||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())throw new Error(t("nativeManagers.migrationBlocked"));
     const identity=packageIdentity(items[0]);
     if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!source.appIdentifier||source.portableDirectory||source.packageIdentity)throw new Error(t("nativeManagers.migrationBlocked"));
-    const signature=installedSignature(source);
+    const signature=migrationSourceSignature(source);
     const observe=async()=>{
-      const [oldVersion,inventory]=await Promise.all([invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier}),queryNative(identity.manager,"installed")]);
-      return previewNativeMigration(source,identity,oldVersion,installedPackageVersion(inventory,identity),sources);
+      const [oldVersion,inventory]=await Promise.all([invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier}),invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"installed"}})]);
+      return previewNativeMigration(source,identity,oldVersion,installedPackageVersion(inventory,identity),sources,inventory);
     };
     const preview=await observe();
-    if(!await requestConfirm(t("nativeManagers.migrationConfirm",{from:preview.from,to:preview.to,version:preview.installed})))return;
+    if(!await requestConfirm(t("nativeManagers.migrationConfirm",{from:preview.from,to:preview.to,version:preview.installed}),{actionLabel:t("nativeManagers.migrationTitle")}))return;
     if(pageDisposed||anyOperationInFlight()||checking.includes(source.id)||!installedSourceIsCurrent(source))throw new Error(t("nativeManagers.migrationBlocked"));
     const verified=await observe();
     if(verified.installed!==preview.installed||verified.to!==preview.to||!installedSourceIsCurrent(source)||anyOperationInFlight())throw new Error(t("nativeManagers.migrationBlocked"));
     await updateSettings(current=>{
       const original=current.sources.find(item=>item.id===source.id);
-      if(!original||installedSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity)))throw new Error(t("nativeManagers.migrationBlocked"));
+      if(!original||migrationSourceSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity)))throw new Error(t("nativeManagers.migrationBlocked"));
       const replacement={...verified.replacement,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely};
       return {...current,sources:current.sources.map(item=>item.id===source.id?replacement:item)};
     });
@@ -641,7 +641,7 @@ const downloadStatusLabel = $derived(
     }
     if(!additions.length)return;
     if(sources.length+additions.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
-    if(!await requestConfirm(t("nativeManagers.confirmImport",{count:additions.length,duplicates:[...new Set(possible)].join(", ")||"—"})))return;
+    if(!await requestConfirm(t("nativeManagers.confirmImport",{count:additions.length,duplicates:[...new Set(possible)].join(", ")||"—"}),{actionLabel:t("nativeManagers.importSelected",{count:additions.length})}))return;
     if(pageDisposed||anyOperationInFlight())return;
     // Commit against the current settings so a concurrent import cannot replace the catalog.
     await updateSettings(current=>{
@@ -677,7 +677,7 @@ const downloadStatusLabel = $derived(
     const target=kind==="update"?source.version:undefined;
     const options=JSON.stringify(source.nativeOptions??{});
     if(installed===undefined||kind==="install"&&installed!==null||kind!=="install"&&!installed||kind==="update"&&(!hasUpdate(source)||isReleaseBlocked(source)))return;
-    if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+source.nativeOptions.installLocation:"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")+(identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):"")))return;
+    if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,scope:identity.scope,operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+source.nativeOptions.installLocation:"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")+(identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):""),{actionLabel:t("actions."+kind)}))return;
     if(anyOperationInFlight()||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!isReleaseBlocked(item)))return;
     nativeActionId=source.id;
     try{
