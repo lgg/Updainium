@@ -1015,5 +1015,11 @@
     "revoke": "Remove saved credential",
     "token": "Access token",
     "save": "Verify and save token"
+  },
+  "unifiedSearch": {
+    "title": "Search repositories and package managers",
+    "chooseSources": "Choose the enabled sources to query. Only selected sources receive your search.",
+    "noSources": "No search sources are available. Configure GitHub access or enable a supported package manager in Settings.",
+    "trackScope": "Track package ({scope})"
   }
 }

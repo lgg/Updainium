@@ -1657,7 +1657,7 @@ const downloadStatusLabel = $derived(
   async function refreshAll(): Promise<void> {
     if(scheduledCheckRunning || anyOperationInFlight())return;
     scheduledCheckRunning=true;
-    try{await checkInBatches(sources,refreshSource);}finally{scheduledCheckRunning=false;}
+    try{await checkInBatches(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)),refreshSource);}finally{scheduledCheckRunning=false;}
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
     setTrayUpdateStatus(getEligibleUpdates(sources, installedVersions).length);
@@ -2930,7 +2930,7 @@ const downloadStatusLabel = $derived(
             </div>
           </div>
           {#if !editingSourceId && ready}
-            <RepositorySearch onSelect={(url) => { sourceUrl = url; sourcePrivateProvider=""; }} />
+            <RepositorySearch onSelect={(url) => { sourceUrl = url; sourcePrivateProvider=""; }} onTrack={importNativePackages} />
             <details><summary>{t("nativeManagers.importHeading")}</summary><ManagerDiscovery onImport={importNativePackages} existing={sources.map(source=>source.url)}/></details>
           {/if}
           <form class="add-form" onsubmit={saveSource}>
