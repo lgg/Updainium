@@ -6,7 +6,7 @@ Native integration is optional per device and off by default. Updainium does not
 
 | Manager | Discovery / inventory / search | Confirmed native operations implemented |
 | --- | --- | --- |
-| WinGet | Version, scoped installed/update inventory, search | Install, exact-version upgrade, uninstall; user/machine scope; installer architecture and interaction; optional initial version |
+| WinGet | Version, scoped installed/update inventory, search | Install, exact-version upgrade, uninstall; user/machine scope; installer architecture and interaction; optional initial version and requested local installation directory |
 | Microsoft Store | Version, scoped inventory, search | Read-only |
 | Scoop | Version and installed inventory; structured search/update for supported PowerShell shim | User-scope update excluding Scoop itself |
 | Chocolatey | Version, inventory, updates, search | Exact-version update of existing packages excluding Chocolatey itself |
@@ -24,3 +24,5 @@ Operations use the installed native manager and its own dependency, permission a
 Version pins and skipped versions are Updainium's local offer-selection rules, not native package-manager locks. Native options are local device preferences and are excluded from backups. Initial WinGet version and Snap channel are not silently applied to updates. Source switching is tracking-only: independently verify both installed versions, review the exact identity, and confirm the same app; no reinstall, file migration, or user data copy is performed. Duplicate names are suggestions, never proof of identity.
 
 Adapters live in separate compiled Rust modules under package_managers/adapters. The central registry declares the versioned query contract; execution accepts only validated typed identities, capabilities and argument vectors. External arbitrary executable adapters are not supported. See [external integration](external-integration.md) and [verification](verification-1.9.0.md).
+
+WinGet installation location is an explicit initial-install preference; a native installer may ignore it. Only absolute local drive directories are accepted, not UNC/device paths, traversal, or arbitrary options. It is not applied on upgrade and is excluded from backups. Native GUI queries and operations also enforce enabled-manager settings in Rust; execution rechecks the saved catalog identity and options before launching a manager.

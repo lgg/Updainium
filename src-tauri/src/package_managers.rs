@@ -4,7 +4,7 @@ use tauri::Manager;
 mod query;
 mod adapters;
 mod actions;
-pub use actions::{execute_package_action,NativeActionRequest,NativeActionResult};
+pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
 use std::{path::{Path, PathBuf}, ffi::OsString,collections::HashMap,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}}};
 static NEXT_QUERY:AtomicU64=AtomicU64::new(1);
@@ -122,6 +122,11 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
     }).await;
     if let Ok(mut active)=queries().lock(){active.remove(&id);}
     result.map_err(|_|"Package manager query failed.".to_owned())?
+}
+#[tauri::command]
+pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest)->Result<NativeActionResult,String>{
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    tauri::async_runtime::spawn_blocking(move||actions::execute(&directory,request)).await.map_err(|_|"Native package operation worker failed.".to_owned())?
 }
 #[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{

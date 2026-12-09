@@ -1,6 +1,5 @@
 //! Explicit native operations. A manager's success exit alone does not establish package state.
 use super::{directories,require_enabled,query::{self,ManagerQuery,QueryResult},MANAGERS};
-use tauri::Manager;
 use std::path::Path;
 use serde::{Deserialize,Serialize};
 use std::{process::Stdio,sync::Mutex};
@@ -127,7 +126,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
     Ok(())
 }
-fn execute(directory:&Path,request:NativeActionRequest)->Result<NativeActionResult,String>{
+pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<NativeActionResult,String>{
     let arguments=args(&request)?;
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
     approved_catalog(directory,&request)?;
@@ -170,12 +169,6 @@ fn execute(directory:&Path,request:NativeActionRequest)->Result<NativeActionResu
         Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:message.into()})
     }
 }
-#[tauri::command]
-pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest)->Result<NativeActionResult,String>{
-    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    tauri::async_runtime::spawn_blocking(move||execute(&directory,request)).await.map_err(|_|"Native package operation worker failed.".to_owned())?
-}
-
 #[cfg(test)]
 mod tests{
     use super::*;

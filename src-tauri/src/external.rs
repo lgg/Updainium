@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +23,7 @@ fn kind(name: &str) -> Option<Kind> {
         "refresh" => Kind::Refresh, "review" => Kind::Review,
         "launch" => Kind::Launch, "remove" => Kind::Remove,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
+        "native-install"=>Kind::NativeInstall,"native-update"=>Kind::NativeUpdate,"native-uninstall"=>Kind::NativeUninstall,"native-track"=>Kind::NativeTrack,
         _ => return None,
     })
 }
@@ -53,6 +54,10 @@ pub fn valid_id(id: &str) -> bool {
         id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+fn valid_package_component(value:&str)->bool{
+    !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&!value.split('/').any(|p|matches!(p,"."|".."))
+}
+
 pub fn repository_url(value: &str) -> Result<Url, String> {
     let url = Url::parse(value).map_err(|_| "Invalid repository URL.")?;
     if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
@@ -80,8 +85,16 @@ impl Action {
             Kind::Refresh | Kind::Review => {
                 if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
             }
-            Kind::Launch | Kind::Remove => {
+            Kind::Launch | Kind::Remove | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
                 if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
+            }
+            Kind::NativeTrack => {
+                let payload=p.ok_or("Missing package identity JSON.")?;
+                let value:serde_json::Value=serde_json::from_str(payload).map_err(|_|"Invalid package identity JSON.")?;
+                let row=value.as_object().ok_or("Expected package identity object.")?;
+                if row.keys().any(|key|!matches!(key.as_str(),"manager"|"id"|"source"|"scope"|"variant"))||!row.get("manager").and_then(|v|v.as_str()).is_some_and(crate::package_managers::is_manager_id){return Err("Invalid package identity.".into());}
+                for key in ["id","source","scope"]{if !row.get(key).and_then(|v|v.as_str()).is_some_and(valid_package_component){return Err("Invalid package identity component.".into());}}
+                if row.get("variant").is_some_and(|v|!v.as_str().is_some_and(valid_package_component)){return Err("Invalid package variant.".into());}
             }
             Kind::App | Kind::Apps => {
                 let v: serde_json::Value = serde_json::from_str(p.ok_or("Missing import JSON.")?)
@@ -103,6 +116,7 @@ impl Action {
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
             Kind::Remove => ("remove", Some("id")), Kind::App => ("app", Some("json")),
             Kind::Apps => ("apps", Some("json")),
+            Kind::NativeInstall=>("native-install",Some("id")),Kind::NativeUpdate=>("native-update",Some("id")),Kind::NativeUninstall=>("native-uninstall",Some("id")),Kind::NativeTrack=>("native-track",Some("json")),
         };
         let mut uri = Url::parse(&format!("{SCHEME}://action/{name}")).expect("static scheme");
         if let (Some(key), Some(value)) = (key, &self.payload) {
@@ -137,7 +151,8 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     let kind = kind(name).ok_or("Unknown deep-link action.")?;
     let key = match kind {
         Kind::Add => Some("url"), Kind::Search => Some("q"),
-        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove => Some("id"),
+        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
+        Kind::NativeTrack=>Some("json"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
     };
     let mut args = BTreeMap::new();
@@ -187,7 +202,8 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), None)?)),
         "add" | "install" | "search" =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
-        "refresh" | "review" | "launch" | "remove" => {
+        "native-track" if rest.len()==1=>Ok(Cli::Interactive(Action::new(Kind::NativeTrack,Some(rest[0].clone()))?)),
+        "refresh" | "review" | "launch" | "remove" | "native-install" | "native-update" | "native-uninstall" => {
             let k = kind(verb).unwrap();
             let payload = match rest {
                 [] if matches!(k, Kind::Refresh | Kind::Review) => None,
@@ -237,6 +253,12 @@ mod tests {
         assert!(parse(&["managers","--install"]).is_err());
         assert_eq!(parse(&["review","--all"]).unwrap(), Cli::Interactive(Action::new(Kind::Review,None).unwrap()));
         assert!(parse(&["launch"]).is_err());
+        let native=Action::new(Kind::NativeInstall,Some("app-1".into())).unwrap();assert_eq!(parse_uri(&native.to_uri()).unwrap(),native);
+        assert_eq!(parse(&["native-update","--id","app-1"]).unwrap(),Cli::Interactive(Action::new(Kind::NativeUpdate,Some("app-1".into())).unwrap()));
+        assert!(parse(&["native-uninstall","--all"]).is_err());
+        assert!(parse(&["native-track",r#"{"manager":"winget","id":"--help","source":"winget","scope":"user"}"#]).is_err());
+        assert!(parse(&["native-track",r#"{"manager":"winget","id":"Vendor.App","source":"winget","scope":"user","token":"secret"}"#]).is_err());
+        let track=Action::new(Kind::NativeTrack,Some(r#"{"manager":"winget","id":"Vendor.App","source":"winget","scope":"user"}"#.into())).unwrap();assert_eq!(parse_uri(&track.to_uri()).unwrap(),track);
         assert!(parse(&["remove","--id","x","extra"]).is_err());
         assert_eq!(parse(&["search","тест с пробелами"]).unwrap(), Cli::Interactive(Action::new(Kind::Search,Some("тест с пробелами".into())).unwrap()));
     }

@@ -1,7 +1,7 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
 use updainium_lib::{external::{self,Cli}, external_store, package_managers};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
 fn gui_path(current: &Path) -> Result<PathBuf,String> {
     if let Some(override_path) = std::env::var_os("UPDAINIUM_GUI") {
@@ -114,8 +114,8 @@ fn main() -> ExitCode {
         Cli::Help => println!("{HELP}"),
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
-            "scheme":"updainium","readOnly":["list","updates","status","managers","manager-version","manager-installed","manager-updates","manager-search"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings"],
-            "portable":cfg!(windows),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove"],"directExecutable":true})),
+            "scheme":"updainium","readOnly":["list","updates","status","managers","manager-version","manager-installed","manager-updates","manager-search"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings","native-track","native-install","native-update","native-uninstall"],
+            "portable":cfg!(windows),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
                 Ok(data) => println!("{data}"),

@@ -816,6 +816,33 @@ const downloadStatusLabel = $derived(
           showLibrary(); selectedSourceId = source.id;
           await removeSource(source);
           break;
+        case "native-track": {
+          const identity=packageIdentity(JSON.parse(action.payload??"null"));
+          if(!identity)throw Error(t("nativeManagers.invalidIdentity"));
+          if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw Error(t("nativeManagers.disabled"));
+          const existing=sources.find(item=>item.url===packageUrl(identity));
+          showLibrary();
+          if(existing){selectedSourceId=existing.id;break;}
+          await importNativePackages([identity]);
+          const tracked=sources.find(item=>item.url===packageUrl(identity));
+          if(tracked)selectedSourceId=tracked.id;
+          break;
+        }
+        case "native-install":
+        case "native-update":
+        case "native-uninstall": {
+          if(!source?.packageIdentity)throw Error(t("nativeManagers.invalidIdentity"));
+          const kind=action.kind==="native-install"?"install":action.kind==="native-update"?"update":"uninstall";
+          if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))throw Error(t("nativeManagers.disabled"));
+          if(!nativeActionSupported(source.packageIdentity,kind))throw Error(t("nativeManagers.unsupportedAction"));
+          showLibrary();selectedSourceId=source.id;
+          if(checking.includes(source.id)||installedChecks.has(source.id))return false;
+          await checkNativeUpdates(source);
+          const current=sources.find(item=>item.id===source.id&&item.url===source.url);
+          if(!current||installedVersions[source.id]===undefined||kind==="install"&&installedVersions[source.id]!==null||kind!=="install"&&!installedVersions[source.id]||kind==="update"&&!hasUpdate(current))throw Error(t("nativeManagers.operationUnavailable"));
+          await performNativeAction(current,kind);
+          break;
+        }
         case "app":
         case "apps": {
           const references = externalImportUrls(action).map((url) => resolveProvider(url).reference);

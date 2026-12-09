@@ -988,7 +988,9 @@
     "installVersion": "Exact version for initial installation (optional)",
     "installLocation": "Requested installer location (optional; installer may ignore it)",
     "channel": "Snap channel (track/risk)",
-    "invalidOptions": "Invalid native installer options. Enter a supported exact version or channel.",
+    "invalidOptions": "Invalid native installer options. Enter a supported version, channel or local directory.",
+    "unsupportedAction": "This manager or installation scope does not support the requested operation.",
+    "operationUnavailable": "The requested operation is not available for the current confirmed package state.",
     "interactive": "Allow interactive installer",
     "optionsReview": "Installer options: {architecture}, {mode}."
   },

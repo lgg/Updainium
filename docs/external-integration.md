@@ -107,3 +107,7 @@ updainium-cli manager-search winget curl
 ```
 
 Discovery reports platform support, executable availability, query capabilities and local enabled status. Explicit CLI queries do not enable a GUI integration or schedule background work. Query results include exact manager, package ID, source, scope, optional variant and tracking channel where detected; a truncated inventory cannot prove that a package is absent. See [native managers](native-managers.md). No CLI command executes an installation or removal directly.
+
+### Native tracking and operation review
+
+`native-track '{"manager":"winget","id":"Vendor.App","source":"winget","scope":"user"}'` opens a confirmed tracking import. Existing identical entries are selected without duplication. `native-install --id ID`, `native-update --id ID`, and `native-uninstall --id ID` refresh the selected tracked package and open the ordinary GUI confirmation for that exact supported operation. An unavailable, disabled, ambiguous, pinned or stale operation is rejected. CLI success means dispatch only; there is no unattended native mutation. Deep links use the same verb and a URL-encoded `json` or `id` argument.
