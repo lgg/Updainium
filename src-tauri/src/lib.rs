@@ -20,6 +20,7 @@ pub mod external_store;
 mod github;
 mod process;
 mod portable;
+pub mod self_update;
 #[cfg(windows)]
 mod window_focus;
 use sha2::{Digest, Sha256};
@@ -337,6 +338,7 @@ pub fn run() {
             portable::portable_default_root,
             portable::portable_validate_root,
             portable::portable_self_info,
+            self_update::start_portable_self_update,
             portable::portable_state,
             portable::portable_install,
             portable::portable_rollback,
@@ -1360,7 +1362,7 @@ fn verified_cache_name(url: &str, file_name: &str, digest: &str, source: Option<
     Ok(format!("asset-{key}-{name}"))
 }
 
-fn file_digest(path: &Path) -> Result<String, String> {
+pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.file_type().is_symlink() { return Err("Invalid cached installer.".into()); }
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;

@@ -96,7 +96,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
   type PortableState = { version: string | null; executable: string | null; rollback: boolean; snapshots?: {id:string;version:string}[]; isSelf?: boolean };
-  type SelfPortableInfo = { directory: string; sourceUrl: string; version: string; executable: string };
+  type SelfPortableInfo = { directory: string; sourceUrl: string; version: string; executable: string; supportsSelfUpdate?:boolean };
   let selfPortable = $state<SelfPortableInfo | null>(null);
   let portableStates = $state<Record<string, PortableState>>({});
   let sourceLaunchArguments = $state("");
@@ -1713,6 +1713,7 @@ const downloadStatusLabel = $derived(
         if (!isCurrent()) return;
         portableStates[source.id] = state;
         installedVersions[source.id] = state.version;
+        if(state.isSelf&&state.version)await reconcileDetected(source,state.version);
       } catch (error) {
         if (!isCurrent()) return;
         delete portableStates[source.id];
@@ -2052,7 +2053,8 @@ const downloadStatusLabel = $derived(
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     const selfUpdate = isSelfPortable(source);
-    if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return false;
+    const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
+    if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
         installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256 && !isReleaseBlocked(item))) return false;
     downloading = source.id;
@@ -2065,7 +2067,7 @@ const downloadStatusLabel = $derived(
         : item,
     );
     try {
-      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate });
+      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf });
       sources = sources.map((item) =>
         item.id === source.id && item.assetUrl === source.assetUrl && item.sha256 === source.sha256
           ? {
@@ -2084,13 +2086,17 @@ const downloadStatusLabel = $derived(
         return false;
       }
       await checkInstalled(source);
-      if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
+      if (replaceSelf) {
+        if(!result.source.hashVerified||!result.source.downloadPath||!source.sha256)throw new Error(t("portable.selfNeedsChecksum"));
+        await invoke("start_portable_self_update",{sourceUrl:source.url,tag:source.releaseTag||source.version,assetName:source.assetName,path:result.source.downloadPath,sha256:source.sha256});
+      } else if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
       else if (!source.portableDirectory) void watchForInstallCompletion(source);
       return true;
     } catch (error) {
       const message = messageOf(error);
       if (message !== t("download.cancelled")) {
         setSourceError(source.id, t("errors.downloadError", { error: message }));
+        if(replaceSelf)await recordOperation(source,"self-update","failed",selfPortable?.version,source.version,error);
       }
       return false;
     } finally {

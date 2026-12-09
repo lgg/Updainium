@@ -139,7 +139,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean } = {}): Promise<DownloadResult> {
+  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean } = {}): Promise<DownloadResult> {
     const from = dependencies.installedVersion?.(source);
     const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
     let result:DownloadResult;
@@ -149,7 +149,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     return result;
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean }): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean }): Promise<DownloadResult> {
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
@@ -273,7 +273,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           setState(source.id, { status: "installing" });
           try {
             if (options.downloadOnly) {
-              await dependencies.openPath(downloaded.path);
+              if (!options.stageOnly) await dependencies.openPath(downloaded.path);
             } else await dependencies.invoke("portable_install", {
               directory: working.portableDirectory,
               sourceId: working.id,

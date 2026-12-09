@@ -32,10 +32,11 @@ type DirectoryLock = Mutex<()>;
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfPortableInfo {
-    directory: String,
-    source_url: String,
+    pub(crate) directory: String,
+    pub(crate) source_url: String,
     version: String,
     executable: String,
+    supports_self_update: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -121,6 +122,7 @@ fn read_current_portable() -> Result<Option<SelfPortableInfo>, String> {
     let source_url = parse_package_marker(&raw)?;
     Ok(Some(SelfPortableInfo {
         directory: directory.to_string_lossy().into_owned(),
+        supports_self_update: crate::self_update::supported_repository(&source_url),
         source_url,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         executable: exe.to_string_lossy().into_owned(),

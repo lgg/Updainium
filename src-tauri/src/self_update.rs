@@ -1,0 +1,250 @@
+//! Windows portable updater. The GUI is the commit marker: replace it last and
+//! recover the matching CLI and marker on the next launch. Never touch app-data.
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub fn supported_repository(marker: &str) -> bool {
+    option_env!("UPDAINIUM_BUILD_REPOSITORY").is_some_and(|repo| marker.eq_ignore_ascii_case(&format!("https://github.com/{repo}")))
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::{fs, io::{Read,Write}, os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt,ffi::OsStrExt}, path::PathBuf, process::Command, time::{Duration,Instant}};
+    use windows_sys::Win32::{Foundation::{CloseHandle,WAIT_OBJECT_0},Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH},System::Threading::{OpenProcess,WaitForSingleObject},UI::WindowsAndMessaging::{MessageBoxW,MB_ICONERROR,MB_OK}};
+    const TXN: &str = ".updainium-self-update";
+    const FILES: [&str;3] = ["updainium-cli.exe","updainium.portable","updainium.exe"];
+    #[derive(Serialize,Deserialize)]
+    struct Plan { schema:u32, repository:String, parent_pid:u32, old:[String;3], new:[String;3] }
+
+    fn err(e:impl std::fmt::Display)->String{e.to_string()}
+    fn regular(path:&Path)->Result<(),String>{
+        let meta=fs::symlink_metadata(path).map_err(err)?;
+        if !meta.is_file() || meta.file_attributes()&0x400!=0 {return Err(format!("Unsafe package file: {}",path.display()));}
+        Ok(())
+    }
+    fn checked_dir(path:&Path)->Result<(),String>{
+        for ancestor in path.ancestors(){
+            let meta=fs::symlink_metadata(ancestor).map_err(err)?;
+            if !meta.is_dir()||meta.file_attributes()&0x400!=0{return Err("Unsafe self-update directory or reparse point.".into());}
+        }
+        Ok(())
+    }
+    fn marker(path:&Path)->Result<String,String>{
+        regular(path)?;
+        if fs::metadata(path).map_err(err)?.len()>4096{return Err("Invalid distribution marker.".into());}
+        let value:serde_json::Value=serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+        if value["schema"]!=1{return Err("Unsupported distribution marker.".into());}
+        let repo=value["sourceUrl"].as_str().ok_or("Missing distribution identity.")?;
+        if !supported_repository(repo){return Err("The distribution does not match this build.".into());}
+        Ok(repo.to_owned())
+    }
+    fn hashes(path:&Path)->Result<[String;3],String>{
+        let mut result=Vec::new();
+        for name in FILES{let p=path.join(name);regular(&p)?;result.push(crate::file_digest(&p)?);}
+        result.try_into().map_err(|_|"Invalid package manifest.".into())
+    }
+    fn exact_package(path:&Path,repo:&str)->Result<[String;3],String>{
+        checked_dir(path)?;
+        let mut names=fs::read_dir(path).map_err(err)?.map(|e|e.map(|e|e.file_name().to_string_lossy().to_string())).collect::<Result<Vec<_>,_>>().map_err(err)?;
+        names.sort();
+        let mut expected=FILES.map(str::to_owned);expected.sort();
+        if names.as_slice()!=expected.as_slice(){return Err("Self-update ZIP must contain exactly the three distribution files.".into());}
+        if !marker(&path.join("updainium.portable"))?.eq_ignore_ascii_case(repo){return Err("Wrong release distribution.".into());}
+        hashes(path)
+    }
+    fn lock(path:&Path)->Result<fs::File,String>{
+        let lock=path.join("lock");
+        if lock.exists(){regular(&lock)?;}
+        fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(lock).map_err(err)
+    }
+    fn lock_wait(path:&Path)->Result<fs::File,String>{
+        let start=Instant::now();
+        loop{match lock(path){Ok(file)=>return Ok(file),Err(e) if start.elapsed()<Duration::from_secs(30)=>{let _=e;std::thread::sleep(Duration::from_millis(200));},Err(e)=>return Err(format!("Another self-update process holds the transaction: {e}"))}}
+    }
+    fn wide(path:&Path)->Vec<u16>{path.as_os_str().encode_wide().chain(Some(0)).collect()}
+    fn replace_file(source:&Path,destination:&Path,txn:&Path,name:&str)->Result<(),String>{
+        regular(source)?;regular(destination)?;
+        let replacement=txn.join(format!("replace-{name}"));
+        if replacement.exists(){regular(&replacement)?;fs::remove_file(&replacement).map_err(err)?;}
+        let mut input=fs::File::open(source).map_err(err)?;
+        let mut output=fs::OpenOptions::new().write(true).create_new(true).open(&replacement).map_err(err)?;
+        std::io::copy(&mut input,&mut output).map_err(err)?;output.sync_all().map_err(err)?;drop(output);
+        let from=wide(&replacement);let to=wide(destination);
+        let ok=unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)};
+        if ok==0{return Err(format!("Cannot replace {name}: {}",std::io::Error::last_os_error()));}
+        Ok(())
+    }
+    fn load_plan(txn:&Path)->Result<Plan,String>{
+        checked_dir(txn)?;
+        let path=txn.join("plan.json");regular(&path)?;
+        if fs::metadata(&path).map_err(err)?.len()>8192{return Err("Invalid self-update journal.".into());}
+        let plan:Plan=serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+        if plan.schema!=1||plan.parent_pid==0||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
+        if exact_package(&txn.join("old"),&plan.repository)?!=plan.old||exact_package(&txn.join("new"),&plan.repository)?!=plan.new{return Err("Self-update staged files do not match the journal.".into());}
+        Ok(plan)
+    }
+    fn process_exited(pid:u32,millis:u32)->Result<bool,String>{
+        // SYNCHRONIZE is the only requested access right; no process termination.
+        let handle=unsafe{OpenProcess(0x00100000,0,pid)};
+        if handle.is_null(){
+            let error=std::io::Error::last_os_error();
+            return if error.raw_os_error()==Some(87){Ok(true)}else{Err(format!("Cannot establish that the original GUI exited: {error}"))};
+        }
+        let status=unsafe{WaitForSingleObject(handle,millis)};
+        unsafe{CloseHandle(handle)};
+        Ok(status==WAIT_OBJECT_0)
+    }
+    fn recover(root:&Path,txn:&Path,plan:&Plan)->Result<(),String>{
+        let actual=hashes(root)?;
+        let (expected,dir)=if actual[2]==plan.new[2]{(&plan.new,txn.join("new"))}else if actual[2]==plan.old[2]{(&plan.old,txn.join("old"))}else{return Err("The GUI no longer matches either verified self-update package. Restore the saved package manually.".into());};
+        // The running GUI already corresponds to the selected package. Repair only its companion files.
+        for index in 0..2{
+            if actual[index]!=expected[index]{
+                if actual[index]!=plan.old[index]&&actual[index]!=plan.new[index]{return Err(format!("Unexpected change to {}. Refusing to overwrite.",FILES[index]));}
+                replace_file(&dir.join(FILES[index]),&root.join(FILES[index]),txn,FILES[index])?;
+            }
+        }
+        if hashes(root)?!=*expected{return Err("Self-update recovery verification failed.".into());}
+        Ok(())
+    }
+    fn clean_completed(txn:&Path)->Result<(),String>{
+        // The helper may still hold its own executable open. In that case leave the
+        // complete journal and both packages intact for the next launch.
+        let helper=txn.join("helper.exe");
+        if helper.exists(){regular(&helper)?;if fs::remove_file(&helper).is_err(){return Ok(());}}
+        let retired=txn.with_file_name(format!("{TXN}-completed-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()));
+        fs::rename(txn,&retired).map_err(err)?;
+        fs::remove_dir_all(retired).map_err(err)
+    }
+    pub fn recover_startup()->Result<(),String>{
+        let exe=std::env::current_exe().map_err(err)?;
+        let root=exe.parent().ok_or("Missing application directory.")?;
+        let txn=root.join(TXN);
+        if !txn.exists(){return Ok(());}
+        checked_dir(&txn)?;
+        let guard=lock_wait(&txn)?;
+        let plan=load_plan(&txn)?;
+        if !process_exited(plan.parent_pid,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
+        recover(root,&txn,&plan)?;
+        drop(guard);
+        clean_completed(&txn)
+    }
+    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str)->Result<(),String>{
+        checked_dir(root)?;
+        if !marker(&root.join("updainium.portable"))?.eq_ignore_ascii_case(repo){return Err("Wrong running distribution.".into());}
+        let txn=root.join(TXN);
+        fs::create_dir(&txn).map_err(|e|format!("Cannot create self-update transaction; recover any previous update first: {e}"))?;
+        let result=(||{
+            let guard=lock(&txn)?;
+            let old=txn.join("old");let new=txn.join("new");
+            fs::create_dir(&old).map_err(err)?;fs::create_dir(&new).map_err(err)?;
+            let current=hashes(root)?;
+            for name in FILES{fs::copy(root.join(name),old.join(name)).map_err(err)?;}
+            let old_hash=exact_package(&old,repo)?;
+            if old_hash!=current{return Err("The running package changed during staging.".into());}
+            crate::archive::extract_verified(archive,&new,digest).map_err(err)?;
+            let new_hash=exact_package(&new,repo)?;
+            if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
+            let plan=Plan{schema:1,repository:repo.to_owned(),parent_pid:std::process::id(),old:old_hash,new:new_hash};
+            let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.json")).map_err(err)?;
+            journal.write_all(&serde_json::to_vec(&plan).map_err(err)?).map_err(err)?;journal.sync_all().map_err(err)?;drop(journal);
+            let helper=txn.join("helper.exe");
+            fs::copy(root.join("updainium.exe"),&helper).map_err(err)?;
+            if crate::file_digest(&helper)?!=plan.old[2]{return Err("Self-update helper verification failed.".into());}
+            Command::new(&helper).arg("--internal-self-update").creation_flags(0x08000000).spawn().map_err(err)?;
+            drop(guard);
+            Ok(())
+        })();
+        if result.is_err(){let _=fs::remove_dir_all(&txn);}
+        result
+    }
+    pub fn helper()->Result<(),String>{
+        let exe=std::env::current_exe().map_err(err)?;
+        let txn=exe.parent().ok_or("Missing update directory.")?;
+        if txn.file_name().and_then(|n|n.to_str())!=Some(TXN)||exe.file_name().and_then(|n|n.to_str())!=Some("helper.exe"){return Err("Invalid self-update helper location.".into());}
+        let root=txn.parent().ok_or("Missing package root.")?;
+        let guard=lock_wait(txn)?;
+        let plan=load_plan(txn)?;
+        if crate::file_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
+        if !process_exited(plan.parent_pid,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
+        if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
+        let result=(||{
+            for name in FILES{replace_file(&txn.join("new").join(name),&root.join(name),txn,name)?;}
+            if hashes(root)?!=plan.new{return Err("Updated package verification failed.".into());}
+            Ok(())
+        })();
+        if let Err(error)=result{
+            recover(root,txn,&plan)?;
+            return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
+        }
+        drop(guard);
+        Command::new(root.join("updainium.exe")).spawn().map_err(err)?;
+        Ok(())
+    }
+    pub fn show_error(message:&str){
+        let text:Vec<u16>=message.encode_utf16().chain(Some(0)).collect();
+        let caption:Vec<u16>="Updainium self-update".encode_utf16().chain(Some(0)).collect();
+        unsafe{MessageBoxW(std::ptr::null_mut(),text.as_ptr(),caption.as_ptr(),MB_OK|MB_ICONERROR);}
+    }
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        #[test]
+        fn atomic_replacement_does_not_change_other_files(){
+            let root=std::env::temp_dir().join(format!("updainium-replace-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();let txn=root.join("txn");fs::create_dir(&txn).unwrap();
+            let from=txn.join("new.exe");let to=root.join("old.exe");let data=root.join("app-data");
+            fs::write(&from,b"new").unwrap();fs::write(&to,b"old").unwrap();fs::write(&data,b"user").unwrap();
+            replace_file(&from,&to,&txn,"old.exe").unwrap();
+            assert_eq!(fs::read(to).unwrap(),b"new");assert_eq!(fs::read(data).unwrap(),b"user");fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+#[cfg(windows)]
+pub use windows::{recover_startup,helper,show_error};
+
+fn release_version(tag:&str)->Option<[u32;3]>{
+    let clean=tag.strip_prefix('v').unwrap_or(tag);
+    let parts=clean.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().ok()?;
+    parts.try_into().ok()
+}
+
+#[tauri::command]
+pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,tag:String,asset_name:String,path:String,sha256:String)->Result<(),String>{
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let info=crate::portable::portable_self_info()?.ok_or("The running application is not a recognized portable distribution.")?;
+        if !supported_repository(&source_url)||!info.source_url.eq_ignore_ascii_case(&source_url){return Err("Release source does not match the running distribution.".into());}
+        let version=release_version(&tag).ok_or("Automatic replacement requires a stable release version.")?;
+        if version<=release_version(env!("CARGO_PKG_VERSION")).ok_or("Invalid running version.")?{return Err("Self-update must be newer than the running package.".into());}
+        let arch=match std::env::consts::ARCH{"x86_64"=>"x64","aarch64"=>"arm64",_=>return Err("Unsupported portable architecture.".into())};
+        let expected=format!("Updainium_{}.{}.{}_{arch}_portable.zip",version[0],version[1],version[2]);
+        if asset_name!=expected{return Err("The selected asset does not match the running portable architecture.".into());}
+        let repo=source_url.strip_prefix("https://github.com/").ok_or("Invalid release source.")?;
+        let api=format!("https://api.github.com/repos/{repo}/releases/tags/{tag}");
+        let cache=app.state::<crate::provider_http::PageCache>();let tokens=app.state::<crate::github::ApiTokenState>();
+        let response=crate::provider_http::fetch_page(&cache,&tokens,vec![api],crate::provider_http::Mode::PublicTracking).await?.payload;
+        let published=response["tag_name"].as_str()==Some(tag.as_str())&&response["draft"].as_bool()==Some(false)&&response["prerelease"].as_bool()==Some(false);
+        let expected_url=format!("{source_url}/releases/download/{tag}/{asset_name}");
+        let digest=format!("sha256:{}",sha256.to_ascii_lowercase());
+        if !published||!response["assets"].as_array().is_some_and(|assets|assets.iter().any(|asset|asset["name"].as_str()==Some(asset_name.as_str())&&asset["digest"].as_str()==Some(digest.as_str())&&asset["browser_download_url"].as_str().is_some_and(|url|url.eq_ignore_ascii_case(&expected_url)))){
+            return Err("The exact stable release asset and its published SHA-256 could not be verified.".into());
+        }
+        let directory=std::fs::canonicalize(app.path().app_cache_dir().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        let archive=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
+        if !archive.starts_with(directory)||!archive.is_file(){return Err("Self-update archive must be in the local installer cache.".into());}
+        let root=std::path::PathBuf::from(info.directory);
+        tauri::async_runtime::spawn_blocking(move||windows::prepare(&root,&archive,&sha256,&source_url)).await.map_err(|e|e.to_string())??;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {let _=(app,source_url,tag,asset_name,path,sha256);Err("Automatic replacement is only supported for identified Windows portable builds.".into())}
+}
+#[cfg(test)]
+#[test]
+fn self_update_only_accepts_stable_triplets(){
+    assert_eq!(release_version("v1.8.0"),Some([1,8,0]));assert_eq!(release_version("v1.8.0-beta.1"),None);assert_eq!(release_version("1.8"),None);
+}

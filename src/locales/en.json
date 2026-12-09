@@ -43,7 +43,10 @@
     "selfUpdateConfirm": "This is the running Updainium. Download the ZIP, fully quit Updainium (including the tray), then replace the package files in this folder. Keep the app-data directory. The running application will not replace itself.",
     "selfUpdateDownloaded": "Portable update downloaded. Quit Updainium before replacing the package files; keep app-data.",
     "retention": "Retained rollback versions",
-    "retentionHint": "Keep one to five previous verified packages. Older snapshots are removed after the next successful package operation. Current user files are preserved, not replaced by snapshot data."
+    "retentionHint": "Keep one to five previous verified packages. Older snapshots are removed after the next successful package operation. Current user files are preserved, not replaced by snapshot data.",
+    "selfApply": "Update and restart Updainium",
+    "selfApplyConfirm": "Download and verify the official release for this portable distribution, close Updainium including its tray, replace its package files, and restart? Your app-data directory is not changed.",
+    "selfNeedsChecksum": "A published, verified checksum is required for automatic self-update."
   },
   "app": {
     "name": "Updainium",

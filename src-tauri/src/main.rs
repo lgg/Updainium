@@ -8,5 +8,13 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    {
+        if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--internal-self-update")){
+            if let Err(error)=updainium_lib::self_update::helper(){updainium_lib::self_update::show_error(&error);std::process::exit(1);}
+            return;
+        }
+        if let Err(error)=updainium_lib::self_update::recover_startup(){updainium_lib::self_update::show_error(&error);std::process::exit(1);}
+    }
     updainium_lib::run()
 }
