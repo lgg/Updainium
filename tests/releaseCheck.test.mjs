@@ -283,3 +283,23 @@ test("installed notes only come from the requested non-draft release tag", async
   assert.equal(await fetchReleaseNotesForVersion(source,"v1",load({tag_name:"v1",body:"Draft",draft:true})),undefined);
   assert.equal(await fetchReleaseNotesForVersion(source,"v1",load([{tag_name:"v2",body:"Wrong"},{tag_name:"v1",body:"Correct"}])),"Correct");
 });
+
+
+test("release verification is retained only for the same release and asset identity", async () => {
+  const name = "app-linux-x86_64.AppImage";
+  const url = "https://host/app.AppImage";
+  const cached = {...source, version:"v1", releaseTag:"v1", assetName:name, assetUrl:url,
+    downloadPath:"/cache/app", downloadedSha256:"a".repeat(64), hashVerified:true,
+    verificationStatus:"verified", signatureStatus:"valid", signatureIdentity:"previous"};
+  for (const [tag, assetName, retain] of [["v1",name,true],["v2",name,false],["v1","other-linux-x86_64.AppImage",false]]) {
+    const result = await checkSourceFlow(cached, platform, {fetchReleaseMetadata:async()=>({
+      tag_name:tag, assets:[{name:assetName,browser_download_url:url}]
+    })});
+    assert.equal(result.ok,true);
+    assert.equal(result.source.downloadPath,retain?cached.downloadPath:undefined);
+    assert.equal(result.source.downloadedSha256,retain?cached.downloadedSha256:undefined);
+    assert.equal(result.source.hashVerified,retain?true:undefined);
+    assert.equal(result.source.signatureStatus,retain?"valid":"unavailable");
+    assert.equal(result.source.signatureIdentity,retain?"previous":undefined);
+  }
+});

@@ -62,7 +62,10 @@ export function compatibleHistoryAssets(source: TrackedSource, release: Release,
     linux: /\.(?:exe|msi|dmg|pkg)$/i,
     macos: /\.(?:exe|msi|appimage|deb|rpm)$/i,
   }[platform.os as "windows" | "linux" | "macos"];
-  return (release.assets ?? []).filter(asset => typeof asset.name === "string" &&
+  const assets = release.assets ?? [];
+  const counts = new Map<string, number>();
+  for (const asset of assets) counts.set(asset.browser_download_url, (counts.get(asset.browser_download_url) ?? 0) + 1);
+  return assets.filter(asset => counts.get(asset.browser_download_url) === 1 && typeof asset.name === "string" &&
     asset.name.length <= 1024 && !foreign.test(asset.name) && !incompatibleExtension.test(asset.name) &&
     Boolean(https(asset.browser_download_url)) &&
     assetMatchesArchitecture(asset.name,source.assetArchitecture ?? "auto",platform) &&
@@ -92,7 +95,7 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
 export function historicalSource(source: TrackedSource, release: Release, asset: ReleaseAsset, platform: Platform): TrackedSource | undefined {
   if (!validVersionIdentity(release.tag_name) || release.draft ||
       !compatibleHistoryAssets(source,release,platform).some(candidate => candidate.name === asset.name &&
-        candidate.browser_download_url === asset.browser_download_url && candidate.sha256 === asset.sha256)) return undefined;
+        candidate.browser_download_url === asset.browser_download_url && candidate.apiUrl === asset.apiUrl && candidate.sha256 === asset.sha256)) return undefined;
   if (!validReleasePreferences(source)) return undefined;
   let normalizedVersion: string|undefined;
   try { normalizedVersion=normalizedReleaseVersion(source,release.tag_name,asset.name); } catch { return undefined; }

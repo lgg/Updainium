@@ -13,6 +13,7 @@ export function resetProviders(): void {
 }
 
 export function registerProvider(provider: Provider): void {
+  if (!isProvider(provider)) throw new TypeError("Invalid release provider contract.");
   const index = providers.findIndex((item) => item.id === provider.id);
   if (index >= 0) providers[index] = provider;
   else providers.unshift(provider);
@@ -24,6 +25,9 @@ export function isProvider(value: unknown): value is Provider {
   return (
     (candidate.contractVersion === undefined || candidate.contractVersion === 1) &&
     (candidate.releasePageApiUrls === undefined || typeof candidate.releasePageApiUrls === "function") &&
+    (candidate.releaseByTagApiUrls === undefined || typeof candidate.releaseByTagApiUrls === "function") &&
+    (candidate.releasePageUrl === undefined || typeof candidate.releasePageUrl === "function") &&
+    (candidate.assetScore === undefined || typeof candidate.assetScore === "function") &&
     typeof candidate.id === "string" &&
     candidate.id.length > 0 &&
     typeof candidate.match === "function" &&

@@ -155,7 +155,7 @@ export async function fetchReleaseNotesForVersion(
     for (const candidate of candidates) {
       if (!isRecord(candidate) || isDraftRelease(candidate)) continue;
       const release = provider.normalize(candidate);
-      if (release.tag_name === version) return release.body ?? undefined;
+      if (!release.draft && release.tag_name === version) return release.body ?? undefined;
     }
     return undefined;
   } catch {
@@ -213,12 +213,15 @@ export async function checkSourceFlow(
 
     const downloadUrl=privateAssetUrl(source,asset);
     if(!downloadUrl)throw new Error("No supported authenticated asset endpoint.");
+    const version = release.tag_name || release.name || t("cards.unversionedRelease");
     const sameAsset =
+      (source.releaseTag ?? source.version) === version &&
+      source.assetName === asset.name &&
       source.assetUrl === downloadUrl &&
       (source.sha256 ?? undefined) === (asset.sha256 ?? undefined);
     const updated: TrackedSource = {
       ...source,
-      version: release.tag_name || release.name || t("cards.unversionedRelease"),
+      version,
       releaseDate: release.published_at ?? undefined,
       releasePageUrl: resolveReleasePageUrl(provider, reference, release),
       releaseTag: release.tag_name,
@@ -242,7 +245,8 @@ export async function checkSourceFlow(
           : asset.sha256
             ? "pending"
             : "unavailable",
-      signatureStatus: source.signatureStatus ?? "unavailable",
+      signatureStatus: sameAsset ? source.signatureStatus ?? "unavailable" : "unavailable",
+      signatureIdentity: sameAsset ? source.signatureIdentity : undefined,
     };
     return { source: updated, ok: true };
   } catch (error) {

@@ -42,3 +42,14 @@ test("search is opt-in without a token and preserves an explicit disable",()=>{
   assert.equal(page.hasNext,true);
   assert.equal(page.incomplete,true);
 });
+
+
+test("history rejects ambiguous asset URLs and substituted authenticated endpoints",()=>{
+  const duplicate={...release,assets:[asset,{...asset,name:"other-win-x64.exe"}]};
+  assert.equal(historicalSource(source,duplicate,asset,platform),undefined);
+  const privateSource={...source,privateProvider:"github"};
+  const original={...asset,apiUrl:"https://api.github.com/repos/a/b/releases/assets/1"};
+  const privateRelease={...release,assets:[original]};
+  assert.equal(historicalSource(privateSource,privateRelease,original,platform)?.assetUrl,original.apiUrl);
+  assert.equal(historicalSource(privateSource,privateRelease,{...original,apiUrl:"https://api.github.com/repos/a/b/releases/assets/2"},platform),undefined);
+});
