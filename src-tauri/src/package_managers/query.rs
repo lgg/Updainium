@@ -202,6 +202,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 let fields:Vec<_>=line.split_whitespace().collect();
                 match fields.as_slice(){
                     [id,_old,"->",new,..]|[id,_old,"<",new,..]=>package(id,Some(new.trim_start_matches('@')),plan.source,plan.scope),
+                    [id,new] if matches!(plan.output,Output::AurUpdates)=>package(id,Some(new),plan.source,plan.scope),
                     _=>None,
                 }
             },

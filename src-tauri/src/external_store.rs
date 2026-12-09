@@ -129,6 +129,8 @@ struct Entry {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    package_identity: Option<Value>,
     installed_version: Option<String>,
     latest_version: Option<String>,
     update_state: &'static str,
@@ -148,6 +150,25 @@ fn safe_source_url(value: &Value) -> Option<String> {
     let parts: Vec<_> = url.path_segments()?.collect();
     if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'|b'.'))) { return None; }
     Some(url.to_string())
+}
+fn public_package_identity(value:&Value)->Option<Value>{
+    let manager=safe_text(&value["manager"],32)?;
+    if !crate::package_managers::is_manager_id(&manager){return None;}
+    let field=|key:&str|safe_text(&value[key],256).filter(|v|v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&!v.split('/').any(|p|matches!(p,"."|"..")));
+    let id=field("id")?;let source=field("source")?;let scope=field("scope")?;
+    let mut result=json!({"manager":manager,"id":id,"source":source,"scope":scope});
+    if manager=="flatpak"{let variant=field("variant")?;if variant.split('/').count()!=2{return None;}result["variant"]=json!(variant);}
+    Some(result)
+}
+pub fn enabled_managers(directory:&Path)->Result<Vec<String>,String>{
+    let Some(bytes)=read_settings_bytes(directory)? else{return Ok(vec![]);};
+    let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Library data is corrupt.")?;
+    if !root.is_object()||(!root["version"].is_null()&&root["version"]!=1){return Err("Unsupported library schema.".into());}
+    Ok(enabled_manager_values(&root))
+}
+fn enabled_manager_values(root:&Value)->Vec<String>{
+    let mut values:Vec<String>=root["plugins"]["nativeManagers"].as_array().into_iter().flatten().filter_map(|value|value.as_str()).filter(|id|crate::package_managers::is_manager_id(id)).map(str::to_owned).collect();
+    values.sort();values.dedup();values
 }
 fn recent(timestamp: Option<u64>, now: u64) -> bool {
     timestamp.is_some_and(|t| t <= now && now - t <= STALE_MS)
@@ -175,7 +196,8 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
         }
     };
     Some(Entry {
-        id, name, source_url: safe_source_url(&source["url"]),
+        id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
+        package_identity: public_package_identity(&source["packageIdentity"]),
         installed_version: installed, latest_version: latest,
         update_state, portable: source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
         last_checked_at: release_at, stale,
@@ -190,6 +212,12 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     if !root.is_object() || (!root["version"].is_null() && root["version"] != 1) { return Err("Unsupported library schema.".into()); }
     let sources = root["sources"].as_array().ok_or("Library sources are missing.")?;
     let mut entries: Vec<_> = sources.iter().filter_map(|s| project(s, now)).collect();
+    let enabled=enabled_manager_values(&root);
+    for entry in &mut entries{
+        if entry.package_identity.as_ref().and_then(|identity|identity["manager"].as_str()).is_some_and(|id|!enabled.iter().any(|value|value==id)){
+            entry.update_state="unknown";entry.stale=true;
+        }
+    }
     entries.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
     let total = entries.len();
     let unknown = entries.iter().filter(|e| e.update_state == "unknown").count();
@@ -220,6 +248,12 @@ mod tests {
         assert_eq!(project(&s, STALE_MS+11).unwrap().update_state, "unknown");
         assert!(safe_source_url(&json!("https://user:secret@github.com/a/b")).is_none());
         assert!(safe_source_url(&json!("https://example.com/a/b")).is_none());
+    }
+    #[test]
+    fn native_projection_is_allowlisted_and_private_url_not_exported(){
+        let source=json!({"id":"native-1","repo":"winget/Git.Git","url":"https://github.com/private/repo","privateProvider":"github","packageIdentity":{"manager":"winget","id":"Git.Git","source":"winget","scope":"user","token":"secret"}});
+        let entry=project(&source,0).unwrap();assert!(entry.source_url.is_none());assert_eq!(entry.package_identity.unwrap(),json!({"manager":"winget","id":"Git.Git","source":"winget","scope":"user"}));
+        assert_eq!(enabled_manager_values(&json!({"plugins":{"nativeManagers":["winget","evil","winget"]}})),vec!["winget"]);
     }
     #[test]
     fn portable_directory_is_selected_even_before_first_gui_launch() {

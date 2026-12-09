@@ -122,7 +122,13 @@ fn main() -> ExitCode {
                 Err(err) => { eprintln!("{err}"); return ExitCode::from(3); }
             }
         }
-        Cli::Managers => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"managerContractVersion":package_managers::CONTRACT_VERSION,"managers":package_managers::discover()})),
+        Cli::Managers => {
+            match external_store::config_dir().and_then(|dir|external_store::enabled_managers(&dir)){
+                Ok(enabled)=>{let mut managers=serde_json::to_value(package_managers::discover()).expect("serializable manager discovery");if let Some(rows)=managers.as_array_mut(){for row in rows{row["enabled"]=serde_json::json!(row["id"].as_str().is_some_and(|id|enabled.iter().any(|value|value==id)));}}
+                    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"managerContractVersion":package_managers::CONTRACT_VERSION,"managers":managers}));},
+                Err(error)=>{eprintln!("{error}");return ExitCode::from(4);}
+            }
+        },
         Cli::ManagerVersion(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Version) {eprintln!("{error}");return ExitCode::from(4);},
         Cli::ManagerInstalled(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Installed) {eprintln!("{error}");return ExitCode::from(4);},
         Cli::ManagerUpdates(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Updates) {eprintln!("{error}");return ExitCode::from(4);},

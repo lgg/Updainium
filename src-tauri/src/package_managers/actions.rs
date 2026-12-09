@@ -81,6 +81,7 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
             push("--assume-yes");push("--no-remove");push("install");push("--only-upgrade");
             push(&format!("{}={}",id.id,request.target.as_deref().ok_or("Missing target version.")?));
         },
+        "macports" if id.source=="macports"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Update=>{push("upgrade");push(&id.id);},
         "homebrew" if matches!(id.source.as_str(),"formula"|"cask") && id.scope=="prefix" && id.variant.is_none() && id.id.split('/').count()==3 && request.kind==Kind::Update=>{
             push("upgrade");push(if id.source=="formula"{"--formula"}else{"--cask"});push(&id.id);
         },

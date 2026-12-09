@@ -12,6 +12,8 @@ fn queries()->&'static Mutex<HashMap<String,Arc<AtomicBool>>>{QUERIES.get_or_ini
 
 pub const CONTRACT_VERSION: u32 = 1;
 
+pub(crate) fn is_manager_id(id:&str)->bool{MANAGERS.iter().any(|manager|manager.id==id)}
+
 #[derive(Clone, Copy)]
 struct Manager {
     id: &'static str,

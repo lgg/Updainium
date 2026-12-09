@@ -23,8 +23,9 @@ export function packageIdentity(value:unknown):PackageIdentity|undefined{
   if(manager==="homebrew"&&(!["formula","cask"].includes(row.source)||row.scope!=="prefix"||row.id.split("/").length!==3))return;
   if(manager==="macports"&&(row.source!=="macports"||row.scope!=="prefix"))return;
   if(manager==="snap"&&(row.source!=="snap"||row.scope!=="system"))return;
-  if(manager==="apt"&&(row.source!=="apt"||row.scope!=="system"))return;
+  if(manager==="apt"&&(row.source!=="apt"||row.scope!=="system"||! /^[a-z0-9][a-z0-9+.-]*:[a-z0-9][a-z0-9-]*$/.test(row.id)))return;
   if(manager==="dnf"&&(row.source!=="rpm"||row.scope!=="system"))return;
+  if(manager==="aur")return;
   if(manager==="pacman"&&(row.source!=="pacman"||row.scope!=="system"))return;
   return {manager,id:row.id,source:row.source,scope:row.scope,...(typeof row.variant==="string"?{variant:row.variant}:{})};
 }
@@ -66,7 +67,7 @@ export function nativeActionSupported(identity:PackageIdentity,kind:NativeAction
   if(identity.manager==="flatpak")return identity.scope==="user";
   if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop"&&kind==="update";
   if(identity.manager==="snap")return kind!=="install";
-  return ["winget","apt","homebrew"].includes(identity.manager)&&kind==="update";
+  return ["apt","homebrew","macports"].includes(identity.manager)&&kind==="update";
 }
 export function possiblePackageDuplicates(sources:{repo:string;packageIdentity?:PackageIdentity}[],identity:PackageIdentity):string[]{
   const name=identity.id.split("/").at(-1)?.toLowerCase();
