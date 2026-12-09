@@ -999,7 +999,8 @@
       "different-scope-or-source": "different scope or source",
       "os-identifier": "matching OS identifier; verify ownership",
       "name-only": "similar name only"
-    }
+    },
+    "storeReview": "Microsoft Store may require account sign-in or license acceptance through its own interface. Updainium does not store your Store account or accept agreements automatically. Only an independently confirmed user-scope package is eligible for mutation."
   },
   "gistSync": {
     "title": "Automatic Gist backup",

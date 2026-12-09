@@ -36,7 +36,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "dot-suffix",
+        "osIdentifierHint": false
+      },
+      "exactQuery": true
     },
     "msstore": {
       "platform": "windows",
@@ -50,14 +63,33 @@
       "sources": [
         "msstore"
       ],
-      "operations": {},
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
       "options": [],
       "queries": [
         "version",
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": true
     },
     "scoop": {
       "platform": "windows",
@@ -83,7 +115,22 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [
+          "scoop"
+        ],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     },
     "chocolatey": {
       "platform": "windows",
@@ -108,7 +155,22 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [
+          "chocolatey"
+        ],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     },
     "homebrew": {
       "platform": "macos",
@@ -135,7 +197,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*/[A-Za-z0-9][A-Za-z0-9._+@-]*/[A-Za-z0-9][A-Za-z0-9._+@-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     },
     "macports": {
       "platform": "macos",
@@ -159,7 +234,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     },
     "flatpak": {
       "platform": "linux",
@@ -184,7 +272,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^([A-Za-z0-9][A-Za-z0-9_-]*\\.)+[A-Za-z0-9][A-Za-z0-9_-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "dot-suffix",
+        "osIdentifierHint": true
+      },
+      "exactQuery": false
     },
     "snap": {
       "platform": "linux",
@@ -212,7 +313,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 40,
+        "requiresLetter": true,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     },
     "apt": {
       "platform": "linux",
@@ -236,7 +350,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[a-z0-9][a-z0-9+.-]*:[a-z0-9][a-z0-9-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "colon-prefix",
+        "osIdentifierHint": true
+      },
+      "exactQuery": false
     },
     "dnf": {
       "platform": "linux",
@@ -261,7 +388,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*\\.[A-Za-z0-9_]+$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "dot-prefix",
+        "osIdentifierHint": true
+      },
+      "exactQuery": false
     },
     "pacman": {
       "platform": "linux",
@@ -285,7 +425,20 @@
         "installed",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     },
     "aur": {
       "platform": "linux",
@@ -305,7 +458,20 @@
         "version",
         "updates",
         "search"
-      ]
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": false,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false
+      },
+      "exactQuery": false
     }
   }
 }

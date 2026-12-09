@@ -2,7 +2,12 @@ import contract from "./nativeManagerContract.json" with {type:"json"};
 export const nativeManagerContractVersion=contract.version;
 export type ManagerId = keyof typeof contract.managers;
 export const managerIds=Object.keys(contract.managers) as ManagerId[];
-const managerContract=(id:ManagerId):{scopes:string[];sources:string[];operations:Record<string,string[]>;queries:string[];options:string[]}=>contract.managers[id];
+type IdentityContract={idPattern:string;sourcePattern:string;variantPattern:string|null;trackable:boolean;caseInsensitive:boolean;blockedIds:string[];maxIdLength:number;requiresLetter:boolean;nameStrategy:string;osIdentifierHint:boolean};
+type ManagerContract={scopes:string[];sources:string[];operations:Record<string,string[]>;queries:string[];options:string[];identity:IdentityContract;exactQuery:boolean};
+const managerContract=(id:ManagerId):ManagerContract=>contract.managers[id];
+const identityMatchers=new Map(managerIds.map(id=>{const rules=managerContract(id).identity;return [id,{id:new RegExp(rules.idPattern),source:new RegExp(rules.sourcePattern),variant:rules.variantPattern?new RegExp(rules.variantPattern):null}] as const;}));
+export function nativeExactQuery(manager:ManagerId):boolean{return managerContract(manager).exactQuery;}
+export function nativeOptionSupported(identity:PackageIdentity,option:keyof NativeOptions):boolean{return managerContract(identity.manager).options.includes(option);}
 export function enabledManagerIds(value:unknown):ManagerId[]{
   return Array.isArray(value)?managerIds.filter(id=>value.includes(id)):[];
 }
@@ -16,32 +21,23 @@ const component = (value:unknown):value is string => typeof value==="string" && 
 export function packageIdentity(value:unknown):PackageIdentity|undefined{
   if(!value||typeof value!=="object"||Array.isArray(value))return;
   const row=value as Record<string,unknown>;
+  if(Object.keys(row).some(key=>!["manager","id","source","scope","variant"].includes(key)))return;
   if(!managerIds.includes(row.manager as ManagerId)||!component(row.id)||!component(row.source)||!component(row.scope))return;
   const manager=row.manager as ManagerId;
   const descriptor=managerContract(manager);
   if(!descriptor.scopes.includes(row.scope)||descriptor.sources.length>0&&!descriptor.sources.includes(row.source))return;
-  if(manager==="flatpak" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","system"].includes(row.scope)||!/^([A-Za-z0-9][A-Za-z0-9_-]*\.)+[A-Za-z0-9][A-Za-z0-9_-]*$/.test(row.id)||typeof row.variant!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.variant)))return;
-  if(manager!=="flatpak"&&row.variant!==undefined)return;
-  if((manager==="winget"||manager==="msstore")&&(row.source!==manager||!["user","machine"].includes(row.scope)||! /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(row.id)))return;
-  if(manager==="scoop"&&(!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(row.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(row.source)||!["user","machine"].includes(row.scope)))return;
-  if(manager==="chocolatey"&&(row.source!=="local"||row.scope!=="prefix"))return;
-  if(manager==="homebrew"&&(!["formula","cask"].includes(row.source)||row.scope!=="prefix"||! /^[A-Za-z0-9][A-Za-z0-9._+@-]*\/[A-Za-z0-9][A-Za-z0-9._+@-]*\/[A-Za-z0-9][A-Za-z0-9._+@-]*$/.test(row.id)))return;
-  if(manager==="macports"&&(row.source!=="macports"||row.scope!=="prefix"))return;
-  if(manager==="snap"&&(row.source!=="snap"||row.scope!=="system"))return;
-  if(manager==="apt"&&(row.source!=="apt"||row.scope!=="system"||! /^[a-z0-9][a-z0-9+.-]*:[a-z0-9][a-z0-9-]*$/.test(row.id)))return;
-  if(manager==="dnf"&&(row.source!=="rpm"||row.scope!=="system"||! /^[A-Za-z0-9][A-Za-z0-9._+-]*\.[A-Za-z0-9_]+$/.test(row.id)))return;
-  if(manager==="aur")return;
-  if(manager==="pacman"&&(row.source!=="pacman"||row.scope!=="system"))return;
+  const rules=descriptor.identity,match=identityMatchers.get(manager)!;
+  if(!rules.trackable||row.id.length>rules.maxIdLength||!match.id.test(row.id)||!match.source.test(row.source)||(rules.requiresLetter&&!/[a-z]/.test(row.id)))return;
+  if(match.variant?typeof row.variant!=="string"||!component(row.variant)||!match.variant.test(row.variant):row.variant!==undefined)return;
   return {manager,id:row.id,source:row.source,scope:row.scope,...(typeof row.variant==="string"?{variant:row.variant}:{})};
 }
 export function packageUrl(identity:PackageIdentity):string{
   return "pkg://"+identity.manager+"/"+encodeURIComponent(identity.id)+"?source="+encodeURIComponent(identity.source)+"&scope="+encodeURIComponent(identity.scope)+(identity.variant?"&variant="+encodeURIComponent(identity.variant):"");
 }
-// Windows package identifiers and Scoop bucket names are case-insensitive.
-const caseInsensitiveManagers=new Set<ManagerId>(["winget","msstore","scoop","chocolatey"]);
-export function packageIdentityKey(identity:PackageIdentity):string{
-  return packageUrl(caseInsensitiveManagers.has(identity.manager)?{...identity,id:identity.id.toLowerCase(),source:identity.source.toLowerCase()}:identity);
+export function canonicalPackageIdentity(identity:PackageIdentity):PackageIdentity{
+  return managerContract(identity.manager).identity.caseInsensitive?{...identity,id:identity.id.toLowerCase(),source:identity.source.toLowerCase()}:identity;
 }
+export function packageIdentityKey(identity:PackageIdentity):string{return packageUrl(canonicalPackageIdentity(identity));}
 export function packageUrlKey(url:string):string{
   const parsed=new URL(url);
   if(parsed.protocol!=="pkg:")return url;
@@ -82,24 +78,26 @@ export function nativeLocationValid(value:unknown):value is string{
 export function validNativeOptions(value:unknown,identity:PackageIdentity):value is NativeOptions{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
-  if(identity.manager==="snap")return Object.keys(row).every(key=>key==="channel")&&(row.channel===undefined||snapChannelValid(row.channel));
-  if(identity.manager!=="winget")return false;
-  return Object.keys(row).every(key=>["architecture","interactive","installVersion","installLocation"].includes(key))&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean")&&(row.installVersion===undefined||nativeVersionValid(row.installVersion))&&(row.installLocation===undefined||nativeLocationValid(row.installLocation));
+  const supported=managerContract(identity.manager).options;
+  return supported.length>0&&Object.keys(row).every(key=>supported.includes(key))&&
+    (row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&
+    (row.interactive===undefined||typeof row.interactive==="boolean")&&
+    (row.installVersion===undefined||nativeVersionValid(row.installVersion))&&
+    (row.installLocation===undefined||nativeLocationValid(row.installLocation))&&
+    (row.channel===undefined||snapChannelValid(row.channel));
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(!packageIdentity(identity)||!managerContract(identity.manager).operations[identity.scope]?.includes(kind))return false;
-  if(identity.manager==="scoop"&&identity.id.toLowerCase()==="scoop")return false;
-  if(identity.manager==="chocolatey"&&identity.id.toLowerCase()==="chocolatey")return false;
-  if(identity.manager==="snap")return /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/.test(identity.id)&&identity.id.length<=40;
-  return true;
+  return !managerContract(identity.manager).identity.blockedIds.includes(identity.id.toLowerCase());
 }
 export type DuplicateCandidate={repo:string;url?:string;packageIdentity?:PackageIdentity;appIdentifier?:string;portableDirectory?:string};
 export type DuplicateMatch={repo:string;kind:"exact-package"|"different-scope-or-source"|"os-identifier"|"name-only"};
 function nativeName(identity:PackageIdentity):string{
   const leaf=identity.id.split("/").at(-1)??identity.id;
-  if(identity.manager==="apt")return leaf.split(":")[0];
-  if(identity.manager==="dnf")return leaf.slice(0,leaf.lastIndexOf("."));
-  if(identity.manager==="winget"||identity.manager==="flatpak")return leaf.split(".").at(-1)??leaf;
+  const strategy=managerContract(identity.manager).identity.nameStrategy;
+  if(strategy==="colon-prefix")return leaf.split(":")[0];
+  if(strategy==="dot-prefix")return leaf.slice(0,leaf.lastIndexOf("."));
+  if(strategy==="dot-suffix")return leaf.split(".").at(-1)??leaf;
   return leaf;
 }
 function comparableName(value:string):string{return value.toLowerCase().replace(/[^a-z0-9]/g,"");}
@@ -110,7 +108,7 @@ export function packageDuplicateMatches(sources:DuplicateCandidate[],identity:Pa
     const other=source.packageIdentity;
     if(other&&packageIdentityKey(other)===key){result.push({repo:source.repo,kind:"exact-package"});continue;}
     if(other&&other.manager===identity.manager&&packageIdentityKey({...other,source:identity.source,scope:identity.scope,variant:identity.variant})===key){result.push({repo:source.repo,kind:"different-scope-or-source"});continue;}
-    if(!other&&!source.portableDirectory&&source.appIdentifier&&(["apt","dnf","flatpak"].includes(identity.manager))&&source.appIdentifier===identity.id){result.push({repo:source.repo,kind:"os-identifier"});continue;}
+    if(!other&&!source.portableDirectory&&source.appIdentifier&&managerContract(identity.manager).identity.osIdentifierHint&&source.appIdentifier===identity.id){result.push({repo:source.repo,kind:"os-identifier"});continue;}
     const candidate=other?nativeName(other):source.repo.split("/").at(-1)??source.repo;
     if(name.length>=2&&comparableName(candidate)===name)result.push({repo:source.repo,kind:"name-only"});
   }
@@ -123,9 +121,9 @@ export function possiblePackageDuplicates(sources:DuplicateCandidate[],identity:
 export function uniqueInventoryIdentities(result:NativeQueryResult):PackageIdentity[]{
   const unique=new Map<string,PackageIdentity|null>();
   for(const row of result.packages){
-    const id=identityFromRow(result.manager,row);if(!id||!row.version)continue;
+    const id=identityFromRow(result.manager,row);if(!id)continue;
     const key=packageIdentityKey(id);
-    unique.set(key,unique.has(key)?null:id);
+    unique.set(key,unique.has(key)||!row.version?null:id);
   }
   return [...unique.values()].filter((id):id is PackageIdentity=>id!==null);
 }

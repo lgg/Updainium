@@ -7,7 +7,7 @@ Native integration is optional per device and off by default. Updainium does not
 | Manager | Discovery / inventory / search | Confirmed native operations implemented |
 | --- | --- | --- |
 | WinGet | Version, scoped installed/update inventory, search | Install, exact-version upgrade, uninstall; user/machine scope; installer architecture and interaction; optional initial version and requested local installation directory |
-| Microsoft Store | Version, scoped inventory, search | Read-only |
+| Microsoft Store | Version, scoped inventory, search | User-scope install, exact-version upgrade and uninstall when inventory is confirmed; native account authentication and agreements, no automatic consent |
 | Scoop | Version and installed inventory; structured search/update for supported PowerShell shim | User-scope install/update/uninstall excluding Scoop itself; ambiguous ownership blocks mutation |
 | Chocolatey | Version, inventory, updates, search | Exact-version update and uninstall of existing packages excluding Chocolatey itself |
 | Homebrew | Version, formula/cask inventory, updates, search | Install/update/uninstall qualified formula/cask |
@@ -30,3 +30,5 @@ WinGet installation location is an explicit initial-install preference; a native
 Flatpak search uses the local default architecture to construct candidate references; installation requires the selected remote to confirm the exact application ID, architecture and branch. Existing installations from another remote or a different Homebrew tap are never replaced implicitly. An empty cache-only DNF update query is treated as unknown, not as evidence that everything is current.
 
 Exact Windows package identity comparison is case-insensitive and includes manager, source and scope; differently scoped installs are not merged. Import excludes ambiguous rows and retains selection across pages. Related catalog entries are classified as exact, different scope/source, matching OS identifier, or name-only. Name and identifier hints never authorize a source switch. Existing duplicate tracking entries must be resolved before native mutation.
+
+The shared identity schema contains anchored package/remote/variant patterns, source and scope lists, case policy and reserved package IDs. The same fixtures are consumed by Rust and TypeScript. New reviewed adapters add a contract entry and a compiled planner registration, not new manager-specific branches in the common identity validator. Store operations use WinGet's documented source, scope, exact ID and authentication options (https://learn.microsoft.com/en-us/windows/package-manager/winget/install and https://learn.microsoft.com/en-us/windows/package-manager/winget/uninstall). Initial install requires exact catalog identity confirmation, including the case-sensitive ID used by WinGet. Unknown versions, unsupported native account prompts or scopes remain blocked or reconciliation-required.

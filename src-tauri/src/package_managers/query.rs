@@ -163,6 +163,14 @@ fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:boo
     }
 }
 
+pub(super) fn verify_winget_reference(executable:&Path,manager:&str,id:&str)->Result<(),String>{
+    let source=match manager{"winget"=>"winget","msstore"=>"msstore",_=>return Err("Unsupported WinGet source.".into())};
+    let plan=Plan{executable:"winget.exe",args:vec!["search".into(),"--id".into(),id.into(),"--exact".into(),"--source".into(),source.into(),"--disable-interactivity".into()],output:Output::Winget,source:Some(source),scope:None};
+    let output=run(executable,&plan.args,Instant::now()+TIMEOUT,false,None)?;
+    let (rows,partial)=parse_winget(&output,&plan)?;
+    if partial||rows.len()!=1||rows[0].id!=id{return Err("The selected source did not confirm the exact package ID and casing.".into());}
+    Ok(())
+}
 pub(super) fn verify_flatpak_reference(executable:&Path,scope:&str,remote:&str,reference:&str)->Result<(),String>{
     let scope=match scope{"user"=>"--user","system"=>"--system",_=>return Err("Unsupported Flatpak scope.".into())};
     let output=run(executable,&["remote-info".into(),scope.into(),"--show-ref".into(),remote.into(),reference.into()],Instant::now()+TIMEOUT,false,None)?;
@@ -337,11 +345,12 @@ fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
         let version=if matches!(plan.output,Output::WingetUpdates) {
             available.and_then(|start|line.get(start..source.unwrap_or(line.len())))
         }else{line.get(version_start..end.unwrap_or(line.len()))};
-        let Some(version)=version.map(str::trim).filter(|v|!v.is_empty()&&*v!="Unknown"&&!v.ends_with("..."))else{partial=true;continue};
+        let version=version.map(str::trim).filter(|v|!v.is_empty()&&*v!="Unknown"&&!v.ends_with("..."));
+        if version.is_none()&&plan.scope.is_some(){partial=true;continue;}
         if let Some(start)=source{
             if line.get(start..).map(str::trim)!=plan.source{partial=true;continue;}
         }
-        if let Some(row)=package(id,Some(version),plan.source,plan.scope){rows.push(row);}else{partial=true;}
+        if let Some(row)=package(id,version,plan.source,plan.scope){rows.push(row);}else{partial=true;}
         if rows.len()>MAX_ROWS{partial=true;break;}
     }
     if rows.is_empty(){partial=true;}

@@ -54,9 +54,6 @@ pub fn valid_id(id: &str) -> bool {
         id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn valid_package_component(value:&str)->bool{
-    !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&!value.split('/').any(|p|matches!(p,"."|".."))
-}
 
 pub fn repository_url(value: &str) -> Result<Url, String> {
     let url = Url::parse(value).map_err(|_| "Invalid repository URL.")?;
@@ -91,10 +88,7 @@ impl Action {
             Kind::NativeTrack => {
                 let payload=p.ok_or("Missing package identity JSON.")?;
                 let value:serde_json::Value=serde_json::from_str(payload).map_err(|_|"Invalid package identity JSON.")?;
-                let row=value.as_object().ok_or("Expected package identity object.")?;
-                if row.keys().any(|key|!matches!(key.as_str(),"manager"|"id"|"source"|"scope"|"variant"))||!row.get("manager").and_then(|v|v.as_str()).is_some_and(crate::package_managers::is_manager_id){return Err("Invalid package identity.".into());}
-                for key in ["id","source","scope"]{if !row.get(key).and_then(|v|v.as_str()).is_some_and(valid_package_component){return Err("Invalid package identity component.".into());}}
-                if row.get("variant").is_some_and(|v|!v.as_str().is_some_and(valid_package_component)){return Err("Invalid package variant.".into());}
+                if !crate::package_managers::valid_package_identity(&value){return Err("Invalid package identity.".into());}
             }
             Kind::App | Kind::Apps => {
                 let v: serde_json::Value = serde_json::from_str(p.ok_or("Missing import JSON.")?)

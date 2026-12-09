@@ -1,4 +1,5 @@
 import { parseBackup, sourceKey, type Backup } from "./backup.ts";
+import { canonicalPackageIdentity } from "./packageIdentity.ts";
 
 export const syncIntervals = ["hourly","daily","weekly"] as const;
 export type SyncInterval = typeof syncIntervals[number];
@@ -45,7 +46,7 @@ export function canonicalBackup(backup:Backup):string{
     const checks=plugins.updateChecks as Record<string,unknown>;
     plugins.updateChecks={...checks,...(Object.hasOwn(checks,"apps")?{apps:remapRecord(checks.apps)}:{})};
   }
-  const sources=backup.sources.map(({id,...source})=>({...source,url:ids.get(id)!})).sort((a,b)=>a.url<b.url?-1:a.url>b.url?1:0);
+  const sources=backup.sources.map(({id,...source})=>{const native=source.packageIdentity?canonicalPackageIdentity(source.packageIdentity):undefined;return {...source,url:ids.get(id)!,...(native?{packageIdentity:native,repo:native.manager+"/"+native.id}:{})};}).sort((a,b)=>a.url<b.url?-1:a.url>b.url?1:0);
   return JSON.stringify(sorted({settings:{...backup.settings,plugins},sources}));
 }
 export async function backupHash(text:string):Promise<string>{

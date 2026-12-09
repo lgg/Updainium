@@ -4,18 +4,19 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery,major:Optio
     let primary_name=primary.file_name().and_then(|name|name.to_str()).ok_or("Invalid manager executable.")?;
     let executable="winget.exe";
     let _=(primary_name,major);
+    let source=match manager{"winget"=>"winget","msstore"=>"msstore",_=>return Err("Unsupported WinGet source.".into())};
     Ok(match request{
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
-        ManagerQuery::Installed=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--source",if manager=="winget"{"winget"}else{"msstore"},"--scope",scope,"--disable-interactivity"],Output::Winget,Some(if manager=="winget"{"winget"}else{"msstore"}),Some(*scope))).collect(),
-        ManagerQuery::Updates=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--upgrade-available","--source",if manager=="winget"{"winget"}else{"msstore"},"--scope",scope,"--disable-interactivity"],Output::WingetUpdates,Some(if manager=="winget"{"winget"}else{"msstore"}),Some(*scope))).collect(),
+        ManagerQuery::Installed=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--source",source,"--scope",scope,"--disable-interactivity"],Output::Winget,Some(source),Some(*scope))).collect(),
+        ManagerQuery::Updates=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--upgrade-available","--source",source,"--scope",scope,"--disable-interactivity"],Output::WingetUpdates,Some(source),Some(*scope))).collect(),
         ManagerQuery::Exact{id,scope,updates}=>{
-            if manager!="winget"||!super::valid_search(id)||id.contains(' ')||!matches!(scope.as_str(),"user"|"machine"){return Err("Invalid exact WinGet query.".into());}
+            if !super::valid_search(id)||id.contains(' ')||!matches!(scope.as_str(),"user"|"machine"){return Err("Invalid exact WinGet query.".into());}
             let scope=if scope=="user"{"user"}else{"machine"};
-            let mut query=plan(executable,&["list","--id",id,"--exact","--source","winget","--scope",scope,"--disable-interactivity"],if *updates{Output::WingetUpdates}else{Output::Winget},Some("winget"),Some(scope));
+            let mut query=plan(executable,&["list","--id",id,"--exact","--source",source,"--scope",scope,"--disable-interactivity"],if *updates{Output::WingetUpdates}else{Output::Winget},Some(source),Some(scope));
             if *updates{query.args.push("--upgrade-available".into());}
             vec![query]
         },
-        ManagerQuery::Search{query}=>vec![plan("winget.exe",&["search","--query",query,"--source",if manager=="winget"{"winget"}else{"msstore"},"--disable-interactivity"],Output::Winget,Some(if manager=="winget"{"winget"}else{"msstore"}),None)],
+        ManagerQuery::Search{query}=>vec![plan("winget.exe",&["search","--query",query,"--source",source,"--disable-interactivity"],Output::Winget,Some(source),None)],
     })
 }
 
@@ -25,6 +26,12 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
     let mut out:Vec<String>=Vec::new();
     let mut push=|arg:&str|out.push(arg.into());
     match id.manager.as_str(){
+        "msstore" if id.source=="msstore"&&id.scope=="user"&&id.variant.is_none()=>{
+            push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});
+            push("--id");push(&id.id);push("--exact");push("--source");push("msstore");push("--scope");push("user");
+            if request.kind==Kind::Install{push("--no-upgrade");}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved Store version.")?);}
+            push("--authentication-mode");push("interactive");
+        },
         "winget" if id.source=="winget" && matches!(id.scope.as_str(),"user"|"machine") && id.variant.is_none() && !id.id.contains('/')=>{
             push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push("--id");push(&id.id);push("--exact");push("--source");push("winget");push("--scope");push(&id.scope);
             if request.kind==Kind::Install{push("--no-upgrade");if let Some(location)=request.options.as_ref().and_then(|v|v.install_location.as_deref()){push("--location");push(location);}if let Some(version)=request.options.as_ref().and_then(|v|v.install_version.as_deref()){push("--version");push(version);}}else{push("--version");push(if request.kind==Kind::Update{request.target.as_deref()}else{request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);}

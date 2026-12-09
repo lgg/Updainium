@@ -158,7 +158,7 @@ fn public_package_identity(value:&Value)->Option<Value>{
     let id=field("id")?;let source=field("source")?;let scope=field("scope")?;
     let mut result=json!({"manager":manager,"id":id,"source":source,"scope":scope});
     if manager=="flatpak"{let variant=field("variant")?;if variant.split('/').count()!=2{return None;}result["variant"]=json!(variant);}
-    Some(result)
+    crate::package_managers::valid_package_identity(&result).then_some(result)
 }
 pub fn enabled_managers(directory:&Path)->Result<Vec<String>,String>{
     let Some(bytes)=read_settings_bytes(directory)? else{return Ok(vec![]);};

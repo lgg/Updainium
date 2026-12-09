@@ -14,6 +14,10 @@ fn queries()->&'static Mutex<HashMap<String,Arc<AtomicBool>>>{QUERIES.get_or_ini
 pub const CONTRACT_VERSION: u32 = 1;
 
 pub(crate) fn is_manager_id(id:&str)->bool{adapters::contracts().contains_key(id)}
+pub(crate) fn valid_package_identity(value:&serde_json::Value)->bool{
+    if value.get("variant").is_some_and(|variant|!variant.is_string()){return false;}
+    serde_json::from_value::<actions::Identity>(value.clone()).is_ok_and(|id|adapters::valid_identity(&id))
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

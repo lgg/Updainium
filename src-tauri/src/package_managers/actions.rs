@@ -37,28 +37,11 @@ fn valid_channel(value:&str)->bool{
 #[serde(rename_all="camelCase")]
 pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
 
-fn safe(value:&str)->bool{
-    !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&
-        value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&
-        !value.split('/').any(|p|p=="."||p=="..")
-}
-fn token(value:&str,extra:&[u8])->bool{
-    !value.is_empty()&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||extra.contains(&b))
-}
-fn identity_tokens(id:&Identity)->bool{
-    match id.manager.as_str(){
-        "winget"|"msstore"=>token(&id.id,b"._+-"),
-        "scoop"=>token(&id.id,b"._+-")&&token(&id.source,b"._-"),
-        "flatpak"=>token(&id.source,b"._-")&&id.id.split('.').all(|v|token(v,b"_-"))&&id.variant.as_deref().is_some_and(|v|v.split('/').count()==2&&v.split('/').all(|p|token(p,b"._-"))),
-        "homebrew"=>id.id.split('/').count()==3&&id.id.split('/').all(|p|token(p,b"._+@-")),
-        _=>true,
-    }
-}
 fn version_safe(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&!value.starts_with('-')&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
 }
 fn identity_eq(manager:&str,left:&str,right:&str)->bool{
-    if matches!(manager,"winget"|"msstore"|"scoop"|"chocolatey"){left.eq_ignore_ascii_case(right)}else{left==right}
+    adapters::same_component(manager,left,right)
 }
 fn same_identity(left:&Identity,right:&Identity)->bool{
     left.manager==right.manager&&left.scope==right.scope&&left.variant==right.variant&&identity_eq(&left.manager,&left.id,&right.id)&&identity_eq(&left.manager,&left.source,&right.source)
@@ -74,24 +57,28 @@ fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,Strin
 }
 fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
     let id=&request.identity;
-    if !identity_tokens(id)||!safe(&id.id)||!safe(&id.source)||!safe(&id.scope)||id.variant.as_deref().is_some_and(|v|!safe(v))||
+    if !adapters::valid_identity(id)||
         request.expected_installed.as_deref().is_some_and(|v|!version_safe(v))||request.target.as_deref().is_some_and(|v|!version_safe(v)){return Err("Invalid native package identity or version.".into());}
     if request.kind==Kind::Install && request.expected_installed.is_some() ||
         request.kind!=Kind::Install && request.expected_installed.is_none() ||
         request.kind==Kind::Update && request.target.is_none() ||
         request.kind!=Kind::Update && request.target.is_some(){return Err("Invalid native operation state.".into());}
     if let Some(options)=&request.options{
-        let valid=match id.manager.as_str(){
-            "winget"=>!options.install_location.as_deref().is_some_and(|v|!valid_install_location(v))&&options.channel.is_none()&&!options.architecture.as_deref().is_some_and(|v|!matches!(v,"auto"|"x86"|"x64"|"arm64"))&&!options.install_version.as_deref().is_some_and(|v|!version_safe(v)||!v.as_bytes()[0].is_ascii_alphanumeric()),
-            "snap"=>options.install_location.is_none()&&options.architecture.is_none()&&options.interactive.is_none()&&options.install_version.is_none()&&!options.channel.as_deref().is_some_and(|v|!valid_channel(v)),
-            _=>false,
-        };if !valid{return Err("Unsupported native installation options.".into());}
+        let supported=&adapters::contracts()[&id.manager].options;
+        let allows=|option:&str|supported.iter().any(|key|key==option);
+        let valid=!supported.is_empty()&&
+          options.architecture.as_deref().map_or(true,|v|allows("architecture")&&matches!(v,"auto"|"x86"|"x64"|"arm64"))&&
+          (options.interactive.is_none()||allows("interactive"))&&
+          options.install_version.as_deref().map_or(true,|v|allows("installVersion")&&version_safe(v)&&v.as_bytes()[0].is_ascii_alphanumeric())&&
+          options.install_location.as_deref().map_or(true,|v|allows("installLocation")&&valid_install_location(v))&&
+          options.channel.as_deref().map_or(true,|v|allows("channel")&&valid_channel(v));
+        if !valid{return Err("Unsupported native installation options.".into());}
     }
     super::adapters::action_args(request)
 }
 
 fn inventory(identity:&Identity,updates:bool)->Result<QueryResult,String>{
-    let request=if identity.manager=="winget"{ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates}}else if updates{ManagerQuery::Updates}else{ManagerQuery::Installed};
+    let request=if adapters::contracts().get(&identity.manager).is_some_and(|entry|entry.exact_query){ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates}}else if updates{ManagerQuery::Updates}else{ManagerQuery::Installed};
     query::query(&identity.manager,request)
 }
 fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),String>{
@@ -130,6 +117,9 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     if request.kind==Kind::Update{
         let offered=observed(&inventory(identity,true)?,identity)?;
         if offered!=request.target{return Err("Available version changed. Refresh and review the operation again.".into());}
+    }
+    if adapters::contracts()[&identity.manager].exact_query&&request.kind==Kind::Install{
+        query::verify_winget_reference(&executable,&identity.manager,&identity.id)?;
     }
     if identity.manager=="flatpak"&&request.kind==Kind::Install{
         let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
@@ -177,6 +167,11 @@ mod tests{
         let argv=args(&r).unwrap();assert!(argv.windows(2).any(|p|p==["--version","1.2.3"]));assert!(argv.contains(&"--no-upgrade".into()));
         r.options.as_mut().unwrap().install_version=Some("--force".into());assert!(args(&r).is_err());
         r.identity=Identity{manager:"snap".into(),id:"example".into(),source:"snap".into(),scope:"system".into(),variant:None};r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:None,channel:Some("latest/beta".into()),install_location:None});assert_eq!(args(&r).unwrap(),vec!["install","example","--channel=latest/beta"]);r.options.as_mut().unwrap().channel=Some("latest/--devmode".into());assert!(args(&r).is_err());
+    }
+    #[test]fn store_operations_use_source_and_auth_without_auto_accept(){
+        let mut r=request();r.identity=Identity{manager:"msstore".into(),id:"9WZDNCRFJ3Q8".into(),source:"msstore".into(),scope:"user".into(),variant:None};
+        for kind in [Kind::Install,Kind::Update,Kind::Uninstall]{r.kind=kind;r.expected_installed=if kind==Kind::Install{None}else{Some("1".into())};r.target=if kind==Kind::Update{Some("2".into())}else{None};let argv=args(&r).unwrap();assert!(argv.windows(2).any(|p|p==["--source","msstore"]));assert!(argv.windows(2).any(|p|p==["--authentication-mode","interactive"]));assert!(!argv.iter().any(|v|v.starts_with("--accept-")));}
+        r.identity.scope="machine".into();assert!(args(&r).is_err());
     }
     #[test]fn location_is_absolute_non_device_and_not_a_root(){
         assert!(valid_install_location(r"C:\Apps\Example Folder"));
