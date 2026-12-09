@@ -65,6 +65,9 @@ pub(super) enum Output {
     Winget,
     WingetUpdates,
     Scoop,
+    ScoopBaseline,
+    ScoopUpdates,
+    ScoopSearch,
 }
 
 pub(super) struct Plan {
@@ -106,22 +109,34 @@ impl Capture {
 }
 impl Drop for Capture { fn drop(&mut self) { let _=fs::remove_file(&self.path); } }
 
-fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool,cancel:Option<&AtomicBool>) -> Result<String,String> {
-    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
-    if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
-    let (stdout, out)=Capture::new()?;
-    let (stderr, err)=Capture::new()?;
+pub(super) fn native_command(executable:&Path,args:&[String],structured:bool)->Result<Command,String>{
     let mut command=if executable.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("ps1")) {
         let root=std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows system directory is unavailable.")?;
         let powershell=root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         if !cfg!(windows)||!is_candidate(&powershell){return Err("Windows PowerShell is unavailable.".into());}
         let mut command=Command::new(powershell);
-        command.args(["-NoLogo","-NoProfile","-NonInteractive","-File"]).arg(executable);
+        command.args(["-NoLogo","-NoProfile","-NonInteractive"]);
+        if structured{
+            command.args(["-Command",r#"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $a = @(ConvertFrom-Json $env:UPDAINIUM_SCOOP_ARGS); $rows = @(& $env:UPDAINIUM_SCOOP_SCRIPT @a); if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ConvertTo-Json -InputObject $rows -Depth 8 -Compress"#]).env("UPDAINIUM_SCOOP_SCRIPT",executable).env("UPDAINIUM_SCOOP_ARGS",serde_json::to_string(args).map_err(|_|"Could not encode Scoop arguments.")?);
+        }else{command.arg("-File").arg(executable).args(args);}
         command
-    }else{Command::new(executable)};
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err))
-        .env("LC_ALL","C").env("LANG","C").env("NO_COLOR","1").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
+    }else{
+        if structured{return Err("Structured Scoop queries require PowerShell.".into());}
+        let mut command=Command::new(executable);command.args(args);command
+    };
+    command.env("LC_ALL","C").env("LANG","C").env("NO_COLOR","1").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+    Ok(command)
+}
+
+fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool,cancel:Option<&AtomicBool>) -> Result<String,String> {
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
+    if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
+    let (stdout, out)=Capture::new()?;
+    let (stderr, err)=Capture::new()?;
+    let structured=executable.file_name().and_then(|v|v.to_str())==Some("scoop.ps1")&&args.first().is_some_and(|v|matches!(v.as_str(),"status"|"search"));
+    let mut command=native_command(executable,args,structured)?;
+    command.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
     let mut child=command.spawn().map_err(|_|"Could not start the local package manager.")?;
     loop {
         if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){
@@ -232,7 +247,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
-            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::BrewInventory|Output::BrewUpdates=>None,
+            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates=>None,
         };
         if let Some(row)=row { result.push(row); if result.len()>MAX_ROWS {break;} }
     }
@@ -326,6 +341,32 @@ fn parse_scoop(text:&str)->Result<Vec<Package>,String>{
     Ok(rows)
 }
 
+fn scoop_structured(text:&str,baseline:Option<&[Package]>)->Result<(Vec<Package>,bool),String>{
+    let value:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Scoop did not return structured JSON.")?;
+    let entries=value.as_array().ok_or("Scoop result is not an array.")?;
+    let mut rows=Vec::new();let mut partial=false;
+    for entry in entries{
+        let Some(id)=entry.get("Name").and_then(|v|v.as_str())else{partial=true;continue;};
+        let row=if let Some(installed)=baseline{
+            let info=entry.get("Info").and_then(|v|v.as_str()).unwrap_or("");
+            if info.contains("Held package"){continue;}
+            let Some(current)=entry.get("Installed Version").and_then(|v|v.as_str())else{partial=true;continue;};
+            let Some(target)=entry.get("Latest Version").and_then(|v|v.as_str()).filter(|v|!v.is_empty())else{continue;};
+            let mut candidates=installed.iter().filter(|row|row.id==id&&row.version.as_deref()==Some(current));
+            match (candidates.next(),candidates.next()){
+                (Some(row),None)=>package(id,Some(target),row.source.as_deref(),row.scope.as_deref()),
+                _=>{partial=true;None}
+            }
+        }else{
+            let bucket=entry.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)));
+            package(id,entry.get("Version").and_then(|v|v.as_str()),bucket,None)
+        };
+        if let Some(row)=row{rows.push(row);}else{partial=true;}
+        if rows.len()>MAX_ROWS{partial=true;rows.truncate(MAX_ROWS);break;}
+    }
+    Ok((rows,partial))
+}
+
 pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {query_with_cancel(manager,request,None)}
 pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<&AtomicBool>)->Result<QueryResult,String>{
     let descriptor=MANAGERS.iter().find(|item|item.id==manager && item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
@@ -337,7 +378,7 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
         output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
     }else{None};
     let plans=adapters::plans(manager,&primary,&request,major)?;
-    let mut packages=Vec::new(); let mut version=None; let mut truncated=false;
+    let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();
     for plan in plans {
         let exe=find_executable(plan.executable,&dirs)?;
         let output=run(&exe,&plan.args,deadline,matches!(manager,"pacman"|"aur") && matches!(&request,ManagerQuery::Updates),cancel)?;
@@ -348,6 +389,8 @@ pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<
             let rows=match plan.output {
                 Output::Winget|Output::WingetUpdates=>parse_winget(&output,&plan)?,
                 Output::Scoop=>parse_scoop(&output)?,
+                Output::ScoopBaseline=>{scoop_baseline=parse_scoop(&output)?;continue;},
+                Output::ScoopUpdates|Output::ScoopSearch=>{let (rows,partial)=scoop_structured(&output,if matches!(plan.output,Output::ScoopUpdates){Some(&scoop_baseline)}else{None})?;truncated|=partial;rows},
                 Output::BrewInventory|Output::BrewUpdates=>parse_brew(&output,matches!(plan.output,Output::BrewUpdates))?,
                 _=>parse(&output,&plan),
             };
@@ -378,6 +421,11 @@ mod tests {
         assert_eq!(rows.len(),2);
         assert_eq!(rows[0].scope.as_deref(),Some("user"));
         assert_eq!(rows[1].scope.as_deref(),Some("machine"));
+    }
+    #[test] fn scoop_updates_require_unique_scope_and_skip_held(){
+        let baseline=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main"},{"Name":"git","Version":"2","Source":"main","Info":"Global install"},{"Name":"curl","Version":"1","Source":"main"}]}"#).unwrap();
+        let (rows,partial)=scoop_structured(r#"[{"Name":"git","Installed Version":"2","Latest Version":"3"},{"Name":"curl","Installed Version":"1","Latest Version":"2"}]"#,Some(&baseline)).unwrap();
+        assert!(partial);assert_eq!(rows.len(),1);assert_eq!(rows[0].id,"curl");
     }
     #[test] fn snap_inventory_preserves_tracking_channel(){
         let plan=Plan{executable:"snap",args:vec![],output:Output::Snap,source:Some("snap"),scope:Some("system")};

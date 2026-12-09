@@ -1,7 +1,7 @@
 //! Explicit native operations. A manager's success exit alone does not establish package state.
 use super::{directories,query::{self,ManagerQuery,QueryResult},MANAGERS};
 use serde::{Deserialize,Serialize};
-use std::{process::{Command,Stdio},sync::Mutex};
+use std::{process::Stdio,sync::Mutex};
 
 static ACTION:Mutex<()>=Mutex::new(());
 #[derive(Debug,Clone,Deserialize)]
@@ -71,6 +71,9 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
             if let Some(architecture)=request.options.as_ref().and_then(|v|v.architecture.as_deref()).filter(|v|*v!="auto"){push("--architecture");push(architecture);}
             if request.options.as_ref().and_then(|v|v.interactive)==Some(true){push("--interactive");}else{push("--disable-interactivity");}
         },
+        "scoop" if id.scope=="user" && id.variant.is_none() && !id.id.contains('/') && !id.source.contains('/') && !id.id.eq_ignore_ascii_case("scoop") && request.kind==Kind::Update=>{
+            push("update");push(&id.id);
+        },
         "snap" if id.source=="snap" && id.scope=="system" && id.variant.is_none() && id.id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && request.kind!=Kind::Install=>{
             push(if request.kind==Kind::Update{"refresh"}else{"remove"});push(&id.id);
         },
@@ -101,8 +104,8 @@ fn execute(request:NativeActionRequest)->Result<NativeActionResult,String>{
     }
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
     // The blocking worker waits for the manager; the GUI remains responsive.
-    let mut command=Command::new(executable);
-    command.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+    let mut command=query::native_command(&executable,&arguments,false)?;
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let exit=command.status().map_err(|_|"Could not start the native package manager.")?;

@@ -48,7 +48,7 @@ export function installedPackageVersion(result:NativeQueryResult,identity:Packag
   if(matched.length===1)return matched[0].version||undefined;
   return result.truncated?undefined:null;
 }
-export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","chocolatey","apt","pacman","macports","snap","homebrew","flatpak","dnf"]);
+export const nativeUpdateManagers = new Set<ManagerId>(["winget","msstore","scoop","chocolatey","apt","pacman","macports","snap","homebrew","flatpak","dnf"]);
 export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   return installedPackageVersion(result,identity);
 }
@@ -63,6 +63,7 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(identity.manager==="flatpak")return identity.scope==="user";
+  if(identity.manager==="scoop")return identity.scope==="user"&&identity.id.toLowerCase()!=="scoop"&&kind==="update";
   if(identity.manager==="snap")return kind!=="install";
   return ["winget","apt","homebrew"].includes(identity.manager)&&kind==="update";
 }

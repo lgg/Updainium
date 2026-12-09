@@ -7,7 +7,8 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     Ok(match request{
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan(executable,&["export"],Output::Scoop, None,None)],
-        ManagerQuery::Updates=>return Err("This manager does not support updates queries.".into()),
-        ManagerQuery::Search{..}=>return Err("This manager does not support search queries.".into()),
+        ManagerQuery::Updates if executable=="scoop.ps1"=>vec![plan(executable,&["export"],Output::ScoopBaseline,None,None),plan(executable,&["status","--local"],Output::ScoopUpdates,None,None)],
+        ManagerQuery::Search{query} if executable=="scoop.ps1"=>vec![plan(executable,&["search",query],Output::ScoopSearch,None,None)],
+        _=>return Err("Structured Scoop queries require the installed PowerShell shim.".into()),
     })
 }

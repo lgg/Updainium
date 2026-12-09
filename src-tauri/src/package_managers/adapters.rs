@@ -16,7 +16,7 @@ struct Adapter {id:&'static str,capabilities:&'static [&'static str],planner:Pla
 const REGISTRY:&[Adapter]=&[
     Adapter{id:"winget",capabilities:&["version","installed","updates","search"],planner:winget::plans},
     Adapter{id:"msstore",capabilities:&["version","installed","updates","search"],planner:winget::plans},
-    Adapter{id:"scoop",capabilities:&["version","installed"],planner:scoop::plans},
+    Adapter{id:"scoop",capabilities:&["version","installed","updates","search"],planner:scoop::plans},
     Adapter{id:"chocolatey",capabilities:&["version","installed","updates","search"],planner:chocolatey::plans},
     Adapter{id:"homebrew",capabilities:&["version","installed","updates","search"],planner:homebrew::plans},
     Adapter{id:"flatpak",capabilities:&["version","installed","updates","search"],planner:flatpak::plans},
@@ -27,7 +27,8 @@ const REGISTRY:&[Adapter]=&[
     Adapter{id:"aur",capabilities:&["version","updates","search"],planner:aur::plans},
     Adapter{id:"macports",capabilities:&["version","installed","updates","search"],planner:macports::plans},
 ];
-pub(super) fn capabilities(manager:&str)->Vec<&'static str>{
+pub(super) fn capabilities(manager:&str,executable:&str)->Vec<&'static str>{
+    if manager=="scoop"&&executable!="scoop.ps1"{return vec!["version","installed"];}
     REGISTRY.iter().find(|adapter|adapter.id==manager).map(|adapter|adapter.capabilities.to_vec()).unwrap_or_default()
 }
 fn plan(executable:&'static str,args:&[&str],output:Output,source:Option<&'static str>,scope:Option<&'static str>)->Plan{

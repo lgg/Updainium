@@ -22,7 +22,7 @@ struct Manager {
 const MANAGERS: &[Manager] = &[
     Manager { id: "winget", platform: "windows", executables: &["winget.exe"] },
     Manager { id: "msstore", platform: "windows", executables: &["winget.exe"] },
-    Manager { id: "scoop", platform: "windows", executables: &["scoop.exe", "scoop.ps1"] },
+    Manager { id: "scoop", platform: "windows", executables: &["scoop.ps1", "scoop.exe"] },
     Manager { id: "chocolatey", platform: "windows", executables: &["choco.exe"] },
     Manager { id: "homebrew", platform: "macos", executables: &["brew"] },
     Manager { id: "macports", platform: "macos", executables: &["port"] },
@@ -79,7 +79,7 @@ fn discover_with(platform: &str, dirs: &[PathBuf], check: impl Fn(&Path) -> bool
         let found = if supported {
             manager.executables.iter().copied().find(|name| dirs.iter().any(|dir| dir.is_absolute() && check(&dir.join(name))))
         } else { None };
-        Discovery { id: manager.id, platform: manager.platform, platform_supported: supported, executable_found: found.is_some(), executable_name: found, capabilities: if found.is_some() { adapters::capabilities(manager.id) } else { vec![] } }
+        Discovery { id: manager.id, platform: manager.platform, platform_supported: supported, executable_found: found.is_some(), executable_name: found, capabilities: if found.is_some() { adapters::capabilities(manager.id,found.unwrap_or_default()) } else { vec![] } }
     }).collect()
 }
 
