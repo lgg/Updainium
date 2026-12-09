@@ -986,6 +986,7 @@
     "unskip": "Reconsider skipped version {version}",
     "architecture": "WinGet installer architecture",
     "installVersion": "Exact version for initial installation (optional)",
+    "installLocation": "Requested installer location (optional; installer may ignore it)",
     "channel": "Snap channel (track/risk)",
     "invalidOptions": "Invalid native installer options. Enter a supported exact version or channel.",
     "interactive": "Allow interactive installer",

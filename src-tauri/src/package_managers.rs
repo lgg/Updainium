@@ -1,5 +1,6 @@
 //! Explicit local discovery, without executing a package manager or querying its catalog.
 use serde::Serialize;
+use tauri::Manager;
 mod query;
 mod adapters;
 mod actions;
@@ -85,6 +86,11 @@ fn discover_with(platform: &str, dirs: &[PathBuf], check: impl Fn(&Path) -> bool
     }).collect()
 }
 
+pub(super) fn require_enabled(directory:&Path,manager:&str)->Result<(),String>{
+    if !is_manager_id(manager)||!crate::external_store::enabled_managers(directory)?.iter().any(|id|id==manager){return Err("Package manager is disabled on this device.".into());}
+    Ok(())
+}
+
 pub fn discover() -> Vec<Discovery> {
     let platform = std::env::consts::OS;
     let dirs = directories(std::env::var_os("PATH"), platform);
@@ -97,7 +103,8 @@ pub async fn discover_package_managers() -> Result<Vec<Discovery>, String> {
 }
 
 #[tauri::command]
-pub async fn query_package_manager(manager: String, request: ManagerQuery, request_id:Option<String>) -> Result<QueryResult, String> {
+pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request: ManagerQuery, request_id:Option<String>) -> Result<QueryResult, String> {
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     let id=request_id.unwrap_or_else(||format!("internal-{}",NEXT_QUERY.fetch_add(1,Ordering::Relaxed)));
     if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid package query identifier.".into());}
     let flag=Arc::new(AtomicBool::new(false));
@@ -107,7 +114,12 @@ pub async fn query_package_manager(manager: String, request: ManagerQuery, reque
         if active.contains_key(&id){return Err("Package query identifier is already active.".into());}
         active.insert(id.clone(),flag.clone());
     }
-    let result=tauri::async_runtime::spawn_blocking(move || query::query_with_cancel(&manager,request,Some(&flag))).await;
+    let result=tauri::async_runtime::spawn_blocking(move || {
+        require_enabled(&directory,&manager)?;
+        let result=query::query_with_cancel(&manager,request,Some(&flag))?;
+        require_enabled(&directory,&manager)?;
+        Ok(result)
+    }).await;
     if let Ok(mut active)=queries().lock(){active.remove(&id);}
     result.map_err(|_|"Package manager query failed.".to_owned())?
 }

@@ -33,3 +33,6 @@ assert.equal(nativeActionSupported(snap,"install"),true);assert.equal(validNativ
 const winget=identityFromRow("winget",{id:"Vendor.App",scope:"user",source:"winget"})!;
 assert.equal(validNativeOptions({installVersion:"1.2.3"},winget),true);assert.equal(validNativeOptions({installVersion:"--force"},winget),false);assert.equal(validNativeOptions({channel:"latest/beta"},winget),false);
 });
+
+import {nativeLocationValid} from "../src/lib/packageIdentity.ts";
+test("WinGet locations are local drive paths, not command lines, device names or UNC paths",()=>{assert.equal(nativeLocationValid(String.raw`C:\Apps\Example Folder`),true);for(const path of ["C:\\","C:\\..\\Other","C:\\Apps\\CON","\\\\server\\share","C:\\Apps\\name:stream","C:\\Apps\\trail.","C:\\Apps\\COM1 .txt"])assert.equal(nativeLocationValid(path),false,path);});

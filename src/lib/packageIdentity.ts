@@ -56,15 +56,19 @@ export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIde
 export type NativeActionKind="install"|"update"|"uninstall";
 export const nativeArchitectures=["auto","x86","x64","arm64"] as const;
 export type NativeArchitecture=typeof nativeArchitectures[number];
-export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean;installVersion?:string;channel?:string};
+export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean;installVersion?:string;channel?:string;installLocation?:string};
 export const nativeVersionValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=256&&/^[A-Za-z0-9][A-Za-z0-9.+~:_-]*$/.test(value);
 export const snapChannelValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9.-]*\/(stable|candidate|beta|edge)$/.test(value);
+export function nativeLocationValid(value:unknown):value is string{
+  if(typeof value!=="string"||new TextEncoder().encode(value).length>240||! /^[A-Za-z]:[\\/]/.test(value)||/[\u0000-\u001f\u007f-\u009f<>"|?*]/.test(value)||value.slice(3).includes(":"))return false;
+  return value.slice(3).split(/[\\/]/).every(part=>part.length>0&&part!=="."&&part!==".."&&!/[. ]$/.test(part)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(part.split(".")[0].trimEnd()));
+}
 export function validNativeOptions(value:unknown,identity:PackageIdentity):value is NativeOptions{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
   if(identity.manager==="snap")return Object.keys(row).every(key=>key==="channel")&&(row.channel===undefined||snapChannelValid(row.channel));
   if(identity.manager!=="winget")return false;
-  return Object.keys(row).every(key=>["architecture","interactive","installVersion"].includes(key))&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean")&&(row.installVersion===undefined||nativeVersionValid(row.installVersion));
+  return Object.keys(row).every(key=>["architecture","interactive","installVersion","installLocation"].includes(key))&&(row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&(row.interactive===undefined||typeof row.interactive==="boolean")&&(row.installVersion===undefined||nativeVersionValid(row.installVersion))&&(row.installLocation===undefined||nativeLocationValid(row.installLocation));
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(identity.manager==="winget")return true;
