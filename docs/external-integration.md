@@ -87,3 +87,5 @@ The CLI reads the existing settings.json, written atomically by the GUI. There i
 7. Test a portable update/rollback using the existing UI. Run the Windows integration suite and native/JS unit tests.
 
 The Windows CI and release workflow use the same `scripts/package-windows-portable.ps1` packaging script, with a dedicated Tauri portable configuration. CI verifies the compiled CLI and the exact ZIP contents, including a read-only query from the extracted portable distribution. Build paths explicitly use the Rust target triple; missing artifacts are errors.
+
+Portable ZIPs now include a JSON `updainium.portable` marker containing the build repository URL. The GUI can track its own running portable installation with its compiled version; the CLI sees that entry as a normal tracked application. Updating itself is intentionally download-only while the GUI runs. Quit it completely before replacing the package files and keep `app-data`. The old marker containing only `1` still identifies the CLI's portable data directory, but does not identify a repository for self-tracking.

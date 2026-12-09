@@ -314,3 +314,7 @@ Portable ZIP management requires Windows PowerShell 5.1 and .NET Framework 4.7.2
 ### External launcher integration
 
 The Windows installer and portable ZIP include `updainium-cli.exe`. Keep `updainium.portable` alongside the portable executables so the CLI finds the matching local catalog. Use `list --json`, `updates --json`, `status --json` and `capabilities --json` without opening the GUI. Interactive actions use the same validated command queue and confirmation UI. See [External integration API v1](docs/external-integration.md) for the full CLI, Deep Links, schemas, protocol registration and smoke tests.
+
+#### Track Updainium itself
+
+In a portable ZIP built by this repository, open Add app and choose **Track this portable Updainium**. The build marker identifies the repository, the current executable supplies its installed version, and the form selects the running folder and matching portable ZIP. This special entry is excluded from batch installation and cannot uninstall, roll back or overwrite the running program. To update, download the ZIP, fully quit Updainium (including the tray), and replace the package files while keeping `app-data`. A published GitHub Release is required for update discovery; CI artifacts alone are not releases. Use an app-specific directory outside the running Updainium folder for other managed apps.

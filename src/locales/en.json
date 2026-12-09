@@ -35,7 +35,12 @@
     "folderConflict": "Choose a separate folder for every portable app; nested or shared folders are not supported.",
     "repair": "Repair",
     "repairHint": "The installed executable is missing. Reinstall the package to repair it.",
-    "installPackage": "Install / reinstall portable package"
+    "installPackage": "Install / reinstall portable package",
+    "trackSelf": "Track this portable Updainium",
+    "selfDownload": "Download portable update",
+    "selfTracked": "Tracking this installation",
+    "selfUpdateConfirm": "This is the running Updainium. Download the ZIP, fully quit Updainium (including the tray), then replace the package files in this folder. Keep the app-data directory. The running application will not replace itself.",
+    "selfUpdateDownloaded": "Portable update downloaded. Quit Updainium before replacing the package files; keep app-data."
   },
   "app": {
     "name": "Updainium",

@@ -2,9 +2,13 @@ param(
     [Parameter(Mandatory=$true)]
     [ValidateSet('x86_64-pc-windows-msvc','aarch64-pc-windows-msvc')]
     [string]$Target,
+    [string]$Repository = $env:GITHUB_REPOSITORY,
     [switch]$VerifyCli
 )
 $ErrorActionPreference = 'Stop'
+if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+    throw 'Set -Repository to the GitHub owner/repository used to build this package.'
+}
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Push-Location -LiteralPath $root
 try {
@@ -26,7 +30,8 @@ try {
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     try {
         $marker = Join-Path $stage 'updainium.portable'
-        [IO.File]::WriteAllText($marker, '1')
+        $identity = @{ schema = 1; sourceUrl = "https://github.com/$Repository" } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($marker, $identity, [Text.UTF8Encoding]::new($false))
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $candidate = Join-Path $stage 'package.zip'
@@ -47,6 +52,8 @@ try {
         if ($VerifyCli) {
             $extracted = Join-Path $stage 'extracted'
             [IO.Compression.ZipFile]::ExtractToDirectory($candidate,$extracted)
+            $identity = Get-Content -LiteralPath (Join-Path $extracted 'updainium.portable') -Raw | ConvertFrom-Json
+            if ($identity.schema -ne 1 -or $identity.sourceUrl -cne "https://github.com/$Repository") { throw 'Incorrect portable repository identity.' }
             $previousConfig = $env:UPDAINIUM_CONFIG_DIR
             try {
                 $env:UPDAINIUM_CONFIG_DIR = $null

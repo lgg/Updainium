@@ -134,7 +134,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource): Promise<DownloadResult> {
+  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean } = {}): Promise<DownloadResult> {
     if (!source.assetUrl) {
       return { source, ok: false, error: t("download.noAsset") };
     }
@@ -223,7 +223,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
 
         dependencies.onProgress?.({
           downloadId: source.id,
-          phase: working.portableDirectory ? "installing" : "opening",
+          phase: working.portableDirectory && !options.downloadOnly ? "installing" : "opening",
           received: 0,
           total: null,
         });
@@ -253,7 +253,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
           setState(source.id, { status: "installing" });
           try {
-            await dependencies.invoke("portable_install", {
+            if (options.downloadOnly) {
+              await dependencies.openPath(downloaded.path);
+            } else await dependencies.invoke("portable_install", {
               directory: working.portableDirectory,
               sourceId: working.id,
               sourceUrl: working.url,

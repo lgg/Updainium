@@ -140,3 +140,20 @@ test("installation cannot be cancelled or restarted during the directory swap", 
   finish({ version: source.version });
   assert.equal((await pending).ok, true);
 });
+
+
+test("self tracking downloads a ZIP without invoking the portable installer", async () => {
+  const calls = [];
+  const digest = "a".repeat(64);
+  const manager = createDownloadManager({
+    invoke: async (command) => {
+      calls.push(command);
+      if (command === "download_release_asset_resilient") return { path: "C:\\Cache\\app.zip", sha256: digest, verified: true };
+      assert.fail("Unexpected command " + command);
+    },
+    openPath: async (path) => { calls.push(path); },
+  });
+  const result = await manager.downloadAndOpen({ ...source, sha256: digest }, { downloadOnly: true });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ["download_release_asset_resilient", "C:\\Cache\\app.zip"]);
+});

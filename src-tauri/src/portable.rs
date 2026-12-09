@@ -7,12 +7,127 @@ pub struct PortableState {
     executable: Option<String>,
     rollback: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    is_self: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     running: Option<bool>,
 }
 
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, Weak}};
 
 type DirectoryLock = Mutex<()>;
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfPortableInfo {
+    directory: String,
+    source_url: String,
+    version: String,
+    executable: String,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackageMarker {
+    schema: u32,
+    source_url: String,
+}
+
+#[cfg(any(windows, test))]
+fn parse_package_marker(raw: &str) -> Result<String, String> {
+    let marker: PackageMarker = serde_json::from_str(raw).map_err(|_| "Invalid portable package marker.")?;
+    if marker.schema != 1 { return Err("Unsupported portable package marker.".into()); }
+    let url = crate::external::repository_url(&marker.source_url)?;
+    if url.host_str() != Some("github.com") || url.port().is_some() ||
+        url.path_segments().map(|p| p.count()) != Some(2) {
+        return Err("Invalid portable package repository.".into());
+    }
+    Ok(url.to_string())
+}
+
+#[cfg(windows)]
+fn normalized_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+#[cfg(windows)]
+fn current_executable() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn current_directory_relation(directory: &str) -> Result<(bool, bool), String> {
+    let exe = current_executable()?;
+    let parent = exe.parent().ok_or("Missing executable directory.")?;
+    let target = match std::fs::canonicalize(directory) {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, false)),
+        Err(e) => return Err(e.to_string()),
+    };
+    let target = normalized_path(&target);
+    let own = normalized_path(parent);
+    Ok((target == own, own == target || own.starts_with(&(target + "\\"))))
+}
+
+fn ensure_not_current_directory(directory: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    if current_directory_relation(directory)?.1 {
+        return Err("Cannot replace or remove the running Updainium executable. Download its portable update and quit before replacing the package files.".into());
+    }
+    #[cfg(not(windows))]
+    let _ = directory;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_current_portable() -> Result<Option<SelfPortableInfo>, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let directory = exe.parent().ok_or("Missing executable directory.")?;
+    let marker = directory.join("updainium.portable");
+    let metadata = match std::fs::symlink_metadata(&marker) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !metadata.is_file() || metadata.len() > 4096 { return Err("Invalid portable package marker.".into()); }
+    let raw = std::fs::read_to_string(marker).map_err(|e| e.to_string())?;
+    // Legacy marker files identify the portable data directory but not its release source.
+    if raw.trim() == "1" { return Ok(None); }
+    let source_url = parse_package_marker(&raw)?;
+    Ok(Some(SelfPortableInfo {
+        directory: directory.to_string_lossy().into_owned(),
+        source_url,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        executable: exe.to_string_lossy().into_owned(),
+    }))
+}
+
+#[tauri::command]
+pub fn portable_self_info() -> Result<Option<SelfPortableInfo>, String> {
+    #[cfg(windows)]
+    { read_current_portable() }
+    #[cfg(not(windows))]
+    { Ok(None) }
+}
+
+fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<PortableState>, String> {
+    #[cfg(windows)]
+    {
+        let (same, contains) = current_directory_relation(directory)?;
+        if contains {
+            if !same { return Err("Choose an app-specific folder, not a parent of Updainium.".into()); }
+            let info = read_current_portable()?.ok_or("This running executable is not a source-identified portable package.")?;
+            if !info.source_url.eq_ignore_ascii_case(source_url) {
+                return Err("The running portable package was built from a different repository.".into());
+            }
+            return Ok(Some(PortableState { version: Some(info.version), executable: Some(info.executable), rollback: false,
+                is_self: Some(true), running: Some(true) }));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (directory, source_url);
+    Ok(None)
+}
 
 fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, String> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Weak<DirectoryLock>>>> = OnceLock::new();
@@ -61,14 +176,27 @@ fn run_locked(_: serde_json::Value) -> Result<PortableState, String> {
 pub async fn portable_default_root(app: tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
     if !cfg!(target_os = "windows") { return Err("Portable ZIP management is Windows only.".into()); }
+    #[cfg(windows)]
+    if let Some(info) = read_current_portable()? {
+        if let Some(parent) = std::path::Path::new(&info.directory).parent() {
+            let mut root = parent.join("PortableApps");
+            if normalized_path(&root) == normalized_path(std::path::Path::new(&info.directory)) {
+                root = parent.join("Updainium-managed-apps");
+            }
+            return Ok(root.to_string_lossy().into_owned());
+        }
+    }
     Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("Portable").to_string_lossy().into_owned())
 }
 
 #[tauri::command]
 pub async fn portable_state(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
-    tauri::async_runtime::spawn_blocking(move || run(serde_json::json!({
-        "operation": "status", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
-    }))).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(state) = current_portable_state(&directory, &source_url)? { return Ok(state); }
+        run(serde_json::json!({
+            "operation": "status", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
+        }))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -78,6 +206,7 @@ pub async fn portable_install(
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
+        ensure_not_current_directory(&directory)?;
         let cache = std::fs::canonicalize(app.path().app_cache_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
         if !archive.starts_with(&cache) || !archive.is_file() || archive.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("zip")) {
@@ -93,21 +222,28 @@ pub async fn portable_install(
 
 #[tauri::command]
 pub async fn portable_rollback(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
-    tauri::async_runtime::spawn_blocking(move || run(serde_json::json!({
-        "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
-    }))).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_not_current_directory(&directory)?;
+        run(serde_json::json!({
+            "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
+        }))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn portable_uninstall(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
-    tauri::async_runtime::spawn_blocking(move || run(serde_json::json!({
-        "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
-    }))).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_not_current_directory(&directory)?;
+        run(serde_json::json!({
+            "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
+        }))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn portable_launch(directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if current_portable_state(&directory, &source_url)?.is_some() { return Ok(false); }
         let arguments = launch_arguments.as_deref().map(crate::process::parse_launch_arguments).transpose()?.unwrap_or_default();
         let environment = launch_environment.as_deref().map(crate::process::parse_launch_environment).transpose()?.unwrap_or_default();
         let lock = directory_lock(&directory)?;
@@ -132,6 +268,16 @@ pub async fn portable_launch(directory: String, source_id: String, source_url: S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn package_identity_requires_an_explicit_github_repository() {
+        assert_eq!(parse_package_marker(r#"{"schema":1,"sourceUrl":"https://github.com/lgg/Updainium"}"#).unwrap(), "https://github.com/lgg/Updainium");
+        for bad in ["1", r#"{"schema":2,"sourceUrl":"https://github.com/a/b"}"#,
+            r#"{"schema":1,"sourceUrl":"https://github.com/a/b?token=secret"}"#,
+            r#"{"schema":1,"sourceUrl":"https://example.com/a/b"}"#] {
+            assert!(parse_package_marker(bad).is_err());
+        }
+    }
+
     #[test]
     fn equivalent_windows_path_spellings_share_a_lock() {
         let first = directory_lock("D:\\Apps\\Test").unwrap();

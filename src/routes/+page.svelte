@@ -84,7 +84,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
-  type PortableState = { version: string | null; executable: string | null; rollback: boolean };
+  type PortableState = { version: string | null; executable: string | null; rollback: boolean; isSelf?: boolean };
+  type SelfPortableInfo = { directory: string; sourceUrl: string; version: string; executable: string };
+  let selfPortable = $state<SelfPortableInfo | null>(null);
   let portableStates = $state<Record<string, PortableState>>({});
   let sourceLaunchArguments = $state("");
   let sourceLaunchEnvironment = $state("");
@@ -128,7 +130,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     deleteResumeSession,
   });
   let installedVersions = $state<Record<string, string | null | undefined>>({});
-  const eligibleUpdateCount = $derived(getEligibleUpdates(sources, installedVersions).length);
+  const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter((source) => !isSelfPortable(source)), installedVersions).length);
   let installedCheckErrors = $state<string[]>([]);
   let installedVersionEditorOpenFor = $state<string | null>(null);
   let installedVersionDraft = $state("");
@@ -471,6 +473,10 @@ const downloadStatusLabel = $derived(
 
     try {
       platform = await invoke<Platform>("get_platform");
+      if (platform.os === "windows") {
+        try { selfPortable = await invoke<SelfPortableInfo | null>("portable_self_info"); }
+        catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+      }
     } catch (error) {
       showSnackbar(t("errors.couldNotDetectSystem", { error: messageOf(error) }), 6000, "error");
     }
@@ -1181,6 +1187,26 @@ const downloadStatusLabel = $derived(
     });
   }
 
+  function isSelfPortable(source: TrackedSource): boolean {
+    return Boolean(portableStates[source.id]?.isSelf || (selfPortable && source.portableDirectory &&
+      normalizedPortablePath(source.portableDirectory) === normalizedPortablePath(selfPortable.directory)));
+  }
+
+  function trackCurrentPortable(): void {
+    if (!selfPortable) return;
+    sourceUrl = selfPortable.sourceUrl;
+    sourcePortable = true;
+    sourceAppIdentifier = "";
+    sourcePortableDirectory = selfPortable.directory;
+    sourcePortableExecutable = "updainium.exe";
+    sourceExtension = ".zip";
+    sourceArchitecture = "auto";
+    sourceAssetPattern = "^Updainium_.*_portable\\.zip$";
+    sourceAssetPatternMode = "regex";
+    patternPreviewAssets = null;
+    patternPreviewError = "";
+  }
+
   function changeInstallMode(): void {
     if (sourcePortable) {
       sourceExtension = ".zip";
@@ -1194,7 +1220,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function rollbackPortable(source: TrackedSource): Promise<void> {
-    if (!source.portableDirectory || anyOperationInFlight()) return;
+    if (!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
     if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
     downloading = source.id;
     try {
@@ -1465,7 +1491,7 @@ const downloadStatusLabel = $derived(
           updateAllProgress = progress;
         },
       });
-      const result = await manager.run(sources.filter((source) => !checking.includes(source.id)));
+      const result = await manager.run(sources.filter((source) => !checking.includes(source.id) && !isSelfPortable(source)));
       for (const item of result.results.filter((item) => item.ok && item.source.portableDirectory)) {
         sources = sources.map((source) => source.id === item.source.id ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus } : source);
         await checkInstalled(item.source);
@@ -1694,6 +1720,7 @@ const downloadStatusLabel = $derived(
 
   function installActionLabel(source: TrackedSource): string {
     if (uninstalling === source.id) return t("installAction.uninstalling");
+    if (isSelfPortable(source)) return downloading === source.id ? t("installAction.updating") : hasUpdate(source) ? t("portable.selfDownload") : t("portable.selfTracked");
     if (source.portableDirectory && installedVersions[source.id] === undefined && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
     if (downloading === source.id) return hasUpdate(source) ? t("installAction.updating") : t("installAction.installing");
@@ -1723,7 +1750,7 @@ const downloadStatusLabel = $derived(
 
   function canUninstall(source: TrackedSource): boolean {
     if ((!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
-    if (source.portableDirectory) return Boolean(installedVersions[source.id]);
+    if (source.portableDirectory) return !isSelfPortable(source) && Boolean(installedVersions[source.id]);
     if (installedCheckErrors.includes(source.id)) return isInstalled(source);
     if (installedVersions[source.id] === undefined) {
       return Boolean(source.lastKnownInstalledVersion);
@@ -1732,6 +1759,10 @@ const downloadStatusLabel = $derived(
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
+    if (isSelfPortable(source)) {
+      if (canInstallOrUpdate(source)) await downloadAndOpen(source);
+      return;
+    }
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) {
       if (canInstallOrUpdate(source)) await downloadAndOpen(source);
     } else if (isInstalled(source) && !hasUpdate(source)) {
@@ -1835,6 +1866,10 @@ const downloadStatusLabel = $derived(
   async function downloadAndOpen(source: TrackedSource): Promise<void> {
     if (!source.assetUrl || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
+    const selfUpdate = isSelfPortable(source);
+    if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return;
+    if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
+        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256)) return;
     downloading = source.id;
     downloadPaused = false;
     downloadCancelling = false;
@@ -1845,7 +1880,7 @@ const downloadStatusLabel = $derived(
         : item,
     );
     try {
-      const result = await downloadManager.downloadAndOpen(source);
+      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate });
       sources = sources.map((item) =>
         item.id === source.id && item.assetUrl === source.assetUrl && item.sha256 === source.sha256
           ? {
@@ -1864,7 +1899,8 @@ const downloadStatusLabel = $derived(
         return;
       }
       await checkInstalled(source);
-      if (!source.portableDirectory) void watchForInstallCompletion(source);
+      if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
+      else if (!source.portableDirectory) void watchForInstallCompletion(source);
     } catch (error) {
       const message = messageOf(error);
       if (message !== t("download.cancelled")) {
@@ -2514,6 +2550,9 @@ const downloadStatusLabel = $derived(
               </span>
             </label>
             {#if platform?.os === "windows"}
+              {#if selfPortable && (!editingSourceId || sources.some((item) => item.id === editingSourceId && item.url.toLowerCase() === selfPortable?.sourceUrl.toLowerCase()))}
+                <Button class="primary-button" variant="unelevated" type="button" onclick={trackCurrentPortable}>{t("portable.trackSelf")}</Button>
+              {/if}
               <label class="add-field">
                 <span class="visually-hidden">{t("portable.mode")}</span>
                 <select bind:value={sourcePortable} onchange={changeInstallMode}>
@@ -2764,11 +2803,14 @@ const downloadStatusLabel = $derived(
                 <p class="app-file-hint">{t("portable.repairHint")}</p>
                 <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
               {/if}
-              {#if portableStates[selectedSource.id]?.rollback}
+              {#if isSelfPortable(selectedSource)}
+                <p class="app-file-hint">{t("portable.selfUpdateConfirm")}</p>
+              {/if}
+              {#if !isSelfPortable(selectedSource) && portableStates[selectedSource.id]?.rollback}
                 <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource)}>{t("portable.rollback")}</button>
               {/if}
             {/if}
-            {#if selectedSource.downloadPath && !selectedSource.portableDirectory}
+            {#if selectedSource.downloadPath && (!selectedSource.portableDirectory || isSelfPortable(selectedSource))}
               <button class="reopen-link" type="button" onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
             {/if}
           </section>
@@ -2922,7 +2964,7 @@ const downloadStatusLabel = $derived(
               {:else if downloading !== selectedSource.id}
                 <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || platform?.os !== "windows"))}>
                   <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
-                  {selectedSource.portableDirectory ? t("portable.installPackage") : t("actions.downloadAsset")}
+                  {isSelfPortable(selectedSource) ? t("portable.selfDownload") : selectedSource.portableDirectory ? t("portable.installPackage") : t("actions.downloadAsset")}
                 </Button>
               {/if}
             {/if}
@@ -2945,7 +2987,7 @@ const downloadStatusLabel = $derived(
             </button>
             <button
               class="detail-install-button"
-              class:destructive={isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
+              class:destructive={!isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
               type="button"
               onclick={() => runPrimaryAction(selectedSource)}
               disabled={selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource)}
