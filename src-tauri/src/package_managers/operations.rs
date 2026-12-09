@@ -202,7 +202,9 @@ fn execution(exe:&Path,p:&PackageIdentity,action:&str,mut command:Vec<String>,ca
         let native=std::fs::canonicalize(exe).map_err(|_|"Cannot resolve MacPorts executable.")?;
         let meta=std::fs::metadata(&native).map_err(|_|"Cannot inspect MacPorts executable.")?;
         if meta.uid()==0{
-            let native=runner::protected_system_program(native.to_str().ok_or("Unsupported MacPorts executable path.")?)?;
+            let native_standard=runner::protected_system_program("/opt/local/bin/port")?;
+            if native!=native_standard{return Err("Root-owned MacPorts operations require the standard protected MacPorts executable.".into());}
+            let native=native_standard;
             let sudo=runner::protected_system_program("/usr/bin/sudo")?;
             let path=native.to_str().ok_or("Unsupported MacPorts executable path.")?;
             let mut probe=args(&["-n","-l","--",path]);probe.extend(command.iter().cloned());
@@ -248,7 +250,7 @@ fn remote_matches(candidate:&PackageIdentity,requested:&PackageIdentity)->bool{
     if candidate==requested{return true;}
     // A remote WinGet catalog does not declare the installed scope. The requested scope
     // is explicit, and the native installer must accept it; the source and exact ID cannot change.
-    requested.manager=="winget"&&candidate.manager==requested.manager&&candidate.source==requested.source&&
+    matches!(requested.manager.as_str(),"winget"|"msstore")&&candidate.manager==requested.manager&&candidate.source==requested.source&&
         candidate.id.eq_ignore_ascii_case(&requested.id)&&candidate.scope=="unknown"&&matches!(requested.scope.as_str(),"user"|"system")
 }
 fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from:&Option<String>)->Result<Option<String>,String>{
@@ -261,6 +263,7 @@ fn candidate_for(a:&Adapter,exe:&Path,identity:&PackageIdentity,action:&str,from
                 return Ok(Some(version));
             }
             if identity.manager=="macports"{return Ok(Some(macports::exact_candidate(exe,identity)?));}
+            if matches!(identity.manager.as_str(),"winget"|"msstore"){return Ok(Some(winget::exact_candidate(identity)?));}
             let search=a.search.ok_or("Installation requires exact remote lookup.")?;
             let rows=search(exe,&lookup_term(identity))?;
             let mut rows=rows.iter().filter(|row|remote_matches(&row.identity,identity));

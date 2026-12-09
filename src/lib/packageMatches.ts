@@ -24,3 +24,10 @@ export function canReplaceTracking(source:TrackedSource,p:PackageIdentity,os:str
     source.installedVersionSource!=="manual"&&source.appIdentifier===p.id&&
     typeof directVersion==="string"&&!!directVersion&&directVersion===nativeVersion;
 }
+
+/** A matching label is only a request for backend ownership verification. */
+export function canRequestTrackingMigration(source:TrackedSource,p:PackageIdentity,os:string|undefined):boolean{
+  if(os!=="linux"||p.scope!=="system"||source.package||source.privateProvider||source.portableDirectory||source.managedPortable||source.installedVersionSource==="manual"||!source.appIdentifier)return false;
+  return (p.manager==="apt"&&p.source==="dpkg"&&source.appIdentifier===p.id)||
+    (p.manager==="dnf"&&p.source==="rpmdb"&&p.id.includes(".")&&source.appIdentifier===p.id.slice(0,p.id.lastIndexOf(".")));
+}

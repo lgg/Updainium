@@ -3284,6 +3284,7 @@ const downloadStatusLabel = $derived(
               <p>{t("packageManagers.updateState."+nativeUpdateChecks[selectedSource.id].state)} {nativeUpdateChecks[selectedSource.id].candidateVersion??""}</p>
             {/if}
           {/if}
+          {#if selectedSource.package.manager==="msstore"}<p>{t("packageManagers.storeAuthorization")}</p>{/if}
           {#if selectedSource.package?.manager==="winget"&&selectedSource.package.scope!=="unknown"}
             <fieldset disabled={anyOperationInFlight()||updateAllInProgress}>
               <legend>{t("packageManagers.options")}</legend>

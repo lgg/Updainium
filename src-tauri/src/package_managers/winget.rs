@@ -1,6 +1,6 @@
 use super::*;
 pub const ADAPTER:Adapter=Adapter{id:"winget",name:"WinGet",os:"windows",executables:&["winget.exe"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
-pub const STORE:Adapter=Adapter{id:"msstore",name:"Microsoft Store",os:"windows",executables:&["winget.exe"],inventory:Some(store),search:Some(search_store),observe:None,update_check:Some(check_store_update),mutation:None};
+pub const STORE:Adapter=Adapter{id:"msstore",name:"Microsoft Store",os:"windows",executables:&["winget.exe"],inventory:Some(store),search:Some(search_store),observe:Some(observed),update_check:Some(check_store_update),mutation:Some(store_mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{read(exe,"winget")}
 fn store(exe:&Path)->Result<Vec<InstalledPackage>,String>{read(exe,"msstore")}
 fn read(exe:&Path,manager:&str)->Result<Vec<InstalledPackage>,String>{
@@ -31,6 +31,15 @@ pub fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>
     let cmd=match action{"install"=>"install","update"=>"upgrade","uninstall"=>"uninstall",_=>return Err("Unsupported WinGet action.".into())};
     Ok(args(&[cmd,"--id",&p.id,"--exact","--source","winget","--scope",scope,"--disable-interactivity"]))
 }
+fn store_mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
+    if !valid_identity(p)||p.manager!="msstore"||p.source!="msstore"||p.scope!="user"||
+        p.id.len()<3||!p.id.bytes().all(|b|b.is_ascii_alphanumeric()){
+        return Err("Microsoft Store actions require an exact Store product ID and explicit user scope.".into());
+    }
+    let cmd=match action{"install"=>"install","update"=>"upgrade","uninstall"=>"uninstall",_=>return Err("Unsupported Microsoft Store action.".into())};
+    // Agreements and account authentication are never silently accepted or substituted.
+    Ok(args(&[cmd,"--id",&p.id,"--exact","--source","msstore","--scope","user","--disable-interactivity"]))
+}
 #[cfg(test)]mod mutation_tests{use super::*;#[test]fn exact_source_scope(){let p=package("winget","winget","user","Vendor.App","1").unwrap().identity;assert_eq!(mutation_args(&p,"update").unwrap(),args(&["upgrade","--id","Vendor.App","--exact","--source","winget","--scope","user","--disable-interactivity"]));assert!(mutation_args(&PackageIdentity{scope:"unknown".into(),..p},"update").is_err());}}
 
 const QUERY:&str=r#"
@@ -40,8 +49,9 @@ $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
 if (!(Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) { throw 'Microsoft.WinGet.Client is not installed' }
 Import-Module Microsoft.WinGet.Client -ErrorAction Stop
-if ($Mode -eq 'search') {
-    $items=@(Find-WinGetPackage -Source $Source -Id $Term -MatchOption ContainsCaseInsensitive -Count 101)
+if ($Mode -eq 'search' -or $Mode -eq 'search-exact') {
+    $match=if ($Mode -eq 'search-exact') {'EqualsCaseInsensitive'} else {'ContainsCaseInsensitive'}
+    $items=@(Find-WinGetPackage -Source $Source -Id $Term -MatchOption $match -Count 101)
     $rows=@($items | ForEach-Object { [pscustomobject]@{id=[string]$_.Id;version=[string]$_.Version;source=[string]$_.Source} })
 } else {
     $items=@(Get-WinGetPackage -Source $Source -Id $Term -MatchOption EqualsCaseInsensitive -Count 10)
@@ -57,14 +67,24 @@ fn module_query(source:&str,term:&str,mode:&str)->Result<Vec<serde_json::Value>,
     serde_json::from_str(&raw).map_err(|_|"WinGet structured query unavailable. Install the official Microsoft.WinGet.Client module manually if needed.".into())
 }
 fn search_source(source:&str,term:&str)->Result<Vec<InstalledPackage>,String>{
-    let rows=module_query(source,term,"search")?;
+    catalog_rows(source,term,"search")
+}
+fn catalog_rows(source:&str,term:&str,mode:&str)->Result<Vec<InstalledPackage>,String>{
+    let rows=module_query(source,term,mode)?;
     if rows.len()>100{return Err("Too many WinGet results. Narrow the identifier search.".into());}
     rows.into_iter().map(|row|{
         let id=row["id"].as_str().ok_or("WinGet returned an invalid ID.")?;
-        let version=row["version"].as_str().ok_or("WinGet returned an invalid version.")?;
+        let version=row["version"].as_str().filter(|v|!v.trim().is_empty()).unwrap_or("Unknown");
         if row["source"].as_str()!=Some(source){return Err("WinGet returned an unexpected source.".into());}
         package(source,source,"unknown",id,version).ok_or("WinGet returned an invalid package.".into())
     }).collect()
+}
+pub(super) fn exact_candidate(p:&PackageIdentity)->Result<String,String>{
+    let mut rows=catalog_rows(&p.source,&p.id,"search-exact")?.into_iter();
+    let row=rows.next().ok_or("Exact WinGet package not found.")?;
+    if rows.next().is_some()||!row.identity.id.eq_ignore_ascii_case(&p.id)||row.identity.manager!=p.manager||row.identity.source!=p.source{return Err("Ambiguous WinGet candidate.".into());}
+    if p.manager=="winget"&&row.version.eq_ignore_ascii_case("unknown"){return Err("Exact WinGet version is unavailable.".into());}
+    Ok(row.version)
 }
 fn search(_exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{search_source("winget",term)}
 fn search_store(_exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{search_source("msstore",term)}
@@ -77,16 +97,23 @@ fn installed_row(p:&PackageIdentity)->Result<Option<serde_json::Value>,String>{
     Ok(rows.into_iter().next())
 }
 fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
-    if p.manager!="winget"||p.source!="winget"||!valid_identity(p){return Err("Invalid WinGet identity.".into());}
-    let exported=list(exe)?;
-    let matches:Vec<_>=exported.iter().filter(|row|row.identity.id.eq_ignore_ascii_case(&p.id)).collect();
+    if p.manager!=p.source||!matches!(p.manager.as_str(),"winget"|"msstore")||!valid_identity(p){return Err("Invalid WinGet identity.".into());}
+    let exported=read(exe,&p.manager)?;
+    observed_export(&exported,p,||installed_row(p))
+}
+fn observed_export(exported:&[InstalledPackage],p:&PackageIdentity,lookup:impl FnOnce()->Result<Option<serde_json::Value>,String>)->Result<Option<String>,String>{
+    let matches:Vec<_>=exported.iter().filter(|row|row.identity.manager==p.manager&&row.identity.source==p.source&&row.identity.id.eq_ignore_ascii_case(&p.id)).collect();
     if let Some(row)=matches.iter().find(|row|row.identity.scope==p.scope){
         if matches.len()!=1{return Err("WinGet package is present in multiple scopes.".into());}
+        if row.version.eq_ignore_ascii_case("unknown"){return Err("WinGet installed version is unknown.".into());}
+        // A scoped export can be stale or partial; confirm the same exact installed ID and version.
+        let current=lookup()?.ok_or("WinGet installed state changed.")?;
+        if current["version"].as_str()!=Some(row.version.as_str()){return Err("WinGet installed version is ambiguous.".into());}
         return Ok(Some(row.version.clone()));
     }
     if !matches.is_empty(){return Err("WinGet package exists in a different or unknown scope.".into());}
     // An export is partial. An exact native module query must also establish absence.
-    if installed_row(p)?.is_some(){return Err("WinGet found an installed package but could not establish its scope.".into());}
+    if lookup()?.is_some(){return Err("WinGet found an installed package but could not establish its scope.".into());}
     Ok(None)
 }
 fn update_status(p:&PackageIdentity,installed:String)->Result<UpdateCheck,String>{
@@ -94,11 +121,8 @@ fn update_status(p:&PackageIdentity,installed:String)->Result<UpdateCheck,String
     if row["version"].as_str()!=Some(installed.as_str()){return Err("WinGet installed version changed or is ambiguous.".into());}
     let update=row["update"].as_bool().ok_or("WinGet did not report update availability.")?;
     let candidate=if update{
-        let rows=search_source(&p.source,&p.id)?;
-        let mut found=rows.iter().filter(|row|row.identity.id.eq_ignore_ascii_case(&p.id)&&row.identity.source==p.source);
-        let candidate=found.next().map(|row|row.version.clone());
-        if found.next().is_some(){return Err("WinGet returned an ambiguous update candidate.".into());}
-        candidate
+        let candidate=exact_candidate(p)?;
+        if candidate.eq_ignore_ascii_case("unknown"){None}else{Some(candidate)}
     }else{None};
     Ok(UpdateCheck{state:if update{"available"}else{"current"},installed_version:Some(installed),candidate_version:candidate})
 }
@@ -108,9 +132,20 @@ fn check_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
 }
 fn check_store_update(exe:&Path,p:&PackageIdentity)->Result<UpdateCheck,String>{
     if p.manager!="msstore"||p.source!="msstore"{return Err("Invalid Microsoft Store identity.".into());}
-    let rows=store(exe)?;
-    let mut matching=rows.into_iter().filter(|row|row.identity==*p);
-    let installed=matching.next().ok_or("Microsoft Store installation is unknown.")?.version;
-    if matching.next().is_some(){return Err("Microsoft Store installation is ambiguous.".into());}
-    update_status(p,installed)
+    check_update(exe,p)
+}
+#[cfg(test)]mod store_tests{
+    use super::*;
+    #[test]fn exact_source_user_scope_only(){
+        let p=package("msstore","msstore","user","9ABC123","1").unwrap().identity;
+        assert_eq!(store_mutation_args(&p,"install").unwrap(),args(&["install","--id","9ABC123","--exact","--source","msstore","--scope","user","--disable-interactivity"]));
+        assert!(store_mutation_args(&PackageIdentity{scope:"unknown".into(),..p.clone()},"update").is_err());
+        assert!(store_mutation_args(&PackageIdentity{scope:"system".into(),..p.clone()},"uninstall").is_err());
+        let rows=vec![InstalledPackage{identity:p.clone(),version:"1".into()}];
+        assert_eq!(observed_export(&rows,&p,||Ok(Some(serde_json::json!({"version":"1"})))).unwrap(),Some("1".into()));
+        assert!(observed_export(&rows,&p,||Ok(None)).is_err());
+        assert!(observed_export(&[InstalledPackage{identity:PackageIdentity{scope:"unknown".into(),..p.clone()},version:"1".into()}],&p,||Ok(None)).is_err());
+        assert_eq!(observed_export(&[],&p,||Ok(None)).unwrap(),None);
+        assert!(observed_export(&[],&p,||Ok(Some(serde_json::json!({"version":"1"})))).is_err());
+    }
 }

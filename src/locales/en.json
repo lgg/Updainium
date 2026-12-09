@@ -1027,7 +1027,8 @@
     "reviewAdapter": "Review local manifest",
     "trustAdapter": "I trust this exact executable and understand it runs with my account permissions.",
     "approveAdapter": "Approve executable",
-    "removeAdapter": "Remove local approval"
+    "removeAdapter": "Remove local approval",
+    "storeAuthorization": "Microsoft Store actions are limited to verified user-scope packages. Account sign-in or source agreements must be resolved in the native Microsoft Store or WinGet first."
   },
   "privateRepository": {
     "mode": "Repository access",
