@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"pacman",name:"Pacman",os:"linux",executables:&["pacman"],inventory:Some(list),search:None,observe:None,update_check:Some(check_update),mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"pacman",name:"Pacman",os:"linux",executables:&["pacman"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{Ok(parse(&query(exe,&["-Q"])?))}
 fn parse(text:&str)->Vec<InstalledPackage>{text.lines().filter_map(|line|{let (id,v)=line.trim().split_once(' ')?;package("pacman","local","system",id,v)}).collect()}
 #[cfg(test)]mod tests{use super::*;#[test]fn installed(){assert_eq!(parse("foo 1.0-1\nbar 2.0-3").len(),2);}}
@@ -33,4 +33,21 @@ fn updates(output:&str,p:&PackageIdentity,installed:String)->Result<UpdateCheck,
         assert_eq!(updates("",&p,"1".into()).unwrap().state,"unknown");
         assert!(updates("foo 0 -> 2",&p,"1".into()).is_err());
     }
+}
+
+fn search(exe:&Path,term:&str)->Result<Vec<InstalledPackage>,String>{
+    if !atom(term)||!term.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b)){return Err("Pacman search requires a literal package-name fragment.".into());}
+    let pattern=term.replace('.',r"\.").replace('+',r"\+");
+    let (_,output)=runner::run_status(exe,&args(&["-Ss",&pattern]),Duration::from_secs(60),&[0,1])?;
+    let mut result=vec![];
+    for line in output.lines().filter(|l|!l.trim().is_empty()&&!l.starts_with(char::is_whitespace)){
+        let mut fields=line.split_whitespace();
+        let target=fields.next().ok_or("Invalid Pacman search row.")?;
+        let (repo,id)=target.split_once('/').ok_or("Unexpected Pacman search output.")?;
+        let version=fields.next().ok_or("Missing Pacman version.")?;
+        if id.to_ascii_lowercase().contains(term){
+            if let Some(row)=package("pacman",&format!("repo:{repo}"),"system",id,version){result.push(row);}
+        }
+    }
+    Ok(result)
 }

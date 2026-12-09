@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:Some(search),observe:None,update_check:Some(check_update),mutation:None};
+pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:Some(search),observe:Some(observed),update_check:Some(check_update),mutation:Some(mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{parse(&query(exe,&["info","--json=v2","--installed"])? )}
 fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
     let root:serde_json::Value=serde_json::from_str(text).map_err(|_|"Invalid Homebrew inventory JSON.")?;
@@ -110,5 +110,65 @@ fn outdated(output:&str,p:&PackageIdentity,installed:String)->Result<UpdateCheck
         assert_eq!(outdated(output,&p,"1".into()).unwrap().state,"unknown");
         let p=package("brew","formula:homebrew/core","unknown","foo","1").unwrap().identity;
         assert_eq!(outdated(output,&p,"1".into()).unwrap().state,"available");
+    }
+}
+
+fn target(p:&PackageIdentity)->Result<(String,String),String>{
+    if !valid_identity(p)||p.manager!="brew"||p.scope!="unknown"{return Err("Invalid Homebrew identity.".into());}
+    let (kind,tap)=p.source.split_once(':').ok_or("Homebrew tap identity is missing.")?;
+    if !matches!(kind,"formula"|"cask")||tap.split('/').count()!=2||
+        !tap.split('/').all(|part|atom(part)&&part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))){
+        return Err("Invalid Homebrew tap.".into());
+    }
+    let short=p.id.rsplit('/').next().ok_or("Invalid Homebrew package name.")?;
+    if !atom(short)||!short.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+@".contains(&b)){
+        return Err("Invalid Homebrew package name.".into());
+    }
+    let full=format!("{tap}/{short}");
+    if p.id!=short&&p.id!=full{return Err("Homebrew package does not belong to the selected tap.".into());}
+    Ok((format!("--{kind}"),full))
+}
+fn observed(exe:&Path,p:&PackageIdentity)->Result<Option<String>,String>{
+    let (flag,full)=target(p)?;
+    let raw=query(exe,&["info","--json=v2",&flag,&full])?;
+    observe_metadata(&raw,p)
+}
+fn observe_metadata(raw:&str,p:&PackageIdentity)->Result<Option<String>,String>{
+    let root:serde_json::Value=serde_json::from_str(raw).map_err(|_|"Invalid Homebrew package JSON.")?;
+    let (kind,tap)=p.source.split_once(':').ok_or("Invalid Homebrew source.")?;
+    let key=if kind=="formula"{"formulae"}else{"casks"};
+    let rows=root[key].as_array().ok_or("Missing Homebrew package metadata.")?;
+    if rows.len()!=1{return Err("Homebrew returned an ambiguous package.".into());}
+    let row=&rows[0];
+    let id=if kind=="formula"{row["full_name"].as_str()}else{row["full_token"].as_str().or_else(||row["token"].as_str())};
+    if id!=Some(p.id.as_str())||row["tap"].as_str()!=Some(tap){return Err("Homebrew package tap or identity changed.".into());}
+    if kind=="formula"{
+        let installed=row["installed"].as_array().ok_or("Homebrew installed versions are unavailable.")?;
+        if installed.is_empty(){return Ok(None);}
+        let linked=row["linked_keg"].as_str().filter(|v|!v.is_empty());
+        if installed.len()>1&&linked.is_none(){return Err("Homebrew has multiple unlinked installed versions.".into());}
+        let version=linked.or_else(||installed.first().and_then(|v|v["version"].as_str())).filter(|v|!v.is_empty()).ok_or("Homebrew installed version is unknown.")?;
+        Ok(Some(version.to_owned()))
+    }else{
+        match row.get("installed"){
+            Some(serde_json::Value::Null)=>Ok(None),
+            Some(serde_json::Value::String(v)) if !v.is_empty()=>Ok(Some(v.clone())),
+            _=>Err("Homebrew cask installation state is unknown.".into())
+        }
+    }
+}
+fn mutation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
+    let (flag,full)=target(p)?;
+    let cmd=match action{"install"=>"install","update"=>"upgrade","uninstall"=>"uninstall",_=>return Err("Unsupported Homebrew action.".into())};
+    Ok(args(&[cmd,&flag,&full]))
+}
+#[cfg(test)]mod native_tests{
+    use super::*;
+    #[test]fn no_tap_switch_or_data_wipe(){
+        let p=package("brew","formula:homebrew/core","unknown","foo","1").unwrap().identity;
+        assert_eq!(mutation_args(&p,"uninstall").unwrap(),args(&["uninstall","--formula","homebrew/core/foo"]));
+        assert!(target(&PackageIdentity{id:"other/tap/foo".into(),..p.clone()}).is_err());
+        assert_eq!(observe_metadata(r#"{"formulae":[{"full_name":"foo","tap":"homebrew/core","installed":[]}]}"#,&p).unwrap(),None);
+        assert!(observe_metadata(r#"{"formulae":[{"full_name":"foo","tap":"other/tap","installed":[]}]}"#,&p).is_err());
     }
 }
