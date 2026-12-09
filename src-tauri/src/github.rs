@@ -9,7 +9,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::State;
+use tauri::{Manager,State};
+use std::path::Path;
 use tokio::time::sleep;
 
 const FILE_NAME: &str = "updainium-settings.json";
@@ -775,13 +776,37 @@ pub fn github_cancel_sync(sync:State<'_,GistSyncRequest>)->Result<(),String>{
     if let Some(abort)=sync.0.lock().map_err(|_|"Gist synchronization state is unavailable.")?.as_ref(){abort.abort();}
     Ok(())
 }
+fn sync_permission(root:&Value,account:&str,id:&str)->Result<bool,String>{
+    gist_id(id)?;
+    if account.is_empty()||account.len()>39||!account.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid Gist account.".into());}
+    if root["version"]!=1{return Err("Unsupported local settings schema.".into());}
+    let config=&root["plugins"]["gistSync"];
+    let login=account.to_ascii_lowercase();
+    let main=root["mainBackups"].get(&login).and_then(Value::as_str);
+    if !config["login"].as_str().is_some_and(|v|v.eq_ignore_ascii_case(account))||
+        !config["gistId"].as_str().is_some_and(|v|v.eq_ignore_ascii_case(id))||
+        !main.is_some_and(|v|v.eq_ignore_ascii_case(id))||
+        !config["interval"].as_str().is_some_and(|v|matches!(v,"hourly"|"daily"|"weekly")){
+        return Err("Automatic synchronization is not enabled for this account and main Gist.".into());
+    }
+    Ok(config["allowPrivateSources"].as_bool()==Some(true))
+}
+async fn stored_sync_permission(directory:&Path,account:&str,id:&str)->Result<bool,String>{
+    let directory=directory.to_path_buf();let account=account.to_owned();let id=id.to_owned();
+    tauri::async_runtime::spawn_blocking(move||{
+        let text=crate::external_store::read_settings(&directory)?.ok_or("Local settings are unavailable.")?;
+        let root:Value=serde_json::from_str(&text).map_err(|_|"Local settings are invalid.")?;
+        sync_permission(&root,&account,&id)
+    }).await.map_err(|_|"Could not validate synchronization permissions.".to_owned())?
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct SyncSnapshot { revision:String, content:String }
 #[tauri::command]
-pub async fn github_sync_snapshot(state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String)->Result<SyncSnapshot,String>{
+pub async fn github_sync_snapshot(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String)->Result<SyncSnapshot,String>{
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     sync_operation(&sync,&state,async {
-        gist_id(&id)?;
+        stored_sync_permission(&directory,&account_login,&id).await?;
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
         let value=api(&token(&state)?,Method::GET,&format!("/gists/{id}"),None).await?;
         if !value["owner"]["login"].as_str().is_some_and(|owner|owner.eq_ignore_ascii_case(&account_login)){
@@ -790,6 +815,8 @@ pub async fn github_sync_snapshot(state:State<'_,GithubState>,sync:State<'_,Gist
         let revision=value["history"][0]["version"].as_str().ok_or("GitHub did not return a backup revision.")?.to_owned();
         revision_id(&revision)?;
         let content=read_backup_value(&value).await?;
+        stored_sync_permission(&directory,&account_login,&id).await?;
+        if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
         Ok(SyncSnapshot{revision,content})
     }).await
 }
@@ -817,18 +844,20 @@ pub async fn github_write_backup(
     expected_revision: Option<String>,
     allow_private_sources:Option<bool>,
 ) -> Result<GistSummary, String> {
-    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision,allow_private_sources==Some(true))).await
+    github_operation(&state, write_backup(&state,id,content,is_public,expected_revision,allow_private_sources==Some(true),None)).await
 }
 
 #[tauri::command]
-pub async fn github_sync_upload(state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<GistSummary,String>{
+pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<GistSummary,String>{
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     sync_operation(&sync,&state,async {
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
-        write_backup(&state,Some(id),content,false,Some(expected_revision),allow_private_sources==Some(true)).await
+        let allowed=stored_sync_permission(&directory,&account_login,&id).await?;
+        write_backup(&state,Some(id),content,false,Some(expected_revision),allowed&&allow_private_sources==Some(true),Some((&directory,&account_login))).await
     }).await
 }
 
-async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool)->Result<GistSummary,String>{
+async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool,sync_target:Option<(&Path,&str)>)->Result<GistSummary,String>{
     validate_backup_size(&content)?;
     ensure_gist_private_consent(&content,allow_private_sources)?;
     let token = token(&state)?;
@@ -845,6 +874,11 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
         }
         if !existing.value["owner"]["login"].as_str().is_some_and(|owner| login(state).is_ok_and(|account|owner.eq_ignore_ascii_case(&account))) {
             return Err("You can only update your own backup gists.".into());
+        }
+        if let Some((directory,account))=sync_target{
+            let allowed=stored_sync_permission(directory,account,&id).await?;
+            ensure_gist_private_consent(&content,allowed&&allow_private_sources)?;
+            if !login(state)?.eq_ignore_ascii_case(account){return Err("Gist synchronization account changed.".into());}
         }
         let cancel = crate::gist_git::Cancel::new();
         let flag = cancel.flag();
@@ -870,6 +904,20 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
 mod tests {
     use super::*;
 
+    #[test]
+    fn automatic_gist_permissions_require_persisted_selection_and_consent(){
+        let mut settings=json!({"version":1,"mainBackups":{"alice":"abc"},"plugins":{"gistSync":{"login":"alice","gistId":"abc","interval":"daily"}}});
+        assert_eq!(sync_permission(&settings,"Alice","ABC"),Ok(false));
+        settings["plugins"]["gistSync"]["allowPrivateSources"]=json!(true);
+        assert_eq!(sync_permission(&settings,"alice","abc"),Ok(true));
+        assert!(sync_permission(&settings,"bob","abc").is_err());
+        assert!(sync_permission(&settings,"alice","def").is_err());
+        settings["mainBackups"]["alice"]=json!("def");
+        assert!(sync_permission(&settings,"alice","abc").is_err());
+        settings["mainBackups"]["alice"]=json!("abc");
+        settings["plugins"]["gistSync"]=Value::Null;
+        assert!(sync_permission(&settings,"alice","abc").is_err());
+    }
     #[test]
     fn revision_checks_reject_invalid_paths_and_stale_updates() {
         let current = "a".repeat(40);
