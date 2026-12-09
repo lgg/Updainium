@@ -1052,20 +1052,22 @@ fn identify_linux_app_identifier(app_name: &str) -> Result<Option<String>, Strin
 }
 
 #[tauri::command]
-fn get_installed_app_version(identifier: String) -> Result<Option<String>, String> {
+fn get_installed_app_version(identifier: String, expected_scope: Option<String>) -> Result<Option<String>, String> {
     validate_identifier(&identifier)?;
 
     #[cfg(target_os = "macos")]
     {
+        if expected_scope.is_some() { return Err("Scoped direct migration is unavailable on macOS.".into()); }
         return installed_macos_version(&identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return installed_windows_version(&identifier);
+        return installed_windows_version(&identifier, expected_scope.as_deref());
     }
     #[cfg(target_os = "linux")]
     {
-        return installed_linux_version(&identifier);
+        if expected_scope.as_deref().is_some_and(|scope| scope != "system") { return Err("Invalid direct package installation scope.".into()); }
+        return installed_linux_version(&identifier, expected_scope.is_some());
     }
     #[allow(unreachable_code)]
     Err("Installed app detection is not supported on this operating system.".into())
@@ -1284,7 +1286,8 @@ fn installed_macos_version(identifier: &str) -> Result<Option<String>, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn installed_windows_version(identifier: &str) -> Result<Option<String>, String> {
+fn installed_windows_version(identifier: &str, expected_scope: Option<&str>) -> Result<Option<String>, String> {
+    if expected_scope.is_some_and(|scope| !matches!(scope, "user" | "machine")) { return Err("Invalid Windows installation scope.".into()); }
     let roots = [
         r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -1308,13 +1311,17 @@ fn installed_windows_version(identifier: &str) -> Result<Option<String>, String>
             if !rest.starts_with(char::is_whitespace){return None;}
             Some(rest.trim().to_owned())
         }).unwrap_or_default();
-        matched=Some(value);
+        matched=Some((value, if root.starts_with("HKCU") { "user" } else { "machine" }));
     }
-    Ok(matched)
+    match matched {
+        Some((_, scope)) if expected_scope.is_some_and(|expected| expected != scope) => Err("The direct installation registry scope does not match the selected package scope.".into()),
+        Some((version, _)) => Ok(Some(version)),
+        None => Ok(None),
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn installed_linux_version(identifier: &str) -> Result<Option<String>, String> {
+fn installed_linux_version(identifier: &str, debian_only: bool) -> Result<Option<String>, String> {
     let mut package_manager_found = false;
     let dpkg = Command::new("dpkg-query")
          .args(["--show", "--showformat=${db:Status-Status}\t${Version}\n", "--", identifier])
@@ -1334,6 +1341,7 @@ fn installed_linux_version(identifier: &str) -> Result<Option<String>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
+    if debian_only { return if package_manager_found { Ok(None) } else { Err("Debian package inventory is unavailable.".into()) }; }
     let rpm = Command::new("rpm")
         .args(["-q", "--qf", "%{VERSION}", "--", identifier])
         .output();

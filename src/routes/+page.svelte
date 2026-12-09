@@ -604,7 +604,7 @@ const downloadStatusLabel = $derived(
     if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!source.appIdentifier||source.portableDirectory||source.packageIdentity)throw new Error(t("nativeManagers.migrationBlocked"));
     const signature=migrationSourceSignature(source);
     const observe=async()=>{
-      const [oldVersion,inventory]=await Promise.all([invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier}),invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"installed"}})]);
+      const [oldVersion,inventory]=await Promise.all([invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier,expectedScope:identity.scope}),invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"installed"}})]);
       return previewNativeMigration(source,identity,oldVersion,installedPackageVersion(inventory,identity),sources,inventory);
     };
     const preview=await observe();
