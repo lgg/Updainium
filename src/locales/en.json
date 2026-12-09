@@ -1,4 +1,21 @@
 {
+  "portable": {
+    "mode": "Installation mode",
+    "installer": "Installer (EXE / MSI)",
+    "zip": "Portable (ZIP, managed folder)",
+    "folder": "Portable installation folder",
+    "chooseFolder": "Choose folder",
+    "useDefault": "Use default folder",
+    "executable": "Executable relative to extracted folder (optional)",
+    "hint": "Choose an empty app-specific folder. Updates preserve user-created and modified files; a conflicting file blocks the update. Close the app before updating. Specify an EXE when automatic detection is ambiguous.",
+    "folderRequired": "Choose a portable installation folder on Windows.",
+    "moveNotSupported": "Uninstall the managed application and remove or relocate its backup manually before changing its installation mode or folder.",
+    "rollback": "Restore previous version",
+    "rollbackConfirm": "Restore the previous managed version? Current user-created and modified files will be preserved when possible; conflicts will stop the operation.",
+    "defaultRoot": "Default portable applications folder",
+    "defaultRootHint": "Used for new portable apps only. Existing applications retain their selected folders.",
+    "resetDefault": "Reset to default"
+  },
   "app": {
     "name": "Updainium",
     "tagline": "Get desktop app updates straight from the source",

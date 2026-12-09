@@ -15,6 +15,7 @@ mod cache_permissions;
 mod deep_link;
 mod github;
 mod process;
+mod portable;
 use sha2::{Digest, Sha256};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -324,6 +325,12 @@ pub fn run() {
             fetch_release_metadata,
             fetch_repository_icon,
             open_cached_installer,
+            portable::portable_default_root,
+            portable::portable_state,
+            portable::portable_install,
+            portable::portable_rollback,
+            portable::portable_uninstall,
+            portable::portable_launch,
             open_in_editor,
             get_installer_cache_info,
             clear_installer_cache

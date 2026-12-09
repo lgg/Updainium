@@ -24,6 +24,8 @@ export type BackupSource = {
   repo: string;
   url: string;
   appIdentifier?: string;
+  portableDirectory?: string;
+  portableExecutable?: string;
   launchArguments?: string;
   launchEnvironment?: string;
   assetExtension?: string;
@@ -90,12 +92,13 @@ export function parseBackup(text: string): Backup {
     ids.add(source.id);
     urls.add(source.url);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
-    for (const key of ["appIdentifier", "launchArguments", "launchEnvironment", "assetExtension", "assetPattern"] as const) {
+    for (const key of ["appIdentifier", "portableDirectory", "portableExecutable", "launchArguments", "launchEnvironment", "assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
         result[key] = source[key];
       }
     }
+    if (result.portableDirectory !== undefined && !result.portableDirectory.trim()) throw new Error(t("backup.invalidField", { field: "portableDirectory" }));
     if (source.assetArchitecture !== undefined) {
       if (!["auto", "x86_64", "aarch64", "x86", "arm"].includes(String(source.assetArchitecture))) {
         throw new Error(t("backup.invalidArchitecture"));

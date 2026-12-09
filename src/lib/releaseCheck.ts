@@ -64,6 +64,17 @@ export function selectReleaseAsset(
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
+  if (source.portableDirectory) {
+    if (platform.os !== "windows") return undefined;
+    assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
+    if (!source.assetPattern) {
+      const windows = assets.filter((asset) => /(?:^|[^a-z0-9])win(?:dows|32|64)?(?:$|[^a-z0-9])/i.test(asset.name));
+      const generic = assets.filter((asset) => !/(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios)(?:$|[^a-z0-9])/i.test(asset.name));
+      return assetForExtension(windows, ".zip", source.assetArchitecture ?? "auto", platform)
+        ?? assetForExtension(generic, ".zip", source.assetArchitecture ?? "auto", platform);
+    }
+    source = { ...source, assetExtension: ".zip" };
+  }
   if (source.assetPattern) {
     const mode = normalizeAssetPatternMode(source.assetPatternMode);
     if (!isValidAssetPattern(source.assetPattern, mode)) {

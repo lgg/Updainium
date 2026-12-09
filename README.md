@@ -299,3 +299,12 @@ Release checks and downloads require network access. Your catalog, settings, and
 
 [codespaces-link]: https://codespaces.new/livrasand/Updainium
 [codespaces-shield]: https://github.com/codespaces/badge.svg
+
+
+### Managed Windows portable ZIP applications
+
+In Add/Edit app, choose **Portable (ZIP, managed folder)**, then pick an empty app-specific folder or use the default portable root (configurable in Settings). Select a Windows ZIP with an asset pattern if the release contains multiple archives. For example, use `^WebTorrent-v.*-win\.zip$` with the WebTorrent Desktop repository; enter `WebTorrent.exe` if needed. The executable path is relative to the extracted folder (a single enclosing directory is flattened).
+
+The manager stores installed versions and file hashes in a local manifest, stages each update on the same volume, retains one previous version, and preserves files that were added or modified by the user. If a new package conflicts with modified data, installation stops rather than overwriting it. Close the application before installation, update, rollback or uninstall. Uninstall preserves user files and the previous version; removing a catalog entry does not delete its installation. Non-empty unmanaged folders and reparse points are rejected. Only local Windows drive paths and ZIP archives are supported; portable ZIP does not guarantee that the upstream application stores its settings locally. The feature uses Windows PowerShell 5.1 and .NET ZIP support. Ordinary installers retain their existing behavior.
+
+Portable source paths are included in exported catalog backups; the global default root stays local to the device. Existing unmanaged portable installations cannot be adopted automatically: choose a new empty folder. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.

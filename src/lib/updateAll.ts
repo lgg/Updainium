@@ -120,6 +120,7 @@ export function resolveInstalledForSource(
   installedVersions?: Record<string, string | null | undefined>,
 ): string | null {
   const detected = installedVersions ? installedVersions[source.id] : undefined;
+  if (source.portableDirectory) return detected ?? null;
   return resolveInstalledVersion(source, detected ?? null);
 }
 

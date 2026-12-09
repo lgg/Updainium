@@ -138,6 +138,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     if (!source.assetUrl) {
       return { source, ok: false, error: t("download.noAsset") };
     }
+    if (source.portableDirectory && !/\.zip$/i.test(source.assetName)) {
+      return { source, ok: false, error: "Portable installation requires a ZIP release." };
+    }
 
     setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0 });
 
@@ -154,7 +157,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     };
     dependencies.deleteResumeSession?.(source.id);
 
-    if (working.appIdentifier) {
+    if (working.appIdentifier && !working.portableDirectory) {
       try {
         const prepared = await prepareUpdateSession(working);
         if (!prepared.ok) {
@@ -233,10 +236,30 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               : "unavailable",
         };
 
+        if (working.portableDirectory) {
+          if (getState(source.id).status === "cancelling") {
+            setState(source.id, { status: "idle", error: t("download.cancelled") });
+            return { source: working, ok: false, error: t("download.cancelled") };
+          }
+          try {
+            await dependencies.invoke("portable_install", {
+              directory: working.portableDirectory,
+              sourceId: working.id,
+              path: downloaded.path,
+              version: working.version,
+              sha256: downloaded.sha256,
+              executable: working.portableExecutable ?? null,
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setState(source.id, { status: "error", error: message });
+            return { source: { ...working, error: message }, ok: false, error: message };
+          }
+        } else {
+          await dependencies.openPath(downloaded.path);
+        }
         const completedState = getState(source.id);
         setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });
-
-        await dependencies.openPath(downloaded.path);
         return { source: working, ok: true };
       } catch (error) {
         lastError = error;

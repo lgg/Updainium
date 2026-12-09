@@ -3,6 +3,7 @@
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
+  import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
   import { registerCommand } from "#lib/commands";
@@ -12,6 +13,26 @@
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { clearReleaseNotesTranslationCache, preloadTranslationModel } from "#lib/releaseNotes";
 import { locale, locales, t } from "#lib/i18n";
+
+  let portableRoot = $state("");
+  let defaultPortableRoot = $state("");
+  let portableSupported = $state(false);
+
+  async function choosePortableRoot(): Promise<void> {
+    try {
+      const path = await openFolderDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
+      if (typeof path !== "string") return;
+      await updateSettings((current) => ({ ...current, portableRoot: path }));
+      portableRoot = path;
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  async function resetPortableRoot(): Promise<void> {
+    try {
+      await updateSettings((current) => ({ ...current, portableRoot: undefined }));
+      portableRoot = "";
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
 
   let backgroundEnabled = $state(false);
   let startOnLogin = $state(false);
@@ -480,6 +501,8 @@ import { locale, locales, t } from "#lib/i18n";
     await loadSettings();
     void refreshInstallerCache();
     backgroundEnabled = getSettings().backgroundEnabled;
+    portableRoot = getSettings().portableRoot ?? "";
+    try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     releaseNotesTranslationEnabled = getSetting("plugins.releaseNotes.enabled") === true;
     releaseNotesTranslationLanguage = (getSetting("plugins.releaseNotes.language") as string) || "en";
@@ -770,6 +793,15 @@ import { locale, locales, t } from "#lib/i18n";
           {/if}
         </div>
       </section>
+      {#if portableSupported}
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading" style="margin-top: 24px;">
+        <h2 id="portable-root-heading">{t("portable.defaultRoot")}</h2>
+        <p>{portableRoot || defaultPortableRoot}</p>
+        <p>{t("portable.defaultRootHint")}</p>
+        <button type="button" onclick={choosePortableRoot}>{t("portable.chooseFolder")}</button>
+        <button type="button" onclick={resetPortableRoot} disabled={!portableRoot}>{t("portable.resetDefault")}</button>
+      </section>
+      {/if}
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading" style="margin-top: 24px;">
         <h2 id="installer-cache-heading">{t("settingsPage.installerCache")}</h2>
         <div class="group-body">

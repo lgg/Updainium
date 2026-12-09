@@ -6,6 +6,7 @@ import { t } from "./i18n.ts";
 export type Settings = {
   version: 1;
   sources: TrackedSource[];
+  portableRoot?: string;
   backgroundEnabled: boolean;
   startOnLogin: boolean;
   mainBackups: Record<string, string>;
@@ -48,6 +49,7 @@ function parseSettings(input: unknown): Settings {
   return {
     version: 1,
     sources,
+    portableRoot: typeof input.portableRoot === "string" && input.portableRoot.trim() ? input.portableRoot.trim() : undefined,
     backgroundEnabled: input.backgroundEnabled === true,
     startOnLogin: input.startOnLogin === true,
     mainBackups,

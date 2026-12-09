@@ -77,6 +77,11 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let editingSourceId = $state<string | null>(null);
   let sourceUrl = $state("");
   let sourceAppIdentifier = $state("");
+  let sourcePortable = $state(false);
+  let sourcePortableDirectory = $state("");
+  let sourcePortableExecutable = $state("");
+  type PortableState = { version: string | null; executable: string | null; rollback: boolean };
+  let portableStates = $state<Record<string, PortableState>>({});
   let sourceLaunchArguments = $state("");
   let sourceLaunchEnvironment = $state("");
   let sourceExtension = $state("");
@@ -472,6 +477,9 @@ const downloadStatusLabel = $derived(
     if (action.kind !== "add" || !action.payload) return;
     editingSourceId = null;
     sourceAppIdentifier = "";
+    sourcePortable = false;
+    sourcePortableDirectory = "";
+    sourcePortableExecutable = "";
     sourceExtension = "";
     sourceArchitecture = "auto";
     sourceAssetPattern = "";
@@ -593,6 +601,9 @@ const downloadStatusLabel = $derived(
         run: () => {
           editingSourceId = null;
           sourceAppIdentifier = "";
+          sourcePortable = false;
+          sourcePortableDirectory = "";
+          sourcePortableExecutable = "";
           sourceExtension = "";
           sourceArchitecture = "auto";
           sourceAssetPattern = "";
@@ -652,7 +663,7 @@ const downloadStatusLabel = $derived(
         title: t("tray.openDownloadedInstaller", { repo: source.repo }),
         category: t("tray.categorySource"),
         keywords: ["open", "installer"],
-        when: () => Boolean(source.downloadPath),
+        when: () => Boolean(source.downloadPath) && !source.portableDirectory,
         run: () => reopenDownloaded(source),
       }),
       registerCommand({
@@ -817,6 +828,12 @@ const downloadStatusLabel = $derived(
     if (!isInstalled(source) || launchingApp === source.id || operationInFlight(source)) return;
     launchingApp = source.id;
     try {
+      if (source.portableDirectory) {
+        if (anyOperationInFlight()) return;
+        await invoke("portable_launch", { directory: source.portableDirectory, sourceId: source.id, launchArguments: source.launchArguments ?? null, launchEnvironment: source.launchEnvironment ?? null });
+        showSnackbar(t("snackbar.appLaunched", { appName: appNameFor(source) }), 4000);
+        return;
+      }
       const launched = await invoke<boolean>("open_installed_app", {
         appName: appNameFor(source),
         appIdentifier: source.appIdentifier ?? null,
@@ -849,7 +866,7 @@ const downloadStatusLabel = $derived(
     checking = [...checking, id];
     try {
       const { provider, reference } = resolveProvider(source.url);
-      if (!source.appIdentifier) {
+      if (!source.appIdentifier && !source.portableDirectory) {
         try {
           const appName = reference.repositoryPath.split("/").at(-1) ?? "";
           const identifier = await invoke<string | null>("identify_installed_app_identifier", {
@@ -954,6 +971,9 @@ const downloadStatusLabel = $derived(
     editingSourceId = source.id;
     sourceUrl = source.url;
     sourceAppIdentifier = source.appIdentifier ?? "";
+    sourcePortable = Boolean(source.portableDirectory);
+    sourcePortableDirectory = source.portableDirectory ?? "";
+    sourcePortableExecutable = source.portableExecutable ?? "";
     sourceLaunchArguments = source.launchArguments ?? "";
     sourceLaunchEnvironment = source.launchEnvironment ?? "";
     sourceExtension = source.assetExtension ?? "";
@@ -994,6 +1014,49 @@ const downloadStatusLabel = $derived(
     }
   }
 
+  async function choosePortableDirectory(): Promise<void> {
+    try {
+      const path = await openFileDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
+      if (typeof path === "string") sourcePortableDirectory = path;
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  async function useDefaultPortableDirectory(): Promise<void> {
+    try {
+      const url = sourceUrl.trim();
+      const previousDirectory = sourcePortableDirectory;
+      const repo = resolveProvider(url).reference;
+      const root = getSettings().portableRoot || await invoke<string>("portable_default_root");
+      if (!sourcePortable || sourceUrl.trim() !== url || sourcePortableDirectory !== previousDirectory) return;
+      const name = repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g, "-");
+      sourcePortableDirectory = root.replace(/[\\/]+$/, "") + "\\" + name;
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  function changeInstallMode(): void {
+    if (sourcePortable) {
+      sourceExtension = ".zip";
+      sourceAppIdentifier = "";
+      if (!sourcePortableDirectory && sourceUrl.trim()) void useDefaultPortableDirectory();
+    } else {
+      sourcePortableDirectory = "";
+      sourcePortableExecutable = "";
+      sourceExtension = "";
+    }
+  }
+
+  async function rollbackPortable(source: TrackedSource): Promise<void> {
+    if (!source.portableDirectory || anyOperationInFlight()) return;
+    if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
+    downloading = source.id;
+    try {
+      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id });
+      await checkInstalled(source);
+      await persistSources();
+    } catch (error) { setSourceError(source.id, messageOf(error)); }
+    finally { downloading = null; }
+  }
+
   async function chooseAppFile(): Promise<void> {
     try {
       const path = await openFileDialog({
@@ -1024,8 +1087,24 @@ const downloadStatusLabel = $derived(
     try {
       const currentSource = sources.find((source) => source.id === editingSourceId);
       const repo = resolveProvider(sourceUrl.trim()).reference;
-      const appIdentifier = sourceAppIdentifier.trim();
-      const extensionInput = sourceExtension.trim();
+      const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
+      const sourceIdForSave = editingSourceId ?? crypto.randomUUID();
+      if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
+        const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id });
+        if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
+      }
+      if (sourcePortable) {
+        if (platform?.os !== "windows" || !sourcePortableDirectory.trim()) throw new Error(t("portable.folderRequired"));
+        if (currentSource?.portableDirectory && currentSource.portableDirectory.toLowerCase() !== sourcePortableDirectory.trim().toLowerCase()) {
+          const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id });
+          if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
+        }
+        await invoke<PortableState>("portable_state", { directory: sourcePortableDirectory.trim(), sourceId: sourceIdForSave });
+      } else if (currentSource?.portableDirectory) {
+        const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id });
+        if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
+      }
+      const extensionInput = sourcePortable ? ".zip" : sourceExtension.trim();
       const extension = extensionInput
         ? extensionInput.startsWith(".")
           ? extensionInput
@@ -1057,10 +1136,12 @@ const downloadStatusLabel = $derived(
         throw new Error(t("errors.repoAlreadyInCatalog"));
       }
       const source: TrackedSource = {
-        id: editingSourceId ?? crypto.randomUUID(),
+        id: sourceIdForSave,
         repo: repo.repo,
         url: repo.url,
         appIdentifier: appIdentifier || undefined,
+        portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
+        portableExecutable: sourcePortable ? sourcePortableExecutable.trim() || undefined : undefined,
         launchArguments,
         launchEnvironment,
         assetExtension: extension || undefined,
@@ -1076,8 +1157,8 @@ const downloadStatusLabel = $derived(
         assetUrl: "",
         checkedAt: "",
         error: "",
-        lastKnownInstalledVersion: currentSource?.url === repo.url ? currentSource.lastKnownInstalledVersion : undefined,
-        installedVersionSource: currentSource?.url === repo.url ? currentSource.installedVersionSource : undefined,
+        lastKnownInstalledVersion: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url ? currentSource.lastKnownInstalledVersion : undefined,
+        installedVersionSource: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url ? currentSource.installedVersionSource : undefined,
       };
       if (editingSourceId) {
         const previousSource = sources.find((item) => item.id === editingSourceId);
@@ -1091,6 +1172,9 @@ const downloadStatusLabel = $derived(
       editingSourceId = null;
       sourceUrl = "";
       sourceAppIdentifier = "";
+      sourcePortable = false;
+      sourcePortableDirectory = "";
+      sourcePortableExecutable = "";
       sourceLaunchArguments = "";
       sourceLaunchEnvironment = "";
       sourceExtension = "";
@@ -1226,6 +1310,11 @@ const downloadStatusLabel = $derived(
         },
       });
       const result = await manager.run(sources);
+      for (const item of result.results.filter((item) => item.ok && item.source.portableDirectory)) {
+        sources = sources.map((source) => source.id === item.source.id ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus } : source);
+        await checkInstalled(item.source);
+      }
+      await persistSources();
       showSnackbar(result.summary, 8000, result.failed > 0 ? "error" : "info");
     } catch (error) {
       showSnackbar(t("errors.couldNotUpdateAllApps", { error: messageOf(error) }), 6000, "error");
@@ -1251,6 +1340,19 @@ const downloadStatusLabel = $derived(
 
   async function checkInstalled(source: TrackedSource): Promise<void> {
     installedCheckErrors = installedCheckErrors.filter((id) => id !== source.id);
+    if (source.portableDirectory) {
+      installedVersions[source.id] = undefined;
+      try {
+        const state = await invoke<PortableState>("portable_state", { directory: source.portableDirectory, sourceId: source.id });
+        portableStates[source.id] = state;
+        installedVersions[source.id] = state.version;
+      } catch (error) {
+        delete portableStates[source.id];
+        installedCheckErrors = [...installedCheckErrors, source.id];
+        showSnackbar(messageOf(error), 6000, "error");
+      }
+      return;
+    }
     if (!source.appIdentifier) {
       installedVersions[source.id] = undefined;
       return;
@@ -1290,6 +1392,7 @@ const downloadStatusLabel = $derived(
 
   function installedVersionForComparison(source: TrackedSource): string | null {
     const detected = installedVersions[source.id];
+    if (source.portableDirectory) return detected ?? null;
     if (source.installedVersionSource === "manual" && source.lastKnownInstalledVersion) {
       return source.lastKnownInstalledVersion;
     }
@@ -1410,6 +1513,7 @@ const downloadStatusLabel = $derived(
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
     if (!source.assetUrl || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if (source.verificationStatus === "failed" || source.hashVerified === false) return false;
     if (
       source.appIdentifier && installedVersions[source.id] === undefined &&
@@ -1419,7 +1523,8 @@ const downloadStatusLabel = $derived(
   }
 
   function canUninstall(source: TrackedSource): boolean {
-    if (!source.appIdentifier || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if ((!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (source.portableDirectory) return Boolean(installedVersions[source.id]);
     if (installedCheckErrors.includes(source.id)) return isInstalled(source);
     if (installedVersions[source.id] === undefined) {
       return Boolean(source.lastKnownInstalledVersion);
@@ -1486,13 +1591,14 @@ const downloadStatusLabel = $derived(
   }
 
   async function uninstallApp(source: TrackedSource): Promise<void> {
-    if (!canUninstall(source) || !source.appIdentifier) return;
+    if (!canUninstall(source)) return;
     const appName = source.repo.split("/").at(-1) ?? source.repo;
     if (!(await requestConfirm(t("dialogs.uninstallConfirm", { appName }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
     uninstalling = source.id;
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     try {
-      await invoke("uninstall_app", { identifier: source.appIdentifier });
+      if (source.portableDirectory) await invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id });
+      else await invoke("uninstall_app", { identifier: source.appIdentifier });
       deleteResumeSession(source.id);
       sources = sources.map((item) =>
         item.id === source.id
@@ -1553,7 +1659,7 @@ const downloadStatusLabel = $derived(
       );
       await persistSources();
       await checkInstalled(source);
-      void watchForInstallCompletion(source);
+      if (!source.portableDirectory) void watchForInstallCompletion(source);
     } catch (error) {
       const message = messageOf(error);
       if (message !== t("download.cancelled")) {
@@ -2196,6 +2302,30 @@ const downloadStatusLabel = $derived(
                 <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor"><path d="M440-440H200v-80h240v-240h80v240h240v80H520v240h-80v-240Z"/></svg>
               </span>
             </label>
+            {#if platform?.os === "windows"}
+              <label class="add-field">
+                <span class="visually-hidden">{t("portable.mode")}</span>
+                <select bind:value={sourcePortable} onchange={changeInstallMode}>
+                  <option value={false}>{t("portable.installer")}</option>
+                  <option value={true}>{t("portable.zip")}</option>
+                </select>
+              </label>
+            {/if}
+            {#if sourcePortable}
+              <label class="add-field">
+                <span class="visually-hidden">{t("portable.folder")}</span>
+                <input bind:value={sourcePortableDirectory} placeholder={t("portable.folder")} required />
+              </label>
+              <div class="identifier-field-row">
+                <Button class="primary-button identify-button" variant="unelevated" type="button" onclick={choosePortableDirectory}>{t("portable.chooseFolder")}</Button>
+                <Button class="primary-button identify-button" variant="unelevated" type="button" onclick={useDefaultPortableDirectory} disabled={!sourceUrl.trim()}>{t("portable.useDefault")}</Button>
+              </div>
+              <label class="add-field">
+                <span class="visually-hidden">{t("portable.executable")}</span>
+                <input bind:value={sourcePortableExecutable} placeholder={t("portable.executable")} />
+              </label>
+              <p class="app-file-hint">{t("portable.hint")}</p>
+            {:else}
             <div class:app-file-drag-over={appFileDragOver} class="identifier-field-row">
               <label class="add-field">
                 <span class="visually-hidden">{t("addApp.appIdentifier")}</span>
@@ -2224,6 +2354,7 @@ const downloadStatusLabel = $derived(
               </Button>
             </div>
             <p class="app-file-hint">{t("addApp.dragHint")}</p>
+            {/if}
             <label class="add-field add-field-multiline">
               <span class="visually-hidden">{t("addApp.launchArguments")}</span>
               <input bind:value={sourceLaunchArguments} placeholder={t("addApp.launchArguments")} type="text" autocomplete="off" />
@@ -2235,7 +2366,7 @@ const downloadStatusLabel = $derived(
             <p class="app-file-hint">{t("addApp.launchEnvironmentHint")}</p>
             <label class="add-field">
               <span class="visually-hidden">{t("addApp.extension")}</span>
-              <input bind:value={sourceExtension} placeholder={t("addApp.extension")} type="text" />
+              <input bind:value={sourceExtension} placeholder={t("addApp.extension")} type="text" disabled={sourcePortable} />
               <span class="field-symbol" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 4.5 4.5"></path></svg>
               </span>
@@ -2389,6 +2520,7 @@ const downloadStatusLabel = $derived(
                 <strong>{t("cards.unknown")}</strong>
               {/if}
             </div>
+            {#if !selectedSource.portableDirectory}
             <div class="installed-version-actions">
             {#if selectedSource.version && selectedSource.version !== t("cards.unversionedRelease") && !installedVersionIsCurrent(selectedSource)}
               <button class="mark-current-button" type="button" onclick={() => markUpToDate(selectedSource)}>
@@ -2414,7 +2546,14 @@ const downloadStatusLabel = $derived(
               </div>
             {/if}
             {/if}
-            {#if selectedSource.downloadPath}
+            {/if}
+            {#if selectedSource.portableDirectory}
+              <div class="detail-asset">{t("portable.folder")}: {selectedSource.portableDirectory}</div>
+              {#if portableStates[selectedSource.id]?.rollback}
+                <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource)}>{t("portable.rollback")}</button>
+              {/if}
+            {/if}
+            {#if selectedSource.downloadPath && !selectedSource.portableDirectory}
               <button class="reopen-link" type="button" onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
             {/if}
           </section>
@@ -2632,6 +2771,9 @@ aria-label={t("dialogs.checkForUpdates")}
             } else {
               editingSourceId = null;
               sourceAppIdentifier = "";
+              sourcePortable = false;
+              sourcePortableDirectory = "";
+              sourcePortableExecutable = "";
               sourceExtension = "";
               sourceArchitecture = "auto";
               sourceAssetPattern = "";

@@ -90,6 +90,10 @@ jobs:
 
       - run: npm ci
 
+      - name: Test managed portable ZIP operations (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:portable:windows
+
       - name: Build frontend
         run: npm run build
 
