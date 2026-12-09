@@ -42,7 +42,7 @@ pub fn now_ms() -> u64 {
 }
 
 #[cfg(windows)]
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
@@ -58,7 +58,7 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     unreachable!()
 }
 #[cfg(not(windows))]
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::rename(from, to) }
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::rename(from, to) }
 
 fn read_settings_bytes(directory: &Path) -> Result<Option<Vec<u8>>, String> {
     let file = match fs::File::open(directory.join("settings.json")) {

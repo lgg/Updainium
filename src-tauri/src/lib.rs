@@ -15,6 +15,7 @@ mod provider_http;
 mod private_provider;
 mod backup;
 mod cache_permissions;
+mod appearance;
 mod deep_link;
 pub mod external;
 pub mod external_store;
@@ -301,6 +302,7 @@ pub fn run() {
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,
             read_settings,
+            appearance::read_appearance_files,
             recover_settings,
             write_settings_atomic,
             download_and_decompress_model,
@@ -581,16 +583,16 @@ async fn read_settings(app: tauri::AppHandle) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
-async fn recover_settings(app: tauri::AppHandle, content: String) -> Result<Option<String>, String> {
+async fn recover_settings(app: tauri::AppHandle, content: String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || external_store::recover_settings(&dir, &content))
+    tauri::async_runtime::spawn_blocking(move || appearance::with_appearance(&dir,appearance,||external_store::recover_settings(&dir, &content)))
         .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn write_settings_atomic(app: tauri::AppHandle, content: String) -> Result<(), String> {
+async fn write_settings_atomic(app: tauri::AppHandle, content: String,appearance:Option<appearance::Appearance>) -> Result<(), String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || external_store::write_settings_atomic(&dir, &content))
+    tauri::async_runtime::spawn_blocking(move || appearance::with_appearance(&dir,appearance,||external_store::write_settings_atomic(&dir, &content)))
         .await.map_err(|e| e.to_string())?
 }
 

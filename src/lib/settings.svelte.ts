@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n.ts";
+import type {PortableAppearance} from "./appearanceModel.ts";
 
 import { createDefaultSettings, parseSettings, record, type Settings } from "./settingsModel.ts";
 export { createDefaultSettings, type Settings } from "./settingsModel.ts";
@@ -120,23 +121,23 @@ export function saveSettings(): Promise<void> {
   return updateSettings((current) => current);
 }
 
-export async function updateSettings(updater: (current: Settings) => Settings): Promise<void> {
+export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance): Promise<void> {
   await loadSettings();
   return enqueueSettingsWrite(async () => {
     if (!settingsFileValid) throw new Error(t("external.invalidCatalog"));
     const next = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(settings)) as Settings))));
-    await invoke("write_settings_atomic", { content: JSON.stringify(next, null, 2) });
+    await invoke("write_settings_atomic", { content: JSON.stringify(next, null, 2),appearance });
     settings = next;
   });
 }
 
-export async function restoreInvalidSettings(next: Settings): Promise<string | null> {
+export async function restoreInvalidSettings(next: Settings,appearance?:PortableAppearance): Promise<string | null> {
   await loadSettings();
   let recovery: string | null = null;
   await enqueueSettingsWrite(async () => {
     if (settingsFileValid) throw new Error(t("settings.invalid"));
     const validated = parseSettings(JSON.parse(JSON.stringify(next)));
-    recovery = await invoke<string | null>("recover_settings", { content: JSON.stringify(validated, null, 2) });
+    recovery = await invoke<string | null>("recover_settings", { content: JSON.stringify(validated, null, 2),appearance });
     settings = validated;
     settingsFileValid = true;
   });

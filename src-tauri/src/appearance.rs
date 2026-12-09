@@ -1,0 +1,158 @@
+use serde::{Deserialize,Serialize};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
+use tauri::Manager;
+const CSS_LIMIT:usize=128*1024;
+const TOTAL_LIMIT:usize=1024*1024;
+const MAX_THEMES:usize=32;
+static NEXT:AtomicU64=AtomicU64::new(0);
+
+#[derive(Debug,Default,Deserialize,Serialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Appearance {
+    #[serde(skip_serializing_if="Option::is_none")]
+    theme:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    custom_css:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    keymap:Option<BTreeMap<String,String>>,
+    themes:BTreeMap<String,String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    locale:Option<String>,
+}
+fn name_valid(name:&str)->bool{
+    name.len()>=5&&name.len()<=124&&name.as_bytes()[0].is_ascii_alphanumeric()&&name.to_ascii_lowercase().ends_with(".css")&&!name.contains("..")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._ -".contains(&b))&&
+    !matches!(name.split('.').next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
+}
+fn css_valid(css:&str)->bool{
+    if css.len()>CSS_LIMIT||css.chars().any(|c|c=='\\'||(c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))){return false;}
+    let mut compact=String::new();let mut rest=css;
+    while let Some((before,after))=rest.split_once("/*"){
+        compact.extend(before.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase));
+        let Some((_,tail))=after.split_once("*/")else{return false;};rest=tail;
+    }
+    compact.extend(rest.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase));
+    !["@","url(","image(","image-set(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(needle))
+}
+fn key_valid(command:&str,binding:&str)->bool{
+    if command.is_empty()||command.len()>128||!command.as_bytes()[0].is_ascii_alphanumeric()||!command.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||matches!(command,"__proto__"|"constructor"|"prototype"){return false;}
+    let parts:Vec<_>=binding.split('+').collect();
+    if parts.is_empty()||parts.len()>5{return false;}
+    let last=parts[parts.len()-1];
+    !last.is_empty()&&last.len()<=32&&last.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.,;:'[]/=\x60-".contains(&b))&&parts[..parts.len()-1].iter().all(|part|matches!(part.to_ascii_lowercase().as_str(),"mod"|"meta"|"cmd"|"command"|"ctrl"|"alt"|"shift"))
+}
+impl Appearance{
+    fn validate(&self)->Result<(),String>{
+        if self.themes.len()>MAX_THEMES{return Err("Too many portable themes.".into());}
+        let mut names=BTreeSet::new();let mut total=0;
+        for (name,css) in &self.themes{
+            if !name_valid(name)||!names.insert(name.to_ascii_lowercase())||!css_valid(css){return Err("Unsafe or invalid portable theme.".into());}
+            total+=css.len();
+        }
+        if total>TOTAL_LIMIT{return Err("Portable themes exceed the size limit.".into());}
+        if self.theme.as_ref().is_some_and(|name|!name.is_empty()&&!self.themes.contains_key(name)){return Err("Active portable theme is missing.".into());}
+        if self.custom_css.as_ref().is_some_and(|css|!css_valid(css)){return Err("Unsafe or invalid custom CSS.".into());}
+        if self.keymap.as_ref().is_some_and(|keys|keys.len()>256||keys.iter().any(|(key,value)|!key_valid(key,value))){return Err("Invalid portable key bindings.".into());}
+        Ok(())
+    }
+}
+fn checked_dir(dir:&Path)->Result<(),String>{
+    let meta=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
+    if !meta.is_dir()||meta.file_type().is_symlink(){return Err("Appearance directory is not a regular directory.".into());}Ok(())
+}
+fn read(path:&Path,limit:usize)->Result<Option<Vec<u8>>,String>{
+    let meta=match fs::symlink_metadata(path){Ok(meta)=>meta,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e.to_string())};
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>limit as u64{return Err("Appearance file is unsafe or exceeds its size limit.".into());}
+    let mut bytes=Vec::new();fs::File::open(path).and_then(|file|file.take(limit as u64+1).read_to_end(&mut bytes)).map_err(|e|e.to_string())?;
+    if bytes.len()>limit{return Err("Appearance file exceeds its size limit.".into());}Ok(Some(bytes))
+}
+fn read_text(path:&Path,limit:usize)->Result<Option<String>,String>{
+    read(path,limit)?.map(|bytes|String::from_utf8(bytes).map_err(|_|"Appearance file is not UTF-8.".to_owned())).transpose()
+}
+fn snapshot(dir:&Path)->Result<Appearance,String>{
+    checked_dir(dir)?;
+    let mut out=Appearance{theme:Some(read_text(&dir.join("theme"),1024)?.unwrap_or_default().trim().to_owned()),custom_css:Some(read_text(&dir.join("styles.css"),CSS_LIMIT)?.unwrap_or_default()),keymap:Some(match read_text(&dir.join("keymap.json"),CSS_LIMIT)?{Some(text)=>serde_json::from_str(&text).map_err(|_|"Invalid local keymap.")?,None=>BTreeMap::new()}),..Default::default()};
+    let themes=dir.join("themes");
+    match fs::symlink_metadata(&themes){
+        Ok(_)=>{checked_dir(&themes)?;let mut total=0;for entry in fs::read_dir(&themes).map_err(|e|e.to_string())?{
+            let entry=entry.map_err(|e|e.to_string())?;
+            let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
+            if !name.to_ascii_lowercase().ends_with(".css"){continue;}
+            if !name_valid(&name)||out.themes.len()>=MAX_THEMES{return Err("Invalid local theme name or too many themes.".into());}
+            let css=read_text(&entry.path(),CSS_LIMIT)?.ok_or("Theme disappeared during backup.")?;total+=css.len();
+            if total>TOTAL_LIMIT{return Err("Portable themes exceed the size limit.".into());}
+            out.themes.insert(name,css);
+        }},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.to_string()),
+    }
+    out.validate()?;Ok(out)
+}
+#[tauri::command]
+pub async fn read_appearance_files(app:tauri::AppHandle)->Result<Appearance,String>{
+    let dir=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move||snapshot(&dir)).await.map_err(|e|e.to_string())?
+}
+fn atomic(path:&Path,data:&[u8])->Result<(),String>{
+    let dir=path.parent().ok_or("Invalid appearance destination.")?;checked_dir(dir)?;
+    let tmp=dir.join(format!(".appearance-{}-{}.tmp",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    let mut options=fs::OpenOptions::new();options.create_new(true).write(true);
+    #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(&tmp).map_err(|e|e.to_string())?;
+    let result=file.write_all(data).and_then(|_|file.sync_all());
+    drop(file);
+    let result=result.and_then(|_|crate::external_store::replace_file(&tmp,path));
+    if result.is_err(){let _=fs::remove_file(tmp);}
+    result.map_err(|e|e.to_string())
+}
+pub fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    let Some(appearance)=appearance else{return commit();};
+    appearance.validate()?;
+    fs::create_dir_all(dir).map_err(|e|e.to_string())?;checked_dir(dir)?;
+    let theme_dir=dir.join("themes");
+    if !appearance.themes.is_empty(){
+        match fs::symlink_metadata(&theme_dir){
+            Ok(_)=>checked_dir(&theme_dir)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>fs::create_dir(&theme_dir).map_err(|e|e.to_string())?,
+            Err(e)=>return Err(e.to_string()),
+        }
+    }
+    let mut files:Vec<(PathBuf,Vec<u8>)>=appearance.themes.into_iter().map(|(name,css)|(theme_dir.join(name),css.into_bytes())).collect();
+    if let Some(css)=appearance.custom_css{files.push((dir.join("styles.css"),css.into_bytes()));}
+    if let Some(keys)=appearance.keymap{files.push((dir.join("keymap.json"),serde_json::to_vec_pretty(&keys).map_err(|e|e.to_string())?));}
+    if let Some(name)=appearance.theme{files.push((dir.join("theme"),name.into_bytes()));}
+    let mut previous=Vec::new();let mut total=0usize;
+    for (path,_) in &files{
+        let original=read(path,CSS_LIMIT)?;
+        total+=original.as_ref().map_or(0,Vec::len);
+        if total>2*TOTAL_LIMIT{return Err("Local appearance rollback data exceeds its size limit.".into());}
+        previous.push(original);
+    }
+    let mut changed=0usize;
+    let result=(||{for (path,data) in &files{atomic(path,data)?;changed+=1;}commit()})();
+    if let Err(error)=result{
+        let mut failures=0;
+        for ((path,_),old) in files.iter().zip(previous).take(changed).rev(){
+            let restored=match old{Some(data)=>atomic(path,&data),None=>fs::remove_file(path).map_err(|e|e.to_string())};
+            if restored.is_err(){failures+=1;}
+        }
+        return Err(if failures==0{error}else{format!("{error} Appearance rollback failed for {failures} files; review local configuration.")});
+    }
+    result
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn rejects_external_css_and_path_traversal(){
+        for value in ["@import 'https://x';","body{background:u/**/rl(x)}","a{background:u\\72l(x)}","a{background:image-set('https://x' 1x)}"]{assert!(!css_valid(value));}
+        assert!(css_valid("/* local */ :root{--accent:#abc;}"));
+        for value in ["../a.css","CON.css","x/other.css","a..b.css"]{assert!(!name_valid(value));}
+    }
+    #[test]fn failed_catalog_commit_restores_original_appearance(){
+        let dir=std::env::temp_dir().join(format!("updainium-appearance-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();fs::write(dir.join("styles.css"),"old").unwrap();
+        let data=Appearance{custom_css:Some("body{color:red}".into()),theme:Some("".into()),..Default::default()};
+        assert!(with_appearance(&dir,Some(data),||Err::<(),_>("catalog write failed".into())).is_err());
+        assert_eq!(fs::read_to_string(dir.join("styles.css")).unwrap(),"old");
+        assert!(!dir.join("theme").exists());fs::remove_dir_all(dir).unwrap();
+    }
+}

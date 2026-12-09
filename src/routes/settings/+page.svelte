@@ -9,7 +9,10 @@
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { createBackup, parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
+  import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
+  import { portableBackupContent } from "#lib/portableBackup.svelte";
+  import { loadActiveTheme,loadCustomStyles } from "#lib/themes";
+  import { initKeymap } from "#lib/keymap";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
   import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
@@ -319,14 +322,10 @@ import { locale, locales, t } from "#lib/i18n";
     }
   }
 
+  let exportAppearance=$state(true);
+  let applyAppearance=$state(false);
   async function backupContent(): Promise<string> {
-    if (!isSettingsFileValid()) throw new Error(t("external.invalidCatalog"));
-    return JSON.stringify(createBackup({
-      sources: getSettings().sources,
-      backgroundEnabled: getSettings().backgroundEnabled,
-      portableRollbackRetention: getSettings().portableRollbackRetention,
-      plugins: getSettings().plugins,
-    }), null, 2);
+    return portableBackupContent(exportAppearance);
   }
 
   async function exportJson(): Promise<void> {
@@ -338,6 +337,7 @@ import { locale, locales, t } from "#lib/i18n";
     pendingBackup = parseBackup(content);
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
+    applyAppearance = false;
     void tick().then(() => document.getElementById("preview-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
@@ -361,10 +361,15 @@ import { locale, locales, t } from "#lib/i18n";
         plugins: applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode) : current.plugins,
       };
     };
+    const appearance=applyAppearance?backup.settings.appearance:undefined;
     if (recovering) {
-      const recovery = await restoreInvalidSettings(apply(oldSettings));
+      const recovery = await restoreInvalidSettings(apply(oldSettings),appearance);
       if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
-    } else await updateSettings(apply);
+    } else await updateSettings(apply,appearance);
+    if(appearance){
+      if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
+      await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);
+    }
     const nextSources = getSettings().sources;
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     pendingBackup = null;
@@ -490,7 +495,7 @@ import { locale, locales, t } from "#lib/i18n";
     const content = await backupContent();
     if (attempt !== githubAttempt) return;
     const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null });
-    await acknowledgeManualUpload(login,gist.id,content);
+    try{await acknowledgeManualUpload(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
     selectMainBackup(gist.id);
@@ -858,6 +863,7 @@ import { locale, locales, t } from "#lib/i18n";
         <h2 id="backup-heading">{t("settingsPage.backups")}</h2>
         <div class="group-body">
           <p>{t("settingsPage.backupDesc")}</p>
+          <label class="check-field"><input type="checkbox" bind:checked={exportAppearance} disabled={busy}/>{t("settingsPage.exportAppearance")}</label>
           <div class="actions">
             <button disabled={!ready || busy} onclick={() => run(exportJson)}>{t("settingsPage.export")}</button>
             <button disabled={!ready || busy} onclick={() => run(importJson)}>{t("settingsPage.import")}</button>
@@ -888,6 +894,7 @@ import { locale, locales, t } from "#lib/i18n";
           {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
           <p>{t("settingsPage.backupPrefs")}</p>
+          {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy}/>{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearanceWarning")}</p>{/if}
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">
             <button disabled={busy} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>

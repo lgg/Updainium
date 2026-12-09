@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { createBackup } from "./backup.ts";
-import { getSettings,isSettingsFileValid,loadSettings,setSetting,updateSettings } from "./settings.svelte";
+import { portableBackupContent } from "./portableBackup.svelte";
+import { getSettings,loadSettings,setSetting,updateSettings,isSettingsFileValid } from "./settings.svelte";
 import { backupHash,normalizeSyncConfig,syncDecision,syncDue,syncIdentity,type SyncConfig,type SyncInterval } from "./gistSync.ts";
 
 const key="plugins.gistSync";
@@ -11,11 +11,6 @@ let manual=false;
 export function getSyncConfig(){return normalizeSyncConfig(getSettings().plugins.gistSync);}
 export function syncBusy(){return busy;}
 function current(identity:string,attempt:number){const config=getSyncConfig();return attempt===generation&&config&&syncIdentity(config)===identity;}
-function localBackup(){
-  if(!isSettingsFileValid())throw new Error("Local catalog is invalid.");
-  const settings=getSettings();
-  return JSON.stringify(createBackup({sources:settings.sources,backgroundEnabled:settings.backgroundEnabled,portableRollbackRetention:settings.portableRollbackRetention,plugins:settings.plugins}),null,2);
-}
 async function patch(identity:string,attempt:number,changes:Partial<SyncConfig>){
   if(!current(identity,attempt))return;
   await updateSettings(settings=>{
@@ -31,7 +26,7 @@ export async function stopSync(){
 }
 export async function disableSync(){
   manual=true;
-  try{await stopSync();}finally{try{await setSetting(key,null);}finally{manual=false;}}
+  try{await stopSync();}finally{try{if(getSyncConfig()&&isSettingsFileValid())await setSetting(key,null);}finally{manual=false;}}
 }
 export async function configureSync(login:string,gistId:string,interval:SyncInterval){
   const candidate=normalizeSyncConfig({login,gistId,interval,status:"idle"});
@@ -61,7 +56,7 @@ export async function runSync(force=false):Promise<void>{
       if(account?.login.toLowerCase()!==config.login)throw new Error("Sign in to the selected GitHub account.");
       const snapshot=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});
       if(!current(identity,attempt))return;
-      const content=localBackup();
+      const content=await portableBackupContent();
       const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(snapshot.content)]);
       if(!current(identity,attempt))return;
       const decision=syncDecision(localHash,remoteHash,config.baselineHash);
@@ -69,7 +64,7 @@ export async function runSync(force=false):Promise<void>{
       if(decision==="synced"){
         await patch(identity,attempt,{baselineHash:localHash,baselineRevision:snapshot.revision,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined});
       }else if(decision==="upload"){
-        if(await backupHash(localBackup())!==localHash||!current(identity,attempt))return;
+        if(await backupHash(await portableBackupContent())!==localHash||!current(identity,attempt))return;
         await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision:snapshot.revision});
         if(!current(identity,attempt))return;
         const confirmed=await invoke<{revision:string;content:string}>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login});

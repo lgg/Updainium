@@ -1,4 +1,5 @@
 import { t } from "./i18n.ts";
+import {normalizeAppearance,type PortableAppearance} from "./appearanceModel.ts";
 import { normalizeOrganization } from "./libraryOrganization.ts";
 import { packageIdentity, validPackageSource, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
@@ -46,12 +47,14 @@ export type BackupSource = {
   ignoreIndefinitely?: boolean;
 };
 export type BackupSettings = {
+  appearance?: PortableAppearance;
   backgroundEnabled: boolean;
   startOnLogin: boolean;
   portableRollbackRetention?: number;
   plugins?: Record<string, unknown>;
 };
 export type BackupConfig = {
+  appearance?: PortableAppearance;
   sources: unknown;
   backgroundEnabled: boolean;
   mainBackups?: Record<string, string>;
@@ -185,6 +188,7 @@ export function parseBackup(text: string): Backup {
     settings: {
       backgroundEnabled: false, startOnLogin: false,
       ...(typeof retention === "number" ? { portableRollbackRetention: retention } : {}),
+      ...(value.settings.appearance !== undefined ? {appearance:normalizeAppearance(value.settings.appearance)} : {}),
       ...(Object.keys(plugins).length ? { plugins } : {}),
     }, sources };
 }
@@ -193,7 +197,7 @@ export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Bac
   return parseBackup(JSON.stringify({ format: "updainium-backup", version: 2,
     exportedAt: new Date().toISOString(),
     settings: { backgroundEnabled: false, startOnLogin: false,
-      portableRollbackRetention: config.portableRollbackRetention, plugins: config.plugins },
+      portableRollbackRetention: config.portableRollbackRetention, plugins: config.plugins,appearance:config.appearance },
     sources: config.sources }));
 }
 
