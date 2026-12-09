@@ -1,5 +1,6 @@
 import type { Architecture, AssetPatternMode } from "./assets";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
+import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
 export type ExternalStatus = {
   installedVersion?: string;
@@ -46,7 +47,12 @@ export type TrackedSource = {
   signatureIdentity?: string;
   lastKnownInstalledVersion?: string;
   installedVersionSource?: "detected" | "manual";
-  updateChannel?: "stable" | "pre-release";
+  updateChannel?: UpdateChannel;
+  releaseTagPattern?: string;
+  versionExtractionPattern?: string;
+  versionExtractionSource?: VersionExtractionSource;
+  normalizedVersion?: string;
+  releasePrerelease?: boolean;
   skippedVersion?: string;
   skippedVersions?: string[];
   pinnedVersion?: string;
@@ -185,9 +191,12 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
       ["valid", "invalid", "unavailable"].includes(String(source.signatureStatus))) &&
     (source.signatureIdentity === undefined || typeof source.signatureIdentity === "string") &&
     (source.iconUrl === undefined || typeof source.iconUrl === "string") &&
-    (source.updateChannel === undefined ||
-      source.updateChannel === "stable" ||
-      source.updateChannel === "pre-release") &&
+    (source.updateChannel === undefined || isUpdateChannel(source.updateChannel)) &&
+    (source.releaseTagPattern === undefined || typeof source.releaseTagPattern === "string") &&
+    (source.versionExtractionPattern === undefined || typeof source.versionExtractionPattern === "string") &&
+    (source.versionExtractionSource === undefined || source.versionExtractionSource === "tag" || source.versionExtractionSource === "asset") &&
+    (source.normalizedVersion === undefined || typeof source.normalizedVersion === "string") &&
+    (source.releasePrerelease === undefined || typeof source.releasePrerelease === "boolean") &&
     (source.skippedVersion === undefined || typeof source.skippedVersion === "string") &&
     (source.pinnedVersion === undefined || validVersionIdentity(source.pinnedVersion)) &&
     (source.skippedVersions === undefined || validSkippedVersions(source.skippedVersions)) &&

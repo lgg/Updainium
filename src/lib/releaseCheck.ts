@@ -11,6 +11,8 @@ import { resolveProvider } from "./providers/registry.ts";
 import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
 import { getUpdateChannel } from "./updateChannels.ts";
+import { legacyProviderChannel, releaseMatchesPreferences, normalizedReleaseVersion, isPreviewRelease, validReleasePreferences, type UpdateChannel } from "./releasePolicy.ts";
+import { normalizeRelease } from "./providers/shared.ts";
 import { isVersionSkipped } from "./versionComparison.ts";
 import { t } from "./i18n.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
@@ -86,40 +88,54 @@ export function selectReleaseAsset(
 }
 
 const isDraftRelease = (item: Record<string, unknown>) => item.draft === true;
-const isPrereleaseRelease = (item: Record<string, unknown>) => item.prerelease === true;
 
-function rankedReleases(payload: unknown, channel: "stable" | "pre-release"): Record<string, unknown>[] {
-  const candidates = (Array.isArray(payload) ? payload : [payload])
-    .filter(isRecord).filter((item) => !isDraftRelease(item));
+function rankedReleases(payload: unknown, channel: UpdateChannel, normalize: (payload: unknown) => Release,
+  preferences: Pick<TrackedSource,"releaseTagPattern"|"versionExtractionPattern"|"versionExtractionSource"> = {}) {
+  const candidates = (Array.isArray(payload) ? payload : [payload]).filter(isRecord)
+    .filter(item => !isDraftRelease(item)).map(raw => ({raw,release:normalize(raw)})).filter(item => !item.release.draft);
   if (!candidates.length) throw new Error(t("errors.noPublishedReleases"));
-  const newestFirst = (left: Record<string, unknown>, right: Record<string, unknown>) => publishedAt(right) - publishedAt(left);
-  const stable = candidates.filter((item) => !isPrereleaseRelease(item)).sort(newestFirst);
-  if (channel === "stable") {
-    if (!stable.length) throw new Error(t("errors.noStableRelease"));
-    return stable;
+  if (!validReleasePreferences({...preferences,updateChannel:channel})) throw new Error(t("releasePolicy.invalid"));
+  const matches = candidates.filter(({release}) => releaseMatchesPreferences({...preferences,updateChannel:channel},
+    release.tag_name || release.name || "",release.prerelease));
+  if (!matches.length) {
+    if (channel === "stable" && !preferences.releaseTagPattern) throw new Error(t("errors.noStableRelease"));
+    throw new Error(t("releasePolicy.noMatchingRelease"));
   }
-  return [...candidates.filter(isPrereleaseRelease).sort(newestFirst), ...stable];
+  const newestFirst = (left: typeof matches[number], right: typeof matches[number]) =>
+    (Date.parse(right.release.published_at ?? "") || publishedAt(right.raw)) -
+    (Date.parse(left.release.published_at ?? "") || publishedAt(left.raw));
+  matches.sort(newestFirst);
+  if (channel === "pre-release") return [
+    ...matches.filter(({release}) => isPreviewRelease(release.tag_name || release.name || "",release.prerelease)),
+    ...matches.filter(({release}) => !isPreviewRelease(release.tag_name || release.name || "",release.prerelease)),
+  ];
+  return matches;
 }
 
-export function pickRelease(payload: unknown, channel: "stable" | "pre-release"): unknown {
-  return rankedReleases(payload, channel)[0];
+export function pickRelease(payload: unknown, channel: UpdateChannel): unknown {
+  return rankedReleases(payload,channel,normalizeRelease)[0].raw;
 }
 
 export function selectCompatibleRelease(
   payload: unknown,
-  channel: "stable" | "pre-release",
+  channel: UpdateChannel,
   normalize: (payload: unknown) => Release,
   source: TrackedSource,
   platform: Platform | null | undefined,
-): { release: Release; asset: ReleaseAsset | undefined } {
-  const releases = rankedReleases(payload, channel).map((candidate) => normalize(candidate));
-  let firstCompatible: { release: Release; asset: ReleaseAsset } | undefined;
+): { release: Release; asset: ReleaseAsset | undefined; normalizedVersion?: string } {
+  const releases = rankedReleases(payload,channel,normalize,source).map(candidate => candidate.release);
+  let firstCompatible: { release: Release; asset: ReleaseAsset; normalizedVersion?: string } | undefined;
+  let extractionFailed = false;
   for (const release of releases) {
     const asset = selectReleaseAsset(source, release.assets ?? [], platform);
     if (!asset) continue;
-    firstCompatible ??= { release, asset };
-    if (!isVersionSkipped(source, release.tag_name || release.name || "")) return { release, asset };
+    const tag = release.tag_name || release.name || "";
+    const normalizedVersion = normalizedReleaseVersion(source,tag,asset.name);
+    if (source.versionExtractionPattern && !normalizedVersion) { extractionFailed = true; continue; }
+    firstCompatible ??= { release, asset, normalizedVersion };
+    if (!isVersionSkipped(source,tag)) return { release, asset, normalizedVersion };
   }
+  if (!firstCompatible && extractionFailed) throw new Error(t("releasePolicy.noExtractedVersion"));
   return firstCompatible ?? { release: releases[0], asset: undefined };
 }
 
@@ -162,9 +178,9 @@ export async function checkSourceFlow(
       }
     }
 
-    const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
+    const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(getUpdateChannel(source)));
     const payload = await dependencies.fetchReleaseMetadata(apiUrls);
-    const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
+    const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
     const assets = release.assets ?? [];
 
     if (!asset) {
@@ -202,6 +218,8 @@ export async function checkSourceFlow(
       releaseDate: release.published_at ?? undefined,
       releasePageUrl: resolveReleasePageUrl(provider, reference, release),
       releaseTag: release.tag_name,
+      releasePrerelease: release.prerelease,
+      normalizedVersion,
       releaseNotes: release.body ?? undefined,
       assetName: asset.name,
       assetUrl: asset.browser_download_url,

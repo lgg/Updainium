@@ -1,6 +1,6 @@
 import type { TrackedSource } from "./catalog.ts";
 import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked } from "./versionComparison.ts";
-import { isIgnored, isPrereleaseVersion } from "./updateChannels.ts";
+import { isIgnored } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
 import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
 
@@ -142,8 +142,6 @@ export function isEligibleForUpdateAll(
   if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;
   if (isIgnored(source)) return false;
   if (isReleaseBlocked(source)) return false;
-  const channel = source.updateChannel === "pre-release" ? "pre-release" : "stable";
-  if (channel === "stable" && isPrereleaseVersion(source.version)) return false;
   const installed = resolveInstalledForSource(source, installedVersions);
   if (!installed) return false;
   if (!hasTrackedVersionUpdate(source, installed)) return false;
@@ -171,7 +169,7 @@ export function getMajorUpdates(
   return getEligibleUpdates(sources, installedVersions)
     .map((source) => {
       const installed = resolveInstalledForSource(source, installedVersions);
-      if (!isMajorVersionChange(installed, source.version)) return null;
+      if (!isMajorVersionChange(installed, source.normalizedVersion ?? source.version)) return null;
       return {
         source,
         id: source.id,

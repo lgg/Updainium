@@ -1,5 +1,6 @@
 import type { TrackedSource, ExternalStatus } from "./catalog.ts";
-import { hasTrackedVersionUpdate, extractVersionNumbers, isReleaseBlocked } from "./versionComparison.ts";
+import { hasTrackedVersionUpdate, isReleaseBlocked } from "./versionComparison.ts";
+import { comparableVersion } from "./releasePolicy.ts";
 
 export function externalStatusFor(source: TrackedSource, observedAt: number | undefined,
   detected: string | null | undefined, now = Date.now()): ExternalStatus {
@@ -12,7 +13,7 @@ export function externalStatusFor(source: TrackedSource, observedAt: number | un
   const releaseSucceeded = source.releaseCheckSucceeded === true;
   let updateState: ExternalStatus["updateState"] = "unknown";
   if (releaseSucceeded && latestVersion && installedCheckedAt !== undefined && !isReleaseBlocked(source)) {
-    if (installedVersion && extractVersionNumbers(installedVersion) && extractVersionNumbers(latestVersion)) {
+    if (installedVersion && comparableVersion(installedVersion) && comparableVersion(source.normalizedVersion ?? latestVersion) && (!source.versionExtractionPattern || source.normalizedVersion)) {
       updateState = hasTrackedVersionUpdate(source, installedVersion) ? "update-available" : "up-to-date";
     }
     else if (!installedVersion && detected === null) updateState = "not-installed";

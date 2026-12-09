@@ -6,6 +6,7 @@ import { resolveProvider } from "./providers/registry.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 import { selectReleaseAsset } from "./releaseCheck.ts";
 import { isReleaseBlocked, validVersionIdentity } from "./versionComparison.ts";
+import { normalizedReleaseVersion } from "./releasePolicy.ts";
 
 export type ProviderPage = { payload: unknown; hasNext: boolean | null; fetchedAt: number; cached: boolean };
 export type HistoryEntry = { release: Release; url?: string; assets: ReleaseAsset[] };
@@ -91,7 +92,9 @@ export function historicalSource(source: TrackedSource, release: Release, asset:
   if (!validVersionIdentity(release.tag_name) || release.draft ||
       !compatibleHistoryAssets(source,release,platform).some(candidate => candidate.name === asset.name &&
         candidate.browser_download_url === asset.browser_download_url && candidate.sha256 === asset.sha256)) return undefined;
-  const candidate: TrackedSource = {...source,version:release.tag_name,releaseTag:release.tag_name,
+  const normalizedVersion = normalizedReleaseVersion(source,release.tag_name,asset.name);
+  if (source.versionExtractionPattern && !normalizedVersion) return undefined;
+  const candidate: TrackedSource = {...source,version:release.tag_name,releaseTag:release.tag_name,normalizedVersion,releasePrerelease:release.prerelease,
     releaseDate:release.published_at ?? undefined,releaseNotes:release.body ?? undefined,
     assetName:asset.name,assetUrl:asset.browser_download_url,sha256:asset.sha256 ?? undefined,
     releaseCheckSucceeded:true,error:"",downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,

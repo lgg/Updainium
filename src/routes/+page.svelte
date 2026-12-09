@@ -16,6 +16,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease } from "#lib/releaseCheck";
   import { historicalSource } from "#lib/releaseHistory";
+  import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import type { Release } from "#lib/providers/types";
@@ -103,7 +104,11 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let patternPreviewAssets = $state<string[] | null>(null);
   let patternPreviewError = $state("");
   let patternPreviewLoading = $state(false);
-  let editUpdateChannel = $state<"stable" | "pre-release">("stable");
+  let editUpdateChannel = $state<UpdateChannel>("stable");
+  let releaseTagPattern = $state("");
+  let versionExtractionPattern = $state("");
+  let versionExtractionSource = $state<VersionExtractionSource>("tag");
+  let policyPreview = $state("");
   let editIgnoredUntil = $state("");
   let editIgnoreDays = $state("");
   let editIgnoreIndefinitely = $state(false);
@@ -512,6 +517,10 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     editUpdateChannel = "stable";
+    releaseTagPattern = "";
+    versionExtractionPattern = "";
+    versionExtractionSource = "tag";
+    policyPreview = "";
     editIgnoredUntil = "";
     editIgnoreIndefinitely = false;
     editIgnoreDays = "";
@@ -979,7 +988,8 @@ const downloadStatusLabel = $derived(
 
   function releaseSignature(source: TrackedSource): string {
     return JSON.stringify([source.url, source.portableDirectory, source.assetExtension,
-      source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source)]);
+      source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
+      source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource]);
   }
 
   function checkSource(id: string): Promise<void> {
@@ -1043,10 +1053,10 @@ const downloadStatusLabel = $derived(
         }
       }
       if (!isCurrent()) return;
-      const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
+      const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(getUpdateChannel(source)));
       const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
       if (!isCurrent()) return;
-      const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, device);
+      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, device);
       if (!asset) {
         if (source.assetPattern) {
           throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
@@ -1091,6 +1101,8 @@ const downloadStatusLabel = $derived(
               releaseDate: release.published_at ?? undefined,
               releasePageUrl: resolveReleasePageUrl(provider, reference, release),
               releaseTag: release.tag_name,
+              releasePrerelease: release.prerelease,
+              normalizedVersion,
               releaseNotes: release.body ?? undefined,
               assetName: asset.name,
               assetUrl: asset.browser_download_url,
@@ -1133,6 +1145,10 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     editUpdateChannel = source.updateChannel ?? "stable";
+    releaseTagPattern = source.releaseTagPattern ?? "";
+    versionExtractionPattern = source.versionExtractionPattern ?? "";
+    versionExtractionSource = source.versionExtractionSource ?? "tag";
+    policyPreview = "";
     editIgnoredUntil = source.ignoredUntil ?? "";
     if (source.ignoredUntil) {
       const ms = new Date(source.ignoredUntil).getTime() - Date.now();
@@ -1302,6 +1318,7 @@ const downloadStatusLabel = $derived(
         throw new Error(t("errors.invalidExtension"));
       }
       const assetPattern = sourceAssetPattern.trim();
+      if (!validReleasePreferences({updateChannel:editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource})) throw new Error(t("releasePolicy.invalid"));
       if (assetPattern && !isValidAssetPattern(assetPattern, sourceAssetPatternMode)) {
         throw new Error(t("errors.invalidAssetPattern"));
       }
@@ -1334,6 +1351,9 @@ const downloadStatusLabel = $derived(
         assetPattern: assetPattern || undefined,
         assetPatternMode: assetPattern ? sourceAssetPatternMode : undefined,
         updateChannel: editUpdateChannel,
+        releaseTagPattern: releaseTagPattern.trim() || undefined,
+        versionExtractionPattern: versionExtractionPattern.trim() || undefined,
+        versionExtractionSource: versionExtractionPattern.trim() ? versionExtractionSource : undefined,
         skippedVersion: currentSource?.url === repo.url ? currentSource.skippedVersion : undefined,
         skippedVersions: currentSource?.url === repo.url ? currentSource.skippedVersions : undefined,
         pinnedVersion: currentSource?.url === repo.url ? currentSource.pinnedVersion : undefined,
@@ -1389,7 +1409,8 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     const pattern = sourceAssetPattern.trim();
-    if (!pattern) return;
+    policyPreview = "";
+    if (!validReleasePreferences({updateChannel:editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource})) { patternPreviewError = t("releasePolicy.invalid"); return; }
     if (!isValidAssetPattern(pattern, sourceAssetPatternMode)) {
       patternPreviewError = t("errors.invalidAssetPattern");
       return;
@@ -1403,15 +1424,17 @@ const downloadStatusLabel = $derived(
     patternPreviewLoading = true;
     try {
       const { provider, reference } = resolveProvider(sourceUrl.trim());
-      const apiUrls = provider.releaseApiUrls(reference, editUpdateChannel);
+      const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(editUpdateChannel));
       const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
       const previewSource: TrackedSource = {
         id: "preview", repo: reference.repo, url: reference.url, version: "", assetName: "", assetUrl: "",
         checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
-        assetPattern: pattern, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
+        assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
+        releaseTagPattern:releaseTagPattern.trim() || undefined,versionExtractionPattern:versionExtractionPattern.trim() || undefined,versionExtractionSource,
         assetArchitecture: sourceArchitecture,
       };
-      const { release } = selectCompatibleRelease(payload, editUpdateChannel, (candidate) => provider.normalize(candidate), previewSource, platform);
+      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, editUpdateChannel, (candidate) => provider.normalize(candidate), previewSource, platform);
+      policyPreview = t("releasePolicy.previewResult",{tag:release.tag_name || release.name || "—",version:normalizedVersion || "—",asset:asset?.name || "—"});
       const matches = (release.assets ?? [])
         .filter((asset) => {
           const name = asset.name.toLowerCase();
@@ -1663,7 +1686,7 @@ const downloadStatusLabel = $derived(
     persistSources();
   }
 
-  function setUpdateChannel(source: TrackedSource, channel: "stable" | "pre-release"): void {
+  function setUpdateChannel(source: TrackedSource, channel: UpdateChannel): void {
     sources = sources.map((item) => (item.id === source.id ? { ...item, updateChannel: channel } : item));
     persistSources();
   }
@@ -1722,7 +1745,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedVersionIsCurrent(source: TrackedSource): boolean {
-    return isInstalledVersionCurrent(installedVersionForComparison(source), source.version);
+    return isInstalledVersionCurrent(installedVersionForComparison(source), source.normalizedVersion ?? source.version);
   }
 
   function markUpToDate(source: TrackedSource): void {
@@ -2764,17 +2787,44 @@ const downloadStatusLabel = $derived(
                 {/each}
               </select>
             </label>
+            <div class="add-field" style="width:100%;">
+              <label style="width:100%;display:block;">
+                {t("detail.updateChannel")}
+                <select bind:value={editUpdateChannel} style="width:100%;">
+                  {#each updateChannels as channel}
+                    <option value={channel}>{t("releasePolicy.channel." + channel)}</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+            <div class="add-field" style="width:100%;">
+              <label style="width:100%;">
+                {t("releasePolicy.tagPattern")}
+                <input bind:value={releaseTagPattern} maxlength="256" placeholder="^v[0-9].*$" />
+              </label>
+            </div>
+            <div class="add-field" style="width:100%;">
+              <label style="width:100%;">
+                {t("releasePolicy.extractionSource")}
+                <select bind:value={versionExtractionSource}>
+                  <option value="tag">{t("releasePolicy.fromTag")}</option>
+                  <option value="asset">{t("releasePolicy.fromAsset")}</option>
+                </select>
+              </label>
+              <label style="width:100%;">
+                {t("releasePolicy.extractionPattern")}
+                <input bind:value={versionExtractionPattern} maxlength="256" />
+              </label>
+            </div>
+            <div class="add-actions">
+              {#each extractionTemplates as template}
+                <button class="mark-current-button" type="button" onclick={() => { versionExtractionPattern = template.pattern; policyPreview = ""; }}>{t("releasePolicy.template." + template.id)}</button>
+              {/each}
+              <button class="mark-current-button" type="button" disabled={patternPreviewLoading || !sourceUrl.trim()} onclick={previewAssetPattern}>{t("releasePolicy.preview")}</button>
+            </div>
+            {#if policyPreview}<p class="detail-hint" role="status">{policyPreview}</p>{/if}
+            {#if patternPreviewError && !sourceAssetPattern.trim()}<p class="detail-error" role="alert">{patternPreviewError}</p>{/if}
             {#if editingSourceId}
-              <div class="add-field" style="width:100%;">
-                <span class="visually-hidden">{t("detail.updateChannel")}</span>
-                <label style="width:100%;display:block;">
-                  {t("detail.updateChannel")}
-                  <select bind:value={editUpdateChannel} style="width:100%;">
-                    <option value="stable">{t("addApp.channelStable")}</option>
-                    <option value="pre-release">{t("addApp.channelPreRelease")}</option>
-                  </select>
-                </label>
-              </div>
               <div class="add-field">
                 <span class="visually-hidden">{t("detail.ignoreForDays")}</span>
                 <input bind:value={editIgnoreDays} placeholder={t("addApp.ignoreDays")} type="number" min="0" />
@@ -2832,6 +2882,9 @@ const downloadStatusLabel = $derived(
               </h2>
               {#if selectedSource.error}
                 <p class="detail-error" role="status">{selectedSource.error}</p>
+              {/if}
+              {#if selectedSource.normalizedVersion && selectedSource.normalizedVersion !== selectedSource.version}
+                <div class="detail-asset">{t("releasePolicy.normalized",{version:selectedSource.normalizedVersion})}</div>
               {/if}
               {#if selectedSource.releaseDate}
                 <div class="release-published">{t("cards.releaseDateLabel", { date: releaseDateLabel(selectedSource.releaseDate) })}</div>
@@ -3165,6 +3218,10 @@ aria-label={t("dialogs.checkForUpdates")}
               patternPreviewError = "";
               sourceUrl = "";
               editUpdateChannel = "stable";
+              releaseTagPattern = "";
+              versionExtractionPattern = "";
+              versionExtractionSource = "tag";
+              policyPreview = "";
               editIgnoredUntil = "";
               editIgnoreIndefinitely = false;
               editIgnoreDays = "";

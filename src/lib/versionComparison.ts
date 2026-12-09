@@ -1,3 +1,5 @@
+import { comparableVersion, releaseMatchesPreferences, type ReleasePreferences } from "./releasePolicy.ts";
+
 export type InstalledVersionSource = "detected" | "manual";
 
 export type ReleaseChannel = "stable" | "pre-release" | "canary";
@@ -148,7 +150,7 @@ export function resolveInstalledVersion(
 
 export function versionsEqual(left: string | null | undefined, right: string | null | undefined): boolean {
   if (!left?.trim() || !right?.trim()) return false;
-  if (!extractVersionNumbers(left) || !extractVersionNumbers(right)) return left.trim() === right.trim();
+  if (!comparableVersion(left) || !comparableVersion(right)) return left.trim() === right.trim();
   return compareVersions(left, right) === 0;
 }
 
@@ -158,7 +160,7 @@ export function hasUpdate(
   installedChannel?: ReleaseChannel | string | null,
   latestChannel?: ReleaseChannel | string | null,
 ): boolean {
-  if (!extractVersionNumbers(installedVersion) || !extractVersionNumbers(latestVersion)) return false;
+  if (!comparableVersion(installedVersion) || !comparableVersion(latestVersion)) return false;
   const installedCh = normalizeChannel(installedChannel ?? versionChannel(installedVersion));
   const latestCh = normalizeChannel(latestChannel ?? versionChannel(latestVersion));
   if (installedCh === "stable" && latestCh !== "stable") return false;
@@ -227,10 +229,14 @@ export function isReleaseBlocked(source: VersionPolicy): boolean {
 
 /** A tracked source's channel and version policy govern update eligibility. */
 export function hasTrackedVersionUpdate(
-  source: VersionPolicy & { updateChannel?: string; releaseCheckSucceeded?: boolean },
+  source: VersionPolicy & ReleasePreferences & { normalizedVersion?: string; releasePrerelease?: boolean; releaseCheckSucceeded?: boolean },
   installed: string | null | undefined,
 ): boolean {
-  if (source.releaseCheckSucceeded === false || isReleaseBlocked(source) || !extractVersionNumbers(installed) || !extractVersionNumbers(source.version)) return false;
-  if (source.updateChannel !== "pre-release" && versionChannel(source.version) !== "stable") return false;
-  return compareVersions(source.version, installed) > 0;
+  const version = source.normalizedVersion ?? source.version;
+  if (source.releaseCheckSucceeded === false || isReleaseBlocked(source) || !comparableVersion(installed) || !comparableVersion(version)) return false;
+  if (source.versionExtractionPattern && !source.normalizedVersion) return false;
+  try {
+    if (!releaseMatchesPreferences(source,releaseIdentity(source),source.releasePrerelease)) return false;
+  } catch { return false; }
+  return compareVersions(version, installed) > 0;
 }

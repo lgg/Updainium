@@ -1,5 +1,6 @@
 import { t } from "./i18n.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
+import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
 export const backupFileName = "updainium-settings.json";
 export const maxBackupBytes = 5 * 1024 * 1024;
@@ -33,7 +34,10 @@ export type BackupSource = {
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   assetPattern?: string;
   assetPatternMode?: "exact" | "regex";
-  updateChannel?: "stable" | "pre-release";
+  updateChannel?: UpdateChannel;
+  releaseTagPattern?: string;
+  versionExtractionPattern?: string;
+  versionExtractionSource?: VersionExtractionSource;
   skippedVersion?: string;
   skippedVersions?: string[];
   pinnedVersion?: string;
@@ -120,8 +124,18 @@ export function parseBackup(text: string): Backup {
       result.assetPatternMode = source.assetPatternMode as BackupSource["assetPatternMode"];
     }
     if (source.updateChannel !== undefined) {
-      if (source.updateChannel !== "stable" && source.updateChannel !== "pre-release") throw new Error(t("backup.invalidField", { field: "updateChannel" }));
+      if (!isUpdateChannel(source.updateChannel)) throw new Error(t("backup.invalidField", { field: "updateChannel" }));
       result.updateChannel = source.updateChannel;
+    }
+    for (const key of ["releaseTagPattern", "versionExtractionPattern"] as const) {
+      if (source[key] !== undefined) {
+        if (typeof source[key] !== "string" || source[key].length > 1024) throw new Error(t("backup.invalidField", {field:key}));
+        result[key] = source[key];
+      }
+    }
+    if (source.versionExtractionSource !== undefined) {
+      if (source.versionExtractionSource !== "tag" && source.versionExtractionSource !== "asset") throw new Error(t("backup.invalidField",{field:"versionExtractionSource"}));
+      result.versionExtractionSource = source.versionExtractionSource;
     }
     for (const key of ["skippedVersion", "ignoredUntil"] as const) {
       if (source[key] !== undefined) {

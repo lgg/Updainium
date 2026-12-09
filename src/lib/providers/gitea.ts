@@ -22,9 +22,9 @@ export const giteaProvider: Provider = {
     const origin = new URL(reference.url).origin;
     const repositoryPath = reference.repositoryPath.split("/").map(encodeURIComponent).join("/");
     return [
-      `${origin}/api/v1/repos/${repositoryPath}/releases/latest`,
-      `${origin}/api/v3/repos/${reference.repositoryPath}/releases/latest`,
-      `${origin}/api/v4/projects/${encodeURIComponent(reference.repositoryPath)}/releases/permalink/latest`,
+      `${origin}/api/v1/repos/${repositoryPath}/releases?limit=100`,
+      `${origin}/api/v3/repos/${reference.repositoryPath}/releases?per_page=100`,
+      `${origin}/api/v4/projects/${encodeURIComponent(reference.repositoryPath)}/releases?per_page=100`,
     ];
   },
   contractVersion: 1,

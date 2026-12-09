@@ -1,10 +1,11 @@
 import type { TrackedSource } from "./catalog.ts";
 import { hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion, isVersionSkipped, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, maxSkippedVersions } from "./versionComparison.ts";
 
-export type UpdateChannel = "stable" | "pre-release";
+import { normalizeUpdateChannel, releaseMatchesPreferences, type UpdateChannel } from "./releasePolicy.ts";
+export type { UpdateChannel } from "./releasePolicy.ts";
 
 export function normalizeChannel(value: unknown): UpdateChannel {
-  return value === "pre-release" || value === "beta" ? "pre-release" : "stable";
+  return normalizeUpdateChannel(value);
 }
 
 export function getUpdateChannel(source: TrackedSource | null | undefined): UpdateChannel {
@@ -51,8 +52,7 @@ export function shouldConsiderRelease(
 ): boolean {
   if (!source || !releaseVersion) return false;
   if (isIgnored(source, now)) return false;
-  const channel = getUpdateChannel(source);
-  if (channel === "stable" && isPrereleaseVersion(releaseVersion)) return false;
+  try { if (!releaseMatchesPreferences(source,releaseVersion)) return false; } catch { return false; }
   if (isSkippedVersion(source, releaseVersion)) return false;
   return true;
 }
@@ -129,8 +129,7 @@ export function isUpdateEligible(
 ): boolean {
   if (isIgnored(source, now)) return false;
   if (isSkippedVersion(source, latestVersion)) return false;
-  const channel = getUpdateChannel(source);
-  if (channel === "stable" && isPrereleaseVersion(latestVersion)) return false;
+  try { if (!releaseMatchesPreferences(source,latestVersion,latestVersion === source.version ? source.releasePrerelease : undefined)) return false; } catch { return false; }
   const detected = installedVersions?.[source.id];
   const installed = source.portableDirectory ? detected : resolveInstalledVersion(source, detected);
   if (!installed) return false;
@@ -144,9 +143,7 @@ export function filterReleasesForChannel(
   releases: string[],
   channel: UpdateChannel,
 ): string[] {
-  return (releases ?? []).filter((release) =>
-    channel === "pre-release" ? true : isStableVersion(release),
-  );
+  return (releases ?? []).filter((release) => releaseMatchesPreferences({updateChannel:channel},release));
 }
 
 export function getIgnoredApps(sources: TrackedSource[], now?: Date): TrackedSource[] {

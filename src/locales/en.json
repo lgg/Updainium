@@ -831,5 +831,30 @@
     "verifyFailed": "The requested portable version could not be verified after installation.",
     "installed": "Installed and detected {version}.",
     "installerOpened": "Installer opened. Its completion and version have not been verified."
+  },
+  "releasePolicy": {
+    "invalid": "Invalid release or version-extraction pattern. Use a bounded RE2-compatible expression, a capture group for extraction, and a tag pattern for a custom channel.",
+    "noMatchingRelease": "No published release matches the selected channel and tag filter.",
+    "noExtractedVersion": "No compatible release yielded a comparable extracted version.",
+    "tagPattern": "Release tag filter (optional regex)",
+    "extractionSource": "Extract a comparable version from",
+    "fromTag": "Release tag",
+    "fromAsset": "Asset filename",
+    "extractionPattern": "Version extraction regex (one capture or named version group)",
+    "template": {
+      "semver": "SemVer template",
+      "numeric": "Dotted numeric template"
+    },
+    "preview": "Preview release and version",
+    "previewResult": "Tag: {tag} · Extracted: {version} · Asset: {asset}",
+    "normalized": "Comparable version: {version}",
+    "channel": {
+      "stable": "Stable only",
+      "pre-release": "Prefer pre-release",
+      "beta": "Beta only",
+      "alpha": "Alpha only",
+      "nightly": "Nightly / canary / development",
+      "custom": "Custom tag filter"
+    }
   }
 }

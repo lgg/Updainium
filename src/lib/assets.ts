@@ -1,3 +1,5 @@
+import { compileSafePattern, validSafePattern } from "./safePatterns.ts";
+
 export type Platform = { os: string; arch: string };
 export type Architecture = "auto" | "x86_64" | "aarch64" | "x86" | "arm";
 export type AssetPatternMode = "exact" | "regex";
@@ -54,29 +56,22 @@ function architectureMatches(name: string, aliases: string[]): boolean {
   );
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function normalizeAssetPatternMode(input: unknown): AssetPatternMode {
   return input === "exact" ? "exact" : "regex";
 }
 
 export function isValidAssetPattern(pattern: string, mode: AssetPatternMode): boolean {
   const value = pattern.trim();
-  if (!value || mode === "exact") return true;
-  try {
-    new RegExp(value, "i");
-    return true;
-  } catch {
-    return false;
-  }
+  return !value || (mode === "exact" ? value.length <= 1024 : validSafePattern(value));
 }
 
-export function buildAssetPattern(pattern: string, mode: AssetPatternMode): RegExp | undefined {
+export function buildAssetPattern(pattern: string, mode: AssetPatternMode): { test(value: string): boolean } | undefined {
   const value = pattern.trim();
   if (!value) return undefined;
-  return mode === "exact" ? new RegExp(`^${escapeRegExp(value)}$`, "i") : new RegExp(value, "i");
+  if (!isValidAssetPattern(value,mode)) throw new Error("Invalid or unsupported filename pattern.");
+  if (mode === "exact") return {test: candidate => candidate.length <= 1024 && candidate.toLowerCase() === value.toLowerCase()};
+  const expression = compileSafePattern(value);
+  return {test: candidate => candidate.length <= 1024 && expression.test(candidate)};
 }
 
 export function assetMatchesPattern(
