@@ -53,6 +53,8 @@ try {
     Assert ((Run-Operation status).version -eq 'v1') 'GitHub repository case change broke ownership'
     $sourceUrl = 'https://github.com/example/portable-test'
     Assert ($state.version -eq 'v1') 'Initial version was not saved'
+    $launchState = Run-Operation launch
+    Assert (!$launchState.running -and @($launchState.processIds).Count -eq 0) 'Stopped app must not report a running process'
     Assert ((Get-Content (Join-Path $directory 'App.exe') -Raw) -eq 'version 1') 'Wrapper folder was not flattened'
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
     $state = Run-Operation install $v2 'v2'
@@ -125,6 +127,27 @@ try {
     $helpers = New-Zip 'helpers.zip' @{ 'crashpad_handler.exe' = 'helper' }
     Run-Operation install $helpers 'v0.25.0' (Join-Path $root 'Helpers') $true '' '' 'No unique EXE found'
     Assert ((Run-Operation status '' '' $webDirectory).version -eq 'v0.24.0') 'Rejected archives changed the installed app'
+    # Use a real child process to verify the exact executable PID, not just its filename.
+    $sourceUrl = 'https://github.com/example/launch-test'
+    $sourceId = 'launch-test'
+    $fixtureExe = Join-Path $root 'LaunchTest.exe'
+    Add-Type -TypeDefinition 'public static class LaunchFixture { public static void Main() { System.Threading.Thread.Sleep(120000); } }' -Language CSharp -OutputAssembly $fixtureExe -OutputType ConsoleApplication
+    $launchZip = Join-Path $root 'launch-test.zip'
+    $zip = [IO.Compression.ZipFile]::Open($launchZip,[IO.Compression.ZipArchiveMode]::Create)
+    try { $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$fixtureExe,'LaunchTest.exe') } finally { $zip.Dispose() }
+    $launchDirectory = Join-Path $root 'LaunchTest'
+    $launchState = Run-Operation install $launchZip 'v1' $launchDirectory $false '' 'LaunchTest.exe'
+    $child = Start-Process -FilePath $launchState.executable -PassThru
+    try {
+        $state = Run-Operation launch '' '' $launchDirectory
+        Assert ($state.running -and @($state.processIds) -contains $child.Id) 'Running executable PID not identified'
+        Run-Operation uninstall '' '' $launchDirectory $true '' 'LaunchTest.exe' 'Close the portable application'
+    } finally {
+        if (!$child.HasExited) { $child.Kill(); $child.WaitForExit() }
+        $child.Dispose()
+    }
+    $state = Run-Operation launch '' '' $launchDirectory
+    Assert (!$state.running -and @($state.processIds).Count -eq 0) 'Exited executable still detected'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

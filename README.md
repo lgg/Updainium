@@ -283,3 +283,5 @@ If the catalog cannot be read or validated, automatic writes are blocked. Restor
 Release publication requires a successful manual Verify workflow run for the exact source commit. The run ID is supplied to Publish release; screenshots or an old issue label alone are not authorization.
 
 For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
+
+Installed applications expose a separate Open action. On Windows, managed portable applications are checked by executable path: an existing visible window is restored and focused when Windows permits it; an already running background-only application is not started again. Release errors are shown in the detail view rather than looking like an unchecked repository.

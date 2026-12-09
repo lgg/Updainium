@@ -18,6 +18,8 @@ pub mod external_store;
 mod github;
 mod process;
 mod portable;
+#[cfg(windows)]
+mod window_focus;
 use sha2::{Digest, Sha256};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},

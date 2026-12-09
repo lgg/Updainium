@@ -10,6 +10,8 @@ pub struct PortableState {
     is_self: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    process_ids: Vec<u32>,
 }
 
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, Weak}};
@@ -133,7 +135,7 @@ fn current_portable_state(directory: &str, source_url: &str) -> Result<Option<Po
                 return Err("The running portable package was built from a different repository.".into());
             }
             return Ok(Some(PortableState { version: Some(info.version), executable: Some(info.executable), rollback: false,
-                is_self: Some(true), running: Some(true) }));
+                is_self: Some(true), running: Some(true), process_ids: Vec::new() }));
         }
     }
     #[cfg(not(windows))]
@@ -257,9 +259,18 @@ pub async fn portable_uninstall(directory: String, source_id: String, source_url
 }
 
 #[tauri::command]
-pub async fn portable_launch(directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<bool, String> {
+pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if current_portable_state(&directory, &source_url)?.is_some() { return Ok(false); }
+        if current_portable_state(&directory, &source_url)?.is_some() {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                window.show().map_err(|e| e.to_string())?;
+                window.unminimize().map_err(|e| e.to_string())?;
+                window.set_focus().map_err(|e| e.to_string())?;
+                return Ok("focused");
+            }
+            return Ok("running");
+        }
         let arguments = launch_arguments.as_deref().map(crate::process::parse_launch_arguments).transpose()?.unwrap_or_default();
         let environment = launch_environment.as_deref().map(crate::process::parse_launch_environment).transpose()?.unwrap_or_default();
         crate::external::repository_url(&source_url)?;
@@ -268,8 +279,14 @@ pub async fn portable_launch(directory: String, source_id: String, source_url: S
         let state = run_locked(serde_json::json!({
             "operation": "launch", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
         }))?;
-        if state.running == Some(true) { return Ok(false); }
         let executable = state.executable.ok_or("Portable executable is not installed.")?;
+        if state.running == Some(true) {
+            #[cfg(windows)]
+            if crate::window_focus::focus_existing(&state.process_ids, std::path::Path::new(&executable)) {
+                return Ok("focused");
+            }
+            return Ok("running");
+        }
         let path = std::path::Path::new(&executable);
         let mut command = std::process::Command::new(path);
         if let Some(parent) = path.parent() { command.current_dir(parent); }
@@ -278,7 +295,7 @@ pub async fn portable_launch(directory: String, source_id: String, source_url: S
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn().map_err(|e| e.to_string())?;
         std::thread::spawn(move || { let _ = child.wait(); });
-        Ok(true)
+        Ok("launched")
     }).await.map_err(|e| e.to_string())?
 }
 
