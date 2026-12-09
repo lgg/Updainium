@@ -11,7 +11,9 @@ pub struct PackageOperations{plan:Mutex<Option<StoredPlan>>,operation:Mutex<()>}
 #[serde(rename_all="camelCase")]
 pub struct ResultState{pub outcome:&'static str,pub installed_version:Option<String>,pub message:&'static str}
 fn operation_args(p:&PackageIdentity,action:&str)->Result<Vec<String>,String>{
-    match p.manager.as_str(){"flatpak"=>flatpak::mutation_args(p,action),"winget"=>winget::mutation_args(p,action),_=>Err("Native changes are unavailable for this adapter.".into())}
+    let a=adapter(&p.manager)?;
+    let mutation=a.mutation.ok_or("Native changes are unavailable for this adapter.")?;
+    mutation(p,action)
 }
 fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),String>{
     let text=crate::external_store::read_settings(dir)?.ok_or("Library unavailable.")?;
@@ -33,9 +35,9 @@ fn checked_source(dir:&Path,identity:&PackageIdentity,action:&str)->Result<(),St
     }
     Ok(())
 }
-fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
-    if !enabled.iter().any(|id|id==&identity.manager){return Err("Package manager is disabled on this device.".into());}
-    if identity.manager=="flatpak"&&std::env::consts::OS=="linux"{let exe=runner::find(&["flatpak"]).ok_or("Flatpak unavailable.")?;return flatpak::observed(&exe,identity);}
+pub(super) fn observed(identity:&PackageIdentity,enabled:&[String])->Result<Option<String>,String>{
+    let (a,exe)=active_adapter(&identity.manager,enabled)?;
+    if let Some(observe)=a.observe{return observe(&exe,identity);}
     Ok(inventory(&identity.manager,enabled)?.into_iter().find(|row|row.identity==*identity).map(|row|row.version))
 }
 fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,String>{
@@ -45,10 +47,10 @@ fn plan_for(dir:&Path,identity:PackageIdentity,action:String)->Result<Plan,Strin
     let from=observed(&identity,&enabled)?;
     if (action=="install"&&from.is_some())||(action!="install"&&from.is_none()){return Err("Package installation state does not match the requested action.".into());}
     if action=="install"{
-        // WinGet export is partial; absence does not prove that installing won't affect an existing app.
-        if identity.manager!="flatpak"{return Err("New WinGet installations require stronger installed identity detection.".into());}
-        let exe=runner::find(&["flatpak"]).ok_or("Flatpak unavailable.")?;
-        if !flatpak::search(&exe,&identity.id.to_ascii_lowercase())?.iter().any(|row|row.identity==identity){return Err("Exact package not found in the selected remote and scope.".into());}
+        let (a,exe)=active_adapter(&identity.manager,&enabled)?;
+        if a.observe.is_none(){return Err("New installations require exact installed identity detection.".into());}
+        let search=a.search.ok_or("Installation requires exact remote lookup.")?;
+        if !search(&exe,&identity.id.to_ascii_lowercase())?.iter().any(|row|row.identity==identity){return Err("Exact package not found in the selected remote and scope.".into());}
     }
     // The token is an in-process one-time plan identifier, not a credential.
     let token=format!("{}-{}-{}",std::process::id(),crate::external_store::now_ms(),PLAN_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
@@ -79,7 +81,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
         let enabled=enabled_from_settings(&dir)?;
         let from=observed(&p.identity,&enabled)?;
         if from!=p.from{return Err("Installed version changed. Review a new plan.".into());}
-        let exe=match p.identity.manager.as_str(){"flatpak"=>runner::find(&["flatpak"]),"winget"=>runner::find(&["winget.exe"]),_=>None}.ok_or("Package manager executable is unavailable.")?;
+        let (a,exe)=active_adapter(&p.identity.manager,&enabled)?;
         let args=operation_args(&p.identity,&p.action)?;
         // Failures after starting a mutating process are ambiguous until its installed state can be checked.
         let success=runner::mutate(&exe,&args);
@@ -89,7 +91,7 @@ pub async fn package_manager_apply(app:tauri::AppHandle,token:String)->Result<Re
                 let verified=match p.action.as_str(){
                     "install"=>after.is_some(),
                     "update"=>after.is_some()&&after!=from,
-                    "uninstall"=>p.identity.manager=="flatpak"&&after.is_none(),
+                    "uninstall"=>a.observe.is_some()&&after.is_none(),
                     _=>false
                 };
                 Ok(ResultState{outcome:if verified{"completed"}else{"reconciliation-required"},installed_version:after,message:if verified{"Native operation verified."}else{"Native process exited, but the expected package state was not verified."}})

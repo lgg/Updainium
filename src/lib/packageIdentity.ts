@@ -7,7 +7,7 @@ const atom=(s:unknown):s is string=>typeof s==="string"&&/^[a-z0-9][a-z0-9._+:/@
 export function validPackageIdentity(value:unknown):value is PackageIdentity{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const p=value as Record<string,unknown>;
-  return Object.keys(p).length===4&&managerIds.includes(p.manager as ManagerId)&&atom(p.id)&&atom(p.source)&&["user","system","unknown"].includes(String(p.scope));
+  return Object.keys(p).length===4&&managerIds.includes(p.manager as ManagerId)&&atom(p.id)&&atom(p.source)&&typeof p.scope==="string"&&["user","system","unknown"].includes(p.scope);
 }
 export function packageUrl(p:PackageIdentity):string{
   if(!validPackageIdentity(p))throw new Error("Invalid package identity.");

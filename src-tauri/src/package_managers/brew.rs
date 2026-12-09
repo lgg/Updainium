@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list)};
+pub const ADAPTER:Adapter=Adapter{id:"brew",name:"Homebrew",os:"macos",executables:&["brew"],inventory:Some(list),search:None,observe:None,mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{parse(&query(exe,&["info","--json=v2","--installed"])? )}
 fn parse(text:&str)->Result<Vec<InstalledPackage>,String>{
     let root:serde_json::Value=serde_json::from_str(text).map_err(|_|"Invalid Homebrew inventory JSON.")?;

@@ -25,8 +25,37 @@ pub struct InstalledPackage{pub identity:PackageIdentity,pub version:String}
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ManagerInfo{pub id:&'static str,pub name:&'static str,pub available:bool,pub enabled:bool,pub inventory:bool,pub search:bool,pub contract_version:u32}
-pub struct Adapter{pub id:&'static str,pub name:&'static str,pub os:&'static str,pub executables:&'static [&'static str],pub inventory:Option<fn(&Path)->Result<Vec<InstalledPackage>,String>>}
+type InventoryFn=fn(&Path)->Result<Vec<InstalledPackage>,String>;
+type SearchFn=fn(&Path,&str)->Result<Vec<InstalledPackage>,String>;
+type ObserveFn=fn(&Path,&PackageIdentity)->Result<Option<String>,String>;
+type MutationFn=fn(&PackageIdentity,&str)->Result<Vec<String>,String>;
+pub struct Adapter{pub id:&'static str,pub name:&'static str,pub os:&'static str,pub executables:&'static [&'static str],pub inventory:Option<InventoryFn>,pub search:Option<SearchFn>,pub observe:Option<ObserveFn>,pub mutation:Option<MutationFn>}
 fn adapters()->Vec<Adapter>{vec![winget::ADAPTER,winget::STORE,scoop::ADAPTER,chocolatey::ADAPTER,brew::ADAPTER,flatpak::ADAPTER,snap::ADAPTER,apt::ADAPTER,dnf::ADAPTER,pacman::ADAPTER,aur::ADAPTER,macports::ADAPTER]}
+fn adapter(manager:&str)->Result<Adapter,String>{
+    adapters().into_iter().find(|a|a.id==manager&&a.os==std::env::consts::OS).ok_or_else(||"Package manager is not supported on this platform.".into())
+}
+fn active_adapter(manager:&str,enabled:&[String])->Result<(Adapter,std::path::PathBuf),String>{
+    if !enabled.iter().any(|id|id==manager){return Err("Enable the package manager on this device first.".into());}
+    let a=adapter(manager)?;
+    let exe=runner::find(a.executables).ok_or("Package manager executable is unavailable.")?;
+    Ok((a,exe))
+}
+pub fn search(manager:&str,enabled:&[String],term:&str)->Result<Vec<InstalledPackage>,String>{
+    let term=term.trim().to_ascii_lowercase();
+    if term.len()<2||term.len()>128||term.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
+    let (a,exe)=active_adapter(manager,enabled)?;
+    let search=a.search.ok_or("Search is not available for this adapter.")?;
+    search(&exe,&term)
+}
+#[tauri::command]
+pub fn package_manager_actions(app:tauri::AppHandle,identity:PackageIdentity)->Result<Vec<String>,String>{
+    if !valid_identity(&identity){return Err("Invalid package identity.".into());}
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    let enabled=enabled_from_settings(&dir)?;
+    let Ok((a,_))=active_adapter(&identity.manager,&enabled) else{return Ok(vec![])};
+    let Some(mutation)=a.mutation else{return Ok(vec![])};
+    Ok(["install","update","uninstall"].into_iter().filter(|action|mutation(&identity,action).is_ok()&&(*action!="install"||a.search.is_some()&&a.observe.is_some())).map(str::to_owned).collect())
+}
 fn atom(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+:/@".contains(&b))&&!s.contains("..")&&!s.contains("://")}
 pub fn valid_identity(p:&PackageIdentity)->bool{
     adapters().iter().any(|a|a.id==p.manager)&&atom(&p.source)&&atom(&p.id)&&matches!(p.scope.as_str(),"user"|"system"|"unknown")
@@ -44,13 +73,11 @@ pub fn enabled_from_settings(dir:&Path)->Result<Vec<String>,String>{
     Ok(root["plugins"]["packageManagers"]["enabled"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned)).collect())
 }
 pub fn discover(enabled:&[String])->Vec<ManagerInfo>{
-    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.id=="flatpak",contract_version:CONTRACT_VERSION}).collect()
+    adapters().into_iter().filter(|a|a.os==std::env::consts::OS).map(|a|ManagerInfo{id:a.id,name:a.name,available:runner::find(a.executables).is_some(),enabled:enabled.iter().any(|id|id==a.id),inventory:a.inventory.is_some(),search:a.search.is_some(),contract_version:CONTRACT_VERSION}).collect()
 }
 pub fn inventory(manager:&str,enabled:&[String])->Result<Vec<InstalledPackage>,String>{
-    if !enabled.iter().any(|s|s==manager){return Err("Enable this package manager on this device first.".into());}
-    let adapter=adapters().into_iter().find(|a|a.id==manager&&a.os==std::env::consts::OS).ok_or("Package manager is not supported on this platform.")?;
+    let (adapter,exe)=active_adapter(manager,enabled)?;
     let list=adapter.inventory.ok_or("Reliable inventory is not implemented for this manager.")?;
-    let exe=runner::find(adapter.executables).ok_or("Package manager executable is not available.")?;
     let mut result=list(&exe)?;
     if result.len()>20_000{return Err("Package inventory exceeds the limit.".into());}
     result.sort_by(|a,b|(&a.identity.source,&a.identity.scope,&a.identity.id).cmp(&(&b.identity.source,&b.identity.scope,&b.identity.id)));
@@ -73,8 +100,9 @@ pub async fn package_manager_inventory(app:tauri::AppHandle,manager:String)->Res
 #[tauri::command]
 pub async fn package_manager_installed(app:tauri::AppHandle,identity:PackageIdentity)->Result<Option<String>,String>{
     if !valid_identity(&identity){return Err("Invalid package identity.".into());}
-    let items=package_manager_inventory(app,identity.manager.clone()).await?;
-    Ok(items.into_iter().find(|item|item.identity==identity).map(|item|item.version))
+    let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
+    let enabled=enabled_from_settings(&dir)?;
+    tauri::async_runtime::spawn_blocking(move||operations::observed(&identity,&enabled)).await.map_err(|_|"Package observation failed.")?
 }
 #[cfg(test)]
 mod tests{
@@ -89,12 +117,5 @@ pub use operations::PackageOperations;
 pub async fn package_manager_search(app:tauri::AppHandle,manager:String,query:String)->Result<Vec<InstalledPackage>,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Cannot locate settings.")?;
     let enabled=enabled_from_settings(&dir)?;
-    if !enabled.iter().any(|id|id==&manager){return Err("Enable the package manager on this device first.".into());}
-    if manager!="flatpak"||std::env::consts::OS!="linux"{return Err("Search is not available for this adapter.".into());}
-    let query=query.trim().to_ascii_lowercase();
-    if query.len()<2||query.len()>128||query.chars().any(char::is_control){return Err("Enter a search term of 2–128 bytes.".into());}
-    tauri::async_runtime::spawn_blocking(move||{
-        let exe=runner::find(&["flatpak"]).ok_or("Flatpak executable is not available.")?;
-        flatpak::search(&exe,&query)
-    }).await.map_err(|_|"Package search task failed.")?
+    tauri::async_runtime::spawn_blocking(move||search(&manager,&enabled,&query)).await.map_err(|_|"Package search task failed.")?
 }

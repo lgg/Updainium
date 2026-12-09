@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list)};
+pub const ADAPTER:Adapter=Adapter{id:"chocolatey",name:"Chocolatey",os:"windows",executables:&["choco.exe"],inventory:Some(list),search:None,observe:None,mutation:None};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{
     let version=query(exe,&["--version"])?;
     let major=version.trim().split('.').next().and_then(|v|v.parse::<u32>().ok()).ok_or("Unknown Chocolatey version.")?;

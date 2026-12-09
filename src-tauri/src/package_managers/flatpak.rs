@@ -1,5 +1,5 @@
 use super::*;
-pub const ADAPTER:Adapter=Adapter{id:"flatpak",name:"Flatpak",os:"linux",executables:&["flatpak"],inventory:Some(list)};
+pub const ADAPTER:Adapter=Adapter{id:"flatpak",name:"Flatpak",os:"linux",executables:&["flatpak"],inventory:Some(list),search:Some(search),observe:Some(observed),mutation:Some(mutation_args)};
 fn list(exe:&Path)->Result<Vec<InstalledPackage>,String>{
     let mut result=vec![];
     for scope in ["user","system"]{

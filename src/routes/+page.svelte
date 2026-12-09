@@ -368,6 +368,15 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
       }),
   );
   const selectedSource = $derived(sources.find((source) => source.id === selectedSourceId));
+  let nativeActions=$state<string[]>([]);
+  $effect(()=>{
+    const identity=selectedSource?.package;
+    nativeActions=[];
+    if(!identity)return;
+    let active=true;
+    void invoke<string[]>("package_manager_actions",{identity}).then(actions=>{if(active)nativeActions=actions;}).catch(()=>{});
+    return ()=>{active=false;};
+  });
 
   function formatSha256(value: string): string {
     return value.toUpperCase().replace(/(..)/g, "$1:").replace(/:$/, "");
@@ -3105,9 +3114,11 @@ const downloadStatusLabel = $derived(
           <h1 id="package-title">{pkg.id}</h1>
           <p>{pkg.manager} · {pkg.source} · {pkg.scope}</p>
           <p>{t("packageManagers.installed")}: {installedVersions[selectedSource.id]??t("packageManagers.unknown")}</p>
-          {#if (pkg.manager==="flatpak"&&pkg.scope==="user")||(pkg.manager==="winget"&&pkg.scope!=="unknown")}
-            {#if installedVersions[selectedSource.id]}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"update")}>{t("packageManagers.nativeUpdate")}</button><button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"uninstall")}>{t("packageManagers.nativeUninstall")}</button>
-            {:else if pkg.manager==="flatpak"&&installedVersions[selectedSource.id]===null}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"install")}>{t("packageManagers.nativeInstall")}</button>{/if}
+          {#if nativeActions.length}
+            {#if installedVersions[selectedSource.id]}
+              {#if nativeActions.includes("update")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"update")}>{t("packageManagers.nativeUpdate")}</button>{/if}
+              {#if nativeActions.includes("uninstall")}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"uninstall")}>{t("packageManagers.nativeUninstall")}</button>{/if}
+            {:else if nativeActions.includes("install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={anyOperationInFlight()||Boolean(unresolvedInstaller())} onclick={()=>nativePackageAction(selectedSource!,"install")}>{t("packageManagers.nativeInstall")}</button>{/if}
           {:else}<p>{t("packageManagers.inventoryOnly")}</p>{/if}
           <button type="button" disabled={installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>refreshSource(selectedSource!)}>{t("packageManagers.refresh")}</button>
           <button type="button" disabled={anyOperationInFlight()} onclick={()=>removeSource(selectedSource!)}>{t("packageManagers.removeTracking")}</button>

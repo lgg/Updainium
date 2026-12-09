@@ -319,6 +319,7 @@ pub fn run() {
             package_managers::package_manager_inventory,
             package_managers::package_manager_installed,
             package_managers::package_manager_search,
+            package_managers::package_manager_actions,
             package_managers::operations::package_manager_plan,
             package_managers::operations::package_manager_apply,
             get_platform,

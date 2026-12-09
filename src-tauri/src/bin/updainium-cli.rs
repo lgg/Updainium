@@ -1,7 +1,7 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
 use updainium_lib::{external::{self,Cli}, external_store};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  managers [--json]\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  managers [--json]\n  packages MANAGER [--json]\n  package-search MANAGER QUERY [--json]\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
 fn gui_path(current: &Path) -> Result<PathBuf,String> {
     if let Some(override_path) = std::env::var_os("UPDAINIUM_GUI") {
@@ -106,6 +106,21 @@ fn main() -> ExitCode {
             Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
         }
     }
+    if matches!(args.first().map(String::as_str),Some("packages"|"package-search")){
+        let data=match args.as_slice(){
+            [verb,manager] if verb=="packages"=>Some((manager.as_str(),None)),
+            [verb,manager,flag] if verb=="packages"&&flag=="--json"=>Some((manager.as_str(),None)),
+            [verb,manager,term] if verb=="package-search"=>Some((manager.as_str(),Some(term.as_str()))),
+            [verb,manager,term,flag] if verb=="package-search"&&flag=="--json"=>Some((manager.as_str(),Some(term.as_str()))),
+            _=>None,
+        };
+        let Some((manager,term))=data else{eprintln!("Invalid package query. See --help.");return ExitCode::from(2);};
+        use updainium_lib::package_managers as pm;
+        match external_store::config_dir().and_then(|dir|pm::enabled_from_settings(&dir)).and_then(|enabled|match term{Some(term)=>pm::search(manager,&enabled,term),None=>pm::inventory(manager,&enabled)}){
+            Ok(items)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"packages":items}));return ExitCode::SUCCESS;}
+            Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
+        }
+    }
     let command = match external::parse_cli(&args) {
         Ok(cmd) => cmd,
         Err(err) => { eprintln!("{err}"); return ExitCode::from(2); }
@@ -114,7 +129,7 @@ fn main() -> ExitCode {
         Cli::Help => println!("{HELP}"),
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
-            "scheme":"updainium","readOnly":["list","updates","status"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings"],
+            "scheme":"updainium","readOnly":["list","updates","status","managers","packages","package-search"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings"],
             "portable":cfg!(windows),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {

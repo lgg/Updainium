@@ -50,5 +50,7 @@ export async function tickGistSync(manual=false):Promise<void>{
     }
     const result=await runSync(config,{now:Date.now,local:localBackupContent,read:()=>read(config.gistId,config.login),write:async(content,revision)=>{await invoke("github_write_backup",{id:config.gistId,content,isPublic:config.public,expectedRevision:revision});},current});
     if(current())await setSetting("plugins.gistSync",result);
+  }catch{
+    if(current())await setSetting("plugins.gistSync",{...config,lastAttempt:Date.now(),failures:Math.min(config.failures+1,12),status:"error",error:"Synchronization could not finish. Check account, connection or backup format."});
   }finally{gistSyncState.busy=false;}
 }
