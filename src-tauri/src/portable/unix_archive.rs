@@ -197,13 +197,14 @@ fn read_manifest(root:&Path,url:&str)->Result<Manifest,String>{
 fn write_manifest(root:&Path,m:&Manifest)->Result<(),String>{validate_manifest(m,root,&m.source_url)?;write_atomic(&root.join(MARKER),&serde_json::to_vec(m).map_err(|e|e.to_string())?)}
 fn package_dir(store:&Path,digest:&str)->PathBuf{store.join(digest)}
 fn stage_dir(store:&Path,digest:&str)->PathBuf{store.join(format!(".stage-{digest}"))}
-fn inventory(root:&Path,deadline:Instant)->Result<Vec<TreeEntry>,String>{
+fn inventory(root:&Path,deadline:Instant)->Result<Vec<TreeEntry>,String>{inventory_control(root,deadline,&||Ok(()))}
+fn inventory_control(root:&Path,deadline:Instant,control:&impl Fn()->Result<(),String>)->Result<Vec<TreeEntry>,String>{
     let dev=fs::symlink_metadata(root).map_err(|e|e.to_string())?.dev();owned_dir(root,dev)?;let user=uid()?;
     let mut stack=vec![root.to_path_buf()];let mut out=Vec::new();let mut bytes=0u64;
     while let Some(dir)=stack.pop(){
-        check(deadline)?;owned_dir(&dir,dev)?;
+        control()?;check(deadline)?;owned_dir(&dir,dev)?;
         for entry in fs::read_dir(&dir).map_err(|e|e.to_string())?{
-            check(deadline)?;if out.len()>=MAX_ENTRIES{return Err("Archive tree entry limit exceeded.".into());}
+            control()?;check(deadline)?;if out.len()>=MAX_ENTRIES{return Err("Archive tree entry limit exceeded.".into());}
             let entry=entry.map_err(|e|e.to_string())?;let path=entry.path();
             let rel=path_text(path.strip_prefix(root).map_err(|_|"Invalid package path.")?)?.to_owned();relative(&rel)?;
             let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
@@ -212,7 +213,7 @@ fn inventory(root:&Path,deadline:Instant)->Result<Vec<TreeEntry>,String>{
             else if m.is_file()&&m.nlink()==1{
                 if bytes.saturating_add(m.len())>MAX_BYTES{return Err("Archive hash budget exceeded.".into());}
                 let mut file=crate::open_regular_file(&path)?;let mut sha=Sha256::new();let mut buffer=[0u8;65536];let mut count=0u64;
-                loop{check(deadline)?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}count+=n as u64;bytes+=n as u64;if count>m.len()||bytes>MAX_BYTES{return Err("Package file changed.".into());}sha.update(&buffer[..n]);}
+                loop{control()?;check(deadline)?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}count+=n as u64;bytes+=n as u64;if count>m.len()||bytes>MAX_BYTES{return Err("Package file changed.".into());}sha.update(&buffer[..n]);}
                 if count!=m.len()||file.metadata().map_err(|e|e.to_string())?.modified().ok()!=m.modified().ok(){return Err("Package file changed.".into());}
                 out.push(TreeEntry{path:rel,directory:false,bytes:count,digest:Some(format!("{:x}",sha.finalize())),executable:m.mode()&0o100!=0});
             }else{return Err("Package contains a special file or hard link.".into());}
@@ -404,6 +405,10 @@ mod dmg{
     }
 }
 fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,launch:&str,deadline:Instant)->Result<Package,String>{
+    prepare_control(store,archive,digest_value,version,format,launch,deadline,&||Ok(()))
+}
+fn prepare_control(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,launch:&str,deadline:Instant,control:&impl Fn()->Result<(),String>)->Result<Package,String>{
+    control()?;
     let stage=stage_dir(store,digest_value);
     fs::DirBuilder::new().mode(0o700).create(&stage).map_err(|_|"Archive staging already exists or could not be created; review the interrupted stage.")?;
     let payload=stage.join("payload");
@@ -411,14 +416,14 @@ fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,
         fs::create_dir(&payload).map_err(|e|e.to_string())?;
         #[cfg(target_os="macos")]
         if format=="dmg"{dmg::extract(archive,&stage,&payload,digest_value,launch,deadline)?;}else{
-            crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||check(deadline).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
+            crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||control().and_then(|_|check(deadline)).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
         }
         #[cfg(target_os="linux")]
-        crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||check(deadline).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
-        let entries=inventory(&payload,deadline)?;
+        crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||control().and_then(|_|check(deadline)).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
+        let entries=inventory_control(&payload,deadline,control)?;
         launch_evidence(&payload,launch,deadline)?;
         let bytes=entries.iter().map(|e|e.bytes).sum::<u64>();
-        for e in &entries{fs::File::open(payload.join(relative(&e.path)?)).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;}
+        for e in &entries{control()?;check(deadline)?;fs::File::open(payload.join(relative(&e.path)?)).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;}
         fs::File::open(&payload).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
         let tree=Tree{schema:1,launch:launch.into(),entries};
         let raw=serde_json::to_vec(&tree).map_err(|e|e.to_string())?;
@@ -430,6 +435,42 @@ fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,
         if format=="dmg"&&(fs::symlink_metadata(stage.join("mount")).is_ok()||stage.join("attach.plist").exists()||stage.join("attach-request").exists()){return result;}
         let _=fs::remove_dir_all(&stage);
     }result
+}
+fn compare_import_trees(expected:&[TreeEntry],observed:&[TreeEntry])->Result<(Vec<String>,Vec<String>),String>{
+    let known=expected.iter().map(|e|(e.path.as_str(),e)).collect::<BTreeMap<_,_>>();
+    let actual=observed.iter().map(|e|(e.path.as_str(),e)).collect::<BTreeMap<_,_>>();
+    if known.len()!=expected.len()||actual.len()!=observed.len()||expected.is_empty(){return Err("Invalid or ambiguous import tree.".into());}
+    for e in expected{
+        if actual.get(e.path.as_str()).copied()!=Some(e){return Err(format!("Existing package path differs: {}. Leave the installation tracking-only.",e.path));}
+    }
+    Ok((expected.iter().filter(|e|!e.directory).map(|e|e.path.clone()).collect(),observed.iter().filter(|e|!known.contains_key(e.path.as_str())).map(|e|e.path.clone()).collect()))
+}
+pub(crate) fn review_import(original:&Path,archive:&Path,cache:&Path,checksum:&str,version:&str,format:&str,launch:&str,deadline:Instant,control:&impl Fn()->Result<(),String>)->Result<crate::adoption::ImportEvidence,String>{
+    if !valid_digest(checksum)||!valid_version(version)||!format_allowed(format)||relative(launch).is_err(){return Err("Invalid import package identity.".into());}
+    control()?;
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
+    let scratch=cache.join(format!(".updainium-import-{}-{nonce}",std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&scratch).map_err(|e|e.to_string())?;
+    let result=(||->Result<crate::adoption::ImportEvidence,String>{
+        let package=prepare_control(&scratch,archive,checksum,version,format,launch,deadline,control)?;
+        let expected=read_tree(&stage_dir(&scratch,checksum),&package)?.entries;
+        let observed=inventory_control(original,deadline,control)?;
+        let (owned,extra)=compare_import_trees(&expected,&observed)?;
+        launch_evidence(original,launch,deadline)?;
+        control()?;
+        let fingerprint=digest(&serde_json::to_vec(&(package.tree_digest,&observed)).map_err(|e|e.to_string())?);
+        Ok(crate::adoption::ImportEvidence{owned_count:owned.len(),extra_count:extra.len(),owned_sample:owned.into_iter().take(100).collect(),extra_sample:extra.into_iter().take(100).collect(),fingerprint})
+    })();
+    // Never recursively remove a stage that may contain an attached disk image.
+    #[cfg(target_os="macos")]
+    {
+        let stage=stage_dir(&scratch,checksum);
+        if ["mount","attach-request","attach.plist"].iter().any(|name|fs::symlink_metadata(stage.join(name)).is_ok())||reject_nested_mounts(&scratch).is_err(){return Err(format!("Import staging retained for native mount recovery: {}",scratch.display()));}
+    }
+    #[cfg(target_os="linux")]
+    super::appimage::reject_nested_mounts(&scratch)?;
+    fs::remove_dir_all(&scratch).map_err(|e|format!("Could not clear private import staging: {e}"))?;
+    result
 }
 fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Result<(),String>{
     let dir=package_dir(store,&p.digest);
@@ -681,6 +722,14 @@ pub(crate) fn storage_info(raw:&str,url:&str,deadline:Instant)->Result<StorageIn
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn import_tree_requires_exact_package_paths_and_identifies_extras(){
+        let entry=TreeEntry{path:"app".into(),directory:false,bytes:2,digest:Some("a".repeat(64)),executable:true};
+        let extra=TreeEntry{path:"settings".into(),directory:false,bytes:1,digest:Some("b".repeat(64)),executable:false};
+        assert_eq!(compare_import_trees(&[entry.clone()],&[entry.clone(),extra]).unwrap(),(vec!["app".to_owned()],vec!["settings".to_owned()]));
+        assert!(compare_import_trees(&[entry.clone()],&[]).is_err());
+        assert!(compare_import_trees(&[entry.clone()],&[TreeEntry{executable:false,..entry.clone()}]).is_err());
+        assert!(compare_import_trees(&[entry.clone()],&[entry.clone(),entry]).is_err());
+    }
     fn p(c:&str,bytes:u64)->Package{Package{digest:c.repeat(64),version:c.into(),format:"zip".into(),launch:if cfg!(target_os="macos"){"App.app".into()}else{"app".into()},tree_digest:"a".repeat(64),bytes}}
     #[test]fn retention_keeps_newest_rollback_even_over_budget(){let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:"/home/user/app".into(),current:None,packages:vec![],retired:vec![],pending:None};promote(&mut m,p("a",2<<30),2,1);promote(&mut m,p("b",2<<30),2,1);promote(&mut m,p("c",2<<30),2,1);assert_eq!(m.packages.len(),2);assert_eq!(m.retired[0].digest,"a".repeat(64));}
     #[cfg(target_os="linux")]

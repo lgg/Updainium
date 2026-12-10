@@ -160,6 +160,28 @@ fn verified(path:&Path,digest:&str)->Result<bool,String>{
     loop{if Instant::now()>=deadline{return Err("AppImage verification timed out.".into());}let n=file.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}bytes+=n as u64;if bytes>MAX_BYTES||bytes>meta.len(){return Err("AppImage changed during verification.".into());}sha.update(&buf[..n]);}
     Ok(bytes==meta.len()&&format!("{:x}",sha.finalize())==digest)
 }
+pub(crate) fn review_import(original:&Path,archive:&Path,expected:&str,deadline:Instant,control:&impl Fn()->Result<(),String>)->Result<crate::adoption::ImportEvidence,String>{
+    let hash=|path:&Path,local:bool|->Result<String,String>{
+        control()?;
+        let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !m.is_file()||m.nlink()!=1||m.uid()!=user_id()?||m.mode()&0o7022!=0||m.len()>MAX_BYTES||local&&m.mode()&0o100==0{return Err("Unsafe or non-executable AppImage file.".into());}
+        let mut file=crate::open_regular_file(path)?;
+        let opened=file.metadata().map_err(|e|e.to_string())?;
+        if opened.ino()!=m.ino()||opened.dev()!=m.dev(){return Err("AppImage changed during review.".into());}
+        let mut header=[0u8;20];file.read_exact(&mut header).map_err(|e|e.to_string())?;
+        if !header_valid(&header){return Err("Unsupported AppImage architecture or format.".into());}
+        let mut sha=Sha256::new();sha.update(header);let mut bytes=20u64;let mut buf=[0u8;65536];
+        loop{control()?;if Instant::now()>=deadline{return Err("AppImage import timed out.".into());}
+            let n=file.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}bytes+=n as u64;
+            if bytes>m.len()||bytes>MAX_BYTES{return Err("AppImage changed during review.".into());}sha.update(&buf[..n]);}
+        let after=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if bytes!=m.len()||after.ino()!=m.ino()||after.dev()!=m.dev()||after.mtime()!=m.mtime()||after.mtime_nsec()!=m.mtime_nsec(){return Err("AppImage changed during review.".into());}
+        Ok(format!("{:x}",sha.finalize()))
+    };
+    if hash(original,true)?!=expected||hash(archive,false)?!=expected{return Err("Original or downloaded AppImage does not match the published checksum.".into());}
+    let name=original.file_name().and_then(|v|v.to_str()).ok_or("Invalid AppImage filename.")?;
+    Ok(crate::adoption::ImportEvidence{owned_count:1,extra_count:0,owned_sample:vec![name.into()],extra_sample:vec![],fingerprint:expected.into()})
+}
 fn stage(source:&Path,dest:&Path,digest:&str)->Result<(),String>{
     let mut input=crate::open_regular_file(source)?;let mut output=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dest).map_err(|e|e.to_string())?;
     let mut header=[0u8;20];input.read_exact(&mut header).map_err(|e|e.to_string())?;

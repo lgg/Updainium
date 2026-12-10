@@ -360,6 +360,8 @@ pub fn run() {
             adoption::portable_discovery,
             adoption::portable_adoption_preview,
             adoption::portable_adoption_commit,
+            adoption::portable_import_preview,
+            adoption::portable_import_commit,
             adoption::cancel_portable_adoption,
             shortcuts::shortcut_locations,
             shortcuts::shortcut_status,

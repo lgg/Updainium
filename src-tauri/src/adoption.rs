@@ -330,6 +330,120 @@ pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,sou
     #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory,revision,executable);Err("Managed ZIP adoption is currently Windows-only.".into())}
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ImportPreview{
+    original_path:String,directory:String,version:String,asset_extension:String,executable:Option<String>,
+    owned_count:usize,extra_count:usize,owned_sample:Vec<String>,extra_sample:Vec<String>,revision:String
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+pub(crate) struct ImportEvidence{
+    pub(crate) owned_count:usize,pub(crate) extra_count:usize,pub(crate) owned_sample:Vec<String>,pub(crate) extra_sample:Vec<String>,pub(crate) fingerprint:String
+}
+#[cfg(any(target_os="linux",target_os="macos"))]
+mod unix_import{
+    use super::*;
+    use std::{fs,path::{Path,PathBuf},time::{Instant,Duration}};
+    use serde_json::Value;
+    use sha2::{Sha256,Digest};
+    use tauri::Manager;
+    fn text(path:&Path)->Result<&str,String>{path.to_str().ok_or("Invalid Unicode import path.".into())}
+    fn overlaps(a:&Path,b:&Path)->bool{
+        #[cfg(target_os="macos")]
+        let (a,b)=(a.to_string_lossy().to_lowercase(),b.to_string_lossy().to_lowercase());
+        #[cfg(target_os="macos")]
+        let (a,b)=(Path::new(&a),Path::new(&b));
+        a==b||a.starts_with(b)||b.starts_with(a)
+    }
+    fn catalog(app:&tauri::AppHandle,id:&str,url:&str,original:&Path,dest:&Path)->Result<Value,String>{
+        if !crate::external::valid_id(id){return Err("Invalid tracked application ID.".into());}
+        crate::external::repository_url(url)?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let canonical=|p:&Path|fs::canonicalize(p).unwrap_or_else(|_|p.to_path_buf());
+        for path in [canonical(&config),canonical(&cache)]{
+            if overlaps(&path,original)||overlaps(&path,dest){return Err("Import paths overlap Updainium configuration or cache.".into());}
+        }
+        let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+        let data:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        if data["version"]!=1{return Err("Invalid catalog version.".into());}
+        let mut found=None;
+        for row in data["sources"].as_array().ok_or("Invalid catalog.")?{
+            if row["id"].as_str()==Some(id){
+                if found.is_some()||row["url"].as_str()!=Some(url)||row["trackingOnly"].as_bool()!=Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||!row["appIdentifier"].is_null(){return Err("Import requires an unregistered tracking-only source.".into());}
+                found=Some(row.clone());
+            }
+            if let Some(path)=row["portableDirectory"].as_str(){
+                let p=canonical(Path::new(path));
+                if overlaps(&p,original)||overlaps(&p,dest){return Err("Import overlaps another managed installation.".into());}
+            }
+        }
+        found.ok_or("Tracked source unavailable.".into())
+    }
+    pub(super) fn inspect(app:&tauri::AppHandle,id:&str,url:&str,original:&str,destination:&str,launch:Option<&str>,expected:Option<&str>,cancel:&AtomicBool)->Result<ImportPreview,String>{
+        let deadline=Instant::now()+Duration::from_secs(180);
+        let check=||if cancel.load(Ordering::Acquire){Err("Import cancelled.".to_owned())}else if Instant::now()>=deadline{Err("Import review timed out.".to_owned())}else{Ok(())};
+        check()?;
+        let dest=crate::portable::unix_review_root(destination)?;
+        crate::portable::ensure_not_current_directory(text(&dest)?)?;
+        let raw=Path::new(original);
+        let is_file=fs::symlink_metadata(raw).map_err(|e|e.to_string())?.is_file();
+        let original_root=if is_file{raw.parent().ok_or("Missing source parent.")?}else{raw};
+        let root=crate::portable::unix_review_root(text(original_root)?)?;
+        let original=if is_file{root.join(raw.file_name().ok_or("Missing source filename.")?)}else{root.clone()};
+        if original!=raw||fs::canonicalize(&original).map_err(|e|e.to_string())?!=original{return Err("Use an exact canonical existing path.".into());}
+        if overlaps(&root,&dest){return Err("Original and destination directories must not overlap.".into());}
+        if fs::read_dir(&dest).map_err(|e|e.to_string())?.next().is_some(){return Err("Choose an empty dedicated destination directory.".into());}
+        let transfers=app.state::<crate::DownloadsState>();
+        let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+        let row=catalog(app,id,url,&original,&dest)?;
+        let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|v|!v.is_empty()).ok_or("A downloaded release with published SHA-256 is required.");
+        let version=field("version")?;
+        if version.len()>256||version.chars().any(char::is_control)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||row["hashVerified"].as_bool()!=Some(true){return Err("A successful release check and verified published checksum are required.".into());}
+        let asset=field("assetName")?;
+        let lower=asset.to_ascii_lowercase();
+        let format=if cfg!(target_os="linux")&&lower.ends_with(".appimage"){"appimage"}else if lower.ends_with(".zip"){"zip"}else if cfg!(target_os="linux")&&lower.ends_with(".tar.gz"){"tar.gz"}else if cfg!(target_os="macos")&&lower.ends_with(".dmg"){"dmg"}else{return Err("Unsupported managed import format.".into());};
+        if (format=="appimage")!=is_file{return Err("Select an AppImage file or the exact extracted archive directory, as appropriate.".into());}
+        let launch=if format=="appimage"{
+            if launch.is_some_and(|v|!v.is_empty()){return Err("AppImage launch path is determined by the verified package.".into());}None
+        }else{Some(launch.filter(|v|!v.is_empty()).ok_or("Enter the package-relative executable or bundle path.")?)};
+        let checksum=crate::normalize_expected_sha256(Some(field("sha256")?.to_owned()))?.ok_or("Missing published checksum.")?;
+        let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let archive=crate::cached_installer_path(&cache,Path::new(field("downloadPath")?))?;
+        let name=crate::verified_cache_name(field("assetUrl")?,asset,&checksum,Some(id))?;
+        if archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached package does not match the reviewed release.".into());}
+        let evidence=match format{
+            #[cfg(target_os="linux")]
+            "appimage"=>crate::portable::appimage::review_import(&original,&archive,&checksum,deadline,&check)?,
+            _=>crate::portable::unix_archive::review_import(&original,&archive,&cache,&checksum,version,format,launch.ok_or("Missing archive launch path.")?,deadline,&check)?,
+        };
+        check()?;
+        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,text(&original)?,text(&dest)?,version,field("assetUrl")?,asset,&checksum,launch,&evidence.fingerprint)).map_err(|e|e.to_string())?));
+        if let Some(expected)=expected{
+            if revision!=expected{return Err("Original installation or selected release changed; review again.".into());}
+            if catalog(app,id,url,&original,&dest)?!=row{return Err("Catalog changed during import; review again.".into());}
+            check()?;
+            crate::portable::install_verified_import(&dest,id,url,&archive,version,&checksum,launch)?;
+        }
+        Ok(ImportPreview{original_path:text(&original)?.into(),directory:text(&dest)?.into(),version:version.into(),asset_extension:format!(".{format}"),executable:launch.map(str::to_owned),owned_count:evidence.owned_count,extra_count:evidence.extra_count,owned_sample:evidence.owned_sample,extra_sample:evidence.extra_sample,revision})
+    }
+}
+#[tauri::command]
+pub async fn portable_import_preview(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,original:String,destination:String,executable:Option<String>)->Result<ImportPreview,String>{
+    #[cfg(any(target_os="linux",target_os="macos"))]{
+        let lease=Lease::acquire(request_id)?;
+        tauri::async_runtime::spawn_blocking(move||unix_import::inspect(&app,&source_id,&source_url,&original,&destination,executable.as_deref(),None,&lease.flag)).await.map_err(|_|"Import review worker failed.".to_owned())?
+    }
+    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,request_id,source_id,source_url,original,destination,executable);Err("Verified Unix import is unavailable on this platform.".into())}
+}
+#[tauri::command]
+pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,original:String,destination:String,executable:Option<String>,revision:String)->Result<ImportPreview,String>{
+    #[cfg(any(target_os="linux",target_os="macos"))]{
+        let lease=Lease::acquire(request_id)?;
+        tauri::async_runtime::spawn_blocking(move||unix_import::inspect(&app,&source_id,&source_url,&original,&destination,executable.as_deref(),Some(&revision),&lease.flag)).await.map_err(|_|"Import worker failed; review the destination.".to_owned())?
+    }
+    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,request_id,source_id,source_url,original,destination,executable,revision);Err("Verified Unix import is unavailable on this platform.".into())}
+}
 #[cfg(test)]mod discovery_tests{
     use super::*;
     #[test]fn targeted_discovery_uses_exact_filename_and_excludes_shared_roots(){
