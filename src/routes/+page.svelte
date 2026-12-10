@@ -17,6 +17,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
+  import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
+  import {parseResumeSessions, type ResumeSession} from "#lib/resumeSessions";
   import {observeNativePackage} from "#lib/nativeObservation";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
@@ -67,18 +69,6 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     received: number;
     total: number | null;
   };
-  type RunningAppStateEvent = {
-    running: boolean;
-    launchPath?: string | null;
-    isSelf: boolean;
-  };
-  type ResumeSession = {
-    wasRunning: boolean;
-    targetVersion: string;
-    launchPath?: string;
-    savedAt: number;
-  };
-
   const resumeStorageKey = "updainium.resume.v1";
   const architectures: { value: Architecture; label: string }[] = [
     { value: "auto", label: t("addApp.architectureAuto") },
@@ -361,8 +351,6 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         if (filterTag && !(organization.tags[source.id] ?? []).includes(filterTag)) return false;
         const ignored = isIgnored(source);
         if (primaryView === "ignored" && !ignored) return false;
-        if (primaryView === "all") {
-        }
         if (filterIntelOnly && !isIntelOnlySource(source)) return false;
         if (filterDiscontinued && !isDiscontinuedSource(source)) return false;
         if (filterCheckFailures && !hasCheckFailure(source)) return false;
@@ -1169,37 +1157,6 @@ const downloadStatusLabel = $derived(
     return source.repo.split("/").at(-1) ?? source.repo;
   }
 
-  function parseResumeSessions(saved: string | null): Record<string, ResumeSession | undefined> {
-    if (!saved) return {};
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(saved);
-    } catch {
-      return {};
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const result: Record<string, ResumeSession | undefined> = {};
-    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-      const session = value as Partial<ResumeSession> | null | undefined;
-      if (
-        typeof session === "object" &&
-        session !== null &&
-        typeof session.wasRunning === "boolean" &&
-        typeof session.targetVersion === "string" &&
-        typeof session.savedAt === "number" &&
-        (typeof session.launchPath === "string" || session.launchPath === undefined)
-      ) {
-        result[id] = {
-          wasRunning: session.wasRunning,
-          targetVersion: session.targetVersion,
-          launchPath: session.launchPath,
-          savedAt: session.savedAt,
-        };
-      }
-    }
-    return result;
-  }
-
   function saveResumeSession(source: TrackedSource, session: ResumeSession): void {
     resumeSessions = { ...resumeSessions, [source.id]: session };
   }
@@ -1210,63 +1167,13 @@ const downloadStatusLabel = $derived(
     resumeSessions = { ...resumeSessions };
   }
 
-  async function prepareUpdateSession(
-    source: TrackedSource,
-  ): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
-    const appName = appNameFor(source);
-    const baseSession: ResumeSession = {
-      wasRunning: false,
-      targetVersion: source.version,
-      savedAt: Date.now(),
-    };
-    if (!source.appIdentifier) return { ok: true, session: null };
-    try {
-      const state = await invoke<RunningAppStateEvent>("get_running_app_state", {
-        appName,
-        appIdentifier: source.appIdentifier,
-      });
-      if (state.isSelf) {
-        showSnackbar(
-          t("snackbar.updateSelfManual"),
-          7000,
-        );
-        return { ok: true, session: null };
-      }
-      if (!state.running) return { ok: true, session: null };
-      const exited = await invoke<boolean>("quit_running_app", {
-        appName,
-        appIdentifier: source.appIdentifier,
-      });
-      if (!exited) {
-        return {
-          ok: false,
-          message: t("errors.couldNotUpdateSelf", { appName }),
-        };
-      }
-      showSnackbar(t("snackbar.closedGracefully", { appName }), 4000);
-      return {
-        ok: true,
-        session: {
-          ...baseSession,
-          wasRunning: true,
-          launchPath: state.launchPath ?? undefined,
-        },
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        message: t("errors.couldNotCheckAppRunning", { appName, error: messageOf(error) }),
-      };
-    }
-  }
-
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
     const session = resumeSessions[source.id];
     if (source.trackingOnly || !session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
     if (anyOperationInFlight()) return;
     const installedVersion = installedVersions[source.id];
     if (Date.now()-session.savedAt > 24*60*60*1000) { deleteResumeSession(source.id); return; }
-    if (!installedVersion?.trim() || !versionsEqual(installedVersion, session.targetVersion)) return;
+    if (!installedVersion?.trim() || !versionsEqual(comparableInstalledVersion(source, installedVersion) ?? installedVersion, session.targetVersion)) return;
     resumeLaunching = true;
     try {
       const launched = await invoke<boolean>("open_installed_app", {
@@ -2733,86 +2640,17 @@ const downloadStatusLabel = $derived(
     return appCategories[sourceId]?.includes(category) ?? false;
   }
 
-  type BatchOperationResult = {
-    sourceId: string;
-    ok: boolean;
-    error?: string;
-    skipped?: boolean;
-    skipReason?: string;
-  };
-
-  type BatchOperationSummary = {
-    total: number;
-    completed: number;
-    failed: number;
-    skipped: number;
-    results: BatchOperationResult[];
-    summary: string;
-  };
-
-  async function runBatchOperation(
-    name: string,
-    ids: Set<string>,
-    operation: (id: string) => Promise<BatchOperationResult>,
-    onProgress?: (progress: { completed: number; total: number; status: "completed" | "failed" | "skipped" }) => void,
-  ): Promise<BatchOperationSummary> {
-    const results: BatchOperationResult[] = [];
-    let completed = 0;
-    let failed = 0;
-    let skipped = 0;
-
-    const idArray = Array.from(ids);
-    for (let i = 0; i < idArray.length; i++) {
-      const id = idArray[i];
-      let result: BatchOperationResult;
-      try {
-        result = await operation(id);
-      } catch (error: unknown) {
-        result = {
-          sourceId: id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-          skipped: false,
-        };
-      }
-      results.push(result);
-      if (result.skipped) {
-        skipped++;
-      } else if (!result.ok) {
-        failed++;
-      } else {
-        completed++;
-      }
-      onProgress?.({
-        completed: i + 1,
-        total: idArray.length,
-        status: result.skipped ? "skipped" : result.ok ? "completed" : "failed",
-      });
-    }
-
-    const totalFailed = results.filter((r) => !r.ok && !r.skipped).length;
-    const totalSkipped = results.filter((r) => r.skipped).length;
-    const totalCompleted = results.filter((r) => r.ok && !r.skipped).length;
-
-    const itemWord = idArray.length === 1 ? t("batch.app") : t("batch.apps");
-    const summary = t("batch.summary", { completed: totalCompleted, failed: totalFailed, skipped: totalSkipped, total: idArray.length, itemWord });
-
-    return {
-      total: idArray.length,
-      completed: totalCompleted,
-      failed: totalFailed,
-      skipped: totalSkipped,
-      results,
-      summary,
-    };
+  function showBatchSummary(summary:BatchOperationSummary):void{
+    const {completed,failed,skipped,total}=summary;
+    showSnackbar(t("batch.summary",{completed,failed,skipped,total,itemWord:t(total===1?"batch.app":"batch.apps")}),6000,failed>0?"error":"info");
+    clearSelection();
+    showActionsSheet=false;
   }
-
   async function batchDelete(): Promise<void> {
     if (selectedAppIds.size === 0) return;
     if (!(await requestConfirm(t("dialogs.batchDeleteConfirm", { count: selectedAppIds.size })))) return;
 
     const summary = await runBatchOperation(
-      "delete",
       selectedAppIds,
       async (id: string): Promise<BatchOperationResult> => {
         const source = sources.find((s) => s.id === id);
@@ -2830,19 +2668,17 @@ const downloadStatusLabel = $derived(
           };
         }
       },
-      () => {}, // no real-time progress for delete
     );
 
-    showSnackbar(summary.summary, 6000, summary.failed > 0 ? "error" : "info");
-    clearSelection();
-    showActionsSheet = false;
+    showBatchSummary(summary);
   }
 
   async function batchCheckRelease(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
+    if (!selectedAppIds.size || scheduledCheckRunning || anyOperationInFlight()) return;
+    scheduledCheckRunning=true;
+    try {
 
-    const summary = await runBatchOperation(
-      "check for updates",
+    const summary = await nativeInventoryBatch.withBatch(()=>runBatchOperation(
       selectedAppIds,
       async (id: string): Promise<BatchOperationResult> => {
         const source = sources.find((s) => s.id === id);
@@ -2850,35 +2686,35 @@ const downloadStatusLabel = $derived(
           return { sourceId: id, ok: false, skipped: true, skipReason: t("batch.skipReason.notFound") };
         }
         try {
+          if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return {sourceId:id,ok:false,skipped:true,skipReason:t("nativeManagers.disabled")};
+          if(!platform||operationInFlight(source)||pageDisposed)return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
           await checkSource(id);
-          return { sourceId: id, ok: true };
+          const current=sources.find(item=>item.id===id);
+          const ok=!!current&&releaseSignature(current)===releaseSignature(source)&&current.releaseCheckSucceeded===true;
+          return {sourceId:id,ok,error:ok?undefined:current?.error||t("operations.notCompleted")};
         } catch (error: unknown) {
           return {
             sourceId: id,
             ok: false,
             error: error instanceof Error ? error.message : String(error),
-            skipped: true,
-            skipReason: error instanceof Error ? error.message : String(error),
           };
         }
       },
       (progress) => showSnackbar(
         t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
         3000,
-        progress.status === t("batch.failed") ? "error" : "info",
+        progress.status === "failed" ? "error" : "info",
       ),
-    );
+    ));
 
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+    showBatchSummary(summary);
+    } finally {scheduledCheckRunning=false;await persistSources();}
   }
 
   async function batchInstallOrUpdate(): Promise<void> {
     if (selectedAppIds.size === 0) return;
 
     const summary = await runBatchOperation(
-      "install or update",
       selectedAppIds,
       async (id: string): Promise<BatchOperationResult> => {
         const source = sources.find((s) => s.id === id);
@@ -2907,154 +2743,45 @@ const downloadStatusLabel = $derived(
       (progress) => showSnackbar(
         t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
         3000,
-        progress.status === t("batch.failed") ? "error" : "info",
+        progress.status === "failed" ? "error" : "info",
       ),
     );
 
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+    showBatchSummary(summary);
   }
 
-  async function batchPin(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "pin",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        if (appPinned.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.alreadyPinned") };
-        }
-        try {
-          togglePin(id);
-          savePinned();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+  async function batchPreference(key:"pinned"|"favorites",enabled:boolean):Promise<void>{
+    if(!selectedAppIds.size||!ready||!isSettingsFileValid()||anyOperationInFlight()||scheduledCheckRunning)return;
+    const targets=[...selectedAppIds];
+    const missing=(id:string)=>({sourceId:id,ok:false,skipped:true,skipReason:t("batch.skipReason.notFound")});
+    const unchanged=(id:string)=>({sourceId:id,ok:true,skipped:true});
+    const results=new Map<string,BatchOperationResult>();
+    try {
+      await withCatalogMutation(async()=>{
+        await updateSettings(current=>{
+          const existing=new Set(current.sources.map(source=>source.id));
+          const saved=current.plugins[key];
+          const next=new Set(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"&&existing.has(id)):[]);
+          results.clear();
+          for(const id of targets){
+            if(!existing.has(id)){results.set(id,missing(id));continue;}
+            if(next.has(id)===enabled){results.set(id,unchanged(id));continue;}
+            if(enabled)next.add(id);else next.delete(id);
+            results.set(id,{sourceId:id,ok:true});
+          }
+          return {...current,plugins:{...current.plugins,[key]:[...next]}};
+        });
+        const saved=getSettings().plugins[key];
+        const ids=new Set(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"):[]);
+        if(key==="pinned")appPinned=ids;else favoriteIds=ids;
+      });
+      showBatchSummary(await runBatchOperation(targets,async id=>results.get(id)??missing(id)));
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
-
-  async function batchUnpin(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "unpin",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        if (!appPinned.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.notPinned") };
-        }
-        try {
-          togglePin(id);
-          savePinned();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
-  }
-
-  async function batchFavorite(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "favorite",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        const next = new Set(favoriteIds);
-        if (next.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.alreadyFavorited") };
-        }
-        next.add(id);
-        favoriteIds = next;
-        try {
-          saveFavorites();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
-  }
-
-  async function batchUnfavorite(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "unfavorite",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        const next = new Set(favoriteIds);
-        if (!next.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.notFavorited") };
-        }
-        next.delete(id);
-        favoriteIds = next;
-        try {
-          saveFavorites();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
-  }
+  const batchPin=()=>batchPreference("pinned",true);
+  const batchUnpin=()=>batchPreference("pinned",false);
+  const batchFavorite=()=>batchPreference("favorites",true);
+  const batchUnfavorite=()=>batchPreference("favorites",false);
 
   function openFilterSheet(): void {
     showFilterSheet = true;

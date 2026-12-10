@@ -1,0 +1,25 @@
+export type BatchOperationResult = { sourceId: string; ok: boolean; error?: string; skipped?: boolean; skipReason?: string };
+export type BatchProgress = { completed: number; total: number; status: "completed" | "failed" | "skipped" };
+export type BatchOperationSummary = { total: number; completed: number; failed: number; skipped: number; results: BatchOperationResult[] };
+
+export async function runBatchOperation(ids: Iterable<string>, operation: (id: string) => Promise<BatchOperationResult>, onProgress?: (progress: BatchProgress) => void): Promise<BatchOperationSummary> {
+  const targets = [...new Set(ids)];
+  const results: BatchOperationResult[] = [];
+  let completed=0, failed=0, skipped=0;
+  for (const id of targets) {
+    let result: BatchOperationResult;
+    try {
+      result = await operation(id);
+      if (result.sourceId !== id) throw new Error("Batch result belongs to a different source.");
+    } catch (error) {
+      result = {sourceId:id, ok:false, error:error instanceof Error ? error.message : String(error)};
+    }
+    results.push(result);
+    const status = result.skipped ? "skipped" : result.ok ? "completed" : "failed";
+    if (status==="skipped") skipped++;
+    else if (status==="completed") completed++;
+    else failed++;
+    onProgress?.({completed:results.length,total:targets.length,status});
+  }
+  return {total:targets.length,completed,failed,skipped,results};
+}

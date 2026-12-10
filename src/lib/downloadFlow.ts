@@ -3,6 +3,7 @@ import { privateArgs } from "./privateAccess.ts";
 import { t } from "./i18n.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
+import type { ResumeSession } from "./resumeSessions.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -26,12 +27,7 @@ export type DownloadDependencies = {
   openPath: (path: string, sha256: string, source?:TrackedSource) => Promise<void>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
-  saveResumeSession?: (source: TrackedSource, session: {
-    wasRunning: boolean;
-    targetVersion: string;
-    launchPath?: string;
-    savedAt: number;
-  }) => void;
+  saveResumeSession?: (source: TrackedSource, session: ResumeSession) => void;
   deleteResumeSession?: (sourceId: string) => void;
   now?: () => number;
   portableRetention?: () => number;
@@ -86,7 +82,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     return () => listeners.delete(listener);
   }
 
-  async function prepareUpdateSession(source: TrackedSource): Promise<{ ok: true; session: { wasRunning: boolean; targetVersion: string; launchPath?: string; savedAt: number } | null } | { ok: false; message: string }> {
+  async function prepareUpdateSession(source: TrackedSource): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
     const appName = appNameFor(source);
     const baseSession = {
       wasRunning: false,
