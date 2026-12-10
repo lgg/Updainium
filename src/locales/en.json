@@ -899,6 +899,17 @@
       "custom": "Custom tag filter"
     }
   },
+  "systemCategories": {
+    "title": "Configured management",
+    "all": "All management groups",
+    "unclassified": "Unclassified",
+    "trackingOnly": "Tracking only",
+    "managedPortable": "Managed portable configuration",
+    "packageManagers": "Package managers",
+    "stores": "Stores",
+    "manager": "{manager}",
+    "hint": "Groups reflect the configured route, not verified installation origin or ownership"
+  },
   "organization": {
     "title": "Library organization",
     "favorite": "Add to favorites",

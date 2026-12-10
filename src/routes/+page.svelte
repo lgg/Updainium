@@ -61,6 +61,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
+  import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
   import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
@@ -368,6 +369,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filterNotInstalledOnly = $state(false);
   let filterSource = $state("");
   let filterCategory = $state("");
+  let filterSystemCategory = $state("");
+  const systemCategoryOptions = $derived(systemCategories(sources));
   let primaryView = $state<"all" | "ignored">("all");
   let showViewsMenu = $state(false);
   let showSortMenu = $state(false);
@@ -457,7 +460,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   function toggleCategory(id: string,name: string) {
     const current = organization.assignments[id] ?? [];
-    void saveOrganization(setAppLabels(organization,id,current.includes(name) ? current.filter(item=>item!==name) : [...current,name],organization.tags[id] ?? [])).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    try {
+      void saveOrganization(setAppLabels(organization,id,current.includes(name) ? current.filter(item=>item!==name) : [...current,name],organization.tags[id] ?? [])).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
   }
   function saveTags(id: string) {
     void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],tagDraft.split(","))).catch(error=>showSnackbar(messageOf(error),6000,"error"));
@@ -489,6 +494,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (filterSource && (()=>{try{return new URL(source.url).hostname!==filterSource;}catch{return true;}})()) {
           return false;
         }
+        if (filterSystemCategory && !configuredGroups(source).includes(filterSystemCategory)) return false;
         if (filterCategory && (!appCategories[source.id] || !appCategories[source.id].includes(filterCategory))) {
           return false;
         }
@@ -729,7 +735,8 @@ const downloadStatusLabel = $derived(
       const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
       const bool = (key:string) => saved?.[key] === true;
       filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
-      filterCategory=str("category"); filterTag=str("tag"); filterUpdatedOnly=bool("updated"); filterNotInstalledOnly=bool("notInstalled");
+      filterCategory=str("category"); if(!organization.categories.includes(filterCategory))filterCategory="";
+      const savedSystemCategory=str("systemCategory"); filterSystemCategory=validSystemCategory(savedSystemCategory)?savedSystemCategory:""; filterTag=str("tag"); filterUpdatedOnly=bool("updated"); filterNotInstalledOnly=bool("notInstalled");
       filterIntelOnly=bool("intel"); filterDiscontinued=bool("discontinued"); filterCheckFailures=bool("failures"); filterFavorites=bool("favorites"); filterRecent=bool("recent");
       if (!isSettingsFileValid()) showSnackbar(t("external.invalidCatalog"), 10000, "error");
       const savedSort = getSetting("plugins.sort") as { sortBy?: string; sortDirection?: string } | undefined;
@@ -2978,7 +2985,7 @@ const downloadStatusLabel = $derived(
     filterUpdatedOnly = false;
     filterNotInstalledOnly = false;
     filterSource = "";
-    filterCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
+    filterCategory = ""; filterSystemCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
     closeFilterSheet();
   }
 
@@ -2991,7 +2998,7 @@ const downloadStatusLabel = $derived(
         filterUpdatedOnly ||
         filterNotInstalledOnly ||
         filterSource ||
-        filterCategory || filterTag ||
+        filterCategory || filterSystemCategory || filterTag ||
         primaryView !== "all" ||
         filterIntelOnly ||
         filterDiscontinued ||
@@ -3037,7 +3044,7 @@ const downloadStatusLabel = $derived(
   const allTags = $derived([...new Set(Object.values(organization.tags).flat())].sort());
   $effect(() => {
     if (!ready || !isSettingsFileValid()) return;
-    const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
+    const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,systemCategory:filterSystemCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
     const timer=setTimeout(()=>void setSetting("plugins.libraryFilters",preferences).catch(error=>showSnackbar(messageOf(error),6000,"error")),250);
     return ()=>clearTimeout(timer);
   });
@@ -4038,7 +4045,7 @@ aria-label={t("dialogs.checkForUpdates")}
   </main>
 
   {#if showFilterSheet}
-    <LibraryFilterSheet bind:filterName bind:filterAuthor bind:filterAppId bind:filterUpdatedOnly bind:filterNotInstalledOnly bind:filterSource bind:filterCategory bind:filterTag {allSources} {allCategories} {allTags} {closeFilterSheet} {clearFilters} {applyFilters}/>
+    <LibraryFilterSheet bind:filterName bind:filterAuthor bind:filterAppId bind:filterUpdatedOnly bind:filterNotInstalledOnly bind:filterSource bind:filterCategory bind:filterSystemCategory bind:filterTag {allSources} {allCategories} {allTags} {systemCategoryOptions} {closeFilterSheet} {clearFilters} {applyFilters}/>
   {/if}
 
   {#if showActionsSheet && selectionMode && selectedAppIds.size > 0}

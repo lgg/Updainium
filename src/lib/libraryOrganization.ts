@@ -1,5 +1,6 @@
 export type Organization = { categories: string[]; assignments: Record<string,string[]>; tags: Record<string,string[]> };
 const MAX_NAMES = 100;
+const MAX_APP_CATEGORIES = 30;
 export function normalizeLabels(value: unknown, limit = 30): string[] {
   if (!Array.isArray(value)) return [];
   const output: string[] = [];
@@ -37,5 +38,6 @@ export function changeCategory(value: Organization, oldName: string | null, next
 }
 export function setAppLabels(value: Organization,id: string,categoryNames: string[],tagNames: string[]): Organization {
   const categories = value.categories.filter(name => categoryNames.includes(name));
+  if (categories.length > MAX_APP_CATEGORIES) throw new Error("An application can belong to at most 30 categories.");
   return {...value,assignments:{...value.assignments,[id]:categories},tags:{...value.tags,[id]:normalizeLabels(tagNames)}};
 }

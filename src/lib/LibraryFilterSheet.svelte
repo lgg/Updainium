@@ -2,15 +2,16 @@
   import Button from "@smui/button";
   import LibrarySheet from "./LibrarySheet.svelte";
   import { t } from "./i18n.ts";
+  import type { SystemCategory } from "./systemCategories.ts";
   let {
     filterName=$bindable(""),filterAuthor=$bindable(""),filterAppId=$bindable(""),
     filterUpdatedOnly=$bindable(false),filterNotInstalledOnly=$bindable(false),
-    filterSource=$bindable(""),filterCategory=$bindable(""),filterTag=$bindable(""),
-    allSources,allCategories,allTags,closeFilterSheet,clearFilters,applyFilters,
+    filterSource=$bindable(""),filterCategory=$bindable(""),filterSystemCategory=$bindable(""),filterTag=$bindable(""),
+    allSources,allCategories,allTags,systemCategoryOptions,closeFilterSheet,clearFilters,applyFilters,
   }:{
     filterName:string;filterAuthor:string;filterAppId:string;filterUpdatedOnly:boolean;filterNotInstalledOnly:boolean;
-    filterSource:string;filterCategory:string;filterTag:string;
-    allSources:string[];allCategories:string[];allTags:string[];
+    filterSource:string;filterCategory:string;filterSystemCategory:string;filterTag:string;
+    allSources:string[];allCategories:string[];allTags:string[];systemCategoryOptions:SystemCategory[];
     closeFilterSheet:()=>void;clearFilters:()=>void;applyFilters:()=>void;
   }=$props();
 </script>
@@ -57,6 +58,16 @@
         <div class="filter-section">
           <h3>{t("filters.categoryTag")}</h3>
           <label class="filter-field">
+            <span class="filter-label">{t("systemCategories.title")}</span>
+            <select bind:value={filterSystemCategory}>
+              <option value="">{t("systemCategories.all")}</option>
+              {#each systemCategoryOptions as group (group.id)}
+                <option value={group.id}>{t(group.labelKey,{manager:group.manager??""})} ({group.count})</option>
+              {/each}
+            </select>
+          </label>
+          <p class="system-category-hint">{t("systemCategories.hint")}</p>
+          <label class="filter-field">
             <span class="filter-label">{t("filters.category")}</span>
             <select bind:value={filterCategory}>
               <option value="">{t("filters.allCategories")}</option>
@@ -81,6 +92,7 @@
 </LibrarySheet>
 
 <style>
+  .system-category-hint { color:var(--muted); font-size:12px; margin:0 0 12px; }
   .filter-section {
     margin-bottom: 24px;
   }
