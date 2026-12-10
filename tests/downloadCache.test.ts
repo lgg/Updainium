@@ -1,0 +1,29 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {downloadedCache,failedCache,mergeDownloadCache,type CacheFields} from "../src/lib/downloadCache.ts";
+const digest="a".repeat(64);
+const prior:CacheFields={downloadPath:"/cache/old",downloadedSha256:digest,hashVerified:true,verificationStatus:"verified",signatureStatus:"valid",signatureIdentity:"publisher"};
+test("unchanged or failed-before-transfer result preserves existing evidence",()=>{
+ assert.equal(mergeDownloadCache(prior,prior,{...prior}),prior);
+ const newer={...prior,downloadPath:"/cache/newer"};
+ assert.equal(mergeDownloadCache(newer,prior,failedCache()),newer);
+});
+test("only complete native download observations publish new evidence",()=>{
+ for(const bad of [null,{path:"",sha256:digest,verified:true},{path:"/cache/new",sha256:"bad",verified:true},{path:"/cache/new",sha256:digest,verified:false},{path:"/cache/new",sha256:"b".repeat(64),verified:true}]){
+  const value=downloadedCache({...prior,sha256:digest},bad);
+  assert.equal(value.ok,false);assert.equal(value.fields.downloadPath,undefined);
+  assert.equal(value.fields.verificationStatus,"failed");
+  assert.equal(value.fields.signatureIdentity,undefined);
+ }
+ const value=downloadedCache({...prior,sha256:digest},{path:"/cache/new",sha256:digest.toUpperCase(),verified:true});
+ assert.equal(value.ok,true);assert.equal(value.fields.downloadedSha256,digest);assert.equal(value.fields.hashVerified,true);
+ assert.equal(value.fields.signatureIdentity,undefined);
+ assert.equal(mergeDownloadCache(prior,prior,value.fields).downloadPath,"/cache/new");
+});
+test("unsigned downloads never invent published verification or carry stale signatures",()=>{
+ const value=downloadedCache(prior,{path:"/cache/old",sha256:"b".repeat(64),verified:true});
+ assert.equal(value.ok,true);assert.equal(value.fields.hashVerified,undefined);assert.equal(value.fields.verificationStatus,"unavailable");
+ assert.equal(value.fields.signatureStatus,"unavailable");assert.equal(value.fields.signatureIdentity,undefined);
+ const same=downloadedCache({...prior,sha256:digest},{path:"/cache/old",sha256:digest,verified:true});
+ assert.equal(same.fields.signatureIdentity,"publisher");
+});

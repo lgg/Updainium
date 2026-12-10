@@ -91,12 +91,12 @@ export class TransferControls {
       const next=action==="pause"?"paused":action==="resume"?"downloading":"cancelling";
       const sequence=++attempt.sequence;
       const timeout=Math.max(1,this.deps.timeoutMs??3000);
-      const deadline=Date.now()+timeout;
+      const deadline=performance.now()+timeout;
       attempt.uncertain=undefined;
       this.deps.update(id,next);
       try{
         for(let retry=0;attempt.transferring&&current();retry++){
-          const remaining=deadline-Date.now();
+          const remaining=deadline-performance.now();
           if(remaining<=0)throw Error("Native download control response timed out.");
           const accepted=await bounded(()=>this.deps.invoke(action,attempt.nativeId,sequence),remaining);
           if(accepted!==false||!attempt.transferring||!current())return;

@@ -6,6 +6,7 @@ import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
 import type { ResumeSession } from "./resumeSessions.ts";
 import {TransferControls,type TransferAttempt,type TransferStatus,type NativeTransferState} from "./transferControls.ts";
+import {downloadedCache,failedCache} from "./downloadCache.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -231,15 +232,10 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0, error: undefined });
 
     const previousDownloadPath = source.downloadPath;
-    let working: TrackedSource = {
-      ...source,
-      error: "",
-      downloadPath: undefined,
-      downloadedSha256: undefined,
-      hashVerified: undefined,
-      verificationStatus: source.verificationStatus,
-      signatureStatus: source.signatureStatus,
-    };
+    // Keep an earlier completed cache binding until we have new exact
+    // evidence. A failed network attempt does not invalidate the old file.
+    let working:TrackedSource={...source,error:""};
+    let downloadedThisAttempt=false;
     try{
       await dependencies.deleteResumeSession?.(source.id);
       await dependencies.validateBeforeMutation?.(source,options.historical===true);
@@ -288,35 +284,24 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         }).finally(()=>controls.endTransfer(source.id,attempt));
         await waitForControls(source.id);
 
+        const evidence=downloadedCache(working,downloaded);
+        working={...working,...evidence.fields};
+        if(!evidence.ok){
+          const message="The published checksum or downloaded file evidence could not be verified.";
+          setState(source.id,{status:"error",error:message});
+          return {source:{...working,error:message},ok:false,error:message};
+        }
+        downloadedThisAttempt=true;
+        if(cancellationRequested(source.id)){
+          setState(source.id,{status:"idle",error:t("download.cancelled")});
+          return {source:working,ok:false,error:t("download.cancelled")};
+        }
         dependencies.onProgress?.({
           downloadId: source.id,
           phase: dependencies.verifyArtifact && !working.trackingOnly && !(options.downloadOnly&&options.stageOnly) ? "verifying" : working.portableDirectory && !options.downloadOnly ? "installing" : "opening",
           received: 0,
           total: null,
         });
-
-        working = {
-          ...working,
-          downloadPath: downloaded.path,
-          downloadedSha256: downloaded.sha256,
-          hashVerified: downloaded.verified ? true : working.sha256 ? false : undefined,
-          verificationStatus: downloaded.verified
-            ? "verified"
-            : working.sha256
-              ? "failed"
-              : "unavailable",
-        };
-
-        if (cancellationRequested(source.id)) {
-          setState(source.id, { status: "idle", error: t("download.cancelled") });
-          return { source: working, ok: false, error: t("download.cancelled") };
-        }
-
-        if (!/^[a-f0-9]{64}$/i.test(downloaded.sha256) || (working.sha256 && (!downloaded.verified || downloaded.sha256.toLowerCase() !== working.sha256.replace(/^sha256:/i, "").toLowerCase()))) {
-          const message = "The published checksum could not be verified.";
-          setState(source.id, { status: "error", error: message });
-          return { source: { ...working, hashVerified:false, verificationStatus:"failed", error: message }, ok: false, error: message };
-        }
         await waitForControls(source.id);
         if (cancellationRequested(source.id)) {
           setState(source.id,{status:"idle",error:t("download.cancelled")});
@@ -428,12 +413,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           /failed SHA-256 verification\. Expected [a-f0-9]{64}, got ([a-f0-9]{64})\./i,
         );
         if (verificationFailure) {
-          working = {
-            ...working,
-            downloadedSha256: verificationFailure[1],
-            hashVerified: false,
-            verificationStatus: "failed",
-          };
+          working={...working,...failedCache(verificationFailure[1])};
           setState(source.id, { status: "error", error: message });
           return {
             source: { ...working, error: message },
@@ -442,7 +422,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           };
         }
 
-        const detail = working.downloadPath
+        const detail = downloadedThisAttempt
           ? `The installer downloaded, but it could not be opened: ${message}`
           : `Could not download the installer: ${message}`;
         setState(source.id, { status: "error", error: detail });

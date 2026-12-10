@@ -526,3 +526,24 @@ test("lost cancel acknowledgement never silently opens the installer after nativ
  assert.equal((await work).ok,false);
  assert.equal(manager.getState(source.id).status,"idle");
 });
+
+test("cancel or transport failure before new evidence preserves a previously downloaded asset",async()=>{
+ const existing={...source,downloadPath:"/cache/existing.msi",downloadedSha256:source.sha256,hashVerified:true,verificationStatus:"verified",signatureStatus:"valid",signatureIdentity:"publisher"};
+ for(const cancel of [true,false]){
+  const manager=createDownloadManager({shouldCancel:()=>cancel,invoke:async()=>{throw Error("network unavailable");},openPath:async()=>assert.fail()});
+  const result=await manager.downloadAndOpen(existing);
+  assert.equal(result.ok,false);assert.equal(result.source.downloadPath,existing.downloadPath);
+  assert.equal(result.source.downloadedSha256,existing.downloadedSha256);assert.equal(result.source.signatureIdentity,"publisher");
+ }
+});
+test("cancel after invalid native download response cannot publish verified evidence",async()=>{
+ let finish,started;const ready=new Promise(resolve=>{started=resolve;});
+ const manager=createDownloadManager({invoke:async command=>{
+  if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
+  if(command==="cancel_download")return true;
+  assert.fail(command);
+ },openPath:async()=>assert.fail()});
+ const work=manager.downloadAndOpen(source);await ready;await manager.cancel(source.id);
+ finish({path:"/cache/untrusted",sha256:"b".repeat(64),verified:true});
+ const result=await work;assert.equal(result.ok,false);assert.equal(result.source.downloadPath,undefined);assert.equal(result.source.hashVerified,false);assert.equal(result.source.verificationStatus,"failed");
+});

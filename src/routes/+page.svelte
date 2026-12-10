@@ -67,6 +67,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult, type DownloadStatus } from "#lib/downloadFlow";
+  import {mergeDownloadCache,downloadedCache} from "#lib/downloadCache";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
@@ -2223,7 +2224,9 @@ const downloadStatusLabel = $derived(
             return invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)});
           });
           if(!asset.verified||asset.sha256.toLowerCase()!==source.sha256?.toLowerCase())throw new Error(t("operations.cachedInstallerInvalid"));
-          if(!pageDisposed) sources=sources.map(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
+          const evidence=downloadedCache(source,asset);
+          if(!evidence.ok)throw Error("Background download returned invalid cache evidence.");
+          if(!pageDisposed) sources=sources.map(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)?mergeDownloadCache(item,source,evidence.fields):item);
           await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
         }catch(error){outcome="partial";showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
@@ -2296,8 +2299,10 @@ const downloadStatusLabel = $derived(
       const targets=sources.filter(batchUpdateCandidate);
       for(const source of getEligibleUpdates(targets,installedVersions))installWatches.delete(source.id);
       const result = await manager.run(targets);
-      for (const item of result.results.filter((item) => !item.skipped && !item.cancelled)) {
-        sources = sources.map((source) => sameReleaseAsset(source,item.source) ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
+      for (const item of result.results.filter((item) => !item.skipped)) {
+        const reviewed=targets.find(source=>sameReleaseAsset(source,item.source));
+        if(reviewed)sources=sources.map(source=>sameReleaseAsset(source,reviewed)&&executionBinding(source)===executionBinding(reviewed)?{...mergeDownloadCache(source,reviewed,item.source),...(item.cancelled?{}:{error:item.error??""})}:source);
+        if(item.cancelled&&!item.reconciliationRequired)continue;
         if(item.ok||item.reconciliationRequired) {
           await checkInstalled(item.source,true);
           if(item.ok&&!item.source.portableDirectory) void watchForInstallCompletion(item.source);
@@ -2880,17 +2885,7 @@ const downloadStatusLabel = $derived(
         }
       }
       const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair,automaticFrom });
-      sources = sources.map((item) =>
-        sameReleaseAsset(item,source)
-          ? {
-              ...item,
-              downloadPath: result.source.downloadPath,
-              downloadedSha256: result.source.downloadedSha256,
-              hashVerified: result.source.hashVerified,
-              verificationStatus: result.source.verificationStatus,
-            }
-          : item,
-      );
+      sources=sources.map(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)?mergeDownloadCache(item,source,result.source):item);
       await persistSources();
       if (!result.ok) {
         if (result.error !== t("download.cancelled")) setSourceError(source.id, result.error ?? t("errors.downloadFailed"));
