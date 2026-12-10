@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
+  import {patchAutomationPolicy,type AutomationOverride} from "#lib/automationPolicy";
   import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
   import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUploadLocked, withManualSync } from "#lib/gistSync.svelte";
   import { syncIntervals, syncAfterRestore, syncForSelection, type SyncInterval } from "#lib/gistSync";
@@ -64,6 +66,12 @@ import { locale, locales, t } from "#lib/i18n";
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
   let notifyUpdates = $state(false);
   let automaticUpdatesEnabled=$state(false);
+  async function saveGlobalAutomationPolicy(patch:AutomationOverride){
+    if(!ready||busy)throw Error(t("operations.notCompleted"));
+    busy=true;
+    try{await updateSettings(current=>({...current,plugins:{...current.plugins,automaticUpdates:patchAutomationPolicy(current.plugins.automaticUpdates,undefined,patch)}}));}
+    finally{busy=false;}
+  }
   type SchedulerStatus={backend:string;state:string;enabled:boolean;available:boolean;detail:string};
   let osScheduler=$state<SchedulerStatus|null>(null);
   let osSchedulerBusy=$state(false);
@@ -730,6 +738,7 @@ import { locale, locales, t } from "#lib/i18n";
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
+        <AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/>
         <div class="setting-row">
           <span class="setting-copy"><strong>{t("jobs.osMode")}</strong><span>{t("jobs.osModeHint")}</span>
             {#if osScheduler}<span>{osScheduler.backend} · {osScheduler.state}</span>{#if osScheduler.detail}<span role="status">{osScheduler.detail}</span>{/if}{/if}

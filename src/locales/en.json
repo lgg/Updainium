@@ -1385,7 +1385,20 @@
     "allowUnsigned": "Allow checksum-verified unsigned or unsupported-signature packages",
     "confirm": "Allow unattended same-major updates of this exact managed installation when it is stopped? Major and uncertain updates remain manual.",
     "unsignedConfirm": "Allow unattended updates without a supported publisher signature only if the published SHA-256 is verified? This does not establish publisher trust.",
-    "scope": "Requires a scheduled check, an intact stopped managed installation and a published SHA-256. Major, interactive and unknown-trust updates remain manual."
+    "scope": "Requires a scheduled check, an intact stopped managed installation and a published SHA-256. Major, interactive and unknown-trust updates remain manual.",
+    "policy": {
+      "title": "Installation constraints",
+      "mode": "Installation timing",
+      "on-discovery": "On discovery",
+      "window": "Within a daily window",
+      "manual": "Manual only",
+      "start": "Window starts (local time)",
+      "end": "Window ends (local time)",
+      "power": "Require external power",
+      "hint": "These rules never grant automatic installation consent. Windows may cross midnight; the end is exclusive. A power requirement defers installation when power status is unavailable. Weekly jobs also obey these rules.",
+      "inheritHint": "Clear a time field to inherit its global value (shown in parentheses). These rules never grant installation consent; weekly jobs also obey them.",
+      "invalid": "Invalid installation constraints. Use different start and end times for a window and valid 24-hour times."
+    }
   },
   "jobs": {
     "title": "Weekly job (while Updainium is running)",

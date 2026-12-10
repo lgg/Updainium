@@ -1,6 +1,8 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
+  import {patchAutomationPolicy,windowRetryDue,type AutomationOverride} from "#lib/automationPolicy";
+  import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
@@ -360,6 +362,15 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       });
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
+  async function changeAutomaticPolicy(source:TrackedSource,patch:AutomationOverride){
+    if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))throw Error(t("operations.notCompleted"));
+    const binding=executionBinding(source);
+    await updateSettings(current=>{
+      const item=current.sources.find(item=>item.id===source.id);
+      if(!item||executionBinding(item)!==binding||!item.portableDirectory||!lifecycleAllowed(item))throw Error(t("operations.notCompleted"));
+      return {...current,plugins:{...current.plugins,automaticUpdates:patchAutomationPolicy(current.plugins.automaticUpdates,item.id,patch)}};
+    });
+  }
   function appPreference(id:string): AppUpdatePreference {
     const apps=getSetting("plugins.updateChecks.apps");
     return apps&&typeof apps==="object"&&Object.hasOwn(apps,id)?appUpdatePreference((apps as Record<string,unknown>)[id]):{};
@@ -373,7 +384,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   function dueSources(): TrackedSource[] {
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
-    return sources.filter(source=>(!source.packageIdentity || managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)) && !isIgnored(source) && scheduledSourceDue(source,appPreference(source.id),global,attempts?.[source.id],Date.now()));
+    const now=Date.now(),automatic=getSettings().plugins.automaticUpdates;
+    return sources.filter(source=>{
+      if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||isIgnored(source))return false;
+      const pref=appPreference(source.id),last=attempts?.[source.id];
+      return scheduledSourceDue(source,pref,global,last,now)||
+        (pref.interval??global)!=="disabled"&&!weeklyJob(source)?.install&&!isSelfPortable(source)&&
+        windowRetryDue(automatic,source.id,last,now)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os);
+    });
   }
   async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
     await nativeInventoryBatch.withBatch(async()=>{
@@ -2666,7 +2684,7 @@ const downloadStatusLabel = $derived(
         : item,
     );
     try {
-      if(automaticFrom)await persistSources(true);
+      if(automaticFrom){await persistSources(true);await invoke("check_automatic_constraints",{sourceId:source.id});}
       const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair,automaticFrom });
       sources = sources.map((item) =>
         sameReleaseAsset(item,source)
@@ -3216,6 +3234,9 @@ const downloadStatusLabel = $derived(
               <label class="filter-field"><span>{t("automatic.perApp")}</span><input type="checkbox" checked={!!automaticPreference(detailSource)} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,e.currentTarget.checked)} /></label>
               {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("automatic.allowUnsigned")}</span><input type="checkbox" checked={automaticPreference(detailSource)?.allowUnsigned===true} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,true,e.currentTarget.checked)} /></label>{/if}
               <div class="detail-extension">{t("automatic.scope")}</div>
+              {#key detailSource.id}
+                <AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} id={detailSource.id} disabled={anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning} onSave={patch=>changeAutomaticPolicy(detailSource,patch)}/>
+              {/key}
             {/if}
             <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(detailSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(detailSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
             <div class="detail-section-label">{t("jobs.title")}</div>
