@@ -98,5 +98,67 @@
     "mac-app-store-receipt": "Mac App Store receipt present (not validated)",
     "msix-association": "MSIX / AppX package association, store ownership unknown",
     "launcher-registration": "Local launcher registry association, authority unknown"
+  },
+  "originGroups": {
+    "games-launchers": {
+      "label": "Games / launchers",
+      "origins": [
+        "steam",
+        "epic",
+        "gog",
+        "gog-distribution",
+        "ea",
+        "ubisoft",
+        "battle-net",
+        "xbox",
+        "riot",
+        "rockstar",
+        "itch",
+        "amazon-games",
+        "heroic",
+        "legendary",
+        "lutris",
+        "minecraft",
+        "roblox",
+        "wargaming",
+        "hoyoplay"
+      ]
+    },
+    "platform-stores": {
+      "label": "Platform stores",
+      "origins": [
+        "msstore",
+        "mac-app-store"
+      ]
+    },
+    "package-managers": {
+      "label": "Package managers",
+      "origins": [
+        "winget",
+        "scoop",
+        "chocolatey",
+        "homebrew",
+        "macports",
+        "apt",
+        "dnf",
+        "pacman",
+        "aur",
+        "flatpak",
+        "snap"
+      ]
+    }
+  },
+  "productFamilies": {
+    "steam": "steam",
+    "epic": "epic",
+    "legendary": "epic",
+    "heroic-epic": "epic",
+    "gog-distribution": "gog",
+    "heroic-gog": "gog",
+    "itch": "itch",
+    "ubisoft": "ubisoft",
+    "macos-bundle": "macos-bundle",
+    "macos-system": "macos-bundle",
+    "windows-msix": "msix"
   }
 }

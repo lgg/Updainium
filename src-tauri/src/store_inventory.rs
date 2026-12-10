@@ -164,8 +164,15 @@ fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<Store
         match inspect_root(implementation,root,&mut scan){
             Ok(rows)=>{
                 roots_inspected+=1;
-                for row in rows{
+                for mut row in rows{
                     let canonical=match fs::canonicalize(&row.path){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
+                    #[cfg(windows)]
+                    {
+                        let Some(local)=canonical.to_str().and_then(|v|v.strip_prefix(r"\\?\")).filter(|v|v.as_bytes().get(1)==Some(&b':')) else{scan.reject();continue;};
+                        row.path=PathBuf::from(local);
+                    }
+                    #[cfg(not(windows))]
+                    {row.path=canonical.clone();}
                     let key=(row.product_id.clone(),canonical);
                     use std::collections::btree_map::Entry;
                     match candidates.entry(key){

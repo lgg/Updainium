@@ -9,6 +9,7 @@ export type ConfiguredRoute = {
 export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number};
 import managerContract from "./nativeManagerContract.json" with {type:"json"};
 import {originChoices,authorityChoices,originName,type Origin,type Authority} from "./localInventory.ts";
+import {originGroups,originGroupLabel,originInGroup} from "./inventoryReconciliation.ts";
 const MANAGERS = Object.keys(managerContract.managers);
 const BASE = [
   ["unclassified","systemCategories.unclassified"],
@@ -31,7 +32,10 @@ function routeGroups(source:ConfiguredRoute):string[]{
 
 export function configuredGroups(source:ConfiguredRoute):string[]{
   const groups=routeGroups(source);
-  if(source.installationOrigin&&originChoices.includes(source.installationOrigin))groups.push("origin:"+source.installationOrigin);
+  if(source.installationOrigin&&originChoices.includes(source.installationOrigin)){
+    groups.push("origin:"+source.installationOrigin);
+    for(const group of originGroups)if(originInGroup(source.installationOrigin,group))groups.push("origin-group:"+group);
+  }else groups.push("origin:unknown");
   if(source.updateAuthority&&authorityChoices.includes(source.updateAuthority))groups.push("authority:"+source.updateAuthority);
   return groups;
 }
@@ -41,10 +45,11 @@ export function systemCategories(sources:readonly ConfiguredRoute[]):SystemCateg
   return [
     ...BASE.map(([id,labelKey])=>({id,labelKey,count:counts.get(id)??0})),
     ...MANAGERS.map(manager=>({id:"manager:"+manager,labelKey:"systemCategories.manager",manager,count:counts.get("manager:"+manager)??0})),
+    ...originGroups.map(group=>({id:"origin-group:"+group,labelKey:"systemCategories.manager",manager:originGroupLabel(group),count:counts.get("origin-group:"+group)??0})),
     ...originChoices.map(origin=>({id:"origin:"+origin,labelKey:"systemCategories.origin",manager:originName(origin),count:counts.get("origin:"+origin)??0})),
     ...authorityChoices.map(authority=>({id:"authority:"+authority,labelKey:"localInventory.authorities."+authority,count:counts.get("authority:"+authority)??0})),
   ];
 }
 export function validSystemCategory(value:unknown):value is string {
-  return typeof value==="string"&&(value===""||BASE.some(([id])=>id===value)||MANAGERS.some(manager=>value==="manager:"+manager)||originChoices.some(origin=>value==="origin:"+origin)||authorityChoices.some(authority=>value==="authority:"+authority));
+  return typeof value==="string"&&(value===""||BASE.some(([id])=>id===value)||MANAGERS.some(manager=>value==="manager:"+manager)||originGroups.some(group=>value==="origin-group:"+group)||originChoices.some(origin=>value==="origin:"+origin)||authorityChoices.some(authority=>value==="authority:"+authority));
 }

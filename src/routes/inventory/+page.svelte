@@ -7,12 +7,14 @@
   import StoreInventory from "#lib/StoreInventory.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {trackedAssociation} from "#lib/inventoryPackages";
+  import {reconcileInventory,originGroups,originGroupLabel,matchesOriginFilter} from "#lib/inventoryReconciliation";
   import NativeInventoryPreview from "#lib/NativeInventoryPreview.svelte";
   import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,originName,evidenceName,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
-  let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),page=$state(1);
+  let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),reviewOnly=$state(false),page=$state(1),reviewTime=$state(Date.now());
   let selection=$state<Set<string>>(new Set()),origin=$state<Origin|"keep"|"">("keep"),authority=$state<Authority|"keep"|"">("keep");
-  const filtered=$derived(inventory.entries.filter(row=>(!originFilter||originOf(row)===originFilter)&&(!authorityFilter||authorityOf(row)===authorityFilter)&&[row.name,row.nativeId,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)));
-  $effect(()=>{query;originFilter;authorityFilter;page=1;selection=new Set();});
+  const reconciliation=$derived(reconcileInventory(inventory.entries,reviewTime));
+  const filtered=$derived(inventory.entries.filter(row=>(!reviewOnly||reconciliation.byId.get(row.id)?.needsReview)&&matchesOriginFilter(originOf(row),originFilter)&&(!authorityFilter||authorityOf(row)===authorityFilter)&&[row.name,row.nativeId,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)));
+  $effect(()=>{query;originFilter;authorityFilter;reviewOnly;page=1;selection=new Set();});
   onMount(async()=>{
     try{await loadSettings();if(!isSettingsFileValid())throw Error(t("external.invalidCatalog"));inventory=parseLocalInventory(getSetting("plugins.localInventory"));ready=true;}
     catch(e){error=String(e);}
@@ -24,6 +26,7 @@
     try{
       await updateSettings(current=>({...current,plugins:{...current.plugins,localInventory:transform(parseLocalInventory(current.plugins.localInventory))}}));
       inventory=parseLocalInventory(getSetting("plugins.localInventory"));
+      reviewTime=Date.now();
       page=Math.min(page,Math.max(1,Math.ceil(filtered.length/50)));
     }finally{busy=false;}
   }
@@ -44,10 +47,12 @@
     </section>
     <section class="catalog">
       <h2>{t("localInventory.saved",{count:inventory.entries.length})}</h2>
+      <p>{t("localInventory.exactGroups",{count:reconciliation.exactGroups})}</p>
       <div class="filters">
         <label>{t("storeInventory.search")}<input type="search" bind:value={query}/></label>
-        <label>{t("localInventory.origin")}<select bind:value={originFilter}><option value="">{t("localInventory.all")}</option>{#each originChoices as value}<option value={value}>{originLabel(value)}</option>{/each}</select></label>
+        <label>{t("localInventory.origin")}<select bind:value={originFilter}><option value="">{t("localInventory.all")}</option>{#each originGroups as group}<option value={"group:"+group}>{originGroupLabel(group)}</option>{/each}{#each originChoices as value}<option value={value}>{originLabel(value)}</option>{/each}</select></label>
         <label>{t("localInventory.authority")}<select bind:value={authorityFilter}><option value="">{t("localInventory.all")}</option>{#each authorityChoices as value}<option value={value}>{t("localInventory.authorities."+value)}</option>{/each}</select></label>
+        <label class="review-filter"><input type="checkbox" bind:checked={reviewOnly}/>{t("localInventory.reviewOnly")}</label>
       </div>
       {#if selection.size}
         <div class="batch">
@@ -59,9 +64,10 @@
       {#if !filtered.length}<p>{t("localInventory.empty")}</p>{/if}
       {#each filtered.slice((page-1)*50,page*50) as row (row.id)}
         {@const association=trackedAssociation(row,getSettings().sources)}
+        {@const review=reconciliation.byId.get(row.id)}
         <article class="entry">
           <input type="checkbox" aria-label={t("localInventory.select",{name:row.name})} checked={selection.has(row.id)} disabled={busy||(!selection.has(row.id)&&selection.size>=100)} onchange={()=>toggle(row.id)}/>
-          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if association.kind!=="none"}<small>{t(association.kind==="exact"?"localInventory.trackedAssociation":"localInventory.conflictingAssociation")}</small>{/if}{#if row.path}<small>{row.path}</small>{/if}{#if row.evidence}<small>{evidenceName(row.evidence)}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}</div>
+          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if association.kind!=="none"}<small>{t(association.kind==="exact"?"localInventory.trackedAssociation":"localInventory.conflictingAssociation")}</small>{/if}{#if row.path}<small>{row.path}</small>{/if}{#if row.evidence}<small>{evidenceName(row.evidence)}</small>{/if}{#if review?.sameInstallation}<small>{t("localInventory.overlap",{count:review.sameInstallation})}</small>{/if}{#if review?.sharedPath}<small>{t("localInventory.sharedPath",{count:review.sharedPath})}</small>{/if}{#if review?.conflictingBuild}<small>{t("localInventory.buildConflict")}</small>{/if}{#if review?.stale}<small>{t("localInventory.stale")}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}</div>
         </article>
       {/each}
       {#if filtered.length>50}<div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.ceil(filtered.length/50)}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>{/if}
@@ -74,5 +80,5 @@
   .discovery,.catalog{display:grid;gap:14px}details,.batch{padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-raised)}summary{cursor:pointer;font-weight:600}
   .filters,.actions{display:flex;align-items:end;gap:10px;flex-wrap:wrap}.actions{align-items:center}label{display:grid;gap:5px;color:var(--muted);font-size:13px}
   input[type=search],select,button{font:inherit;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);padding:8px 10px;max-width:100%}button:disabled{opacity:.5}
-  .batch{display:grid;gap:10px}.entry{display:flex;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--border)}.entry-content{display:grid;gap:5px;min-width:0}.metadata{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:13px}
+  .review-filter{display:flex;align-items:center;gap:6px}.batch{display:grid;gap:10px}.entry{display:flex;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--border)}.entry-content{display:grid;gap:5px;min-width:0}.metadata{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:13px}
 </style>
