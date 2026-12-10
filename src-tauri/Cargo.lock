@@ -5248,6 +5248,7 @@ dependencies = [
  "futures-util",
  "httpdate",
  "keyring",
+ "libc",
  "regex",
  "reqwest",
  "serde",

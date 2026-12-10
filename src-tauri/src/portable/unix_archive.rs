@@ -32,7 +32,42 @@ fn relative(s:&str)->Result<PathBuf,String>{
     for c in s.split('/'){if c.is_empty()||matches!(c,"."|"..")||c.to_ascii_lowercase().starts_with(".updainium-")||c.chars().any(char::is_control){return Err("Unsafe archive-relative path.".into());}p.push(c);}
     Ok(p)
 }
+#[cfg(target_os="linux")]
 fn uid()->Result<u32,String>{fs::metadata("/proc/self").map(|m|m.uid()).map_err(|_|"Current user unavailable.".into())}
+#[cfg(target_os="macos")]
+fn uid()->Result<u32,String>{Ok(unsafe{libc::geteuid()})}
+#[cfg(target_os="linux")]
+fn directory(raw:&str,create:bool)->Result<PathBuf,String>{super::appimage::directory(raw,create)}
+#[cfg(target_os="macos")]
+fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
+    use std::{ffi::{CString,CStr},os::unix::ffi::OsStrExt,path::Component};
+    let root=PathBuf::from(raw);
+    let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
+    if !root.is_absolute()||root.components().any(|c|matches!(c,Component::CurDir|Component::ParentDir))||fs::canonicalize(&home).map_err(|e|e.to_string())?!=home{return Err("Select a canonical app-specific local home directory.".into());}
+    let suffix=root.strip_prefix(&home).map_err(|_|"Managed archives must be below home.")?;
+    if suffix.components().count()<1{return Err("Home itself cannot be managed.".into());}
+    let c=CString::new(home.as_os_str().as_bytes()).map_err(|_|"Invalid home path.")?;
+    let mut stat=std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe{libc::statfs(c.as_ptr(),stat.as_mut_ptr())}!=0{return Err("Home filesystem unavailable.".into());}
+    let stat=unsafe{stat.assume_init()};
+    let kind=unsafe{CStr::from_ptr(stat.f_fstypename.as_ptr())}.to_bytes();
+    if stat.f_flags&(libc::MNT_LOCAL as u32)==0||!matches!(kind,b"apfs"|b"hfs"){return Err("Only local APFS/HFS home filesystems are supported.".into());}
+    let dev=fs::metadata(&home).map_err(|e|e.to_string())?.dev();owned_dir(&home,dev)?;
+    let mut path=home.clone();
+    for part in suffix.components(){
+        if !matches!(part,Component::Normal(_))||part.as_os_str().to_string_lossy().starts_with(".updainium-")||path.join(MARKER).exists(){return Err("Invalid or nested managed directory.".into());}
+        path.push(part.as_os_str());
+        match fs::symlink_metadata(&path){Ok(_)=>owned_dir(&path,dev)?,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{if create{fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e|e.to_string())?;owned_dir(&path,dev)?;}},Err(e)=>return Err(e.to_string())}
+    }
+    Ok(path)
+}
+#[cfg(target_os="macos")]
+pub(super) fn validate_root(raw:&str)->Result<String,String>{
+    let root=directory(raw,false)?;
+    if !root.is_dir()||root.join(MARKER).exists(){return Err("Choose an existing application root outside managed apps.".into());}
+    Ok(path_text(&root)?.into())
+}
+fn format_allowed(format:&str)->bool{if cfg!(target_os="macos"){matches!(format,"zip"|"dmg")}else{matches!(format,"zip"|"tar.gz")}}
 fn owned_dir(path:&Path,dev:u64)->Result<(),String>{
     let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !m.is_dir()||m.file_type().is_symlink()||m.uid()!=uid()?||m.dev()!=dev||m.mode()&0o022!=0{return Err("Unsafe, shared, linked or mounted package directory.".into());}
@@ -57,7 +92,7 @@ fn write_atomic(path:&Path,raw:&[u8])->Result<(),String>{
         fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
     })();if result.is_err(){let _=fs::remove_file(temp);}result
 }
-fn validate_package(p:&Package)->bool{valid_digest(&p.digest)&&valid_digest(&p.tree_digest)&&valid_version(&p.version)&&matches!(p.format.as_str(),"zip"|"tar.gz")&&relative(&p.launch).is_ok()&&p.bytes<=MAX_BYTES}
+fn validate_package(p:&Package)->bool{valid_digest(&p.digest)&&valid_digest(&p.tree_digest)&&valid_version(&p.version)&&format_allowed(&p.format)&&relative(&p.launch).is_ok()&&p.bytes<=MAX_BYTES}
 fn validate_manifest(m:&Manifest,root:&Path,url:&str)->Result<(),String>{
     if m.schema!=1||m.source_url!=url||m.directory!=path_text(root)?||m.packages.len()+m.retired.len()>MAX_PACKAGES{return Err("Archive manifest ownership or schema mismatch.".into());}
     let mut seen=HashSet::new();
@@ -104,7 +139,7 @@ fn read_tree(dir:&Path,p:&Package)->Result<Tree,String>{
     let mut seen=HashSet::new();
     for e in &tree.entries{if relative(&e.path).is_err()||!seen.insert(&e.path)||e.directory&&(e.bytes!=0||e.digest.is_some()||e.executable)||!e.directory&&!e.digest.as_deref().is_some_and(valid_digest){return Err("Invalid archive tree entry.".into());}}
     let bytes=tree.entries.iter().try_fold(0u64,|sum,e|sum.checked_add(e.bytes)).ok_or("Package byte count overflow.")?;
-    if bytes!=p.bytes||!tree.entries.iter().any(|e|e.path==tree.launch&&!e.directory&&e.executable){return Err("Launch path or package byte count invalid.".into());}
+    if bytes!=p.bytes||!tree.entries.iter().any(|e|e.path==tree.launch&&(if cfg!(target_os="macos"){e.directory}else{!e.directory&&e.executable})){return Err("Launch path or package byte count invalid.".into());}
     Ok(tree)
 }
 fn verify(dir:&Path,p:&Package,deadline:Instant,exact:bool)->Result<Tree,String>{
@@ -114,7 +149,8 @@ fn verify(dir:&Path,p:&Package,deadline:Instant,exact:bool)->Result<Tree,String>
     if (exact&&actual.len()!=tree.entries.len())||tree.entries.iter().any(|e|map.get(&e.path).copied()!=Some(e)){return Err("Package files are missing, modified or contain additional data.".into());}
     Ok(tree)
 }
-fn launch_evidence(root:&Path,launch:&str)->Result<(),String>{
+#[cfg(target_os="linux")]
+fn launch_evidence(root:&Path,launch:&str,_deadline:Instant)->Result<(),String>{
     let path=root.join(relative(launch)?);let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
     if !m.is_file()||m.file_type().is_symlink()||m.mode()&0o100==0{return Err("Select an executable marked executable by the archive.".into());}
     let mut file=crate::open_regular_file(&path)?;let mut header=[0u8;20];let n=file.read(&mut header).map_err(|e|e.to_string())?;
@@ -124,6 +160,47 @@ fn launch_evidence(root:&Path,launch:&str)->Result<(),String>{
     let supported=match std::env::consts::ARCH{"x86_64"=>header[4]==2&&machine==62,"aarch64"=>header[4]==2&&machine==183,"x86"=>header[4]==1&&machine==3,"arm"=>header[4]==1&&machine==40,_=>false};
     if !supported{return Err("Archive executable architecture does not match this host.".into());}Ok(())
 }
+#[cfg(target_os="macos")]
+fn macho_host(path:&Path)->Result<(),String>{
+    let mut file=crate::open_regular_file(path)?;
+    let mut h=[0u8;8];file.read_exact(&mut h).map_err(|_|"Invalid Mach-O header.")?;
+    let cpu=match std::env::consts::ARCH{"aarch64"=>0x0100000cu32,"x86_64"=>0x01000007u32,_=>return Err("Unsupported macOS architecture.".into())};
+    let magic=u32::from_be_bytes(h[..4].try_into().unwrap());
+    let little=matches!(magic,0xcffaedfe|0xcefaedfe|0xbebafeca|0xbfbafeca);
+    let decode=|v:[u8;4]|if little{u32::from_le_bytes(v)}else{u32::from_be_bytes(v)};
+    let value=decode(h[4..8].try_into().unwrap());
+    if matches!(magic,0xfeedfacf|0xcffaedfe)&&value==cpu{return Ok(());}
+    if matches!(magic,0xcafebabe|0xbebafeca|0xcafebabf|0xbfbafeca)&&value>0&&value<=64{
+        let width=if matches!(magic,0xcafebabf|0xbfbafeca){32}else{20};
+        let mut found=false;
+        for _ in 0..value{let mut slice=[0u8;32];file.read_exact(&mut slice[..width]).map_err(|_|"Invalid universal Mach-O table.")?;found|=decode(slice[..4].try_into().unwrap())==cpu;}
+        if found{return Ok(());}
+    }
+    Err("Bundle has no supported native Mach-O architecture.".into())
+}
+#[cfg(target_os="macos")]
+fn launch_evidence(root:&Path,launch:&str,deadline:Instant)->Result<(),String>{
+    let bundle=root.join(relative(launch)?);
+    if bundle.extension().and_then(|v|v.to_str())!=Some("app")||!fs::symlink_metadata(&bundle).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){return Err("Select an exact package-owned .app bundle.".into());}
+    let info=bundle.join("Contents/Info.plist");
+    let text=crate::package_managers::query::run(Path::new("/usr/bin/plutil"),&["-convert".into(),"json".into(),"-o".into(),"-".into(),path_text(&info)?.into()],deadline,false,None)?;
+    let data:Value=serde_json::from_str(&text).map_err(|_|"Invalid application bundle metadata.")?;
+    let exe=data["CFBundleExecutable"].as_str().ok_or("Bundle executable unavailable.")?;
+    let executable=bundle.join("Contents/MacOS").join(relative(exe)?);
+    if exe.contains('/')||!fs::symlink_metadata(&executable).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.mode()&0o100!=0){return Err("Bundle executable is not supported.".into());}
+    macho_host(&executable)?;
+    crate::package_managers::query::run(Path::new("/usr/bin/codesign"),&["--verify".into(),"--deep".into(),"--strict".into(),path_text(&bundle)?.into()],deadline,false,None).map_err(|_|"Bundle signature verification failed.")?;
+    crate::package_managers::query::run(Path::new("/usr/sbin/spctl"),&["--assess".into(),"--type".into(),"execute".into(),path_text(&bundle)?.into()],deadline,false,None).map_err(|_|"Gatekeeper did not approve this bundle. Use ordinary native installation.")?;
+    Ok(())
+}
+#[cfg(target_os="macos")]
+fn running(root:&Path)->Result<bool,String>{
+    let tool=["/usr/sbin/lsof","/usr/bin/lsof"].iter().map(|s|Path::new(*s)).find(|p|p.is_file()).ok_or("Native open-file inspection unavailable.")?;
+    let out=crate::package_managers::query::run(tool,&["-t".into(),"+D".into(),path_text(root)?.into()],Instant::now()+Duration::from_secs(8),true,None)?;
+    if out.lines().filter(|l|!l.trim().is_empty()).any(|l|l.trim().parse::<u32>().is_err()){return Err("Open-file inventory is incomplete.".into());}
+    Ok(!out.trim().is_empty())
+}
+#[cfg(target_os="linux")]
 fn running(root:&Path)->Result<bool,String>{
     let deadline=Instant::now()+Duration::from_secs(5);let mut unknown=false;let user=uid()?;
     for (count,item) in fs::read_dir("/proc").map_err(|_|"Process inventory unavailable.")?.enumerate(){
@@ -141,15 +218,96 @@ fn running(root:&Path)->Result<bool,String>{
     }
     if unknown{Err("Cannot verify all current-user process paths.".into())}else{Ok(false)}
 }
+#[cfg(target_os="macos")]
+mod dmg{
+    use super::*;
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    fn native(args:&[String],deadline:Instant)->Result<String,String>{
+        crate::package_managers::query::run(Path::new("/usr/bin/hdiutil"),args,deadline,false,None)
+    }
+    fn hash_file(path:&Path,deadline:Instant)->Result<String,String>{
+        let mut input=crate::open_regular_file(path)?;let mut total=0u64;let mut sha=Sha256::new();let mut b=[0u8;65536];
+        loop{check(deadline)?;let n=input.read(&mut b).map_err(|e|e.to_string())?;if n==0{break;}total+=n as u64;if total>MAX_BYTES{return Err("DMG exceeds package budget.".into());}sha.update(&b[..n]);}
+        Ok(format!("{:x}",sha.finalize()))
+    }
+    fn readonly_mount(path:&Path,host_dev:u64)->Result<u64,String>{
+        let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !m.is_dir()||m.file_type().is_symlink()||m.dev()==host_dev{return Err("DMG did not mount at the requested directory.".into());}
+        let c=CString::new(path.as_os_str().as_bytes()).map_err(|_|"Invalid mount path.")?;
+        let mut stat=std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe{libc::statfs(c.as_ptr(),stat.as_mut_ptr())}!=0{return Err("Cannot verify mounted volume.".into());}
+        if unsafe{stat.assume_init()}.f_flags&(libc::MNT_RDONLY as u32)==0{return Err("DMG was not mounted read-only.".into());}
+        Ok(m.dev())
+    }
+    fn copy_bundle(mount:&Path,payload:&Path,launch:&str,dev:u64,deadline:Instant)->Result<(),String>{
+        let rel=relative(launch)?;if rel.extension().and_then(|s|s.to_str())!=Some("app"){return Err("Select one .app bundle relative to the image root.".into());}
+        let mut path=mount.to_path_buf();
+        for c in rel.components(){path.push(c.as_os_str());let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink()||m.dev()!=dev{return Err("Unsafe bundle path on disk image.".into());}}
+        let dest=payload.join(&rel);fs::create_dir_all(&dest).map_err(|e|e.to_string())?;
+        let mut stack=vec![(path,dest,0usize)];let mut bytes=0u64;let mut count=0usize;
+        while let Some((from,to,depth))=stack.pop(){
+            check(deadline)?;if depth>128{return Err("DMG bundle path depth exceeded.".into());}
+            for item in fs::read_dir(&from).map_err(|e|e.to_string())?{
+                check(deadline)?;count+=1;if count>MAX_ENTRIES{return Err("DMG bundle entry limit exceeded.".into());}
+                let item=item.map_err(|e|e.to_string())?;let p=item.path();let name=item.file_name();let name=name.to_str().ok_or("Invalid bundle path.")?;relative(name)?;
+                let target=to.join(name);let m=fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
+                if m.file_type().is_symlink()||m.dev()!=dev||m.mode()&0o7000!=0{return Err("DMG links, mounts and special permissions are unsupported.".into());}
+                if m.is_dir(){fs::DirBuilder::new().mode(0o700).create(&target).map_err(|e|e.to_string())?;stack.push((p,target,depth+1));}
+                else if m.is_file()&&m.nlink()==1{
+                    if bytes.saturating_add(m.len())>MAX_BYTES{return Err("DMG bundle byte limit exceeded.".into());}
+                    let mut input=crate::open_regular_file(&p)?;let mut output=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&target).map_err(|e|e.to_string())?;
+                    let mut buf=[0u8;65536];let mut count=0u64;
+                    loop{check(deadline)?;let n=input.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}count+=n as u64;bytes+=n as u64;if count>m.len()||bytes>MAX_BYTES{return Err("DMG source changed.".into());}output.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
+                    if count!=m.len(){return Err("DMG source changed.".into());}
+                    output.set_permissions(fs::Permissions::from_mode(if m.mode()&0o111!=0{0o700}else{0o600})).and_then(|_|output.sync_all()).map_err(|e|e.to_string())?;
+                }else{return Err("DMG bundle contains special or hard-linked files.".into());}
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn extract(archive:&Path,stage:&Path,payload:&Path,expected:&str,launch:&str,deadline:Instant)->Result<(),String>{
+        if hash_file(archive,deadline)?!=expected{return Err("DMG checksum mismatch.".into());}
+        let mount=stage.join("mount");fs::DirBuilder::new().mode(0o700).create(&mount).map_err(|e|e.to_string())?;
+        let host_dev=fs::metadata(stage).map_err(|e|e.to_string())?.dev();let mount_text=path_text(&mount)?.to_owned();
+        let result=(||->Result<(),String>{
+            let raw=native(&["attach".into(),"-readonly".into(),"-nobrowse".into(),"-noautoopen".into(),"-mountpoint".into(),mount_text.clone(),"-plist".into(),path_text(archive)?.into()],deadline)?;
+            // The mount is checked independently of localized output. A single mount at the
+            // requested path is required; the native tool supplies and owns the disk-image device.
+            if raw.len()>256*1024{return Err("Disk image attach response exceeded limit.".into());}
+            let info=stage.join("attach.plist");write_atomic(&info,raw.as_bytes())?;
+            let json=crate::package_managers::query::run(Path::new("/usr/bin/plutil"),&["-convert".into(),"json".into(),"-o".into(),"-".into(),path_text(&info)?.into()],deadline,false,None)?;
+            let value:Value=serde_json::from_str(&json).map_err(|_|"Invalid disk image attachment metadata.")?;
+            let mounts:Vec<_>=value["system-entities"].as_array().ok_or("Disk image attachment metadata unavailable.")?.iter().filter_map(|e|e["mount-point"].as_str()).collect();
+            if mounts.as_slice()!=[mount_text.as_str()]{return Err("Only a single disk image volume at the requested mount point is supported.".into());}
+            let dev=readonly_mount(&mount,host_dev)?;
+            copy_bundle(&mount,payload,launch,dev,deadline)?;
+            if hash_file(archive,deadline)?!=expected{return Err("DMG changed during extraction.".into());}
+            fs::remove_file(info).map_err(|e|e.to_string())?;Ok(())
+        })();
+        // Detach even after failed extraction; never force-detach or delete a mounted stage.
+        let attached=fs::symlink_metadata(&mount).map(|m|m.dev()!=host_dev).unwrap_or(true);
+        if attached{
+            native(&["detach".into(),mount_text],Instant::now()+Duration::from_secs(20)).map_err(|_|"Disk image could not be detached; the stage is protected for manual recovery.")?;
+        }
+        if fs::symlink_metadata(&mount).map(|m|m.dev()!=host_dev).unwrap_or(true){return Err("Disk image mount state is unknown; stage retained.".into());}
+        fs::remove_dir(&mount).map_err(|e|e.to_string())?;
+        result
+    }
+}
 fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,launch:&str,deadline:Instant)->Result<Package,String>{
     let stage=stage_dir(store,digest_value);
     fs::DirBuilder::new().mode(0o700).create(&stage).map_err(|_|"Archive staging already exists or could not be created; review the interrupted stage.")?;
     let payload=stage.join("payload");
     let result=(||->Result<Package,String>{
         fs::create_dir(&payload).map_err(|e|e.to_string())?;
+        #[cfg(target_os="macos")]
+        if format=="dmg"{dmg::extract(archive,&stage,&payload,digest_value,launch,deadline)?;}else{
+            crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||check(deadline).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
+        }
+        #[cfg(target_os="linux")]
         crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||check(deadline).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
-        launch_evidence(&payload,launch)?;
         let entries=inventory(&payload,deadline)?;
+        launch_evidence(&payload,launch,deadline)?;
         let bytes=entries.iter().map(|e|e.bytes).sum::<u64>();
         for e in &entries{fs::File::open(payload.join(relative(&e.path)?)).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;}
         fs::File::open(&payload).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
@@ -158,7 +316,11 @@ fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,
         write_atomic(&stage.join(TREE),&raw)?;
         Ok(Package{digest:digest_value.into(),version:version.into(),format:format.into(),launch:launch.into(),tree_digest:digest(&raw),bytes})
     })();
-    if result.is_err(){let _=fs::remove_dir_all(&stage);}result
+    if result.is_err(){
+        #[cfg(target_os="macos")]
+        if fs::symlink_metadata(stage.join("mount")).is_ok(){return result;}
+        let _=fs::remove_dir_all(&stage);
+    }result
 }
 fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Result<(),String>{
     let dir=package_dir(store,&p.digest);
@@ -228,7 +390,7 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
         fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     }
     verify(&target,&p.package,deadline,true)?;
-    launch_evidence(&target.join("payload"),&p.package.launch)?;
+    launch_evidence(&target.join("payload"),&p.package.launch,deadline)?;
     promote(m,p.package,p.retention,p.budget);write_manifest(root,m)
 }
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
@@ -253,13 +415,13 @@ fn state(store:&Path,m:&Manifest)->PortableState{
     let mut s=empty();
     let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d));
     s.version=current.map(|p|p.version.clone());
-    s.executable=current.and_then(|p|relative(&p.launch).ok().map(|rel|package_dir(store,&p.digest).join("payload").join(rel))).filter(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink())).map(|p|p.to_string_lossy().into_owned());
+    s.executable=current.and_then(|p|relative(&p.launch).ok().map(|rel|package_dir(store,&p.digest).join("payload").join(rel))).filter(|p|fs::symlink_metadata(p).is_ok_and(|m|!m.file_type().is_symlink()&&(if cfg!(target_os="macos"){m.is_dir()}else{m.is_file()}))).map(|p|p.to_string_lossy().into_owned());
     s.snapshots=m.packages.iter().filter(|p|m.current.as_ref()!=Some(&p.digest)).map(|p|RollbackSnapshot{id:p.digest.clone(),version:p.version.clone()}).collect();s.rollback=!s.snapshots.is_empty();s.cleanup_pending=Some(m.retired.len());s
 }
 pub(super) fn run(input:Value)->Result<PortableState,String>{
     let field=|key:&str|input.get(key).and_then(Value::as_str).ok_or("Missing archive operation field.");
     let op=field("operation")?;let url=field("sourceUrl")?;
-    let root=super::appimage::directory(field("directory")?,op=="install")?;
+    let root=directory(field("directory")?,op=="install")?;
     if !root.exists(){return if op=="status"{Ok(empty())}else{Err("Managed archive directory unavailable.".into())};}
     let store=root.join(STORE);
     if !root.join(MARKER).exists(){
@@ -280,8 +442,8 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d)).cloned();
     if op=="launch"{
         let p=current.ok_or("No managed archive installed.")?;let dir=package_dir(&store,&p.digest);
-        verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
-        let mut s=state(&store,&m);s.running=Some(running(&dir)?);return Ok(s);
+        verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
+        let mut s=state(&store,&m);#[cfg(target_os="linux")]{s.running=Some(running(&dir)?);}return Ok(s);
     }
     if !matches!(op,"install"|"rollback"|"uninstall"){return Err("Unsupported managed archive operation.".into());}
     if let Some(p)=&current{if running(&package_dir(&store,&p.digest))?{return Err("Close the managed application before changing its version.".into());}}
@@ -290,16 +452,16 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     cleanup(&root,&store,&mut m,deadline)?;
     if op=="install"{
         let archive=Path::new(field("archive")?);let name=path_text(archive)?.to_ascii_lowercase();
-        let format=if name.ends_with(".zip"){"zip"}else if name.ends_with(".tar.gz"){"tar.gz"}else{return Err("Unsupported archive format.".into());};
+        let format=if name.ends_with(".zip"){"zip"}else if name.ends_with(".tar.gz"){"tar.gz"}else if name.ends_with(".dmg"){"dmg"}else{return Err("Unsupported archive format.".into());};
         let digest_value=field("sha256")?.to_ascii_lowercase();let version=field("version")?;let launch=field("executable")?;
-        if !valid_digest(&digest_value)||!valid_version(version)||relative(launch).is_err(){return Err("Invalid managed archive release or executable.".into());}
+        if !valid_digest(&digest_value)||!valid_version(version)||!format_allowed(format)||relative(launch).is_err(){return Err("Invalid managed archive release or executable.".into());}
         let existing=m.packages.iter().chain(&m.retired).find(|p|p.digest==digest_value).cloned();
         if input.get("repair").and_then(Value::as_bool)==Some(true)&&!current.as_ref().is_some_and(|p|p.digest==digest_value&&p.version==version){return Err("Repair requires the exact installed archive release.".into());}
         if let Some(mut p)=existing{
             if p.launch!=launch||p.format!=format{return Err("Existing archive launch identity changed.".into());}
             let dir=package_dir(&store,&p.digest);
             if input.get("repair").and_then(Value::as_bool)==Some(true){restore_missing(&store,&p,archive,deadline)?;}
-            verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
+            verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
             p.version=version.into();promote(&mut m,p,retention,budget);write_manifest(&root,&m)?;
         }else{
             if m.packages.len()+m.retired.len()>=MAX_PACKAGES{return Err("Retired packages need review before another update.".into());}
@@ -311,7 +473,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     }else if op=="rollback"{
         let requested=input.get("snapshotId").and_then(Value::as_str).unwrap_or("previous");
         let p=m.packages.iter().find(|p|m.current.as_ref()!=Some(&p.digest)&&(requested=="previous"||requested==p.digest)).cloned().ok_or("Requested archive rollback unavailable.")?;
-        let dir=package_dir(&store,&p.digest);verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
+        let dir=package_dir(&store,&p.digest);verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
         promote(&mut m,p,retention,budget);write_manifest(&root,&m)?;
     }else{if m.current.is_none(){return Err("No managed archive installed.".into());}m.current=None;trim(&mut m,retention,budget);write_manifest(&root,&m)?;}
     cleanup(&root,&store,&mut m,deadline)?;
@@ -320,7 +482,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
 pub(crate) struct StoragePackage{pub path:PathBuf,pub active:bool,pub entries:Vec<TreeEntry>}
 pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}
 pub(crate) fn storage_info(raw:&str,url:&str,deadline:Instant)->Result<StorageInfo,String>{
-    let root=super::appimage::directory(raw,false)?;let m=read_manifest(&root,url)?;
+    let root=directory(raw,false)?;let m=read_manifest(&root,url)?;
     if m.pending.is_some(){return Err("Archive transaction requires recovery.".into());}
     let store=root.join(STORE);owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let mut packages=vec![];

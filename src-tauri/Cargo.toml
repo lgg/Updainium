@@ -56,6 +56,7 @@ gio = { git = "https://github.com/jcfs/gtk-rs-core", rev = "ea720152f28e293ef436
 gio-sys = { git = "https://github.com/jcfs/gtk-rs-core", rev = "ea720152f28e293ef4362ee844ee5cc499f32d2a" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.191"
 keyring = { version = "3.6", features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

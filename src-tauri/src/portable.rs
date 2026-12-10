@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 #[cfg(target_os="linux")]
 pub(crate) mod appimage;
-#[cfg(target_os="linux")]
+#[cfg(any(target_os="linux",target_os="macos"))]
 pub(crate) mod unix_archive;
 
 #[derive(Serialize, Deserialize)]
@@ -167,7 +167,9 @@ pub(crate) fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, Stri
     static LOCKS: OnceLock<Mutex<HashMap<String, Weak<DirectoryLock>>>> = OnceLock::new();
     #[cfg(windows)]
     let key = directory.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    #[cfg(not(windows))]
+    #[cfg(target_os="macos")]
+    let key=directory.trim().trim_end_matches('/').to_lowercase();
+    #[cfg(not(any(windows,target_os="macos")))]
     let key = directory.trim().trim_end_matches('/').to_owned();
     let mut locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock()
         .map_err(|_| "Portable lock registry is poisoned.")?;
@@ -213,7 +215,9 @@ fn run_locked(input:serde_json::Value)->Result<PortableState,String>{
     if root.join(unix_archive::MARKER).exists()||archive.ends_with(".zip")||archive.ends_with(".tar.gz"){unix_archive::run(input)}else{appimage::run(input)}
 }
 
-#[cfg(not(any(target_os = "windows",target_os="linux")))]
+#[cfg(target_os="macos")]
+fn run_locked(input:serde_json::Value)->Result<PortableState,String>{unix_archive::run(input)}
+#[cfg(not(any(target_os = "windows",target_os="linux",target_os="macos")))]
 fn run_locked(_: serde_json::Value) -> Result<PortableState, String> {
     Err("Portable ZIP management is currently supported on Windows only.".into())
 }
@@ -221,7 +225,7 @@ fn run_locked(_: serde_json::Value) -> Result<PortableState, String> {
 #[tauri::command]
 pub async fn portable_default_root(app: tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
-    if !cfg!(any(target_os = "windows",target_os="linux")) { return Err("Managed portable installation is unavailable on this platform.".into()); }
+    if !cfg!(any(target_os = "windows",target_os="linux",target_os="macos")) { return Err("Managed portable installation is unavailable on this platform.".into()); }
     #[cfg(windows)]
     if let Some(directory) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)).filter(|dir| dir.join("updainium.portable").is_file()) {
         if let Some(parent) = directory.parent() {
@@ -258,7 +262,7 @@ pub async fn portable_install(
         crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
         let filename=archive.file_name().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase();
-        let supported=filename.ends_with(".zip")||cfg!(target_os="linux")&&(filename.ends_with(".appimage")||filename.ends_with(".tar.gz"));
+        let supported=filename.ends_with(".zip")||cfg!(target_os="linux")&&(filename.ends_with(".appimage")||filename.ends_with(".tar.gz"))||cfg!(target_os="macos")&&filename.ends_with(".dmg");
         if archive.parent()!=Some(cache.as_path()) || !archive.is_file() || !supported {
             return Err("Portable installation requires a supported downloaded package in the application cache.".into());
         }
@@ -318,7 +322,9 @@ pub async fn portable_validate_root(directory: String) -> Result<String, String>
     }
     #[cfg(target_os="linux")]
     { tauri::async_runtime::spawn_blocking(move||appimage::validate_root(&directory)).await.map_err(|_|"Root validation worker failed.".to_owned())? }
-    #[cfg(not(any(windows,target_os="linux")))]
+    #[cfg(target_os="macos")]
+    { tauri::async_runtime::spawn_blocking(move||unix_archive::validate_root(&directory)).await.map_err(|_|"Root validation worker failed.".to_owned())? }
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
     { let _ = directory; Err("Managed portable installation is unavailable on this platform.".into()) }
 }
 
@@ -395,7 +401,7 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
                 .map_err(|error| error.to_string())
         }).await.map_err(|error| error.to_string())?
     }
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux",target_os="macos"))]
     {
         tauri::async_runtime::spawn_blocking(move||{
             let state=run(serde_json::json!({"operation":"open-folder","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
@@ -403,7 +409,7 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
             tauri_plugin_opener::open_path(directory,None::<&str>).map_err(|e|e.to_string())
         }).await.map_err(|_|"Could not open managed directory.".to_owned())?
     }
-    #[cfg(not(any(windows,target_os="linux")))]
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
     {
         let _ = (directory, source_id, source_url);
         Err("Managed portable installation is unavailable on this platform.".into())
@@ -459,6 +465,16 @@ pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id
             }
             return Ok("running");
         }
+        #[cfg(target_os="macos")]
+        {
+            if !environment.is_empty(){return Err("Custom launch environments are unavailable for managed macOS bundles.".into());}
+            let mut args=vec![executable];
+            if !arguments.is_empty(){args.push("--args".into());args.extend(arguments);}
+            crate::package_managers::query::run(std::path::Path::new("/usr/bin/open"),&args,std::time::Instant::now()+std::time::Duration::from_secs(20),false,None).map_err(|_|"LaunchServices did not accept the bundle open request.")?;
+            return Ok("launched");
+        }
+        #[cfg(not(target_os="macos"))]
+        {
         let path = std::path::Path::new(&executable);
         let mut command = std::process::Command::new(path);
         if let Some(parent) = path.parent() { command.current_dir(parent); }
@@ -468,6 +484,7 @@ pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id
             .spawn().map_err(|e| e.to_string())?;
         std::thread::spawn(move || { let _ = child.wait(); });
         Ok("launched")
+        }
     }).await.map_err(|e| e.to_string())?
 }
 
