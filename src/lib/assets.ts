@@ -107,50 +107,39 @@ export function assetForPlatform(assets: ReleaseAsset[], platform: Platform): Re
   const extensions = formats[platform.os];
   if (!extensions) return undefined;
   const aliases = archAliases[platform.arch] ?? [platform.arch];
-  const foreignKeyword = wordBoundaryRegExp(
-    Object.entries(osKeywordSets)
-      .filter(([os]) => os !== platform.os)
-      .flatMap(([, fragments]) => fragments),
-  );
-
-  const extensionCandidates = assets.flatMap((asset) => {
+  const foreignKeyword = wordBoundaryRegExp([
+    ...Object.entries(osKeywordSets).filter(([os]) => os !== platform.os).flatMap(([, fragments]) => fragments),
+    "android", "ios", "freebsd", "openbsd", "netbsd",
+  ]);
+  const auxiliary = /(?:^|[^a-z0-9])(?:source|sources|src|debug|symbols|pdb|sdk|checksums?|sha(?:256|512)|signature|signatures|readme|license|changelog|notice)(?:$|[^a-z0-9])/i;
+  const candidates = assets.filter(({name}) => !foreignKeyword.test(name) && !auxiliary.test(name) &&
+    architectureMatches(name.toLowerCase(), aliases));
+  const specificity = (name: string) => mentions(name, aliases).length ? 0 : universalPattern.test(name) ? 1 : 2;
+  const extensionCandidates = candidates.flatMap(asset => {
     const name = asset.name.toLowerCase();
-    const extensionRank = extensions.findIndex((extension) => name.endsWith(extension));
-    if (extensionRank < 0 || foreignKeyword.test(name)) return [];
-    return architectureMatches(name, aliases)
-      ? [{ asset, extensionRank, specificity: mentions(name, allArchitectureAliases).length ? 0 : 1 }]
-      : [];
+    const extensionRank = extensions.findIndex(extension => name.endsWith(extension));
+    return extensionRank < 0 ? [] : [{asset, extensionRank, specificity: specificity(name)}];
   });
+  extensionCandidates.sort((left,right) => left.extensionRank-right.extensionRank || left.specificity-right.specificity);
   if (extensionCandidates.length) {
-    extensionCandidates.sort(
-      (left, right) =>
-        left.extensionRank - right.extensionRank || left.specificity - right.specificity,
-    );
-    return extensionCandidates[0].asset;
+    const [first, second] = extensionCandidates;
+    if (second && first.extensionRank === second.extensionRank && first.specificity === second.specificity) return undefined;
+    return first.asset;
   }
 
+  // This fallback is for binaries without an extension, not arbitrary archives,
+  // checksums, foreign installers, documents or other OS-labelled downloads.
+  const extensionless = candidates.filter(asset => !/\\.[^./]+$/.test(asset.name));
   const platformKeyword = wordBoundaryRegExp(osKeywordSets[platform.os] ?? []);
-  const keywordCandidates = assets.flatMap((asset) => {
-    const name = asset.name.toLowerCase();
-    if (!platformKeyword.test(name) || foreignKeyword.test(name)) return [];
-    if (!architectureMatches(name, aliases)) return [];
-    return [{ asset, specificity: mentions(name, allArchitectureAliases).length ? 0 : 1 }];
-  });
+  const keywordCandidates = extensionless.filter(asset => platformKeyword.test(asset.name))
+    .map(asset => ({asset, specificity: specificity(asset.name.toLowerCase())}))
+    .sort((left,right) => left.specificity-right.specificity);
   if (keywordCandidates.length) {
-    keywordCandidates.sort((left, right) => left.specificity - right.specificity);
-    return keywordCandidates[0].asset;
+    const [first, second] = keywordCandidates;
+    return second && first.specificity === second.specificity ? undefined : first.asset;
   }
 
-  const loneAsset = assets.length === 1 ? assets[0] : undefined;
-  if (
-    loneAsset &&
-    !/\.[^./]+$/.test(loneAsset.name) &&
-    architectureMatches(loneAsset.name.toLowerCase(), aliases) &&
-    !foreignKeyword.test(loneAsset.name.toLowerCase())
-  ) {
-    return loneAsset;
-  }
-  return undefined;
+  return assets.length === 1 && extensionless.length === 1 ? extensionless[0] : undefined;
 }
 
 /**

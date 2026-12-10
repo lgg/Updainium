@@ -338,3 +338,9 @@ test("duplicate resolved download endpoints are never selected",()=>{
   const b={...a,browser_download_url:"https://github.com/owner/repo/releases/download/v1/app",apiUrl:"https://api.github.com/repos/owner/repo/releases/assets/1"};
   assert.equal(selectReleaseAsset({...source,privateProvider:"github"},[b,{...b,browser_download_url:"https://github.com/owner/repo/releases/download/v1/other"}],platform),undefined);
 });
+
+test("automatic release selection honors the explicit architecture without an extension",()=>{
+  const assets=["app-linux-x64.AppImage","app-linux-arm64.AppImage"].map(name=>({name,browser_download_url:"https://example.com/"+name}));
+  assert.equal(selectReleaseAsset({...source,assetArchitecture:"aarch64"},assets,platform)?.name,"app-linux-arm64.AppImage");
+  assert.equal(selectReleaseAsset({...source,assetExtension:".appimage"},[assets[0],{...assets[0],name:"other-linux-x64.AppImage",browser_download_url:"https://example.com/other"}],platform),undefined);
+});

@@ -192,3 +192,17 @@ test("ambiguous filename patterns never automatically pick an asset", () => {
   assert.equal(assetForPattern(assets, "app.*zip$", "regex", "x86_64", linux), undefined);
   assert.equal(assetForPattern(assets, "app-x64.zip", "exact", "x86_64", linux), assets[0]);
 });
+
+test("automatic selection excludes misleading OS-labelled non-binaries and foreign installers",()=>{
+  for(const name of ["app-linux-x64.exe","app-linux-x64.txt","app-linux-x64.zip","app-linux-x64.sha256","CHECKSUMS","README","app-linux-x64-debug.AppImage","app-android-x64.AppImage"]){
+    assert.equal(assetForPlatform([asset(name)],linux),undefined,name);
+  }
+  assert.equal(assetForPlatform([asset("app-macos-arm64.exe")],mac),undefined);
+});
+test("automatic selection does not arbitrarily pick equally ranked downloads",()=>{
+  assert.equal(assetForPlatform([asset("app-linux-x64.AppImage"),asset("other-linux-x64.AppImage")],linux),undefined);
+  assert.equal(assetForPlatform([asset("app-linux-x64"),asset("other-linux-x64")],linux),undefined);
+  const preferred=asset("app-linux-x64.AppImage");
+  assert.equal(assetForPlatform([asset("app-linux-universal.AppImage"),preferred],linux),preferred);
+  assert.equal(assetForExtension([asset("app-x64.zip"),asset("other-x64.zip")],".zip","auto",linux,true),undefined);
+});

@@ -113,9 +113,13 @@ export function selectReleaseAsset(
       source.assetExtension,
       source.assetArchitecture ?? "auto",
       platform,
+      true,
     );
   }
-  return platform ? assetForPlatform(assets, platform) : undefined;
+  const selectedPlatform = source.assetArchitecture && source.assetArchitecture !== "auto"
+    ? {...platform,arch:source.assetArchitecture}
+    : platform;
+  return assetForPlatform(assets, selectedPlatform);
 }
 
 const isDraftRelease = (item: Record<string, unknown>) => item.draft === true;
