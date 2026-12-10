@@ -244,7 +244,7 @@ test("cancel during running-app detection does not close or install the app",asy
   resolveState({running:true,isSelf:false});
   assert.equal((await pending).ok,false);
   assert.equal(manager.getState(source.id).status,"idle");
-  assert.deepEqual(calls,["download_release_asset_resilient","get_running_app_state","cancel_download"]);
+  assert.deepEqual(calls,["download_release_asset_resilient","get_running_app_state"]);
 });
 
 test("an invalid backend integrity digest cannot open an unsigned installer",async()=>{
@@ -427,4 +427,56 @@ test("cancellation-shaped and checksum-shaped installer IPC errors remain uncert
   assert.equal(manager.getState(source.id).status,"error");
   assert.deepEqual(outcomes,[[true,"attempt"]]);
  }
+});
+
+
+test("overlapping controls execute in order and failed pause cannot undo a later intent",async()=>{
+ let finish,started,releasePause,enteredPause;
+ const ready=new Promise(resolve=>{started=resolve;}),paused=new Promise(resolve=>{enteredPause=resolve;});
+ const calls=[];
+ const manager=createDownloadManager({invoke:async(command,args)=>{
+   calls.push([command,args.downloadId]);
+   if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
+   if(command==="pause_download"){enteredPause();return new Promise((_,reject)=>{releasePause=()=>reject(Error("late pause failure"));});}
+   if(command==="cancel_download")return true;
+   assert.fail(command);
+ },openPath:async()=>assert.fail("cancelled operation opened installer")});
+ const work=manager.downloadAndOpen(source);
+ await ready;
+ const pause=manager.pause(source.id);
+ await paused;
+ const cancel=manager.cancel(source.id);
+ releasePause();
+ await Promise.all([pause,cancel]);
+ assert.equal(manager.getState(source.id).status,"cancelling");
+ assert.equal(calls[0][1],calls[1][1]);assert.equal(calls[0][1],calls[2][1]);assert.notEqual(calls[0][1],source.id);
+ finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+ assert.equal((await work).ok,false);
+ assert.equal(manager.nativeProgressSource(calls[0][1]),undefined);
+});
+test("control retries missing native registration and never targets a later transfer",async()=>{
+ let finish,started;let ready=new Promise(resolve=>{started=resolve;});let nativeId;let count=0;
+ const manager=createDownloadManager({invoke:async(command,args)=>{
+   if(command==="download_release_asset_resilient"){nativeId=args.downloadId;started();return new Promise(resolve=>{finish=resolve;});}
+   if(command==="cancel_download"){assert.equal(args.downloadId,nativeId);return ++count>1;}
+   assert.fail(command);
+ },openPath:async()=>assert.fail("cancelled operation opened installer")});
+ const first=manager.downloadAndOpen(source);await ready;const old=nativeId;
+ assert.equal(manager.nativeProgressSource(old),source.id);
+ await manager.cancel(source.id);assert.equal(count,2);finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});assert.equal((await first).ok,false);
+ ready=new Promise(resolve=>{started=resolve;});const second=manager.downloadAndOpen(source);await ready;
+ assert.notEqual(nativeId,old);assert.equal(manager.nativeProgressSource(old),undefined);
+ await manager.cancel(source.id);finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});assert.equal((await second).ok,false);
+});
+test("duplicate rejected submission cannot cancel the actual queued owner",async()=>{
+ let finish,started;const ready=new Promise(resolve=>{started=resolve;});
+ const activeManager=createDownloadManager({invoke:async()=>{started();return new Promise(resolve=>{finish=resolve;});},openPath:async()=>{}});
+ const make=()=>createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+ const active=activeManager.downloadAndOpen(source);await ready;
+ const target={...source,id:"queued-owner"};
+ const real=make().downloadAndOpen(target);
+ const duplicate=make();const rejected=duplicate.downloadAndOpen(target);
+ await duplicate.cancel(target.id);assert.equal((await rejected).ok,false);
+ finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+ assert.equal((await active).ok,true);assert.equal((await real).ok,true);
 });

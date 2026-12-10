@@ -190,3 +190,7 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 ### Startup workspace filters and response review
 
 - Added independently combinable exact source/scope/trigger/configured/runtime/association facets, reset and empty states. Duplicate native identities are excluded rather than merged or keyed ambiguously. A review or mutation response cannot replace a different or stale entry; the documented XDG user/system override transition remains supported. Added contract regression tests; full native verification remains pending.
+
+### Transfer control ownership and ordering
+
+- Foreground native transfers use unique per-attempt IDs, mapped to catalog IDs only while the matching transfer is active. Controls serialize, retry a bounded missing-registration acknowledgement, and frontend-only phases use the local pause/cancellation gate. No queued control can overwrite a later operation or cross its native ID. Queue cancellation requires the submitting owner, including duplicate rejected submissions. Added deterministic regressions for control order, late failure and missing registration. Integrated native and UI acceptance remain pending.

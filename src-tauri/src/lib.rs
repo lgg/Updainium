@@ -1301,34 +1301,38 @@ fn save_download_meta(
 }
 
 #[tauri::command]
-async fn cancel_download(app: tauri::AppHandle, download_id: String) -> Result<(), String> {
+async fn cancel_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
     let state = app.state::<DownloadsState>();
     let downloads = state.downloads.lock().await;
     if let Some(control) = downloads.get(&download_id) {
         control.cancelled.store(true, Ordering::SeqCst);
         control.paused.store(false, Ordering::SeqCst);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[tauri::command]
-async fn pause_download(app: tauri::AppHandle, download_id: String) -> Result<(), String> {
+async fn pause_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
     let state = app.state::<DownloadsState>();
     let downloads = state.downloads.lock().await;
     if let Some(control) = downloads.get(&download_id) {
+        if control.cancelled.load(Ordering::SeqCst){return Ok(false);}
         control.paused.store(true, Ordering::SeqCst);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[tauri::command]
-async fn resume_download(app: tauri::AppHandle, download_id: String) -> Result<(), String> {
+async fn resume_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
     let state = app.state::<DownloadsState>();
     let downloads = state.downloads.lock().await;
     if let Some(control) = downloads.get(&download_id) {
         control.paused.store(false, Ordering::SeqCst);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[tauri::command]

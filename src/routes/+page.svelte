@@ -1421,8 +1421,9 @@ const downloadStatusLabel = $derived(
     let disposed = false;
     void listen("download-progress", (event) => {
       const progress = event.payload as DownloadProgressEvent;
-      if (progress.downloadId !== downloading || downloadManager.getState(progress.downloadId).status === "installing") return;
-      downloadProgress = progress;
+      const sourceId=downloadManager.nativeProgressSource(progress.downloadId);
+      if (!sourceId||sourceId !== downloading || downloadManager.getState(sourceId).status === "installing") return;
+      downloadProgress = {...progress,downloadId:sourceId};
     }).then((stopListening) => {
       if (disposed) stopListening();
       else unlisten = stopListening;
