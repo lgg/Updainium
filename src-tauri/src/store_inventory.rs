@@ -3,6 +3,9 @@ use serde::Serialize;
 use std::{collections::BTreeMap,fs,io::Read,path::{Component,Path,PathBuf},sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 mod steam;
 mod epic;
+mod gog;
+mod legendary;
+mod heroic;
 
 const MAX_ENTRIES:usize=4096;
 const MAX_MANIFEST:u64=512*1024;
@@ -24,6 +27,7 @@ pub struct StoreInventory {
     complete:bool,
     rejected:usize,
     cancelled:bool,
+    roots_inspected:usize,
 }
 fn valid_text(value:&str,max:usize)->bool{
     !value.trim().is_empty()&&value.len()<=max&&!value.chars().any(char::is_control)
@@ -54,40 +58,130 @@ fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
     *remaining-=len;
     String::from_utf8(data).map_err(|_|"Manifest is not UTF-8.".into())
 }
-fn inspect(adapter:&str,root:&Path,cancel:&AtomicBool)->Result<StoreInventory,String>{
-    let expected=match adapter{"steam"=>"steamapps","epic"=>"Manifests",_=>return Err("Unsupported launcher adapter.".into())};
-    if !root.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(expected)){return Err(format!("Select the {expected} directory."));}
-    local_directory(root)?;
-    let deadline=Instant::now()+Duration::from_secs(10);
-    let mut complete=true;let mut rejected=0;let mut remaining=MAX_TOTAL;
-    let mut candidates=BTreeMap::<String,Option<Candidate>>::new();
-    let entries=fs::read_dir(root).map_err(|_|"Manifest directory unavailable.")?;
-    for (index,entry) in entries.enumerate(){
-        if cancel.load(Ordering::Acquire)||index>=MAX_ENTRIES||Instant::now()>=deadline||remaining==0{complete=false;break;}
-        let Ok(entry)=entry else{complete=false;continue;};
-        let name=entry.file_name();let Some(name)=name.to_str() else{continue;};
-        if !(match adapter{"steam"=>steam::manifest_name(name).is_some(),"epic"=>epic::manifest_name(name),_=>false}){continue;}
+fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
+    if !valid_text(raw,1024){return Err("Invalid application file path.".into());}
+    let relative=raw.replace('\\',"/");
+    if relative.contains(':')||relative.starts_with('/')||relative.split('/').any(|s|s.is_empty()||s=="."||s==".."){return Err("Unsafe relative application file path.".into());}
+    let relative=Path::new(&relative);
+    if !relative.components().all(|c|matches!(c,Component::Normal(_))){return Err("Unsafe application file path.".into());}
+    let file=root.join(relative);
+    local_directory(file.parent().ok_or("Missing application file directory.")?)?;
+    crate::check_regular_file(&file)
+}
+#[derive(Clone,Copy)]
+enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog}
+impl Adapter{
+    fn parse(id:&str)->Result<Self,String>{
+        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),_=>Err("Unsupported launcher adapter.".into())}
+    }
+    fn check_root(self,root:&Path)->Result<(),String>{
         local_directory(root)?;
-        let result=read_manifest(&entry.path(),&mut remaining).and_then(|raw|match adapter {
-            "steam"=>steam::candidate(root,name,&raw),
-            "epic"=>epic::candidate(&raw),
-            _=>Err("Unsupported launcher adapter.".into())
-        });
+        let name=|p:&Path,n:&str|p.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case(n));
+        let valid=match self{
+            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog=>true,
+            Self::Legendary=>name(root,"legendary"),
+            Self::HeroicEpic=>name(root,"legendary")&&root.parent().is_some_and(|p|name(p,"legendaryConfig")),
+            Self::HeroicGog=>name(root,"gog_store"),
+        };
+        if !valid{return Err("Selected directory does not match the adapter.".into());}
+        Ok(())
+    }
+    fn filename(self,name:&str)->bool{
+        match self{Self::Steam=>steam::manifest_name(name).is_some(),Self::Epic=>epic::manifest_name(name),Self::Gog=>gog::manifest_name(name).is_some(),_=>false}
+    }
+}
+struct Scan<'a>{
+    cancel:&'a AtomicBool,deadline:Instant,remaining:u64,visited:usize,complete:bool,rejected:usize,
+}
+impl Scan<'_>{
+    fn interrupted(&mut self)->bool{
+        if self.cancel.load(Ordering::Acquire)||Instant::now()>=self.deadline||self.remaining==0||self.visited>=MAX_ENTRIES{self.complete=false;true}else{false}
+    }
+    fn reject(&mut self){self.complete=false;self.rejected+=1;}
+}
+fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candidate>,String>{
+    adapter.check_root(root)?;
+    let mut candidates=BTreeMap::<String,Option<Candidate>>::new();
+    let mut insert=|result:Result<Candidate,String>,scan:&mut Scan<'_>|{
         match result{
             Ok(row)=>{
                 use std::collections::btree_map::Entry;
                 match candidates.entry(row.product_id.clone()){
                     Entry::Vacant(slot)=>{slot.insert(Some(row));},
-                    Entry::Occupied(mut slot)=>{slot.insert(None);complete=false;rejected+=1;}
+                    Entry::Occupied(mut slot)=>{slot.insert(None);scan.reject();}
                 }
             },
-            Err(_)=>{complete=false;rejected+=1;}
+            Err(_)=>scan.reject(),
+        }
+    };
+    if matches!(adapter,Adapter::Legendary|Adapter::HeroicEpic|Adapter::HeroicGog){
+        if scan.interrupted(){return Ok(vec![]);}
+        let raw=read_manifest(&root.join("installed.json"),&mut scan.remaining)?;
+        // One bounded manifest per selected directory; validate each returned row.
+        let rows=match adapter{
+            Adapter::HeroicGog=>heroic::candidates(&raw,&mut scan.remaining,scan.cancel,scan.deadline)?,
+            _=>legendary::candidates(&raw)?,
+        };
+        for result in rows{if scan.interrupted(){break;}scan.visited+=1;insert(result,scan);}
+    }else{
+        let entries=fs::read_dir(root).map_err(|_|"Manifest directory unavailable.")?;
+        for entry in entries{
+            if scan.interrupted(){break;}
+            scan.visited+=1;
+            let Ok(entry)=entry else{scan.reject();continue;};
+            let filename=entry.file_name();let Some(name)=filename.to_str() else{continue;};
+            if !adapter.filename(name){continue;}
+            local_directory(root)?;
+            let result=read_manifest(&entry.path(),&mut scan.remaining).and_then(|raw|match adapter{
+                Adapter::Steam=>steam::candidate(root,name,&raw),
+                Adapter::Epic=>epic::candidate(&raw),
+                Adapter::Gog=>gog::candidate(root,name,&raw),
+                _=>Err("Unsupported manifest type.".into()),
+            });
+            insert(result,scan);
+        }
+    }
+    Ok(candidates.into_values().flatten().collect())
+}
+fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<StoreInventory,String>{
+    let implementation=Adapter::parse(adapter)?;
+    if roots.is_empty()||roots.len()>16{return Err("Select between one and sixteen local directories.".into());}
+    let mut scan=Scan{cancel,deadline:Instant::now()+Duration::from_secs(10),remaining:MAX_TOTAL,visited:0,complete:true,rejected:0};
+    let mut seen=std::collections::BTreeSet::new();
+    let mut candidates=BTreeMap::<(String,PathBuf),Option<Candidate>>::new();
+    let mut roots_inspected=0;
+    for root in roots{
+        if scan.interrupted(){break;}
+        if implementation.check_root(root).is_err(){scan.reject();continue;}
+        let canonical=match fs::canonicalize(root){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
+        if !seen.insert(canonical){continue;}
+        match inspect_root(implementation,root,&mut scan){
+            Ok(rows)=>{
+                roots_inspected+=1;
+                for row in rows{
+                    let canonical=match fs::canonicalize(&row.path){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
+                    let key=(row.product_id.clone(),canonical);
+                    use std::collections::btree_map::Entry;
+                    match candidates.entry(key){
+                        Entry::Vacant(slot)=>{slot.insert(Some(row));},
+                        Entry::Occupied(mut slot)=>{
+                            if slot.get().as_ref().is_some_and(|old|old.build==row.build&&old.name==row.name){continue;}
+                            slot.insert(None);scan.reject();
+                        }
+                    }
+                }
+            },
+            Err(_)=>scan.reject(),
         }
     }
     let mut rows:Vec<_>=candidates.into_values().flatten().collect();
-    rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.product_id.cmp(&b.product_id)));
+    rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.product_id.cmp(&b.product_id)).then(a.path.cmp(&b.path)));
     let cancelled=cancel.load(Ordering::Acquire);
-    Ok(StoreInventory{adapter:adapter.into(),rows,complete:complete&&!cancelled,rejected,cancelled})
+    Ok(StoreInventory{adapter:adapter.into(),rows,complete:scan.complete&&!cancelled,rejected:scan.rejected,cancelled,roots_inspected})
+}
+#[cfg(test)]
+fn inspect(adapter:&str,root:&Path,cancel:&AtomicBool)->Result<StoreInventory,String>{
+    inspect_roots(adapter,&[root.to_path_buf()],cancel)
 }
 static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
 fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
@@ -102,10 +196,12 @@ impl Lease{
 }
 impl Drop for Lease{fn drop(&mut self){if let Ok(mut state)=active().lock(){*state=None;}}}
 #[tauri::command]
-pub async fn inspect_store_inventory(adapter:String,root:String,request_id:String)->Result<StoreInventory,String>{
-    if root.len()>4096||root.chars().any(char::is_control){return Err("Invalid manifest directory.".into());}
+pub async fn inspect_store_inventory(adapter:String,root:String,request_id:String,extra_roots:Option<Vec<String>>)->Result<StoreInventory,String>{
+    let roots=std::iter::once(root).chain(extra_roots.unwrap_or_default()).collect::<Vec<_>>();
+    if roots.len()>16||roots.iter().any(|root|!valid_text(root,4096)){return Err("Invalid manifest directory selection.".into());}
+    let roots=roots.into_iter().map(PathBuf::from).collect::<Vec<_>>();
     let lease=Lease::acquire(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect(&adapter,Path::new(&root),&lease.0)}).await.map_err(|_|"Launcher inventory worker failed.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect_roots(&adapter,&roots,&lease.0)}).await.map_err(|_|"Launcher inventory worker failed.".to_owned())?
 }
 #[tauri::command]
 pub fn cancel_store_inventory(request_id:String)->Result<bool,String>{

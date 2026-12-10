@@ -8,7 +8,11 @@
     "linux-desktop": "unknown",
     "native-package": "unknown",
     "steam": "steam",
-    "epic": "epic"
+    "epic": "epic",
+    "gog-distribution": "gog-distribution",
+    "legendary": "legendary",
+    "heroic-epic": "heroic",
+    "heroic-gog": "heroic"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -44,7 +48,9 @@
     "minecraft": "Minecraft Launcher",
     "roblox": "Roblox",
     "wargaming": "Wargaming Game Center",
-    "hoyoplay": "HoYoPlay"
+    "hoyoplay": "HoYoPlay",
+    "gog-distribution": "GOG distribution (launcher unknown)",
+    "legendary": "Legendary (Epic-compatible)"
   },
   "authorities": {
     "unknown": "Unknown",
@@ -55,5 +61,31 @@
     "store": "Store",
     "launcher": "Launcher",
     "updainium": "Updainium"
+  },
+  "launcherAdapters": {
+    "steam": {
+      "label": "Steam",
+      "directory": "steamapps"
+    },
+    "epic": {
+      "label": "Epic Games Launcher",
+      "directory": "Manifests"
+    },
+    "gog-distribution": {
+      "label": "GOG game files (Galaxy or offline)",
+      "directory": "game installation"
+    },
+    "legendary": {
+      "label": "Legendary (Epic)",
+      "directory": "legendary"
+    },
+    "heroic-epic": {
+      "label": "Heroic (Epic / Legendary)",
+      "directory": "legendaryConfig/legendary"
+    },
+    "heroic-gog": {
+      "label": "Heroic (GOG)",
+      "directory": "gog_store"
+    }
   }
 }

@@ -4,10 +4,13 @@
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
   import {candidateKey,type InventoryCandidate,type InventoryAdapter} from "./localInventory.ts";
+  import contract from "./inventoryContract.json" with {type:"json"};
+  const adapters=contract.launcherAdapters;
+  type LauncherAdapter=keyof typeof adapters;
   let {onImport}:{onImport?:(items:InventoryCandidate[])=>Promise<void>}=$props();
   type Row={productId:string;name:string;path:string;build?:string|null};
-  type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number};
-  let adapter=$state<InventoryAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
+  type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number;rootsInspected:number};
+  let adapter=$state<LauncherAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
   let request=$state<string|null>(null);
   let disposed=false;
   async function cancel(){const id=request;if(id)await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
@@ -22,10 +25,12 @@
     const id=crypto.randomUUID();
     busy=true;error="";result=null;query="";page=1;selected=new Set();
     try{
-      const root=await open({directory:true,multiple:false,title:t("storeInventory.choose",{directory:selectedAdapter==="steam"?"steamapps":"Manifests"})});
-      if(typeof root!=="string"||disposed)return;
+      const picked=await open({directory:true,multiple:true,title:t("storeInventory.choose",{directory:adapters[selectedAdapter].directory})});
+      const roots=Array.isArray(picked)?picked:typeof picked==="string"?[picked]:[];
+      if(!roots.length||disposed)return;
+      if(roots.length>16)throw Error(t("storeInventory.rootLimit"));
       request=id;
-      const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root,requestId:id});
+      const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id});
       if(!disposed&&request===id)result=data;
     }catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;busy=false;}
   }
@@ -33,17 +38,17 @@
 <section class="inventory">
   <p>{t("storeInventory.hint")}</p>
   <div class="controls">
-    <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}><option value="steam">Steam</option><option value="epic">Epic Games Launcher</option></select></label>
+    <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}>{#each Object.entries(adapters) as [id,descriptor]}<option value={id}>{descriptor.label}</option>{/each}</select></label>
     <button type="button" disabled={busy} onclick={inspect}>{t(request?"storeInventory.scanning":"storeInventory.scan")}</button>
     {#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if result}
-    <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete?"storeInventory.complete":"storeInventory.partial",{count:result.rows.length,rejected:result.rejected})}</p>
+    <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete?"storeInventory.complete":"storeInventory.partial",{count:result.rows.length,rejected:result.rejected,roots:result.rootsInspected})}</p>
     {#if onImport}<button type="button" disabled={busy||!selected.size} onclick={importSelected}>{t("localInventory.importCount",{count:selected.size})}</button>{/if}
     <label>{t("storeInventory.search")}<input type="search" bind:value={query} oninput={()=>page=1}/></label>
     <div class="controls pagination"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.max(1,Math.ceil(filtered.length/50))}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>
-    {#each filtered.slice((page-1)*50,page*50) as row (row.productId)}
+    {#each filtered.slice((page-1)*50,page*50) as row (candidateKey(toCandidate(row)))}
       <article>{#if onImport}<label class="selection"><input type="checkbox" checked={selected.has(candidateKey(toCandidate(row)))} disabled={busy||(!selected.has(candidateKey(toCandidate(row)))&&selected.size>=100)} onchange={()=>toggle(row)}/>{t("localInventory.select",{name:row.name})}</label>{/if}<strong>{row.name}</strong><small>{row.productId}{row.build?" · "+t("storeInventory.build",{build:row.build}):""}</small><small>{row.path}</small></article>
     {/each}
   {/if}
