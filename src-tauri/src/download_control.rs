@@ -16,23 +16,64 @@ pub(super) async fn transfer_ready(control:&DownloadControl)->bool{
     while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(100)).await;}
     !control.cancelled.load(Ordering::SeqCst)
 }
-pub(super) fn controlled_digest(path:&Path,expected_len:Option<u64>,control:&DownloadControl)->Result<String,String>{
-    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+#[derive(Debug,PartialEq,Eq)]
+struct FileStamp{
+    len:u64,modified:std::time::SystemTime,
+    #[cfg(unix)] identity:(u64,u64,i64,i64),
+    #[cfg(windows)] identity:(u32,u32,u32),
+}
+impl FileStamp{
+    fn read(file:&fs::File)->Result<Self,String>{
+        let meta=file.metadata().map_err(|e|e.to_string())?;
+        if !meta.is_file(){return Err("Unsafe cached file.".into());}
+        #[cfg(unix)]
+        let identity={
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink()!=1||meta.uid()!=unsafe{libc::geteuid()}{return Err("Cached file ownership or links are unsafe.".into());}
+            (meta.dev(),meta.ino(),meta.ctime(),meta.ctime_nsec())
+        };
+        #[cfg(windows)]
+        let identity={
+            use std::os::windows::{fs::MetadataExt,io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION};
+            let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+            if meta.file_attributes()&0x400!=0||unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut info)}==0||info.nNumberOfLinks!=1{return Err("Unsafe cached file or hard links.".into());}
+            (info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow)
+        };
+        Ok(Self{len:meta.len(),modified:meta.modified().map_err(|e|e.to_string())?,#[cfg(any(unix,windows))]identity})
+    }
+}
+pub(super) struct DigestReview{pub(super) digest:String,stamp:FileStamp}
+impl DigestReview{
+    pub(super) fn recheck(&self,path:&Path)->Result<(),String>{
+        if FileStamp::read(&open_regular_file(path)?)?!=self.stamp{return Err("Cached file identity changed after verification.".into());}
+        Ok(())
+    }
+}
+pub(super) fn reviewed_digest(path:&Path,expected_len:Option<u64>,max_len:Option<u64>,check:impl Fn()->Result<(),String>)->Result<DigestReview,String>{
+    check()?;
     let mut file=open_regular_file(path)?;
-    let len=file.metadata().map_err(|e|e.to_string())?.len();
+    let stamp=FileStamp::read(&file)?;
+    let len=stamp.len;
     if expected_len.is_some_and(|expected|expected!=len){return Err("Downloaded file size changed before verification.".into());}
+    if max_len.is_some_and(|max|len>max){return Err("Cached file exceeds verification budget.".into());}
     let mut hash=Sha256::new();let mut buffer=[0u8;65536];let mut bytes=0u64;
     loop{
-        if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+        check()?;
         let n=file.read(&mut buffer).map_err(|e|e.to_string())?;
         if n==0{break;}
         bytes=bytes.checked_add(n as u64).ok_or("Download size overflow.")?;
         if bytes>len{return Err("Downloaded file grew during verification.".into());}
         hash.update(&buffer[..n]);
     }
-    if bytes!=len||file.metadata().map_err(|e|e.to_string())?.len()!=len{return Err("Downloaded file changed during verification.".into());}
-    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
-    Ok(format!("{:x}",hash.finalize()))
+    if bytes!=len||FileStamp::read(&file)?!=stamp{return Err("Downloaded file changed during verification.".into());}
+    check()?;
+    let review=DigestReview{digest:format!("{:x}",hash.finalize()),stamp};
+    review.recheck(path)?;
+    Ok(review)
+}
+pub(super) fn controlled_digest(path:&Path,expected_len:Option<u64>,control:&DownloadControl)->Result<DigestReview,String>{
+    reviewed_digest(path,expected_len,None,||if control.cancelled.load(Ordering::SeqCst){Err("Download cancelled".into())}else{Ok(())})
 }
 /// Open before truncation and verify the actual handle. A resumable write
 /// requires a regular, single-link file and exact expected offset.
@@ -114,10 +155,27 @@ mod tests{
         fs::create_dir(&dir).unwrap();
         let file=dir.join("package");fs::write(&file,b"payload").unwrap();
         let control=control();
-        assert_eq!(controlled_digest(&file,Some(7),&control).unwrap(),crate::file_digest(&file).unwrap());
+        assert_eq!(controlled_digest(&file,Some(7),&control).unwrap().digest,crate::file_digest(&file).unwrap());
         assert!(controlled_digest(&file,Some(6),&control).is_err());
         control.cancelled.store(true,Ordering::SeqCst);
         assert!(controlled_digest(&file,Some(7),&control).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn digest_review_refuses_replaced_or_linked_cache_files(){
+        let dir=std::env::temp_dir().join(format!("updainium-digest-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let file=dir.join("package");let original=dir.join("original");
+        fs::write(&file,b"payload").unwrap();
+        let review=reviewed_digest(&file,None,Some(7),||Ok(())).unwrap();
+        assert!(review.recheck(&file).is_ok());
+        assert!(reviewed_digest(&file,None,Some(6),||Ok(())).is_err());
+        fs::rename(&file,&original).unwrap();
+        fs::write(&file,b"payload").unwrap();
+        assert!(review.recheck(&file).is_err());
+        fs::remove_file(&file).unwrap();
+        fs::hard_link(&original,&file).unwrap();
+        assert!(reviewed_digest(&file,None,None,||Ok(())).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

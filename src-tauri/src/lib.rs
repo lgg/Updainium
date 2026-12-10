@@ -16,7 +16,7 @@ mod private_provider;
 mod backup;
 mod cache_permissions;
 mod download_control;
-use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
+use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod deep_link;
 pub mod external;
@@ -603,11 +603,14 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ensure_executable(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if is_executable(path) {
-        return Ok(());
-    }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let file=open_regular_file(path)?;
+    let meta=file.metadata().map_err(|e|e.to_string())?;
+    if meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1{return Err("Executable ownership or links are unsafe.".into());}
+    let mode=meta.permissions().mode();
+    if mode&0o7000!=0{return Err("Special executable permission bits are not supported.".into());}
+    if mode&0o100==0{file.set_permissions(fs::Permissions::from_mode((mode&0o777)|0o100)).map_err(|e|e.to_string())?;}
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -1112,10 +1115,33 @@ pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
     digest_reader(&mut open_regular_file(path)?)
 }
 
-fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option<DownloadedAsset> {
-    let path = directory.join(name);
-    if file_digest(&path).ok()?.as_str() != expected { return None; }
-    Some(DownloadedAsset { path: path.to_str()?.to_owned(), sha256: expected.to_owned(), verified: true })
+const PREFETCH_ASSET_LIMIT:u64=256*1024*1024;
+const PREFETCH_CACHE_LIMIT:u64=1024*1024*1024;
+fn prefetch_deadline(deadline:std::time::Instant)->Result<(),String>{
+    if std::time::Instant::now()>=deadline{return Err("Automatic download deadline exceeded.".into());}Ok(())
+}
+fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::time::Instant)->Result<(Option<DigestReview>,u64),String>{
+    prefetch_deadline(deadline)?;
+    cache_permissions::validate_directory(directory)?;
+    let path=directory.join(name);
+    match fs::symlink_metadata(&path){
+        Ok(_)=>{
+            let review=reviewed_digest(&path,None,Some(PREFETCH_ASSET_LIMIT),||prefetch_deadline(deadline))?;
+            if review.digest==expected{return Ok((Some(review),0));}
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+        Err(e)=>return Err(e.to_string()),
+    }
+    let mut used=0u64;
+    for (index,entry) in fs::read_dir(directory).map_err(|e|e.to_string())?.enumerate(){
+        prefetch_deadline(deadline)?;
+        if index>=100_000{return Err("Automatic download cache inventory exceeds limit.".into());}
+        let entry=entry.map_err(|e|e.to_string())?;
+        let meta=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+        if meta.is_file(){used=used.saturating_add(meta.len());}
+        if used>=PREFETCH_CACHE_LIMIT{return Ok((None,0));}
+    }
+    Ok((None,PREFETCH_CACHE_LIMIT.saturating_sub(used).min(PREFETCH_ASSET_LIMIT)))
 }
 
 #[tauri::command]
@@ -1168,11 +1194,11 @@ impl Drop for PrefetchTemporary{
     fn drop(&mut self){if self.owned{let _=fs::remove_file(&self.path);}}
 }
 async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
-    tokio::time::timeout(Duration::from_secs(180),prefetch_verified_inner(directory,tokens,url,file_name,expected_sha256,source_id,private_access)).await.map_err(|_|"Automatic download deadline exceeded.")?
+    let deadline=std::time::Instant::now()+Duration::from_secs(180);
+    tokio::time::timeout(Duration::from_secs(180),prefetch_verified_inner(directory,tokens,url,file_name,expected_sha256,source_id,private_access,deadline)).await.map_err(|_|"Automatic download deadline exceeded.")?
 }
-async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
-    const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
-    const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>,deadline:std::time::Instant)->Result<DownloadedAsset,String>{
+    cache_permissions::validate_directory(directory)?;
     let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
     let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(tokens).await?)}else{None};
@@ -1190,22 +1216,22 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     // A previous process may have crashed. This exact key is exclusively
     // reserved by the catalog/transfer lock; never delete other partials.
     if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
-    if let Some(asset)=cached_verified_asset(directory,&name,&digest){
+    let (review_dir,review_name,review_expected)=(directory.to_path_buf(),name.clone(),digest.clone());
+    // Read-only worker; a dropped future cannot publish or change the cache.
+    let (cached,limit)=tauri::async_runtime::spawn_blocking(move||review_prefetch_cache(&review_dir,&review_name,&review_expected,deadline)).await.map_err(|_|"Automatic cache review worker failed.")??;
+    prefetch_deadline(deadline)?;
+    if let Some(review)=cached{
+        review.recheck(&destination)?;
         ensure_verified_cache_binding(directory,&name,Some(&source_id))?;
-        return Ok(asset);
+        return Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true});
     }
-    let mut used=0u64;
-    for entry in fs::read_dir(directory).map_err(|e|e.to_string())?{
-        let entry=entry.map_err(|e|e.to_string())?;
-        let meta=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
-        if meta.is_file(){used=used.saturating_add(meta.len());}
-    }
-    let limit=CACHE_LIMIT.saturating_sub(used).min(ASSET_LIMIT);
     if limit==0{return Err("Automatic download cache budget is exhausted.".into());}
     let mut response=if let (Some(scope),Some(credential))=(&private_scope,&credential){
         private_provider::download(scope,credential,parsed,None,None).await?
     }else{https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium").send().await.map_err(|e|e.without_url().to_string())?}.error_for_status().map_err(|e|e.without_url().to_string())?;
-    if response.content_length().is_some_and(|size|size>limit){return Err("Automatic download exceeds the cache budget.".into());}
+    if response.status()!=reqwest::StatusCode::OK{return Err("Automatic download requires a complete response.".into());}
+    let expected_len=response.content_length();
+    if expected_len.is_some_and(|size|size>limit){return Err("Automatic download exceeds the cache budget.".into());}
     let mut cleanup=PrefetchTemporary{path:temporary,owned:false};
     let mut options=fs::OpenOptions::new();
     options.create_new(true).write(true);
@@ -1215,14 +1241,22 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     let mut hash=Sha256::new();
     let mut size=0u64;
     while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
+        prefetch_deadline(deadline)?;
         size=size.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
-        if size>limit{return Err("Automatic download exceeds the cache budget.".into());}
+        if size>limit||expected_len.is_some_and(|len|size>len){return Err("Automatic download exceeds the reviewed size.".into());}
         file.write_all(&chunk).map_err(|e|e.to_string())?;
         hash.update(&chunk);
     }
-    if format!("{:x}",hash.finalize())!=digest{return Err("Automatic download failed published SHA-256 verification.".into());}
+    if expected_len.is_some_and(|len|size!=len)||format!("{:x}",hash.finalize())!=digest{return Err("Automatic download failed published SHA-256 or length verification.".into());}
+    prefetch_deadline(deadline)?;
     file.sync_all().map_err(|e|e.to_string())?;
     drop(file);
+    let review_path=cleanup.path.clone();
+    let review=tauri::async_runtime::spawn_blocking(move||reviewed_digest(&review_path,Some(size),Some(limit),||prefetch_deadline(deadline))).await.map_err(|_|"Automatic verification worker failed.")??;
+    prefetch_deadline(deadline)?;
+    if review.digest!=digest{return Err("Automatic download changed before publication.".into());}
+    review.recheck(&cleanup.path)?;
+    cache_permissions::validate_directory(directory)?;
     external_store::replace_file(&cleanup.path,&destination).map_err(|e|e.to_string())?;
     cleanup.owned=false;
     save_download_meta(directory,&name,&DownloadMeta{etag:None,last_modified:None,received:size,source_id:Some(source_id)})?;
@@ -1418,7 +1452,8 @@ async fn download_release_asset_resilient(
         let (hash_path,hash_control)=(cached_path.clone(),control.clone());
         let observed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,None,&hash_control)).await.map_err(|_|"Cache verification worker failed.")?;
         if !transfer_ready(&control).await{return Err("Download cancelled".into());}
-        if observed.as_deref()==Ok(expected){
+        if let Ok(review)=observed{if review.digest==expected{
+            review.recheck(&cached_path)?;
             let asset=DownloadedAsset{path:cached_path.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:expected.to_owned(),verified:true};
             ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
             #[cfg(unix)]
@@ -1433,7 +1468,7 @@ async fn download_release_asset_resilient(
                 }
             }
             return Ok(asset);
-        }
+        }}
     }
 
     let destination = directory.join(&safe_name);
@@ -1658,7 +1693,8 @@ async fn download_release_asset_resilient(
         let (hash_path,hash_control)=(temporary.clone(),control.clone());
         let hashed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(final_received),&hash_control)).await.map_err(|_|"Download verification worker failed.")?;
         if !transfer_ready(&control).await{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
-        let sha256=hashed?;
+        let review=hashed?;
+        let sha256=review.digest.clone();
 
         let meta = DownloadMeta {
             etag: response_etag.clone(),
@@ -1666,8 +1702,6 @@ async fn download_release_asset_resilient(
             received: final_received,
             source_id: source_id.clone(),
         };
-        save_download_meta(&directory, &safe_name, &meta)?;
-
         if let Some(expected_sha256) = expected_sha256.as_deref() {
             if sha256 != expected_sha256 {
                 cleanup_partial(&directory, &safe_name);
@@ -1678,7 +1712,10 @@ async fn download_release_asset_resilient(
         }
 
         if !transfer_ready(&control).await { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
+        review.recheck(&temporary)?;
+        cache_permissions::validate_directory(&directory)?;
         external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
+        save_download_meta(&directory, &safe_name, &meta)?;
 
         #[cfg(unix)]
         if has_appimage_extension(&destination) {
@@ -1713,8 +1750,15 @@ fn partial_path(directory: &Path, safe_name: &str) -> std::path::PathBuf {
 }
 
 fn cleanup_partial(directory: &std::path::Path, safe_name: &str) {
-    let _ = fs::remove_file(partial_path(directory,safe_name));
-    let _ = fs::remove_file(meta_path_for(directory, safe_name));
+    let path=partial_path(directory,safe_name);
+    if check_regular_file(&path).is_ok(){let _=fs::remove_file(path);}
+    // The completed asset may predate a cancelled retry of the same key.
+    // Never strip its source-bound evidence on cancellation.
+    if matches!(fs::symlink_metadata(directory.join(safe_name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound)&&
+       matches!(fs::symlink_metadata(partial_path(directory,safe_name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+        let meta=meta_path_for(directory,safe_name);
+        if check_regular_file(&meta).is_ok(){let _=fs::remove_file(meta);}
+    }
 }
 
 fn is_installer_sidecar(path: &Path) -> bool {
@@ -1871,6 +1915,34 @@ fn hash_file(path: String) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cache_cancellation_preserves_completed_asset_binding(){
+        let dir=std::env::temp_dir().join(format!("updainium-cache-cancel-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let name=verified_cache_name("https://example.com/app.zip","app.zip",&"a".repeat(64),Some("app")).unwrap();
+        fs::write(dir.join(&name),b"finished").unwrap();
+        fs::write(partial_path(&dir,&name),b"partial").unwrap();
+        save_download_meta(&dir,&name,&DownloadMeta{etag:None,last_modified:None,received:8,source_id:Some("app".into())}).unwrap();
+        cleanup_partial(&dir,&name);
+        assert!(dir.join(&name).is_file());assert!(load_download_meta(&dir,&name).is_some());
+        assert!(!partial_path(&dir,&name).exists());
+        fs::remove_file(dir.join(&name)).unwrap();cleanup_partial(&dir,&name);
+        assert!(load_download_meta(&dir,&name).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn prefetch_cache_review_has_a_fixed_deadline_and_asset_budget(){
+        let dir=std::env::temp_dir().join(format!("updainium-prefetch-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let name=verified_cache_name("https://example.com/app.zip","app.zip",&"a".repeat(64),Some("app")).unwrap();
+        let deadline=std::time::Instant::now()+Duration::from_secs(10);
+        assert!(review_prefetch_cache(&dir,&name,&"a".repeat(64),std::time::Instant::now()).is_err());
+        assert_eq!(review_prefetch_cache(&dir,&name,&"a".repeat(64),deadline).unwrap().1,PREFETCH_ASSET_LIMIT);
+        fs::write(dir.join(&name),b"payload").unwrap();
+        let digest=file_digest(&dir.join(&name)).unwrap();
+        assert!(review_prefetch_cache(&dir,&name,&digest,deadline).unwrap().0.is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn background_prefetch_requires_current_asset_scope_and_device_consent(){
         let now=version_semantics::timestamp_ms("2026-12-10T00:01:00Z").unwrap();
