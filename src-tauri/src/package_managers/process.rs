@@ -176,7 +176,7 @@ pub(crate) fn run_raw(executable:&Path,args:&[String],deadline:Instant)->Result<
     Ok((status.code(),stdout.read()?,stderr.read()?))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows,target_os="linux"))]
 pub(crate) fn run_raw_command(command:Command,deadline:Instant)->Result<(Option<i32>,String,String),String>{
     let (status,stdout,stderr)=capture_prepared(command,deadline,None)?;
     Ok((status.code(),stdout.read()?,stderr.read()?))

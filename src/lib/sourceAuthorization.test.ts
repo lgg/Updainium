@@ -33,3 +33,14 @@ test("removed or newly introduced IDs cannot inherit stale execution consent",()
  const removed=revokeChangedBindings({...previous,sources:[source,other]},previous);
  assert.deepEqual(removed.plugins.automationJobs,[{sourceId:"other"}]);
 });
+
+test("local signature restrictions survive route edits but not removal or ID reuse",()=>{
+ const rule={fingerprint:"a".repeat(40)};
+ const previous={sources:[source,other],plugins:{...plugins,detachedSignatures:{app:rule,other:rule}}};
+ const changed=revokeChangedBindings(previous,{...previous,sources:[{...source,privateProvider:"github" as const},other]});
+ assert.deepEqual(changed.plugins.detachedSignatures,previous.plugins.detachedSignatures);
+ const removed=revokeChangedBindings(changed,{...changed,sources:[other]});
+ assert.deepEqual(removed.plugins.detachedSignatures,{other:rule});
+ const added=revokeChangedBindings(removed,{...removed,sources:[source,other],plugins:previous.plugins});
+ assert.deepEqual(added.plugins.detachedSignatures,{other:rule});
+});

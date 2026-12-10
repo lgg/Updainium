@@ -410,7 +410,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         crate::require_cached_asset_binding(&cache,cached_name,&source_id,reviewed_url,original,published.as_deref(),&digest)?;
         // Keep the verified file handle alive through the worker's independent checksum check.
         let (_, _verified_handle)=crate::verify_cached_installer(&cache,&archive,&digest)?;
-        let (signature,signature_policy)=crate::signature::require_release(config,&source_id,&source_url,&version,reviewed_url,original,&archive)?;
+        let (signature,signature_policy)=crate::signature::require_release(config,&source_id,&source_url,&version,reviewed_url,original,published.as_deref(),&archive)?;
         #[cfg(windows)]
         if standalone{
             let name=executable.as_deref().ok_or("A stable executable filename is required.")?;

@@ -124,7 +124,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev \
-            libayatana-appindicator3-dev libwebkit2gtk-4.1-dev patchelf rpm zip unzip
+            libayatana-appindicator3-dev libwebkit2gtk-4.1-dev patchelf rpm zip unzip gnupg
       - name: Check existing Windows toolchain (no installation)
         if: runner.os == 'Windows'
         shell: powershell

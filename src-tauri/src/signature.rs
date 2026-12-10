@@ -216,19 +216,30 @@ pub fn inspect(path:&Path)->Report{
 }
 /// Read the optional exact local policy once, verify the artifact, and recheck
 /// the persisted policy before a caller enters an installation mutation.
-pub(crate) fn inspect_release(config:&Path,id:&str,source:&str,version:&str,url:&str,name:&str,path:&Path)->Result<(Report,Option<DetachedRule>),String>{
+pub(crate) fn inspect_release(config:&Path,id:&str,source:&str,version:&str,url:&str,name:&str,published:Option<&str>,path:&Path)->Result<(Report,Option<DetachedRule>),String>{
     let rule=detached::load(config,id)?;
     let native=inspect(path);
-    let evidence=if native.status==Status::Invalid{native}else if let Some(rule)=&rule{detached::inspect(rule,source,version,url,name,path)}else{native};
-    require_same_policy(config,id,&rule)?;
+    let evidence=if native.status==Status::Invalid{native}else if let Some(rule)=&rule{
+        let before=crate::tracked_authority::catalog_source(config,id)?;
+        let provider=before["privateProvider"].as_str();
+        let evidence=detached::inspect(rule,source,provider,version,url,name,published,path);
+        let after=crate::tracked_authority::catalog_source(config,id)?;
+        if before["url"]!=after["url"]||before["privateProvider"]!=after["privateProvider"]{return Err("Signature source changed during verification.".into());}
+        evidence
+    }else{native};
+    if detached::load(config,id)?!=rule{return Err("Local OpenPGP policy changed during verification.".into());}
     Ok((evidence,rule))
 }
 pub(crate) fn require_same_policy(config:&Path,id:&str,rule:&Option<DetachedRule>)->Result<(),String>{
     if &detached::load(config,id)?!=rule{return Err("Local OpenPGP policy changed during verification.".into());}
+    if let Some(rule)=rule{
+        let row=crate::tracked_authority::catalog_source(config,id)?;
+        if !rule.matches_source(row["url"].as_str().unwrap_or(""),row["privateProvider"].as_str()){return Err("Local OpenPGP source binding changed.".into());}
+    }
     Ok(())
 }
-pub(crate) fn require_release(config:&Path,id:&str,source:&str,version:&str,url:&str,name:&str,path:&Path)->Result<(Report,Option<DetachedRule>),String>{
-    let (evidence,rule)=inspect_release(config,id,source,version,url,name,path)?;
+pub(crate) fn require_release(config:&Path,id:&str,source:&str,version:&str,url:&str,name:&str,published:Option<&str>,path:&Path)->Result<(Report,Option<DetachedRule>),String>{
+    let (evidence,rule)=inspect_release(config,id,source,version,url,name,published,path)?;
     if evidence.status==Status::Invalid||rule.is_some()&&evidence.status!=Status::Trusted{
         return Err(format!("Release signature verification blocked installation: {}",evidence.detail));
     }

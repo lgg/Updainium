@@ -9,6 +9,7 @@ const METHOD:&str="openpgp-pinned";
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub(crate) struct Rule{
     source_url:String,version:String,asset_url:String,asset_name:String,
+    private_provider:Option<String>,published_sha256:Option<String>,
     fingerprint:String,signature_path:String,keyring_path:String,
 }
 fn fingerprint(value:&str)->bool{
@@ -19,10 +20,11 @@ fn absolute_file(value:&str)->bool{
 }
 impl Rule{
     fn valid(&self)->bool{
-        fingerprint(&self.fingerprint)&&absolute_file(&self.signature_path)&&absolute_file(&self.keyring_path)&&self.signature_path!=self.keyring_path
+        fingerprint(&self.fingerprint)&&self.private_provider.as_deref().is_none_or(|v|matches!(v,"github"|"gitlab"|"gitea"))&&self.published_sha256.as_deref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit())&&v==v.to_ascii_lowercase())&&absolute_file(&self.signature_path)&&absolute_file(&self.keyring_path)&&self.signature_path!=self.keyring_path
     }
-    fn matches(&self,source:&str,version:&str,url:&str,name:&str)->bool{
-        self.source_url==source&&self.version==version&&self.asset_url==url&&self.asset_name==name
+    pub(super) fn matches_source(&self,source:&str,provider:Option<&str>)->bool{self.source_url==source&&self.private_provider.as_deref()==provider}
+    fn matches(&self,source:&str,provider:Option<&str>,version:&str,url:&str,name:&str,published:Option<&str>)->bool{
+        self.matches_source(source,provider)&&self.version==version&&self.asset_url==url&&self.asset_name==name&&self.published_sha256.as_deref()==published
     }
 }
 pub(crate) fn load(config:&Path,id:&str)->Result<Option<Rule>,String>{
@@ -30,6 +32,7 @@ pub(crate) fn load(config:&Path,id:&str)->Result<Option<Rule>,String>{
         if !crate::external::valid_id(id){return Err("Invalid signature source identity.".into());}
         let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
         let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        if root["version"]!=1||!root["plugins"].is_null()&&!root["plugins"].is_object(){return Err("Invalid signature catalog.".into());}
         let value=&root["plugins"]["detachedSignatures"];
         if value.is_null(){return Ok(None);}
         let map=value.as_object().ok_or("Invalid local OpenPGP policy.")?;
@@ -104,7 +107,7 @@ fn verify(rule:&Rule,artifact:&Path)->Report{
         let exe=Path::new("/usr/bin/gpg");
         if !exe.is_file(){return Err("OpenPGP verifier is unavailable.".into());}
         let parent=artifact.parent().ok_or("Missing verified artifact directory.")?;
-        crate::cache_permissions::validate_directory(parent)?;
+        crate::cache_permissions::tighten_private_directory(parent)?;
         let scratch=parent.join(format!(".openpgp-{}-{}-{}",std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
         fs::DirBuilder::new().mode(0o700).create(&scratch).map_err(|_|"Could not prepare isolated OpenPGP workspace.")?;
         let scratch=Scratch(scratch);
@@ -113,13 +116,16 @@ fn verify(rule:&Rule,artifact:&Path)->Report{
         copy_input(&rule.signature_path,&signature,1024*1024)?;
         let text=|path:&Path|path.to_str().map(str::to_owned).ok_or("Invalid OpenPGP path.".to_owned());
         let args=vec!["--no-options".into(),"--homedir".into(),text(&scratch.0)?,"--batch".into(),"--no-tty".into(),"--no-default-keyring".into(),"--keyring".into(),text(&keyring)?,"--no-auto-key-retrieve".into(),"--auto-key-locate".into(),"clear".into(),"--no-autostart".into(),"--trust-model".into(),"always".into(),"--status-fd".into(),"1".into(),"--weak-digest".into(),"SHA1".into(),"--verify".into(),"--".into(),text(&signature)?,text(artifact)?];
-        let (code,out,_)=crate::package_managers::query::run_raw(exe,&args,Instant::now()+Duration::from_secs(30))?;
+        let mut command=std::process::Command::new(exe);
+        command.args(args).env("LC_ALL","C").env("LANG","C").env_remove("GPG_AGENT_INFO");
+        crate::strip_appdir_environment(&mut command);
+        let (code,out,_)=crate::package_managers::query::run_raw_command(command,Instant::now()+Duration::from_secs(30))?;
         Ok(parse(code,&out,&rule.fingerprint))
     };
     run().unwrap_or_else(|_|unavailable("Local OpenPGP verification could not complete; check the selected files and installed verifier."))
 }
-pub(crate) fn inspect(rule:&Rule,source:&str,version:&str,url:&str,name:&str,path:&Path)->Report{
-    if !rule.matches(source,version,url,name){return unavailable("OpenPGP policy is bound to another release asset. Review new signature files or explicitly remove the policy.");}
+pub(crate) fn inspect(rule:&Rule,source:&str,provider:Option<&str>,version:&str,url:&str,name:&str,published:Option<&str>,path:&Path)->Report{
+    if !rule.matches(source,provider,version,url,name,published){return unavailable("OpenPGP policy is bound to another release asset. Review new signature files or explicitly remove the policy.");}
     #[cfg(target_os="linux")] {verify(rule,path)}
     #[cfg(not(target_os="linux"))] {let _=path;unavailable("Local OpenPGP verification is only supported on Linux.")}
 }
@@ -144,8 +150,29 @@ mod tests{
         assert_eq!(parse(Some(0),&format!("{valid}[GNUPG:] REVKEYSIG key Publisher"),PIN).status,Status::TrustUnknown);
     }
     #[test]fn stale_asset_rule_never_grants_trust(){
-        let rule=Rule{source_url:"https://github.com/a/b".into(),version:"v1".into(),asset_url:"https://example.com/a".into(),asset_name:"a".into(),fingerprint:PIN.into(),signature_path:"/tmp/a.sig".into(),keyring_path:"/tmp/publisher.gpg".into()};
-        assert!(rule.matches("https://github.com/a/b","v1","https://example.com/a","a"));
-        assert_eq!(inspect(&rule,"https://github.com/a/b","v2","https://example.com/a","a",Path::new("/tmp/a")).status,Status::Unavailable);
+        let rule=Rule{source_url:"https://github.com/a/b".into(),version:"v1".into(),asset_url:"https://example.com/a".into(),asset_name:"a".into(),private_provider:None,published_sha256:None,fingerprint:PIN.into(),signature_path:"/tmp/a.sig".into(),keyring_path:"/tmp/publisher.gpg".into()};
+        assert!(rule.matches("https://github.com/a/b",None,"v1","https://example.com/a","a",None));
+        assert!(!rule.matches("https://github.com/a/b",Some("github"),"v1","https://example.com/a","a",None));
+        assert!(!rule.matches("https://github.com/a/b",None,"v1","https://example.com/a","a",Some(&"a".repeat(64))));
+        assert_eq!(inspect(&rule,"https://github.com/a/b",None,"v2","https://example.com/a","a",None,Path::new("/tmp/a")).status,Status::Unavailable);
+    }
+    #[cfg(target_os="linux")]
+    #[test]fn real_gnupg_verifies_disposable_fixture_and_rejects_changes(){
+        use std::{fs,os::unix::fs::DirBuilderExt,path::PathBuf};
+        struct Temporary(PathBuf);
+        impl Drop for Temporary{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let fixture:serde_json::Value=serde_json::from_str(include_str!("../../../tests/fixtures/openpgp-detached.json")).unwrap();
+        let decode=|field:&str|{let hex=fixture[field].as_str().unwrap();assert_eq!(hex.len()%2,0);(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16).unwrap()).collect::<Vec<_>>()};
+        let root=fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("updainium-pgp-test-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();let root=Temporary(root);
+        let artifact=root.0.join("artifact");let sig=root.0.join("artifact.sig");let key=root.0.join("publisher.gpg");
+        fs::write(&artifact,fixture["artifact"].as_str().unwrap()).unwrap();fs::write(&sig,decode("signatureHex")).unwrap();fs::write(&key,decode("publicKeyHex")).unwrap();
+        let mut rule=Rule{source_url:"https://github.com/a/b".into(),version:"v1".into(),asset_url:"https://example.com/a".into(),asset_name:"a".into(),private_provider:None,published_sha256:None,fingerprint:fixture["fingerprint"].as_str().unwrap().into(),signature_path:sig.to_str().unwrap().into(),keyring_path:key.to_str().unwrap().into()};
+        let result=verify(&rule,&artifact);assert_eq!(result.status,Status::Trusted,"{}",result.detail);assert_eq!(result.signer.as_deref(),Some(rule.fingerprint.as_str()));
+        rule.fingerprint=OTHER.into();assert_eq!(verify(&rule,&artifact).status,Status::Untrusted);
+        rule.fingerprint=fixture["fingerprint"].as_str().unwrap().into();
+        fs::write(&artifact,b"changed artifact").unwrap();assert_eq!(verify(&rule,&artifact).status,Status::Invalid);
+        fs::remove_file(&sig).unwrap();assert_eq!(verify(&rule,&artifact).status,Status::Unavailable);
+        assert!(fs::read_dir(&root.0).unwrap().all(|entry|!entry.unwrap().file_name().to_string_lossy().starts_with(".openpgp-")));
     }
 }

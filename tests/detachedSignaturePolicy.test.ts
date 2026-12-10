@@ -21,3 +21,14 @@ test("local rules replace and remove only the chosen source",()=>{
  assert.deepEqual(withDetachedRule(next,"app",undefined),original);
  assert.throws(()=>withDetachedRule({}, "__proto__",rule));
 });
+
+test("published digest and credential scope are part of exact signature consent",()=>{
+ const scoped={...source,privateProvider:"github" as const,sha256:"a".repeat(64)};
+ const rule=createDetachedRule(scoped,pin,"/tmp/a.sig","/tmp/key.gpg");
+ assert.equal(rule.publishedSha256,scoped.sha256);
+ assert.equal(detachedRuleMatches(rule,scoped),true);
+ assert.equal(detachedRuleMatches(rule,{...scoped,sha256:"b".repeat(64)}),false);
+ assert.equal(detachedRuleMatches(rule,{...scoped,privateProvider:undefined}),false);
+ assert.equal(detachedRuleMatches(rule,{...scoped,sha256:undefined}),false);
+ assert.throws(()=>createDetachedRule({...source,sha256:"invalid"},pin,"/tmp/a.sig","/tmp/key.gpg"));
+});

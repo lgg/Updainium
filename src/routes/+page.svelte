@@ -4013,7 +4013,7 @@ const downloadStatusLabel = $derived(
               {verifying === selectedSource.id ? t("actions.verifying") : t("signature.verify")}
             </button>
             {#if platform?.os==="linux"&&!selectedSource.packageIdentity}
-              {#key JSON.stringify([selectedSource.id,selectedSource.version,selectedSource.assetUrl,selectedSource.assetName])}
+              {#key JSON.stringify([selectedSource.id,selectedSource.version,selectedSource.assetUrl,selectedSource.assetName,selectedSource.privateProvider,selectedSource.sha256])}
                 <DetachedSignaturePanel source={selectedSource} rule={detachedRule(getSettings().plugins,selectedSource.id)} disabled={anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning} onSave={saveDetachedSignature}/>
               {/key}
             {/if}

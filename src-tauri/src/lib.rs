@@ -492,7 +492,7 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let row=tracked_authority::catalog_source(&config,&source_id)?;
         if row["url"].as_str()!=Some(source_url.as_str()){return Err("Signature source binding changed.".into());}
-        let (evidence,_)=signature::inspect_release(&config,&source_id,&source_url,&reviewed_version,&url,&file_name,&installer)?;
+        let (evidence,_)=signature::inspect_release(&config,&source_id,&source_url,&reviewed_version,&url,&file_name,expected.as_deref(),&installer)?;
         if file_digest(&installer)?!=digest{return Err("Package changed during signature verification.".into());}
         Ok(evidence)
     }).await.map_err(|_|"Signature verification worker failed.".to_owned())?
@@ -575,7 +575,8 @@ fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,so
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
     let proof=historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical)?;
     require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
-    let (_,signature_policy)=signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,&installer)?;
+    let published=normalize_expected_sha256(expected_sha256.clone())?;
+    let (_,signature_policy)=signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,published.as_deref(),&installer)?;
     require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
     #[cfg(unix)]
     if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
@@ -778,10 +779,13 @@ async fn read_settings_snapshot(app:tauri::AppHandle)->Result<external_store::Se
     let dir=app.path().app_config_dir().map_err(|e|e.to_string())?;
     tauri::async_runtime::spawn_blocking(move||external_store::settings_snapshot(&dir)).await.map_err(|e|e.to_string())?
 }
+static SETTINGS_TRANSACTION:std::sync::Mutex<()>=std::sync::Mutex::new(());
+
 #[tauri::command]
 async fn recover_settings(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         external_store::require_revision(&dir,&expected_revision)?;
         let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
@@ -794,6 +798,7 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
 async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         external_store::require_revision(&dir,&expected_revision)?;
         let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}

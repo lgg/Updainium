@@ -443,7 +443,7 @@ mod unix_import{
         if archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached package does not match the reviewed release.".into());}
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         crate::require_cached_asset_binding(&cache,&name,id,field("assetUrl")?,asset,Some(&checksum),&checksum)?;
-        let (_,signature_policy)=crate::signature::require_release(&config,id,url,version,field("assetUrl")?,asset,&archive)?;
+        let (_,signature_policy)=crate::signature::require_release(&config,id,url,version,field("assetUrl")?,asset,Some(&checksum),&archive)?;
         let evidence=match format{
             #[cfg(target_os="linux")]
             "appimage"=>crate::portable::appimage::review_import(&original,&archive,&checksum,deadline,&check)?,

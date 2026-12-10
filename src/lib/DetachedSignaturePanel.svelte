@@ -30,7 +30,7 @@
   <p>{t("signature.detached.description")}</p>
   {#if rule!==undefined}
     <p>{t(matches?"signature.detached.active":"signature.detached.stale")}</p>
-    {#if detachedRuleMatches(rule,source)}<p class="fingerprint">{rule.fingerprint}</p>{/if}
+    {#if detachedRuleMatches(rule,source)}<p class="fingerprint">{rule.fingerprint}</p>{#if rule.publishedSha256}<p class="fingerprint">SHA-256: {rule.publishedSha256}</p>{/if}{/if}
     <button type="button" disabled={disabled||busy} onclick={()=>save(true)}>{t("signature.detached.remove")}</button>
   {/if}
   <label>{t("signature.detached.fingerprint")}<input type="text" maxlength="64" spellcheck="false" bind:value={fingerprint} disabled={disabled||busy}/></label>
