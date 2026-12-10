@@ -7,7 +7,7 @@ on:
         description: Verification profile (portable is a development check, not a release gate)
         type: choice
         options: [full, portable]
-        default: full
+        default: portable
 
 permissions:
   contents: read
@@ -48,6 +48,10 @@ jobs:
           restore-keys: |
             windows-portable-dev-rust-
             x86_64-pc-windows-msvc-rust-
+      - name: Clear previous portable bundles
+        run: |
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
+          if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force -ErrorAction Stop }
       - name: Install frontend dependencies
         id: dependencies
         run: npm.cmd ci
@@ -118,6 +122,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -142,6 +148,9 @@ jobs:
           key: ${{ matrix.target }}-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ matrix.target }}-rust-
+      - name: Clear previous build bundles
+        shell: bash
+        run: rm -rf -- "src-tauri/target/${{ matrix.target }}/release/bundle"
       - run: npm ci
       - name: Test native modules
         run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}

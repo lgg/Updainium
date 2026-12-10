@@ -36,7 +36,7 @@ on:
         type: string
 
 permissions:
-  contents: write  # needed by the publish job to create the GitHub release
+  contents: read
 
 env:
   RELEASE_CHANNEL: ${{ github.event_name == 'push' && 'canary' || inputs.release_channel || 'stable' }}
@@ -60,6 +60,8 @@ jobs:
             jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .path == ".github/workflows/test.yml" and .event == "workflow_dispatch" and .conclusion == "success"'
   build:
     needs: verify-source
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +105,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
