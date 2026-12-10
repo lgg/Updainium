@@ -899,6 +899,20 @@
       "custom": "Custom tag filter"
     }
   },
+  "storeInventory": {
+    "title": "Inspect launcher installations",
+    "hint": "Select a local Steam library steamapps folder or Epic Manifests folder. This is a read-only evidence preview, not a game library import. No account data, launch or update operations",
+    "launcher": "Launcher",
+    "choose": "Select {directory} directory",
+    "scan": "Inspect manifests",
+    "scanning": "Inspecting manifests…",
+    "complete": "{count} candidates in the selected directory",
+    "partial": "Partial results: {count} candidates, {rejected} rejected manifests or conflicts",
+    "search": "Filter candidates",
+    "build": "Build {build}",
+    "previous": "Previous page",
+    "next": "Next page"
+  },
   "systemCategories": {
     "title": "Configured management",
     "all": "All management groups",

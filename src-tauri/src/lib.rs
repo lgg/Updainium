@@ -33,6 +33,7 @@ mod portable;
 mod installer_location;
 mod installation_link;
 mod installed_inventory;
+mod store_inventory;
 #[cfg(windows)]
 mod direct_windows;
 #[cfg(target_os="macos")]
@@ -378,6 +379,7 @@ pub fn run() {
             fetch_repository_icon,
             open_cached_installer,
             installation_link::inspect_existing_installation,
+            store_inventory::inspect_store_inventory,
             installed_inventory::installed_inventory,
             installed_inventory::cancel_installed_inventory,
             adoption::portable_discovery,
