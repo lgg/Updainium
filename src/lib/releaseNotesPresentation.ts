@@ -15,5 +15,6 @@ export function githubReleaseImageBase(source:Pick<TrackedSource,"url"|"privateP
 }
 
 export function privateReleaseNotesHtml(notes:string):string{
-  return '<pre class="private-release-notes">'+notes.replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]??char))+'</pre>';
+  const escapes:Record<string,string>={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"};
+  return '<pre class="private-release-notes">'+notes.replace(/[&<>"']/g,char=>escapes[char]??char)+'</pre>';
 }
