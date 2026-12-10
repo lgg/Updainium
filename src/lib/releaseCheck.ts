@@ -221,7 +221,7 @@ export function mergeReleaseObservation(source:TrackedSource,release:Release,ass
       checkedAt,
       releaseCheckSucceeded: true,
       error: "",
-      iconUrl: iconUrl ?? source.iconUrl,
+      iconUrl: source.privateProvider?undefined:iconUrl ?? source.iconUrl,
       downloadPath: sameAsset ? source.downloadPath : undefined,
       downloadedSha256: sameAsset ? source.downloadedSha256 : undefined,
       hashVerified: sameAsset ? source.hashVerified : undefined,
@@ -245,8 +245,8 @@ export async function checkSourceFlow(
   const now = dependencies.now ?? (() => new Date().toISOString());
   try {
     const { provider, reference } = resolveProvider(source.url,source.privateProvider);
-    let iconUrl = source.iconUrl;
-    if (!iconUrl && dependencies.fetchRepositoryIcon) {
+    let iconUrl = source.privateProvider?undefined:source.iconUrl;
+    if (!source.privateProvider&&!iconUrl && dependencies.fetchRepositoryIcon) {
       try {
         const fetchedIcon = await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference),privateAccess(source));
         iconUrl = fetchedIcon ? fetchedIcon : undefined;

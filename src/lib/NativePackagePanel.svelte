@@ -47,8 +47,9 @@
     </div>
   {/if}
 
-  {#if source.releaseCheckSucceeded&&source.version&&installed&&source.version!==installed}
+  {#if enabled&&source.version&&installed&&source.version!==installed}
     <p>{t("nativeManagers.availableVersion",{version:source.version})}</p>
+    {#if !source.releaseCheckSucceeded}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
     {#if nativeVersionBlocked(source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
   {:else if nativeVersionState(source,installed)==="up-to-date"}
     <p>{t("nativeManagers.noReportedUpdates")}</p>
@@ -73,7 +74,7 @@
     <button type="button" disabled={busy||scheduled} onclick={onRemove}>{t("nativeManagers.removeTracking")}</button>
   </div>
   {#if nativeActionSupported(identity,"install")&&installed===null&&!nativeInstallAllowed(source)}<p class="hint">{t("detail.releaseBlockedHint")}</p>{/if}
-  {#if enabled&&!checking&&installed!==undefined&&(!installedComplete||(hasUpdate&&!updatesComplete))}<p role="status">{t("nativeManagers.incompleteMutation")}</p>{/if}
+  {#if enabled&&!checking&&installed!==undefined&&(!installedComplete||(!!source.version&&source.version!==installed&&!updatesComplete))}<p role="status">{t("nativeManagers.incompleteMutation")}</p>{/if}
   {#if actionRunning}<p role="status">{t("nativeManagers.actionRunning")}</p>{/if}
 </div>
 

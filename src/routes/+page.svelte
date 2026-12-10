@@ -9,6 +9,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { marked } from "marked";
   import DOMPurify from "dompurify";
+  import {githubReleaseImageBase,privateReleaseNotesHtml} from "#lib/releaseNotesPresentation";
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
@@ -468,13 +469,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
 
   function renderReleaseMarkdown(notes: string): string {
+    if(selectedSource?.privateProvider)return privateReleaseNotesHtml(notes);
     const html = marked.parse(notes, { async: false }) as string;
-    const repoPath = selectedSource?.repo?.replace(/^github\.com\//i, "") ?? "";
-    const tag = selectedSource?.version;
-    const base =
-      repoPath && tag
-        ? `https://raw.githubusercontent.com/${repoPath}/${encodeURIComponent(tag).replace(/%2F/g, "/")}/`
-        : null;
+    const base=githubReleaseImageBase(selectedSource);
     const rewritten = base
       ? html.replace(/src=(["'])\.\/([^"']+)\1/g, (_match, quote, path) => `src=${quote}${base}${path}${quote}`)
       : html.replace(/<img\b[^>]*src=(["'])\.\/[^"']*\1[^>]*>/gi, "");
@@ -788,11 +785,14 @@ const downloadStatusLabel = $derived(
         return;
       }
       const observation=await observeNative(identity,"updates",()=>installedSourceIsCurrent(source));
-      if(!observation)return;
+      if(!observation){
+        if(installedSourceIsCurrent(source))sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false}:item);
+        return;
+      }
       const {version,complete}=observation;
       if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
       nativeUpdatesComplete[id]=complete;
-      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseTag:undefined,releaseCheckSucceeded:true,checkedAt:new Date().toISOString(),error:""}:item);
+      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseTag:undefined,releaseCheckSucceeded:complete&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:""}:item);
     }catch(error){
       if(installedSourceIsCurrent(source))sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
     }finally{
@@ -1287,8 +1287,8 @@ const downloadStatusLabel = $derived(
       const { provider, reference } = resolveProvider(source.url,source.privateProvider);
       if (!isCurrent()) return;
       const repositoryApiUrl = provider.repoApiUrl(reference);
-      let iconUrl = source.iconUrl;
-      if (!iconUrl) {
+      let iconUrl = source.privateProvider?undefined:source.iconUrl;
+      if (!source.privateProvider&&!iconUrl) {
         try {
           iconUrl =
             (await invoke<string | null>("fetch_repository_icon", {
@@ -1625,7 +1625,7 @@ const downloadStatusLabel = $derived(
       await withCatalogMutation(async()=>{
         const latest=sources.find(item=>item.id===source.id);
         if(currentSource&&(!latest||JSON.stringify([installedSignature(latest),releaseSignature(latest)])!==expected))throw new Error(t("operations.notCompleted"));
-        source.iconUrl=latest?.url===repo.url?latest.iconUrl:undefined;
+        source.iconUrl=!source.privateProvider&&latest?.url===repo.url?latest.iconUrl:undefined;
         source.addedAt=latest?.addedAt??new Date().toISOString();
         await updateSettings(current=>saveTrackedSource(current,source,currentSource?.url));
         if(currentSource){
@@ -3229,7 +3229,7 @@ const downloadStatusLabel = $derived(
             </button>
             <div class="detail-avatar" aria-hidden="true">
               {selectedSource.repo.split("/").at(-1)?.slice(0, 1).toUpperCase() ?? "A"}
-              {#if selectedSource.iconUrl}
+              {#if !selectedSource.privateProvider&&selectedSource.iconUrl}
                 <img src={selectedSource.iconUrl} alt="" onerror={(event) => event.currentTarget.setAttribute("hidden", "")} />
               {/if}
             </div>
@@ -3740,9 +3740,9 @@ aria-label={t("dialogs.checkForUpdates")}
               <article class="app-card-content">
                 <div class="avatar-status">
                   <span class="avatar-open-button" aria-hidden="true">
-                    <span class="app-avatar" class:has-icon={Boolean(source.iconUrl)}>
+                    <span class="app-avatar" class:has-icon={Boolean(!source.privateProvider&&source.iconUrl)}>
                       {source.repo.split("/").at(-1)?.slice(0, 1).toUpperCase() ?? "G"}
-                      {#if source.iconUrl}
+                      {#if !source.privateProvider&&source.iconUrl}
                         <img src={source.iconUrl} alt="" onerror={(event) => event.currentTarget.setAttribute("hidden", "")} />
                       {/if}
                     </span>
@@ -4256,6 +4256,7 @@ aria-label={t("dialogs.checkForUpdates")}
     --bgColor-muted: var(--surface-raised, #fffaff);
     --bgColor-neutral-muted: var(--surface-muted, #eee7f0);
   }
+  .release-notes-content :global(.private-release-notes) { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .release-notes-content :global(img) { border-radius: 9px; }
   .release-notes-empty { margin: 12px 0 0; color: var(--subtle, #817b87); font-size: 13px; }
   .detail-section-label { margin-bottom: 8px; color: var(--subtle, #817b87); font-size: 12px; }
