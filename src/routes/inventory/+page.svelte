@@ -7,10 +7,17 @@
   import StoreInventory from "#lib/StoreInventory.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {trackedAssociation} from "#lib/inventoryPackages";
+  import {eligibleInventoryTarget,linkableObservation,inventoryReviewUrl} from "#lib/inventoryLink";
+  import {goto} from "$app/navigation";
   import {reconcileInventory,originGroups,originGroupLabel,matchesOriginFilter} from "#lib/inventoryReconciliation";
   import NativeInventoryPreview from "#lib/NativeInventoryPreview.svelte";
   import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,originName,evidenceName,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
   let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),reviewOnly=$state(false),page=$state(1),reviewTime=$state(Date.now());
+  let linkId=$state(""),linkTarget=$state("");
+  const linkRow=$derived(inventory.entries.find(row=>row.id===linkId));
+  const linkTargets=$derived(linkRow?getSettings().sources.filter(source=>eligibleInventoryTarget(linkRow,source,platform)):[]);
+  function selectLink(row:import("#lib/localInventory").LocalEntry){linkId=row.id;linkTarget="";}
+  async function reviewLink(){if(!linkRow||!linkTargets.some(source=>source.id===linkTarget)||busy)return;await goto(inventoryReviewUrl(linkTarget,linkRow.id));}
   let selection=$state<Set<string>>(new Set()),origin=$state<Origin|"keep"|"">("keep"),authority=$state<Authority|"keep"|"">("keep");
   const reconciliation=$derived(reconcileInventory(inventory.entries,reviewTime));
   const filtered=$derived(inventory.entries.filter(row=>(!reviewOnly||reconciliation.byId.get(row.id)?.needsReview)&&matchesOriginFilter(originOf(row),originFilter)&&(!authorityFilter||authorityOf(row)===authorityFilter)&&[row.name,row.nativeId,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)));
@@ -61,13 +68,19 @@
           <div class="actions"><button type="button" disabled={busy||(origin==="keep"&&authority==="keep")} onclick={()=>classify()}>{t("localInventory.classify")}</button><button type="button" disabled={busy} onclick={()=>classify(true)}>{t("localInventory.reset")}</button><button type="button" disabled={busy} onclick={forget}>{t("localInventory.forget")}</button></div>
         </div>
       {/if}
+      {#if linkRow}
+        <section class="batch"><strong>{t("localInventory.linkReview",{name:linkRow.name})}</strong><p>{t("localInventory.linkHint")}</p>
+          {#if linkTargets.length}<label>{t("localInventory.linkTarget")}<select bind:value={linkTarget}><option value="">{t("nativeManagers.choose")}</option>{#each linkTargets as source}<option value={source.id}>{source.repo}</option>{/each}</select></label>{:else}<p>{t("localInventory.noLinkTargets")}</p>{/if}
+          <div class="actions"><button type="button" disabled={busy||!linkTarget} onclick={reviewLink}>{t("localInventory.reviewLink")}</button><button type="button" onclick={()=>{linkId="";linkTarget="";}}>{t("actions.cancel")}</button></div>
+        </section>
+      {/if}
       {#if !filtered.length}<p>{t("localInventory.empty")}</p>{/if}
       {#each filtered.slice((page-1)*50,page*50) as row (row.id)}
         {@const association=trackedAssociation(row,getSettings().sources)}
         {@const review=reconciliation.byId.get(row.id)}
         <article class="entry">
           <input type="checkbox" aria-label={t("localInventory.select",{name:row.name})} checked={selection.has(row.id)} disabled={busy||(!selection.has(row.id)&&selection.size>=100)} onchange={()=>toggle(row.id)}/>
-          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if association.kind!=="none"}<small>{t(association.kind==="exact"?"localInventory.trackedAssociation":"localInventory.conflictingAssociation")}</small>{/if}{#if row.path}<small>{row.path}</small>{/if}{#if row.evidence}<small>{evidenceName(row.evidence)}</small>{/if}{#if review?.sameInstallation}<small>{t("localInventory.overlap",{count:review.sameInstallation})}</small>{/if}{#if review?.sharedPath}<small>{t("localInventory.sharedPath",{count:review.sharedPath})}</small>{/if}{#if review?.conflictingBuild}<small>{t("localInventory.buildConflict")}</small>{/if}{#if review?.stale}<small>{t("localInventory.stale")}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}</div>
+          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if association.kind!=="none"}<small>{t(association.kind==="exact"?"localInventory.trackedAssociation":"localInventory.conflictingAssociation")}</small>{#if association.kind==="exact"&&association.sourceId}<a href={inventoryReviewUrl(association.sourceId)}>{t("localInventory.openTracked")}</a>{/if}{/if}{#if row.path}<small>{row.path}</small>{/if}{#if row.evidence}<small>{evidenceName(row.evidence)}</small>{/if}{#if review?.sameInstallation}<small>{t("localInventory.overlap",{count:review.sameInstallation})}</small>{/if}{#if review?.sharedPath}<small>{t("localInventory.sharedPath",{count:review.sharedPath})}</small>{/if}{#if review?.conflictingBuild}<small>{t("localInventory.buildConflict")}</small>{/if}{#if review?.stale}<small>{t("localInventory.stale")}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}{#if linkableObservation(row,platform)}<button type="button" disabled={busy} onclick={()=>selectLink(row)}>{t("localInventory.reviewLink")}</button>{/if}</div>
         </article>
       {/each}
       {#if filtered.length>50}<div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.ceil(filtered.length/50)}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>{/if}

@@ -8,7 +8,9 @@
  import type {ExistingInstallation} from "./installationLink";
  import {validVersionIdentity} from "./versionComparison";
  import {t} from "./i18n";
- let {source,disabled,onLink,platform}:{source:TrackedSource;disabled:boolean;platform?:string;onLink:(preview:ExistingInstallation,version:string)=>Promise<void>}=$props();
+ import type {LocalEntry} from "./localInventory.ts";
+ import {eligibleInventoryTarget,verifyObservationPreview} from "./inventoryLink.ts";
+ let {source,disabled,onLink,platform,observation}:{source:TrackedSource;disabled:boolean;platform?:string;observation?:LocalEntry;onLink:(preview:ExistingInstallation,version:string)=>Promise<void>}=$props();
  let preview=$state<ExistingInstallation|null>(null),manual=$state(""),busy=$state(false),error=$state("");
  type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;canLink:boolean;reason?:string|null};
  type Inventory={rows:NativeRow[];complete:boolean;cancelled:boolean;error?:string|null};
@@ -42,6 +44,15 @@
   if(disabled||busy||request||discoveryRequest)return;const id=crypto.randomUUID();request=id;inventory=null;error="";page=1;
   try{const data=await invoke<Inventory>("installed_inventory",{requestId:id});if(!disposed&&request===id)inventory=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
+ async function reviewObservation(){
+  if(!observation||!eligibleInventoryTarget(observation,source,platform)||disabled||busy||request||discoveryRequest)return;
+  const saved=observation,key=binding();busy=true;preview=null;manual="";error="";
+  try{
+    const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path:saved.path!});
+    if(!verifyObservationPreview(saved,data,platform))throw Error(t("installationLink.changed"));
+    if(!disposed&&key===binding()){preview=data;reviewed=key;}
+  }catch(e){if(!disposed)error=String(e);}finally{busy=false;}
+ }
  async function selectNative(row:NativeRow){
   if(disabled||busy||request||discoveryRequest||!row.canLink||!row.path)return;busy=true;preview=null;manual="";error="";const key=binding();
   try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path:row.path});if(data.identifier!==row.id||data.version!==row.version)throw Error(t("installationLink.changed"));if(!disposed&&key===binding()){preview=data;reviewed=key;}}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
@@ -59,6 +70,7 @@
  }
 </script>
 <section class="link-card"><strong>{t("installationLink.title")}</strong><p>{t(source.trackingOnly?"installationLink.active":"installationLink.hint")}</p>
+ {#if observation&&eligibleInventoryTarget(observation,source,platform)}<div class="preview"><p>{observation.name} · {observation.build}</p><p>{observation.path}</p><p>{t("localInventory.linkHint")}</p><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={reviewObservation}>{t("installationLink.reviewNative")}</button></div>{/if}
  <div class="actions"><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspect(false)}>{t("installationLink.file")}</button><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspect(true)}>{t("installationLink.folder")}</button>{#if platform==="windows"||platform==="macos"}<button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={browse}>{t("installationLink.browse")}</button>{/if}{#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button><span role="status">{t("installationLink.scanning")}</span>{/if}</div>
  {#if inventory}<p role="status">{inventory.complete?t("startup.complete"):t("startup.partial")} {inventory.error??""}</p><input aria-label={t("installationLink.filter")} placeholder={t("installationLink.filter")} bind:value={query} oninput={()=>page=1}/><p>{filtered.length} · {page}/{Math.max(1,Math.ceil(filtered.length/50))}</p><div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--}>←</button><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++}>→</button></div>{#each filtered.slice((page-1)*50,page*50) as row}<div class="preview"><p><strong>{row.name}</strong> · {row.version??"—"}</p><p>{row.id} · {row.scope} · {row.source}</p>{#if row.canLink}<button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>selectNative(row)}>{t("installationLink.reviewNative")}</button>{:else}<p>{row.reason??""}</p>{/if}</div>{/each}{/if}
  {#if platform==="linux"||platform==="macos"}

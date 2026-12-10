@@ -1,0 +1,26 @@
+import {test} from "node:test";import assert from "node:assert/strict";
+import {eligibleInventoryTarget,verifyObservationPreview,inventoryReviewUrl,linkableObservation} from "./inventoryLink.ts";
+import type {LocalEntry} from "./localInventory.ts";
+import type {TrackedSource} from "./catalog.ts";
+const row:LocalEntry={id:"local-00000000-0000-4000-8000-000000000001",adapter:"windows-registry",nativeId:"Example.App",name:"App",scope:"user:Default",path:"C:/Apps/App.exe",build:"1",observedAt:Date.now()};
+const source:TrackedSource={id:"app",repo:"a/b",url:"https://github.com/a/b",version:"2",assetName:"app.exe",assetUrl:"https://example.test/app.exe",checkedAt:"",error:""};
+test("inventory review only links eligible ordinary native observations, never store or managed routes",()=>{
+ assert.equal(linkableObservation(row,"windows"),true);
+ assert.equal(eligibleInventoryTarget(row,source,"windows"),true);
+ assert.equal(eligibleInventoryTarget(row,{...source,appIdentifier:"example.app"},"windows"),true);
+ assert.equal(eligibleInventoryTarget(row,{...source,appIdentifier:"other"},"windows"),false);
+ assert.equal(eligibleInventoryTarget(row,{...source,portableDirectory:"C:/Apps"},"windows"),false);
+ assert.equal(linkableObservation({...row,adapter:"windows-msix"},"windows"),false);
+ assert.equal(linkableObservation({...row,adapter:"steam"},"windows"),false);
+ assert.equal(linkableObservation({...row,build:undefined},"windows"),false);
+ assert.equal(linkableObservation(row,"linux"),false);
+});
+test("stale identity/version cannot be approved and review navigation exposes only IDs",()=>{
+ const preview={path:row.path!,identifier:"example.app",version:"1",kind:"registry"};
+ assert.equal(verifyObservationPreview(row,preview,"windows"),true);
+ assert.equal(verifyObservationPreview(row,{...preview,version:"2"},"windows"),false);
+ assert.equal(verifyObservationPreview(row,{...preview,identifier:null},"windows"),false);
+ assert.equal(verifyObservationPreview(row,{...preview,identifier:"Other"},"windows"),false);
+ const url=inventoryReviewUrl(source.id,row.id);assert.equal(url.includes(row.path!),false);assert.equal(url.includes(row.nativeId),false);
+ assert.equal(new URL(url,"https://example.test").searchParams.get("reviewObservation"),row.id);
+});
