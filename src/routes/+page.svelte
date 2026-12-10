@@ -24,6 +24,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
   import {parseResumeSessions, type ResumeSession} from "#lib/resumeSessions";
   import {observeNativePackage} from "#lib/nativeObservation";
+  import {reviewNativeAction,reviewNativeInstallOrUpdate,type NativeActionReview,type NativeObservationState} from "#lib/nativeActionReview";
   import {SourceChecks} from "#lib/sourceChecks";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
@@ -738,34 +739,52 @@ const downloadStatusLabel = $derived(
     });}
     catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
-  async function performNativeAction(source:TrackedSource,kind:NativeActionKind):Promise<void>{
-    const identity=source.packageIdentity;
-    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!nativeActionSupported(identity,kind)||anyOperationInFlight()||scheduledCheckRunning||checking.includes(source.id)||!isSettingsFileValid())return;
-    const installed=installedVersions[source.id];
-    const target=kind==="update"?source.version:undefined;
-    const options=JSON.stringify(source.nativeOptions??{});
-    if(!nativeOperationReady(source,kind)||installed===undefined||kind==="install"&&(installed!==null||!nativeInstallAllowed(source))||kind!=="install"&&!installed||kind==="update"&&!hasUpdate(source))return;
-    if(!await requestConfirm(t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,source:identity.source,scope:identity.scope,variant:identity.variant??"—",operation:t("actions."+kind),version:target??(kind==="install"?source.nativeOptions?.installVersion:installed)??"—"})+(source.nativeOptions&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:source.nativeOptions.architecture??"auto",mode:source.nativeOptions.interactive?"interactive":"noninteractive"}):"")+(kind==="install"&&source.nativeOptions?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+source.nativeOptions.installLocation:"")+(kind==="install"&&source.nativeOptions?.channel?"\n"+t("nativeManagers.channel")+": "+source.nativeOptions.channel:"")+(identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):""),{actionLabel:t("actions."+kind)}))return;
-    if(anyOperationInFlight()||scheduledCheckRunning||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||checking.includes(source.id)||!installedSourceIsCurrent(source)||!nativeOperationReady(source,kind)||installedVersions[source.id]!==installed||JSON.stringify(sources.find(item=>item.id===source.id)?.nativeOptions??{})!==options||kind==="install"&&!sources.some(item=>item.id===source.id&&nativeInstallAllowed(item))||kind==="update"&&!sources.some(item=>item.id===source.id&&item.version===target&&!nativeVersionBlocked(item,item.version)))return;
-    nativeActionId=source.id;
+  function nativeObservationState(source:TrackedSource):NativeObservationState{
+    return {enabled:!!source.packageIdentity&&managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager),
+      installed:installedVersions[source.id],installedComplete:nativeInstalledComplete[source.id]===true,updatesComplete:nativeUpdatesComplete[source.id]===true};
+  }
+  function canReviewNativeAction(source:TrackedSource):boolean{
+    return !pageDisposed&&isSettingsFileValid()&&!anyOperationInFlight()&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
+  }
+  function nativeReviewMessage(plan:NativeActionReview):string{
+    const {identity,kind,expectedInstalled:installed,target,options}=plan;
+    return t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,source:identity.source,scope:identity.scope,variant:identity.variant??"—",operation:t("actions."+kind),version:target??(kind==="install"?options?.installVersion:installed)??"—"})+
+      (options&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:options.architecture??"auto",mode:options.interactive?"interactive":"noninteractive"}):"")+
+      (kind==="install"&&options?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+options.installLocation:"")+
+      (kind==="install"&&options?.channel?"\n"+t("nativeManagers.channel")+": "+options.channel:"")+
+      (identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):"");
+  }
+  type NativeActionOutcome="completed"|"cancelled"|"blocked"|"failed"|"reconciliation-required";
+  async function performNativeAction(source:TrackedSource,kind:NativeActionKind,reviewed?:NativeActionReview):Promise<NativeActionOutcome>{
+    if(!canReviewNativeAction(source))return "blocked";
+    const plan=reviewNativeAction(source,nativeObservationState(source),kind);
+    if(!plan||reviewed&&reviewed.key!==plan.key)return "blocked";
+    if(!reviewed&&!await requestConfirm(nativeReviewMessage(plan),{actionLabel:t("actions."+kind)}))return "cancelled";
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!canReviewNativeAction(current)||reviewNativeAction(current,nativeObservationState(current),kind)?.key!==plan.key)return "blocked";
+    const {identity,expectedInstalled:installed,target,options}=plan;
+    nativeActionId=current.id;
     try{
       await persistSources(true);
-      const result=await operationCoordinator.run(source.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:source.id,identity,kind,expectedInstalled:installed,target,options:source.nativeOptions}}));
-      await recordOperation(source,kind,result.outcome,installed,kind==="update"?target:kind==="install"?source.nativeOptions?.installVersion??result.installedVersion:undefined,result.outcome==="completed"?undefined:result.message);
+      const result=await operationCoordinator.run(current.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}}));
+      await recordOperation(current,kind,result.outcome,installed,kind==="update"?target:kind==="install"?options?.installVersion??result.installedVersion:undefined,result.outcome==="completed"?undefined:result.message);
       nativeInventoryBatch.invalidate(identity.manager);
-      await checkNativeUpdates(source);
+      await checkNativeUpdates(current);
       showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
+      return result.outcome;
     }catch(error){
-      nativeInstalledComplete[source.id]=false;
-      nativeUpdatesComplete[source.id]=false;
+      nativeInstalledComplete[current.id]=false;
+      nativeUpdatesComplete[current.id]=false;
       nativeInventoryBatch.invalidate(identity.manager);
-      await recordOperation(source,kind,"failed",installed,target,error);
-      setSourceError(source.id,messageOf(error));
+      await recordOperation(current,kind,"failed",installed,target,error);
+      setSourceError(current.id,messageOf(error));
+      return "failed";
     }finally{
       nativeActionId=null;
       await persistSources();
     }
   }
+
   function checkNativeUpdates(source:TrackedSource):Promise<void>{
     return runReleaseCheck(source,current=>checkNativeUpdatesImpl(source,current));
   }
@@ -916,7 +935,8 @@ const downloadStatusLabel = $derived(
           await checkNativeUpdates(source);
           const current=sources.find(item=>item.id===source.id&&item.url===source.url);
           if(!current||!nativeOperationReady(current,kind)||installedVersions[source.id]===undefined||kind==="install"&&(installedVersions[source.id]!==null||!nativeInstallAllowed(current))||kind!=="install"&&!installedVersions[source.id]||kind==="update"&&!hasUpdate(current))throw Error(t("nativeManagers.operationUnavailable"));
-          await performNativeAction(current,kind);
+          const outcome=await performNativeAction(current,kind);
+          if(outcome==="blocked")showSnackbar(t("nativeManagers.operationUnavailable"),6000,"error");
           break;
         }
         case "app":
@@ -2049,7 +2069,7 @@ const downloadStatusLabel = $derived(
 
   function setNativePin(source:TrackedSource,pin:boolean):void{
     const version=installedVersions[source.id];
-    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||pin&&!validVersionIdentity(version))return;
+    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||checkingInstalledIds.includes(source.id)||scheduledCheckRunning||pin&&(!validVersionIdentity(version)||nativeInstalledComplete[source.id]!==true||!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)))return;
     sources=sources.map(item=>item.id===source.id?{...item,pinnedVersion:pin?version??undefined:undefined}:item);
     void persistSources();
   }
@@ -2671,42 +2691,38 @@ const downloadStatusLabel = $derived(
     } finally {scheduledCheckRunning=false;await persistSources();}
   }
 
-  async function batchInstallOrUpdate(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        const source = sources.find((s) => s.id === id);
-        if (!source) {
-          return { sourceId: id, ok: false, skipped: true, skipReason: t("batch.skipReason.notFound") };
-        }
-        if (!canInstallOrUpdate(source)) {
-          return {
-            sourceId: id,
-            ok: false,
-            skipped: true,
-            skipReason: t("batch.skipReason.notInstallable"),
-          };
-        }
-        try {
-          const ok=await downloadAndOpen(source);
-          return {sourceId:id,ok,error:ok?undefined:t("operations.notCompleted")};
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: t("batch."+progress.status) }),
-        3000,
-        progress.status === "failed" ? "error" : "info",
-      ),
-    );
-
+  async function batchInstallOrUpdate():Promise<void>{
+    const selected=[...selectedAppIds];
+    if(!selected.length)return;
+    const plans=new Map<string,{source:TrackedSource;native?:NativeActionReview}>();
+    for(const id of selected){
+      const source=sources.find(item=>item.id===id);
+      if(!source)continue;
+      if(source.packageIdentity){
+        const native=canReviewNativeAction(source)?reviewNativeInstallOrUpdate(source,nativeObservationState(source)):undefined;
+        if(native)plans.set(id,{source,native});
+      }else if(canInstallOrUpdate(source)&&!isSelfPortable(source))plans.set(id,{source});
+    }
+    if(!plans.size){showSnackbar(t("batch.skipReason.notInstallable"));return;}
+    // Show exact operations rather than authorizing everything in a changing selection.
+    // Large selections are split deliberately so the review remains readable.
+    if(plans.size>50){showSnackbar(t("batch.reviewLimit",{max:50}),6000,"error");return;}
+    const review=[...plans.values()].map(({source,native})=>native?nativeReviewMessage(native):
+      t("batch.directReview",{repo:source.repo,version:source.version,asset:source.assetName,operation:t(source.trackingOnly?"actions.downloadAsset":isInstalled(source)?"actions.update":"actions.install")}));
+    if(!await requestConfirm(t("batch.confirmOperations",{count:plans.size,skipped:selected.length-plans.size,list:review.join("\n\n")}),{actionLabel:t("dialogs.continue")}))return;
+    const summary=await runBatchOperation(selected,async id=>{
+      const reviewed=plans.get(id),current=sources.find(item=>item.id===id);
+      if(!reviewed||!current)return {sourceId:id,ok:false,skipped:true,skipReason:t("batch.skipReason.notInstallable")};
+      if(reviewed.native){
+        const result=await performNativeAction(current,reviewed.native.kind,reviewed.native);
+        return {sourceId:id,ok:result==="completed",skipped:result==="blocked"||result==="cancelled",
+          error:result==="reconciliation-required"?t("operations.reconcile"):result==="failed"?t("operations.notCompleted"):undefined};
+      }
+      if(!canInstallOrUpdate(current)||!installedSourceIsCurrent(reviewed.source)||releaseSignature(current)!==releaseSignature(reviewed.source)||!sameReleaseAsset(current,reviewed.source))
+        return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
+      const ok=await downloadAndOpen(current);
+      return {sourceId:id,ok,error:ok?undefined:t("operations.notCompleted")};
+    },progress=>showSnackbar(t("batch.progress",{completed:progress.completed,total:progress.total,status:t("batch."+progress.status)}),3000,progress.status==="failed"?"error":"info"));
     showBatchSummary(summary);
   }
 

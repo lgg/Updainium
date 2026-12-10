@@ -808,7 +808,10 @@
     },
     "skipped": "skipped",
     "summary": "Completed {completed}, failed {failed}, skipped {skipped} of {total} {itemWord}.",
-    "completed": "completed"
+    "completed": "completed",
+    "reviewLimit": "Select at most {max} actionable applications for one reviewed batch.",
+    "directReview": "{operation}: {repo} · {version} · {asset}",
+    "confirmOperations": "Proceed with {count} reviewed operations? {skipped} selected applications are not actionable. Ordinary installer completion is not inferred from opening a file. Native package changes are independently verified.\n\n{list}"
   },
   "validation": {
     "enterValidUrl": "Enter a valid URL.",

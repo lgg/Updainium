@@ -1,8 +1,9 @@
 <script lang="ts">
   import { t } from "./i18n.ts";
   import type { TrackedSource } from "./catalog.ts";
-  import {nativeOptionSupported,nativeArchitectures,nativeVersionBlocked,nativeVersionState,nativeActionSupported,nativeInstallAllowed,nativeMutationReady,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
+  import {nativeOptionSupported,nativeArchitectures,nativeVersionBlocked,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
   import {skippedReleaseIdentities} from "./versionComparison.ts";
+  import {reviewNativeAction} from "./nativeActionReview.ts";
 
   let {source,identity,enabled,installed,installedComplete,updatesComplete,checking,checkingInstalled,busy,scheduled,actionRunning,hasUpdate,
     onOptions,onPin,onSkip,onUnskip,onCheck,onAction,onRemove}:{
@@ -13,6 +14,8 @@
   }=$props();
   const optionsDisabled=$derived(!enabled||busy||checking||checkingInstalled||scheduled);
   const actionDisabled=$derived(optionsDisabled||scheduled);
+  const observation=$derived({enabled,installed,installedComplete,updatesComplete});
+  const actionReady=(kind:NativeActionKind)=>!!reviewNativeAction(source,observation,kind);
 </script>
 
 <div class="native-package-panel">
@@ -63,13 +66,13 @@
     {#each skippedReleaseIdentities(source) as version}<button type="button" disabled={optionsDisabled} onclick={()=>onUnskip(version)}>{t("nativeManagers.unskip",{version})}</button>{/each}
     <button type="button" disabled={optionsDisabled||checkingInstalled} onclick={onCheck}>{t("cards.checkAgain")}</button>
     {#if nativeActionSupported(identity,"install")&&installed===null}
-      <button class="primary" type="button" disabled={actionDisabled||!nativeMutationReady("install",installedComplete,updatesComplete)||!nativeInstallAllowed(source)} onclick={()=>onAction("install")}>{t("actions.install")}</button>
+      <button class="primary" type="button" disabled={actionDisabled||!actionReady("install")} onclick={()=>onAction("install")}>{t("actions.install")}</button>
     {/if}
     {#if nativeActionSupported(identity,"update")&&hasUpdate}
-      <button class="primary" type="button" disabled={actionDisabled||!nativeMutationReady("update",installedComplete,updatesComplete)} onclick={()=>onAction("update")}>{t("actions.update")}</button>
+      <button class="primary" type="button" disabled={actionDisabled||!actionReady("update")} onclick={()=>onAction("update")}>{t("actions.update")}</button>
     {/if}
     {#if nativeActionSupported(identity,"uninstall")&&installed}
-      <button class="destructive" type="button" disabled={actionDisabled||!nativeMutationReady("uninstall",installedComplete,updatesComplete)} onclick={()=>onAction("uninstall")}>{t("actions.uninstall")}</button>
+      <button class="destructive" type="button" disabled={actionDisabled||!actionReady("uninstall")} onclick={()=>onAction("uninstall")}>{t("actions.uninstall")}</button>
     {/if}
     <button type="button" disabled={busy||scheduled} onclick={onRemove}>{t("nativeManagers.removeTracking")}</button>
   </div>
