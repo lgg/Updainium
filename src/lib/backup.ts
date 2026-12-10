@@ -34,7 +34,6 @@ export type BackupSource = {
   url: string;
   privateProvider?: PrivateProvider;
   packageIdentity?: PackageIdentity;
-  appIdentifier?: string;
   trackingOnly?: boolean;
   installationOrigin?: Origin;
   updateAuthority?: Authority;
@@ -141,10 +140,16 @@ export function parseBackup(text: string): Backup {
       if (!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
     }
-    for (const key of ["appIdentifier", "assetExtension", "assetPattern"] as const) {
+    // Older backups may contain a device-local native identifier. Accept
+    // the legacy schema but never restore that identifier as a live binding.
+    if(source.appIdentifier!==undefined){
+      if(typeof source.appIdentifier!=="string")throw new Error(t("backup.invalidField",{field:"appIdentifier"}));
+      if(!native&&source.appIdentifier.trim())result.trackingOnly=true;
+    }
+    for (const key of ["assetExtension", "assetPattern"] as const) {
       if (source[key] !== undefined) {
         if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
-        if(key!=="appIdentifier"||!result.trackingOnly)result[key] = source[key];
+        result[key] = source[key];
       }
     }
     if (source.assetArchitecture !== undefined) {
@@ -209,11 +214,16 @@ export function parseBackup(text: string): Backup {
 
 export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Backup {
   if(!Array.isArray(config.sources))throw new Error(t("backup.invalidCatalogExport"));
-  const fields=["id","repo","url","privateProvider","packageIdentity","appIdentifier","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
+  const fields=["id","repo","url","privateProvider","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
   const sources=config.sources.map(source=>{
     if(!record(source))throw new Error(t("backup.invalidApp"));
     if(source.packageIdentity!==undefined&&!validPackageSource(source))throw new Error(t("backup.invalidApp"));
-    return Object.fromEntries(fields.filter(key=>Object.hasOwn(source,key)&&!(source.trackingOnly===true&&key==="appIdentifier")).map(key=>[key,source[key]]));
+    const portable=Object.fromEntries(fields.filter(key=>Object.hasOwn(source,key)).map(key=>[key,source[key]]));
+    // A local executable, managed folder or installer destination is not a
+    // portable operation binding. Keep the release source for review only on
+    // another device, preserving the original local route on a matching restore.
+    if(source.packageIdentity===undefined&&["appIdentifier","portableDirectory","installerDirectory"].some(key=>typeof source[key]==="string"&&!!(source[key] as string).trim()))portable.trackingOnly=true;
+    return portable;
   });
   return parseBackup(JSON.stringify({ format: "updainium-backup", version: 2,
     exportedAt: new Date().toISOString(),
@@ -276,7 +286,10 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
         ...(local.versionExtractionSource==="asset"||source.versionExtractionSource==="asset"
           ? {versionExtractionSource:local.versionExtractionSource,versionExtractionPattern:local.versionExtractionPattern}: {})}
       : {};
-    const classification=local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{};
+    const classification={
+      ...(local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{}),
+      ...(local&&validOrigin(local.installationOrigin)?{installationOrigin:local.installationOrigin}:{})
+    };
     result.push({ ...source, ...localOnly, ...privacy, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));

@@ -35,7 +35,8 @@ test("exports portable app preferences and omits credentials and local caches", 
   assert.equal(backup.version, 2);
   assert.equal(backup.settings.startOnLogin, false);
   assert.equal(backup.settings.backgroundEnabled, false);
-  assert.equal(backup.sources[0].appIdentifier, "org.app");
+  assert.equal(backup.sources[0].appIdentifier, undefined);
+  assert.equal(backup.sources[0].trackingOnly, true);
   assert.equal(backup.sources[0].launchArguments, undefined);
   assert.equal(backup.sources[0].launchEnvironment, undefined);
   assert.equal(backup.sources[0].assetExtension, ".dmg");
@@ -226,4 +227,19 @@ test("cross-device restore preserves the package selection of an existing manage
   const [legacy]=restoreSources(backup,[{id:"legacy",url:local.url,portableDirectory:"/home/user/legacy"}],"replace");
   assert.equal(legacy.assetExtension,undefined);
   assert.equal(legacy.assetPattern,undefined);
+});
+
+test("portable backup classifications never recreate a device-local execution binding",()=>{
+ const raw={...fixture().sources[0],portableDirectory:"C:/private/path",portableExecutable:"private.exe",installerDirectory:"C:/private/installer",appIdentifier:"private.native.id",installationOrigin:"manual",updateAuthority:"vendor",launchArguments:"--private"};
+ const backup=createBackup({sources:[raw],backgroundEnabled:false,plugins:{localInventory:{entries:[{path:"private"}]},automaticUpdates:{enabled:true},automationJobs:[{id:"private"}]}});
+ assert.equal(backup.sources[0].trackingOnly,true);
+ assert.equal(backup.sources[0].installationOrigin,"manual");assert.equal(backup.sources[0].updateAuthority,"vendor");
+ assert.ok(!JSON.stringify(backup).includes("private"));
+ const [fresh]=restoreSources(backup,[],"replace");
+ assert.equal(fresh.trackingOnly,true);assert.equal(fresh.appIdentifier,undefined);assert.equal(fresh.portableDirectory,undefined);assert.equal(fresh.version,"");
+ const [local]=restoreSources(backup,[{...raw,installationOrigin:"updainium",updateAuthority:"updainium",trackingOnly:false}],"replace");
+ assert.equal(local.portableDirectory,raw.portableDirectory);assert.equal(local.installationOrigin,"updainium");assert.equal(local.updateAuthority,"updainium");assert.equal(local.trackingOnly,undefined);
+ const legacy=parseBackup(JSON.stringify({...fixture(),sources:[{...fixture().sources[0],appIdentifier:"foreign.id"}]}));
+ assert.equal(legacy.sources[0].appIdentifier,undefined);assert.equal(legacy.sources[0].trackingOnly,true);
+ const [restored]=restoreSources(legacy,[],"merge");assert.equal(restored.appIdentifier,undefined);assert.equal(restored.trackingOnly,true);
 });
