@@ -129,7 +129,7 @@ export function assetForPlatform(assets: ReleaseAsset[], platform: Platform): Re
 
   // This fallback is for binaries without an extension, not arbitrary archives,
   // checksums, foreign installers, documents or other OS-labelled downloads.
-  const extensionless = candidates.filter(asset => !/\\.[^./]+$/.test(asset.name));
+  const extensionless = candidates.filter(asset => !/\.[^./]+$/.test(asset.name));
   const platformKeyword = wordBoundaryRegExp(osKeywordSets[platform.os] ?? []);
   const keywordCandidates = extensionless.filter(asset => platformKeyword.test(asset.name))
     .map(asset => ({asset, specificity: specificity(asset.name.toLowerCase())}))
