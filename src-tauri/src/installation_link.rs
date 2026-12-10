@@ -6,14 +6,17 @@ use std::{path::{Path,Component},fs};
 pub struct ExistingInstallation{path:String,identifier:Option<String>,version:Option<String>,kind:String,reason:Option<String>}
 fn inspect(path:&Path)->Result<ExistingInstallation,String>{
     if !path.is_absolute()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Select an absolute existing path.".into());}
-    for ancestor in path.ancestors(){
+    if path.parent().is_none(){return Err("Select an app-specific path, not a filesystem root.".into());}
+    #[cfg(windows)]
+    crate::storage::fixed_drive(path)?;
+    crate::store_inventory::validate_file_mount(path)?;
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev(){
         let meta=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;
         if meta.file_type().is_symlink(){return Err("Linked paths are not eligible for installation identification.".into());}
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("Reparse points are not eligible for installation identification.".into());}}
     }
     let metadata=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !metadata.is_file()&&!metadata.is_dir(){return Err("Select a regular file or directory.".into());}
-    if path.parent().is_none(){return Err("Select an app-specific path, not a filesystem root.".into());}
     let path_text=path.to_str().ok_or("Selected path is not valid Unicode.")?.to_owned();
     let mut result=ExistingInstallation{path:path_text.clone(),identifier:None,version:None,kind:if metadata.is_dir(){"directory"}else{"file"}.into(),reason:Some("No exact native ownership and version evidence. Use an explicitly entered version for tracking only.".into())};
     #[cfg(windows)]

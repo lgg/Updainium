@@ -25,7 +25,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import TrackedClassification from "#lib/TrackedClassification.svelte";
   import {classifyTracked,lifecycleAllowed,type ClassificationPatch} from "#lib/trackedAuthority";
   import {originName,parseLocalInventory,type LocalEntry} from "#lib/localInventory";
-  import {eligibleInventoryTarget} from "#lib/inventoryLink";
+  import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview} from "#lib/inventoryLink";
   import {executionBinding} from "#lib/sourceAuthorization";
   import NativePackagePanel from "#lib/NativePackagePanel.svelte";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
@@ -2166,7 +2166,7 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function linkExisting(source:TrackedSource,preview:ExistingInstallation,manualVersion:string):Promise<void>{
+  async function linkExisting(source:TrackedSource,preview:ExistingInstallation,manualVersion:string,review?:LocalEntry):Promise<void>{
     if(source.portableDirectory||source.packageIdentity||!installedSourceIsCurrent(source))throw new Error(t("installationLink.changed"));
     const version=preview.version??manualVersion.trim();
     if(!validVersionIdentity(version))throw new Error(t("installationLink.invalidVersion"));
@@ -2175,10 +2175,13 @@ const downloadStatusLabel = $derived(
       if(!latest||installedSignature(latest)!==installedSignature(source)||releaseSignature(latest)!==releaseSignature(source)||latest.assetUrl!==source.assetUrl||latest.version!==source.version)throw new Error(t("installationLink.changed"));
       const actual=await invoke<ExistingInstallation>("inspect_existing_installation",{path:preview.path});
       if(actual.path!==preview.path||actual.identifier!==preview.identifier||actual.version!==preview.version)throw new Error(t("installationLink.changed"));
+      if(review&&(!eligibleInventoryTarget(review,latest,platform?.os)||!verifyObservationPreview(review,actual,platform?.os)))throw new Error(t("installationLink.changed"));
       if(actual.identifier&&sources.some(item=>item.id!==source.id&&item.appIdentifier&&(platform?.os==="windows"?item.appIdentifier.toLowerCase()===actual.identifier!.toLowerCase():item.appIdentifier===actual.identifier)))throw new Error(t("installationLink.duplicate"));
       const patch={appIdentifier:actual.identifier??undefined,trackingOnly:true,installerDirectory:undefined,lastKnownInstalledVersion:version,installedVersionSource:(actual.identifier?"detected":"manual") as "detected"|"manual",launchArguments:undefined,launchEnvironment:undefined};
       await updateSettings(current=>{
-        if(!current.sources.some(item=>item.id===source.id&&item.url===source.url))throw new Error(t("installationLink.changed"));
+        const persisted=current.sources.find(item=>item.id===source.id);
+        if(!persisted||installedSignature(persisted)!==installedSignature(source)||releaseSignature(persisted)!==releaseSignature(source)||persisted.assetUrl!==source.assetUrl||persisted.version!==source.version)throw new Error(t("installationLink.changed"));
+        if(review&&!sameObservationReview(review,parseLocalInventory(current.plugins.localInventory).entries.find(item=>item.id===review.id)))throw new Error(t("installationLink.changed"));
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
       });
       sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
@@ -3106,7 +3109,7 @@ const downloadStatusLabel = $derived(
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} withOperation={withCatalogMutation}/>{/key}
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
-          {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} observation={inventoryReview?.sourceId===detailSource.id?inventoryReview.observation:undefined} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
+          {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} observation={inventoryReview?.sourceId===detailSource.id?inventoryReview.observation:undefined} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version,review)=>linkExisting(detailSource,preview,version,review)}/>{/key}{/if}
           {#if isInstalled(detailSource)&&!detailSource.trackingOnly&&(detailSource.portableDirectory||detailSource.appIdentifier||detailSource.packageIdentity)}
             <section class="detail-card" aria-label={t("signature.installedTitle")}>
               <strong>{t("signature.installedTitle")}</strong>

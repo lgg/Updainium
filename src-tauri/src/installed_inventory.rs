@@ -37,8 +37,10 @@ impl Context<'_>{
 fn text(s:&str)->bool{!s.is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)}
 fn mark_ambiguity(rows:&mut [InstalledRow],complete:bool){
     let mut ids=BTreeMap::<String,usize>::new();
-    for row in rows.iter(){*ids.entry(row.id.to_lowercase()).or_default()+=1;}
+    let direct=|row:&InstalledRow|!matches!(row.source.as_str(),"msix"|"ubisoft"|"gog-distribution"|"desktop-entry"|"system-bundle");
+    for row in rows.iter().filter(|row|direct(row)){*ids.entry(row.id.to_lowercase()).or_default()+=1;}
     for row in rows{
+        if !direct(row)||!row.can_link{continue;}
         if !complete||ids.get(&row.id.to_lowercase())!=Some(&1)||crate::validate_identifier(&row.id).is_err()||row.version.is_none()||row.path.is_none(){
             row.can_link=false;row.reason=Some(if !complete{"Inventory incomplete; exact binding is unavailable."}else if ids.get(&row.id.to_lowercase())!=Some(&1){"Native identifier is ambiguous across scopes or views."}else{"Exact version or executable evidence is unavailable."}.into());
         }
@@ -133,11 +135,14 @@ ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4
 pub(crate) fn bundle_evidence(path:&Path)->Result<(String,String,Option<String>),String>{
     use std::fs;
     if path.extension().and_then(|v|v.to_str())!=Some("app"){return Err("Select an exact application bundle.".into());}
-    for ancestor in path.ancestors(){let m=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink(){return Err("Linked bundle paths are not eligible.".into());}}
+    crate::store_inventory::validate_file_mount(path)?;
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev(){let m=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink(){return Err("Linked bundle paths are not eligible.".into());}}
     let contents=path.join("Contents");
+    crate::store_inventory::validate_file_mount(&contents)?;
     let m=fs::symlink_metadata(&contents).map_err(|e|e.to_string())?;
     if !m.is_dir()||m.file_type().is_symlink(){return Err("Invalid bundle Contents directory.".into());}
     let info=contents.join("Info.plist");
+    crate::store_inventory::validate_file_mount(&info)?;
     let file=crate::open_regular_file(&info)?;
     if file.metadata().map_err(|e|e.to_string())?.len()>128*1024{return Err("Bundle metadata exceeds its size limit.".into());}
     use std::io::Read;
@@ -156,8 +161,10 @@ pub(crate) fn bundle_evidence(path:&Path)->Result<(String,String,Option<String>)
 fn mac_receipt_evidence(path:&Path)->Option<String>{
     // Receipt presence is association only. Never read or decode account/receipt contents.
     let directory=path.join("Contents").join("_MASReceipt");
+    crate::store_inventory::validate_file_mount(&directory).ok()?;
     if !std::fs::symlink_metadata(&directory).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){return None;}
     let receipt=directory.join("receipt");
+    crate::store_inventory::validate_file_mount(&receipt).ok()?;
     let metadata=std::fs::symlink_metadata(&receipt).ok()?;
     if metadata.is_file()&&!metadata.file_type().is_symlink()&&metadata.len()>0&&metadata.len()<=1024*1024{Some("mac-app-store-receipt".into())}else{None}
 }
@@ -168,6 +175,7 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let mut rows=Vec::new();let mut complete=true;let mut visited=0usize;
     for (root,scope) in roots{
         if ctx.check().is_err(){return Ok((rows,false));}
+        if crate::store_inventory::validate_file_mount(&root).is_err(){complete=false;continue;}
         let dir=match std::fs::read_dir(&root){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>{complete=false;continue;}};
         for item in dir{
             if ctx.check().is_err(){return Ok((rows,false));}
@@ -314,6 +322,12 @@ pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
     assert!(unique_named_row(&[row.clone(),row.clone()],"example-app").is_none());
     assert!(unique_named_row(&[row.clone(),InstalledRow{id:"other".into(),can_link:false,..row.clone()}],"example-app").is_none());
     assert!(unique_named_row(&[InstalledRow{can_link:false,..row.clone()}],"example-app").is_none());
+}
+#[test]fn read_only_namespaces_do_not_override_direct_link_reasons(){
+ let direct=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None,evidence:None};
+ let mut rows=vec![direct.clone(),InstalledRow{source:"msix".into(),can_link:false,reason:Some("association only".into()),..direct}];
+ mark_ambiguity(&mut rows,true);
+ assert!(rows[0].can_link);assert!(!rows[1].can_link);assert_eq!(rows[1].reason.as_deref(),Some("association only"));
 }
 #[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None,evidence:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
 }

@@ -9,8 +9,8 @@
  import {validVersionIdentity} from "./versionComparison";
  import {t} from "./i18n";
  import type {LocalEntry} from "./localInventory.ts";
- import {eligibleInventoryTarget,verifyObservationPreview} from "./inventoryLink.ts";
- let {source,disabled,onLink,platform,observation}:{source:TrackedSource;disabled:boolean;platform?:string;observation?:LocalEntry;onLink:(preview:ExistingInstallation,version:string)=>Promise<void>}=$props();
+ import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview} from "./inventoryLink.ts";
+ let {source,disabled,onLink,platform,observation}:{source:TrackedSource;disabled:boolean;platform?:string;observation?:LocalEntry;onLink:(preview:ExistingInstallation,version:string,review?:LocalEntry)=>Promise<void>}=$props();
  let preview=$state<ExistingInstallation|null>(null),manual=$state(""),busy=$state(false),error=$state("");
  type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;canLink:boolean;reason?:string|null};
  type Inventory={rows:NativeRow[];complete:boolean;cancelled:boolean;error?:string|null};
@@ -23,7 +23,8 @@
  onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(e.payload.requestId===discoveryRequest)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>stop?.();});
  function binding(){return releaseReviewKey(source,"existing-link");}
  let reviewed=$state("");
- const current=$derived(preview!==null&&reviewed===binding());
+ let reviewedObservation=$state<LocalEntry|undefined>(undefined);
+ const current=$derived(preview!==null&&reviewed===binding()&&(!reviewedObservation||sameObservationReview(reviewedObservation,observation)));
  async function searchPortable(){
   if(disabled||busy||request||discoveryRequest||!filename.trim())return;
   const id=crypto.randomUUID(),key=binding(),name=filename.trim(),maxDepth=depth,maxEntries=limit;
@@ -35,7 +36,7 @@
  }
  async function cancelDiscovery(){cancelled=true;const id=discoveryRequest;if(id)await invoke("cancel_portable_adoption",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
  async function inspectCandidate(path:string){
-  if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;manual="";error="";const key=binding();
+  if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;reviewedObservation=undefined;manual="";error="";const key=binding();
   try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path});if(!disposed&&key===binding()){preview=data;reviewed=key;}}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
  async function cancel(){if(request)await invoke("cancel_installed_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
@@ -46,26 +47,26 @@
  }
  async function reviewObservation(){
   if(!observation||!eligibleInventoryTarget(observation,source,platform)||disabled||busy||request||discoveryRequest)return;
-  const saved=observation,key=binding();busy=true;preview=null;manual="";error="";
+  const saved=observation,key=binding();busy=true;preview=null;reviewedObservation=undefined;manual="";error="";
   try{
     const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path:saved.path!});
     if(!verifyObservationPreview(saved,data,platform))throw Error(t("installationLink.changed"));
-    if(!disposed&&key===binding()){preview=data;reviewed=key;}
+    if(!disposed&&key===binding()&&sameObservationReview(saved,observation)){preview=data;reviewed=key;reviewedObservation=saved;}
   }catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
  async function selectNative(row:NativeRow){
-  if(disabled||busy||request||discoveryRequest||!row.canLink||!row.path)return;busy=true;preview=null;manual="";error="";const key=binding();
+  if(disabled||busy||request||discoveryRequest||!row.canLink||!row.path)return;busy=true;preview=null;reviewedObservation=undefined;manual="";error="";const key=binding();
   try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path:row.path});if(data.identifier!==row.id||data.version!==row.version)throw Error(t("installationLink.changed"));if(!disposed&&key===binding()){preview=data;reviewed=key;}}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
  async function inspect(directory:boolean){
-  if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;manual="";error="";const key=binding();
+  if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;reviewedObservation=undefined;manual="";error="";const key=binding();
   try{const path=await open({directory,multiple:false,title:t("installationLink.choose")});if(typeof path==="string"&&!disposed&&!disabled&&key===binding()){const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path});if(!disposed&&key===binding()){preview=data;reviewed=key;}}}
   catch(e){error=String(e);}finally{busy=false;}
  }
  async function link(){
   if(!preview||!current||disabled||busy||request||discoveryRequest||!validVersionIdentity(preview.version??manual.trim()))return;
-  const selected=preview,key=binding(),version=manual;busy=true;error="";
-  try{if(!await confirm(t("installationLink.confirm",{repo:source.repo,version:selected.version??manual.trim()}),{title:t("installationLink.title")}))return;if(disposed||disabled||key!==binding())return;await onLink(selected,version);preview=null;manual="";}
+  const selected=preview,key=binding(),version=manual,review=reviewedObservation;busy=true;error="";
+  try{if(!await confirm(t("installationLink.confirm",{repo:source.repo,version:selected.version??manual.trim()}),{title:t("installationLink.title")}))return;if(disposed||disabled||key!==binding()||(review&&!sameObservationReview(review,observation)))return;await onLink(selected,version,review);preview=null;reviewedObservation=undefined;manual="";}
   catch(e){error=String(e);}finally{busy=false;}
  }
 </script>

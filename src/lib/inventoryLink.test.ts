@@ -1,5 +1,5 @@
 import {test} from "node:test";import assert from "node:assert/strict";
-import {eligibleInventoryTarget,verifyObservationPreview,inventoryReviewUrl,linkableObservation} from "./inventoryLink.ts";
+import {eligibleInventoryTarget,verifyObservationPreview,inventoryReviewUrl,linkableObservation,sameObservationReview} from "./inventoryLink.ts";
 import type {LocalEntry} from "./localInventory.ts";
 import type {TrackedSource} from "./catalog.ts";
 const row:LocalEntry={id:"local-00000000-0000-4000-8000-000000000001",adapter:"windows-registry",nativeId:"Example.App",name:"App",scope:"user:Default",path:"C:/Apps/App.exe",build:"1",observedAt:Date.now()};
@@ -19,8 +19,17 @@ test("stale identity/version cannot be approved and review navigation exposes on
  const preview={path:row.path!,identifier:"example.app",version:"1",kind:"registry"};
  assert.equal(verifyObservationPreview(row,preview,"windows"),true);
  assert.equal(verifyObservationPreview(row,{...preview,version:"2"},"windows"),false);
+ assert.equal(verifyObservationPreview(row,{...preview,path:"C:/Other/App.exe"},"windows"),false);
  assert.equal(verifyObservationPreview(row,{...preview,identifier:null},"windows"),false);
  assert.equal(verifyObservationPreview(row,{...preview,identifier:"Other"},"windows"),false);
  const url=inventoryReviewUrl(source.id,row.id);assert.equal(url.includes(row.path!),false);assert.equal(url.includes(row.nativeId),false);
  assert.equal(new URL(url,"https://example.test").searchParams.get("reviewObservation"),row.id);
+});
+
+test("a forgotten, reclassified or refreshed observation invalidates its review",()=>{
+ assert.equal(sameObservationReview(row,{...row}),true);
+ assert.equal(sameObservationReview(row,undefined),false);
+ assert.equal(sameObservationReview(row,{...row,observedAt:row.observedAt+1}),false);
+ assert.equal(sameObservationReview(row,{...row,authorityOverride:"vendor"}),false);
+ assert.equal(sameObservationReview(row,{...row,path:"C:/Other/App.exe"}),false);
 });

@@ -2,7 +2,7 @@
 use super::{Context,InstalledRow,MAX_ROWS,text};
 use std::{collections::BTreeMap,fs,io::Read,path::{Path,PathBuf,Component}};
 fn local_dir(path:&Path)->bool{
-    path.is_absolute()&&!path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir))&&path.ancestors().all(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()))
+    path.is_absolute()&&!path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir))&&crate::store_inventory::validate_file_mount(path).is_ok()&&path.ancestors().collect::<Vec<_>>().into_iter().rev().all(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()))
 }
 fn desktop_name(raw:&str)->Option<String>{
     let mut group=false;let mut fields=BTreeMap::new();
@@ -27,7 +27,12 @@ pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     if let Some(home)=std::env::var_os("HOME"){roots.push((PathBuf::from(home).join(".local/share/applications"),"user"));}
     let mut rows=Vec::new();let mut visited=0usize;let mut remaining=16*1024*1024u64;let mut complete=true;
     for (root,scope) in roots{
-        if !root.exists(){continue;}
+        if crate::store_inventory::validate_file_mount(&root).is_err(){complete=false;continue;}
+        match fs::symlink_metadata(&root){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
+            Err(_)=>{complete=false;continue;},
+            Ok(_)=>{},
+        }
         if !local_dir(&root){complete=false;continue;}
         let entries=match fs::read_dir(&root){Ok(v)=>v,Err(_)=>{complete=false;continue;}};
         for entry in entries{
@@ -36,6 +41,7 @@ pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
             let Ok(entry)=entry else{complete=false;continue;};let path=entry.path();
             if path.extension().and_then(|s|s.to_str())!=Some("desktop"){continue;}
             if !local_dir(&root){return Ok((rows,false));}
+            if crate::store_inventory::validate_file_mount(&path).is_err(){complete=false;continue;}
             let Ok(file)=crate::open_regular_file(&path)else{complete=false;continue;};
             let Ok(meta)=file.metadata()else{complete=false;continue;};let size=meta.len();
             if size==0||size>128*1024||size>remaining{complete=false;continue;}
