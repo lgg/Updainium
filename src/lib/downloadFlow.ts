@@ -1,3 +1,4 @@
+import {notifyObserver} from "./progressObservers.ts";
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type { TrackedSource } from "./catalog.ts";
 import { privateArgs } from "./privateAccess.ts";
@@ -72,17 +73,17 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
 
   function getState(downloadId: string): DownloadState {
     return (
-      states.get(downloadId) ?? {
+      {...(states.get(downloadId) ?? {
         status: "idle",
         received: 0,
         total: null,
         retryCount: 0,
-      }
+      })}
     );
   }
 
   function getAllStates(): Map<string, DownloadState> {
-    return new Map(states);
+    return new Map([...states].map(([id,state])=>[id,{...state}]));
   }
 
   function setState(downloadId: string, partial: Partial<DownloadState>): void {
@@ -90,8 +91,11 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     const next: DownloadState = { ...current, ...partial };
     states.set(downloadId, next);
     if (partial.status) {
-      try{dependencies.onStatusChange?.(downloadId,next.status);}catch(error){console.error("Download status observer failed",error instanceof Error?error.name:"Error");}
-      for(const listener of listeners){try{listener(downloadId,next.status);}catch(error){console.error("Download status observer failed",error instanceof Error?error.name:"Error");}}
+      notifyObserver(dependencies.onStatusChange?status=>dependencies.onStatusChange?.(downloadId,status):undefined,next.status);
+      for(const listener of [...listeners]){
+        if(states.get(downloadId)?.status!==next.status)break;
+        notifyObserver(status=>listener(downloadId,status),next.status);
+      }
     }
   }
 
@@ -153,7 +157,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       if(cancellationRequested(source.id))return {ok:false,message:t("download.cancelled")};
       // Shutdown is a mutation; seal controls before entering the close request.
       if(!await controls.seal(source.id))return {ok:false,message:t("download.cancelled")};
-      dependencies.onProgress?.({downloadId:source.id,phase:"closing",received:0,total:null});
+      notifyObserver(dependencies.onProgress,{downloadId:source.id,phase:"closing",received:0,total:null});
       let exited:boolean;
       try{
         exited=await dependencies.invoke<boolean>("quit_running_app",{
@@ -246,7 +250,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
     let resumeAttempted=false;
     let directMutationEntered=false;
-    dependencies.onProgress?.({
+    notifyObserver(dependencies.onProgress,{
       downloadId: source.id,
       phase: "downloading",
       received: 0,
@@ -296,7 +300,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           setState(source.id,{status:"idle",error:t("download.cancelled")});
           return {source:working,ok:false,error:t("download.cancelled")};
         }
-        dependencies.onProgress?.({
+        notifyObserver(dependencies.onProgress,{
           downloadId: source.id,
           phase: dependencies.verifyArtifact && !working.trackingOnly && !(options.downloadOnly&&options.stageOnly) ? "verifying" : working.portableDirectory && !options.downloadOnly ? "installing" : "opening",
           received: 0,
@@ -339,7 +343,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         await dependencies.validateBeforeMutation?.(working,options.historical===true);
         await waitForControls(source.id);
         if(cancellationRequested(source.id))throw Error(t("download.cancelled"));
-        if(dependencies.verifyArtifact){dependencies.onProgress?.({downloadId:source.id,phase:working.portableDirectory&&!options.downloadOnly?"installing":"opening",received:0,total:null});}
+        if(dependencies.verifyArtifact){notifyObserver(dependencies.onProgress,{downloadId:source.id,phase:working.portableDirectory&&!options.downloadOnly?"installing":"opening",received:0,total:null});}
         // A progress subscriber can request cancellation synchronously. Check
         // again before entering an irreversible native operation.
         await waitForControls(source.id);

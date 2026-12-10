@@ -14,3 +14,14 @@ test("batch continues after failures and preserves exact results and progress",a
   assert.deepEqual(progress.map(item=>item.status),["completed","failed","skipped","failed"]);
   assert.equal(progress.at(-1)?.completed,4);
 });
+
+test("observer rejection and mutation cannot abort a batch or overwrite a recorded result",async()=>{
+  const result={sourceId:"a",ok:true};
+  const summary=await runBatchOperation(["a","b","c"],async id=>{
+    if(id==="a")return result;
+    if(id==="b"){result.ok=false;return {sourceId:id,ok:true,skipped:true};}
+    return {sourceId:id,ok:true};
+  },async p=>{p.completed=999;throw Error("UI disconnected");});
+  assert.deepEqual([summary.completed,summary.failed,summary.skipped],[2,1,0]);
+  assert.equal(summary.results[0].ok,true);
+});

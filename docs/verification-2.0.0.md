@@ -287,3 +287,7 @@ The shared GUI/provider and native release-selection boundaries distinguish omit
 ### Exact published release identity and review lifetime
 
 GUI, native headless selection, history and installed release notes require valid exact provider tags and reject ambiguous duplicate identities rather than accepting the first row. Malformed draft/prerelease flags are not silently interpreted as stable published releases. History UI binds loaded results to the source execution policy, version policy and target platform; changed configuration makes previous results non-installable and offers an explicit refresh. Native selected assets receive a GUI-side identity/evidence consistency check. Added shared parity and focused regression fixtures.
+
+### Batch and transfer observation isolation
+
+Operation results and control state remain authoritative if progress/status observers throw, reject asynchronously, or mutate their received snapshots. Batch confirmations and eligibility callbacks receive detached catalog snapshots. A failed eligibility check skips its own item rather than losing earlier outcomes; a failed cancellation check stops work. Reentrant queue controls publish only the newest progress to later observers. Added batch and single-transfer regression tests.

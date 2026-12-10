@@ -1,3 +1,4 @@
+import {notifyObserver} from "./progressObservers.ts";
 export type BatchOperationResult = { sourceId: string; ok: boolean; error?: string; skipped?: boolean; skipReason?: string };
 export type BatchProgress = { completed: number; total: number; status: "completed" | "failed" | "skipped" };
 export type BatchOperationSummary = { total: number; completed: number; failed: number; skipped: number; results: BatchOperationResult[] };
@@ -11,6 +12,8 @@ export async function runBatchOperation(ids: Iterable<string>, operation: (id: s
     try {
       result = await operation(id);
       if (result.sourceId !== id) throw new Error("Batch result belongs to a different source.");
+      if(typeof result.ok!=="boolean"||result.skipped&&result.ok)throw Error("Invalid batch operation result.");
+      result={...result};
     } catch (error) {
       result = {sourceId:id, ok:false, error:error instanceof Error ? error.message : String(error)};
     }
@@ -19,7 +22,7 @@ export async function runBatchOperation(ids: Iterable<string>, operation: (id: s
     if (status==="skipped") skipped++;
     else if (status==="completed") completed++;
     else failed++;
-    onProgress?.({completed:results.length,total:targets.length,status});
+    notifyObserver(onProgress,{completed:results.length,total:targets.length,status});
   }
   return {total:targets.length,completed,failed,skipped,results};
 }

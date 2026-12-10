@@ -1,3 +1,4 @@
+import {notifyObserver} from "./progressObservers.ts";
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import {BatchGate} from "./batchGate.ts";
 import {snapshotCatalog} from "./catalogSnapshot.ts";
@@ -193,8 +194,12 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   // Batch progress and single-download progress are different contracts.
   const {onProgress:_progress,onStatusChange:_status,now,...downloadDeps}=deps;
   let activeReview:{id:string;installed:string|null}|undefined;
+  const eligibleNow=(source:TrackedSource,installed:string|null):boolean=>{
+    try{return !deps.stillEligible||deps.stillEligible(snapshotCatalog([source])[0],installed)===true;}
+    catch{return false;}
+  };
   const requireCurrentReview=(source:TrackedSource)=>{
-    if(!activeReview||activeReview.id!==source.id||deps.stillEligible&&!deps.stillEligible(source,activeReview.installed))throw Error("Reviewed update target changed; refresh and review again.");
+    if(!activeReview||activeReview.id!==source.id||!eligibleNow(source,activeReview.installed))throw Error("Reviewed update target changed; refresh and review again.");
   };
   const downloadManager = createDownloadManager({
     ...downloadDeps,
@@ -216,18 +221,22 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
 
   function isCancelledNow(): boolean {
     if (cancelled) return true;
-    if (deps.isCancelled?.()) return true;
+    try{if(deps.isCancelled?.())return true;}catch{return true;}
     if (deps.cancelled) return true;
     if (deps.signal?.aborted||runSignal?.aborted) return true;
     return false;
   }
 
   function emitProgress(progress: UpdateAllProgress): void {
-    progress={...progress,paused:gate.isPaused,skipRequested:gate.skippedIds};
-    lastProgress=progress;
-    deps.onProgress?.(progress);
-    deps.onUpdateProgress?.(progress);
-    deps.onStatusChange?.(progress);
+    const snapshot=(value:UpdateAllProgress):UpdateAllProgress=>({...value,statuses:value.statuses?{...value.statuses}:undefined,skipRequested:value.skipRequested?[...value.skipRequested]:undefined});
+    lastProgress=snapshot({...progress,paused:gate.isPaused,skipRequested:gate.skippedIds});
+    // A synchronous observer may call a queue control, which publishes newer
+    // state recursively. Do not send an older event to later observers.
+    const published=lastProgress;
+    for(const observer of [deps.onProgress,deps.onUpdateProgress,deps.onStatusChange]){
+      if(lastProgress!==published)break;
+      notifyObserver(observer,snapshot(published));
+    }
   }
 
   async function run(
@@ -272,7 +281,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       deps.confirmMajor ?? deps.confirm ?? deps.requestConfirm;
     if (majorUpdates.length > 0 && typeof confirmFn === "function") {
       try {
-        const result = await confirmFn(majorUpdates);
+        const result = await confirmFn(majorUpdates.map(item=>({...item,source:snapshotCatalog([item.source])[0]})));
         proceedWithMajor = result === true;
       } catch {
         proceedWithMajor = false;
@@ -334,7 +343,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
-      if(decision==="skip"||deps.stillEligible&&!deps.stillEligible(source,resolveInstalledForSource(source,installedVersions))){
+      if(decision==="skip"||!eligibleNow(source,resolveInstalledForSource(source,installedVersions))){
         statuses[source.id]="skipped";skipped++;
         results.push({source,ok:false,skipped:true,skipReason:t(decision==="skip"?"updateAll.queueSkipped":"operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
         emitProgress({total:allSources.length,eligible:eligible.length,completed,failed,skipped,cancelled:cancelledCount,currentId:null,statuses:{...statuses}});

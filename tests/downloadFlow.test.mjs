@@ -547,3 +547,10 @@ test("cancel after invalid native download response cannot publish verified evid
  finish({path:"/cache/untrusted",sha256:"b".repeat(64),verified:true});
  const result=await work;assert.equal(result.ok,false);assert.equal(result.source.downloadPath,undefined);assert.equal(result.source.hashVerified,false);assert.equal(result.source.verificationStatus,"failed");
 });
+
+test("observer failures and edits to read snapshots cannot change the transfer outcome",async()=>{
+ let manager;let opened=0;
+ manager=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),onProgress:()=>{const state=manager.getState(source.id);state.status="cancelling";const all=manager.getAllStates();all.get(source.id).status="error";throw Error("render failed");},onStatusChange:async()=>{throw Error("listener failed");},openPath:async()=>{opened++;}});
+ const result=await manager.downloadAndOpen(source);
+ assert.equal(result.ok,true);assert.equal(opened,1);assert.equal(manager.getState(source.id).status,"completed");
+});

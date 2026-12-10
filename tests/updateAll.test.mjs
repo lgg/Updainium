@@ -114,3 +114,16 @@ test("reviewed batch baseline is revalidated after transfer and before installer
  const result=await manager.run([source],{installedVersions:{app:"1.0.0"}});
  assert.equal(transferred,1);assert.equal(result.completed,0);assert.equal(result.failed,1);
 });
+
+test("batch progress observer failures and mutable snapshots do not change results or confirmation",async()=>{
+ const events=[],urls=[];
+ const manager=createUpdateAllManager({confirmMajor:items=>{items[0].source.assetUrl="https://other.invalid/app";items[0].id="other";return true;},stillEligible:reviewed=>{reviewed.assetUrl="https://other.invalid/app";return true;},onProgress:p=>{p.statuses.app="cancelled";p.skipRequested.push("app");throw Error("render failed");},onUpdateProgress:p=>events.push(p),invoke:async(_command,args)=>{urls.push(args.url);return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};},openPath:async()=>{}});
+ const result=await manager.run([source],options);
+ assert.equal(result.completed,1);assert.deepEqual(urls,[source.assetUrl]);
+ assert.equal(result.results[0].source.id,"app");assert.equal(events.at(-1).statuses.app,"completed");assert.deepEqual(events.at(-1).skipRequested,[]);
+});
+test("a failing eligibility observer skips only that item and keeps completed results",async()=>{
+ const manager=createUpdateAllManager({confirmMajor:()=>true,stillEligible:s=>{if(s.id==="next")throw Error("stale");return true;},invoke:async()=>({path:"/tmp/app.zip",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+ const result=await manager.run([source,{...source,id:"next"}],{installedVersions:{app:"1",next:"1"}});
+ assert.equal(result.completed,1);assert.equal(result.skipped,1);assert.equal(result.results.length,2);
+});
