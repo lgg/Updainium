@@ -1155,7 +1155,8 @@
     "browse": "Browse native installed-app inventory",
     "scanning": "Reading native installation metadata…",
     "filter": "Filter installed applications",
-    "reviewNative": "Review link"
+    "reviewNative": "Review link",
+    "portableDiscoveryHint": "Search one explicitly selected local folder for an exact executable or bundle name. Results are candidates for tracking only, never automatic ownership. System, cache, shared, linked and mounted subtrees are excluded."
   },
   "shortcuts": {
     "startupConfirm": "Apply {operation} to the local login entry at {path}? Creating or refreshing it permits this verified managed app to launch at login without a separate prompt.",

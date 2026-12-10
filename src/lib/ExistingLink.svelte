@@ -1,6 +1,8 @@
 <script lang="ts">
  import {open,confirm} from "@tauri-apps/plugin-dialog";
  import {onDestroy} from "svelte";
+ import type {PortableDiscovery} from "./portableAdoption";
+ import {managedReviewKey} from "./managedReview";
  import {invoke} from "@tauri-apps/api/core";
  import type {TrackedSource} from "./catalog";
  import type {ExistingInstallation} from "./installationLink";
@@ -13,32 +15,59 @@
  let inventory=$state<Inventory|null>(null),request=$state<string|null>(null),query=$state(""),page=$state(1);
  const filtered=$derived(inventory?.rows.filter(row=>[row.name,row.id,row.scope,row.source,row.version??""].some(s=>s.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))??[]);
  let disposed=false;
+ let discovered=$state<PortableDiscovery|null>(null),filename=$state(""),depth=$state(2),limit=$state(2500),discoveryRequest=$state<string|null>(null);
+ let cancelled=$state(false);
+ function binding(){return managedReviewKey(source,"existing-link");}
+ let reviewed=$state("");
+ const current=$derived(preview!==null&&reviewed===binding());
+ async function searchPortable(){
+  if(disabled||busy||request||discoveryRequest||!filename.trim())return;
+  const id=crypto.randomUUID(),key=binding(),name=filename.trim(),maxDepth=depth,maxEntries=limit;
+  discoveryRequest=id;cancelled=false;discovered=null;preview=null;error="";
+  try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;
+   const data=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:name,depth:maxDepth,limit:maxEntries});
+   if(!disposed&&!cancelled&&key===binding())discovered=data;
+  }catch(e){if(!disposed)error=String(e);}finally{if(discoveryRequest===id)discoveryRequest=null;}
+ }
+ async function cancelDiscovery(){cancelled=true;const id=discoveryRequest;if(id)await invoke("cancel_portable_adoption",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
+ async function inspectCandidate(path:string){
+  if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;manual="";error="";const key=binding();
+  try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path});if(!disposed&&key===binding()){preview=data;reviewed=key;}}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
+ }
  async function cancel(){if(request)await invoke("cancel_installed_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
- onDestroy(()=>{disposed=true;void cancel();});
+ onDestroy(()=>{disposed=true;void cancel();void cancelDiscovery();});
  async function browse(){
-  if(disabled||busy||request)return;const id=crypto.randomUUID();request=id;inventory=null;error="";page=1;
+  if(disabled||busy||request||discoveryRequest)return;const id=crypto.randomUUID();request=id;inventory=null;error="";page=1;
   try{const data=await invoke<Inventory>("installed_inventory",{requestId:id});if(!disposed)inventory=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
  async function selectNative(row:NativeRow){
-  if(disabled||busy||request||!row.canLink||!row.path)return;busy=true;preview=null;manual="";error="";
-  try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path:row.path});if(data.identifier!==row.id||data.version!==row.version)throw Error(t("installationLink.changed"));if(!disposed)preview=data;}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
+  if(disabled||busy||request||discoveryRequest||!row.canLink||!row.path)return;busy=true;preview=null;manual="";error="";const key=binding();
+  try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path:row.path});if(data.identifier!==row.id||data.version!==row.version)throw Error(t("installationLink.changed"));if(!disposed&&key===binding()){preview=data;reviewed=key;}}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
  async function inspect(directory:boolean){
-  if(disabled||busy||request)return;busy=true;preview=null;manual="";error="";
-  try{const path=await open({directory,multiple:false,title:t("installationLink.choose")});if(typeof path==="string"){const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path});if(!disposed)preview=data;}}
+  if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;manual="";error="";const key=binding();
+  try{const path=await open({directory,multiple:false,title:t("installationLink.choose")});if(typeof path==="string"&&!disposed&&!disabled&&key===binding()){const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path});if(!disposed&&key===binding()){preview=data;reviewed=key;}}}
   catch(e){error=String(e);}finally{busy=false;}
  }
  async function link(){
-  if(!preview||disabled||busy||request||!validVersionIdentity(preview.version??manual.trim()))return;
-  const selected=preview;busy=true;error="";
-  try{if(!await confirm(t("installationLink.confirm",{repo:source.repo,version:selected.version??manual.trim()}),{title:t("installationLink.title")}))return;if(disposed)return;await onLink(selected,manual);preview=null;manual="";}
+  if(!preview||!current||disabled||busy||request||discoveryRequest||!validVersionIdentity(preview.version??manual.trim()))return;
+  const selected=preview,key=binding(),version=manual;busy=true;error="";
+  try{if(!await confirm(t("installationLink.confirm",{repo:source.repo,version:selected.version??manual.trim()}),{title:t("installationLink.title")}))return;if(disposed||disabled||key!==binding())return;await onLink(selected,version);preview=null;manual="";}
   catch(e){error=String(e);}finally{busy=false;}
  }
 </script>
 <section class="link-card"><strong>{t("installationLink.title")}</strong><p>{t(source.trackingOnly?"installationLink.active":"installationLink.hint")}</p>
- <div class="actions"><button type="button" disabled={disabled||busy||!!request} onclick={()=>inspect(false)}>{t("installationLink.file")}</button><button type="button" disabled={disabled||busy||!!request} onclick={()=>inspect(true)}>{t("installationLink.folder")}</button>{#if platform==="windows"||platform==="macos"}<button type="button" disabled={disabled||busy||!!request} onclick={browse}>{t("installationLink.browse")}</button>{/if}{#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button><span role="status">{t("installationLink.scanning")}</span>{/if}</div>
- {#if inventory}<p role="status">{inventory.complete?t("startup.complete"):t("startup.partial")} {inventory.error??""}</p><input aria-label={t("installationLink.filter")} placeholder={t("installationLink.filter")} bind:value={query} oninput={()=>page=1}/><p>{filtered.length} · {page}/{Math.max(1,Math.ceil(filtered.length/50))}</p><div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--}>←</button><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++}>→</button></div>{#each filtered.slice((page-1)*50,page*50) as row}<div class="preview"><p><strong>{row.name}</strong> · {row.version??"—"}</p><p>{row.id} · {row.scope} · {row.source}</p>{#if row.canLink}<button type="button" disabled={disabled||busy||!!request} onclick={()=>selectNative(row)}>{t("installationLink.reviewNative")}</button>{:else}<p>{row.reason??""}</p>{/if}</div>{/each}{/if}
- {#if preview}<div class="preview"><p>{preview.path}</p><p>{t("installationLink.repository")}: {source.url}</p><p>{t("installationLink.asset")}: {source.assetName||"—"}</p>{#if preview.identifier}<p>{t("installationLink.identifier")}: {preview.identifier} · {preview.version}</p>{:else}<p>{preview.reason}</p><label>{t("installationLink.manual")}<input bind:value={manual} maxlength="256" /></label>{/if}<button type="button" disabled={busy||disabled||!validVersionIdentity(preview.version??manual.trim())} onclick={link}>{t("installationLink.link")}</button></div>{/if}
+ <div class="actions"><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspect(false)}>{t("installationLink.file")}</button><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspect(true)}>{t("installationLink.folder")}</button>{#if platform==="windows"||platform==="macos"}<button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={browse}>{t("installationLink.browse")}</button>{/if}{#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button><span role="status">{t("installationLink.scanning")}</span>{/if}</div>
+ {#if inventory}<p role="status">{inventory.complete?t("startup.complete"):t("startup.partial")} {inventory.error??""}</p><input aria-label={t("installationLink.filter")} placeholder={t("installationLink.filter")} bind:value={query} oninput={()=>page=1}/><p>{filtered.length} · {page}/{Math.max(1,Math.ceil(filtered.length/50))}</p><div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--}>←</button><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++}>→</button></div>{#each filtered.slice((page-1)*50,page*50) as row}<div class="preview"><p><strong>{row.name}</strong> · {row.version??"—"}</p><p>{row.id} · {row.scope} · {row.source}</p>{#if row.canLink}<button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>selectNative(row)}>{t("installationLink.reviewNative")}</button>{:else}<p>{row.reason??""}</p>{/if}</div>{/each}{/if}
+ {#if platform==="linux"||platform==="macos"}
+ <details><summary>{t("adoption.discovery")}</summary><p>{t("installationLink.portableDiscoveryHint")}</p>
+ <label>{t("adoption.executableName")}<input bind:value={filename} placeholder={platform==="macos"?"Example.app":"Example.AppImage"} maxlength="255" disabled={!!discoveryRequest||disabled}/></label>
+ <div class="actions"><label>{t("adoption.discoveryDepth")}<select bind:value={depth} disabled={!!discoveryRequest||disabled}>{#each [1,2,3,4] as n}<option value={n}>{n}</option>{/each}</select></label><label>{t("adoption.discoveryBudget")}<select bind:value={limit} disabled={!!discoveryRequest||disabled}>{#each [500,2500,5000,10000] as n}<option value={n}>{n}</option>{/each}</select></label></div>
+ <button type="button" disabled={disabled||busy||!!request||!!discoveryRequest||!filename.trim()} onclick={searchPortable}>{t("adoption.discoveryRoot")}</button>
+ {#if discoveryRequest}<button type="button" onclick={cancelDiscovery}>{t("actions.cancel")}</button><p role="status">{t("installationLink.scanning")}</p>{/if}
+ {#if discovered}<p role="status">{t(discovered.complete?"startup.complete":"startup.partial")} · {t("adoption.discoveryResult",{count:discovered.candidates.length,visited:discovered.visited})}</p>{#if discovered.reason}<p>{discovered.reason}</p>{/if}{#each discovered.candidates as candidate (candidate.executable)}<div class="preview"><p>{candidate.executable}</p><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspectCandidate(candidate.executable)}>{t("installationLink.reviewNative")}</button></div>{/each}{/if}</details>
+ {/if}
+ {#if preview&&current}<div class="preview"><p>{preview.path}</p><p>{t("installationLink.repository")}: {source.url}</p><p>{t("installationLink.asset")}: {source.assetName||"—"}</p>{#if preview.identifier}<p>{t("installationLink.identifier")}: {preview.identifier} · {preview.version}</p>{:else}<p>{preview.reason}</p><label>{t("installationLink.manual")}<input bind:value={manual} maxlength="256" /></label>{/if}<button type="button" disabled={busy||disabled||!validVersionIdentity(preview.version??manual.trim())} onclick={link}>{t("installationLink.link")}</button></div>{/if}
  {#if error}<p role="alert">{error}</p>{/if}
 </section>
-<style>.link-card{padding:12px;border:1px solid var(--border);border-radius:10px;display:grid;gap:8px;overflow-wrap:anywhere}p{margin:0}.actions{display:flex;flex-wrap:wrap;gap:6px}.preview{display:grid;gap:6px}label{display:grid;gap:4px}button,input{font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}button:disabled{opacity:.5}</style>
+<style>.link-card{padding:12px;border:1px solid var(--border);border-radius:10px;display:grid;gap:8px;overflow-wrap:anywhere}p{margin:0}.actions{display:flex;flex-wrap:wrap;gap:6px}.preview{display:grid;gap:6px}label{display:grid;gap:4px}button,input,select{font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}button:disabled{opacity:.5}</style>

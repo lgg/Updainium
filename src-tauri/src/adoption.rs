@@ -1,4 +1,4 @@
-//! Adopt only an exact verified ZIP package in a user-selected Windows directory.
+//! Verified portable adoption and bounded discovery in explicitly selected roots.
 use serde::{Serialize,Deserialize};
 use std::sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}};
 #[derive(Serialize)]
@@ -14,9 +14,13 @@ fn valid_executable_name(name:&str)->bool{
     name.len()<=255&&name.to_ascii_lowercase().ends_with(".exe")&&name.len()>4&&
         !name.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))&&!name.ends_with(['.',' '])&&name.trim()==name
 }
+fn valid_unix_candidate(name:&str,macos:bool)->bool{
+    !name.is_empty()&&name.len()<=255&&!name.starts_with('.')&&name.trim()==name&&
+    !name.chars().any(|c|c.is_control()||"/\\:*?[]".contains(c))&&(!macos||name.ends_with(".app")&&name.len()>4)
+}
 fn excluded_discovery_name(name:&str)->bool{
     let n=name.to_ascii_lowercase();
-    n.starts_with(".updainium-")||matches!(n.as_str(),"cache"|"caches"|"temp"|"tmp"|"node_modules"|".git"|"$recycle.bin"|"system volume information"|"windows"|"programdata"|"appdata")
+    n.starts_with(".updainium-")||matches!(n.as_str(),"cache"|"caches"|"temp"|"tmp"|"node_modules"|".git"|"$recycle.bin"|"system volume information"|"windows"|"programdata"|"appdata"|"library"|".cache"|".config"|".local"|".ssh"|".gnupg"|".npm"|".cargo"|".rustup")
 }
 static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
 fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
@@ -223,13 +227,91 @@ mod windows{
         Ok(AdoptionPreview{directory:root_text,version:version.into(),owned_count:files.len(),extra_count:extra.len(),owned_sample:files.values().take(100).map(|f|f.relative.clone()).collect(),extra_sample:extra.into_iter().take(100).map(|(p,_,_)|p.clone()).collect(),executables,revision})
     }
 }
+#[cfg(any(target_os="linux",target_os="macos"))]
+mod unix_discovery{
+    use super::*;
+    use std::{fs,io::Read,path::{Path,PathBuf},os::unix::fs::MetadataExt,time::{Duration,Instant}};
+    use tauri::Emitter;
+    fn marker(path:&Path)->Result<bool,String>{
+        for name in [".updainium-appimage.json",".updainium-archive.json",".updainium-portable.json"]{
+            match fs::symlink_metadata(path.join(name)){Ok(_)=>return Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string())}
+        }Ok(false)
+    }
+    fn safe(meta:&fs::Metadata,dev:u64,uid:u32)->bool{
+        meta.dev()==dev&&meta.uid()==uid&&!meta.file_type().is_symlink()&&meta.mode()&0o7022==0
+    }
+    fn candidate(path:&Path,meta:&fs::Metadata,dev:u64,uid:u32)->Result<bool,String>{
+        #[cfg(target_os="linux")]{
+            if !meta.is_file()||meta.mode()&0o100==0||meta.nlink()!=1{return Ok(false);}
+            let mut file=crate::open_regular_file(path)?;
+            let opened=file.metadata().map_err(|e|e.to_string())?;
+            if !safe(&opened,dev,uid)||opened.ino()!=meta.ino(){return Err("Candidate changed during discovery.".into());}
+            let mut head=[0u8;4];let n=file.read(&mut head).map_err(|e|e.to_string())?;
+            Ok(n>=2&&&head[..2]==b"#!"||n==4&&&head==b"\x7fELF")
+        }
+        #[cfg(target_os="macos")]{
+            if !meta.is_dir(){return Ok(false);}
+            let contents=path.join("Contents");let m=fs::symlink_metadata(&contents).map_err(|e|e.to_string())?;
+            if !m.is_dir()||!safe(&m,dev,uid){return Ok(false);}
+            let info=contents.join("Info.plist");
+            let m=fs::symlink_metadata(&info).map_err(|e|e.to_string())?;
+            Ok(m.is_file()&&safe(&m,dev,uid)&&m.nlink()==1&&m.len()<=128*1024)
+        }
+    }
+    pub(super) fn discover(app:&tauri::AppHandle,id:&str,raw:&str,name:&str,depth:usize,limit:usize,cancel:&AtomicBool)->Result<Discovery,String>{
+        if !valid_unix_candidate(name,cfg!(target_os="macos"))||!(1..=4).contains(&depth)||!(100..=10_000).contains(&limit){return Err("Invalid candidate name, depth or entry budget.".into());}
+        let root=crate::portable::unix_review_root(raw)?;
+        if root.components().any(|c|excluded_discovery_name(&c.as_os_str().to_string_lossy()))||marker(&root)?{return Err("System, cache and managed roots are excluded.".into());}
+        let root_meta=fs::symlink_metadata(&root).map_err(|e|e.to_string())?;
+        let (dev,uid)=(root_meta.dev(),unsafe{libc::geteuid()});
+        let deadline=Instant::now()+Duration::from_secs(20);
+        let mut result=Discovery{candidates:vec![],visited:0,complete:true,cancelled:false,reason:None};
+        let mut pending=vec![(root,0usize)];
+        'scan:while let Some((dir,level))=pending.pop(){
+            if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{result.complete=false;break;}
+            let Ok(m)=fs::symlink_metadata(&dir)else{result.complete=false;continue;};
+            if !m.is_dir()||!safe(&m,dev,uid){result.complete=false;continue;}
+            match marker(&dir){Ok(true)=>continue,Ok(false)=>{},Err(_)=>{result.complete=false;continue;}}
+            let iter=match fs::read_dir(&dir){Ok(v)=>v,Err(_)=>{result.complete=false;continue;}};
+            for item in iter{
+                if cancel.load(Ordering::Acquire)||Instant::now()>=deadline||result.visited>=limit{result.complete=false;break 'scan;}
+                result.visited+=1;
+                if result.visited%128==0{let _=app.emit("portable-discovery-progress",serde_json::json!({"requestId":id,"visited":result.visited,"limit":limit,"candidates":result.candidates.len()}));}
+                let Ok(item)=item else{result.complete=false;continue;};
+                let Ok(filename)=item.file_name().into_string()else{result.complete=false;continue;};
+                if filename.starts_with('.')||excluded_discovery_name(&filename){continue;}
+                let path=item.path();
+                let Ok(m)=fs::symlink_metadata(&path)else{result.complete=false;continue;};
+                if !safe(&m,dev,uid){continue;}
+                if filename==name{
+                    match candidate(&path,&m,dev,uid){
+                        Ok(true)=>{
+                            let (Some(directory),Some(executable))=(dir.to_str(),path.to_str())else{result.complete=false;continue;};
+                            result.candidates.push(PortableCandidate{directory:directory.into(),executable:executable.into()});
+                            if result.candidates.len()>=100{result.complete=false;break 'scan;}
+                        },
+                        Ok(false)=>{},Err(_)=>result.complete=false
+                    }
+                }
+                if m.is_dir()&&level+1<depth&&!(cfg!(target_os="macos")&&filename.ends_with(".app")){pending.push((path,level+1));}
+            }
+        }
+        result.cancelled=cancel.load(Ordering::Acquire);
+        if !result.complete{result.reason=Some("Discovery was incomplete, cancelled or reached its time, entry or candidate budget.".into());}
+        result.candidates.sort_by(|a,b|a.executable.cmp(&b.executable));Ok(result)
+    }
+}
 #[tauri::command]
 pub async fn portable_discovery(app:tauri::AppHandle,request_id:String,root:String,executable_name:String,depth:usize,limit:usize)->Result<Discovery,String>{
     #[cfg(windows)]{
         let lease=Lease::acquire(request_id.clone())?;
         tauri::async_runtime::spawn_blocking(move||windows::discover(&app,&request_id,&root,&executable_name,depth,limit,&lease.flag)).await.map_err(|_|"Discovery worker failed.".to_owned())?
     }
-    #[cfg(not(windows))]{let _=(app,request_id,root,executable_name,depth,limit);Err("Targeted Windows ZIP discovery is unavailable on this platform.".into())}
+    #[cfg(any(target_os="linux",target_os="macos"))]{
+        let lease=Lease::acquire(request_id.clone())?;
+        tauri::async_runtime::spawn_blocking(move||unix_discovery::discover(&app,&request_id,&root,&executable_name,depth,limit,&lease.flag)).await.map_err(|_|"Discovery worker failed.".to_owned())?
+    }
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,request_id,root,executable_name,depth,limit);Err("Targeted portable discovery is unavailable on this platform.".into())}
 }
 #[tauri::command]
 pub async fn portable_adoption_preview(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String)->Result<AdoptionPreview,String>{
@@ -255,5 +337,12 @@ pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,sou
         for bad in ["*.exe","a/b.exe","..\\app.exe",".exe"," a.exe","x.exe\n","x.exe "] {assert!(!valid_executable_name(bad));}
         for excluded in ["CACHE","AppData","temp",".updainium-stage","node_modules"]{assert!(excluded_discovery_name(excluded));}
         assert!(!excluded_discovery_name("Portable Apps"));
+    }
+    #[test]fn unix_discovery_names_are_exact_and_platform_specific(){
+        assert!(valid_unix_candidate("Example.AppImage",false));
+        assert!(valid_unix_candidate("Example App.app",true));
+        assert!(!valid_unix_candidate("example",true));
+        for name in ["","../App.app","a/b","*.app","[abc].app",".hidden","a\n"," x"]{assert!(!valid_unix_candidate(name,false));}
+        for name in [".cache",".ssh",".config","Library"]{assert!(excluded_discovery_name(name));}
     }
 }

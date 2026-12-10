@@ -355,6 +355,16 @@ pub(crate) fn checked_folder(directory: &str) -> Result<std::path::PathBuf, Stri
     Ok(path.to_path_buf())
 }
 
+#[cfg(any(target_os="linux",target_os="macos"))]
+pub(crate) fn unix_review_root(raw:&str)->Result<std::path::PathBuf,String>{
+    #[cfg(target_os="linux")]
+    let path=appimage::validate_root(raw)?;
+    #[cfg(target_os="macos")]
+    let path=unix_archive::validate_root(raw)?;
+    let root=std::path::PathBuf::from(path);
+    if std::fs::canonicalize(&root).map_err(|e|e.to_string())?!=root{return Err("Select a canonical local directory.".into());}
+    Ok(root)
+}
 #[tauri::command]
 pub async fn portable_validate_root(directory: String) -> Result<String, String> {
     #[cfg(windows)]
