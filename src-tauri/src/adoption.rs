@@ -58,7 +58,7 @@ mod windows{
     struct Owned{path:String,sha256:String}
     #[derive(Serialize)]
     #[serde(rename_all="camelCase")]
-    struct Manifest{schema:u32,source_id:String,source_url:String,directory_key:String,version:String,executable:String,files:Vec<Owned>}
+    struct Manifest{schema:u32,source_id:String,source_url:String,directory_key:String,version:String,executable:String,files:Vec<Owned>,package_format:String}
     struct FileEntry{relative:String,path:PathBuf,size:u64,modified:u64}
     fn path_string(path:&Path)->Result<String,String>{path.to_str().map(str::to_owned).ok_or("Non-Unicode path.".into())}
     fn safe_name(name:&str)->bool{
@@ -176,42 +176,61 @@ mod windows{
         let lock=crate::portable::directory_lock(&root_text)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
         let state=app.state::<crate::DownloadsState>();let _transfer=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
         let row=catalog(app,id,url,&root)?;
-        let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or("A downloaded, verified ZIP release is required.");
+        let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or("A downloaded, verified portable release is required.");
         let version=field("version")?;
         if version.len()>256||version.chars().any(char::is_control)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||row["hashVerified"].as_bool()!=Some(true){return Err("A downloaded release with confirmed published checksum is required.".into());}
         let identity=reviewed_release_identity(&row)?;
         let asset=field("assetName")?;
-        if !asset.to_ascii_lowercase().ends_with(".zip"){return Err("Windows adoption requires a compatible ZIP release.".into());}
+        let standalone=asset.to_ascii_lowercase().ends_with(".exe");
+        if !standalone&&!asset.to_ascii_lowercase().ends_with(".zip"){return Err("Windows adoption requires a compatible ZIP or explicitly reviewed standalone EXE release.".into());}
         let checksum=crate::normalize_expected_sha256(Some(field("sha256")?.to_owned()))?.ok_or("Missing published checksum.")?;
         let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
         let archive=crate::cached_installer_path(&cache,Path::new(field("downloadPath")?))?;
         let expected_name=crate::verified_cache_name(field("assetUrl")?,asset,&checksum,Some(id))?;
         if archive.file_name().and_then(|s|s.to_str())!=Some(expected_name.as_str()){return Err("Downloaded archive does not match the saved release identity.".into());}
-        let stage=stage(&cache)?;
-        crate::archive::extract_verified_control(&archive,&stage.0,&checksum,&||budget.check().map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
-        let top=fs::read_dir(&stage.0).map_err(|e|e.to_string())?.take(2).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-        let package_root=if top.len()==1&&top[0].file_type().map_err(|e|e.to_string())?.is_dir(){top[0].path()}else{stage.0.clone()};
-        let files=walk(&package_root,&mut budget)?;
         let actual=walk(&root,&mut budget)?;
-        if files.is_empty(){return Err("ZIP package is empty.".into());}
         let mut owned=Vec::new();let mut executables=Vec::new();
-        for (key,file) in &files{
-            let target=actual.get(key).ok_or_else(||format!("Missing package file: {}",file.relative))?;
-            if target.size!=file.size{return Err(format!("Package file size differs: {}",file.relative));}
-            let digest=hash(file,&mut budget)?;
-            if hash(target,&mut budget)?!=digest{return Err(format!("Package file differs: {}. Leave the existing installation tracking-only.",file.relative));}
-            if file.relative.to_ascii_lowercase().ends_with(".exe"){executables.push(target.relative.clone());}
-            owned.push(Owned{path:target.relative.clone(),sha256:digest});
+        if standalone{
+            crate::installer_location::validate_standalone_exe(&archive,asset)?;
+            if crate::file_digest(&archive)?!=checksum{return Err("Standalone EXE cache checksum mismatch.".into());}
+            if crate::signature::inspect(&archive).status==crate::signature::Status::Invalid{return Err("Standalone executable signature is invalid.".into());}
+            let size=fs::metadata(&archive).map_err(|e|e.to_string())?.len();
+            for (_,target) in actual.iter().filter(|(_,f)|f.size==size&&!f.relative.contains('\\')&&valid_executable_name(&f.relative)){
+                if hash(target,&mut budget)?.eq_ignore_ascii_case(&checksum){
+                    crate::installer_location::validate_standalone_exe(&target.path,&target.relative)?;
+                    executables.push(target.relative.clone());
+                    owned.push(Owned{path:target.relative.clone(),sha256:checksum.clone()});
+                }
+            }
+            if owned.len()!=1{return Err("Select a dedicated directory with exactly one top-level executable matching the verified release.".into());}
+        }else{
+            let stage=stage(&cache)?;
+            crate::archive::extract_verified_control(&archive,&stage.0,&checksum,&||budget.check().map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
+            let top=fs::read_dir(&stage.0).map_err(|e|e.to_string())?.take(2).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+            let package_root=if top.len()==1&&top[0].file_type().map_err(|e|e.to_string())?.is_dir(){top[0].path()}else{stage.0.clone()};
+            let files=walk(&package_root,&mut budget)?;
+            if files.is_empty(){return Err("ZIP package is empty.".into());}
+            for (key,file) in &files{
+                let target=actual.get(key).ok_or_else(||format!("Missing package file: {}",file.relative))?;
+                if target.size!=file.size{return Err(format!("Package file size differs: {}",file.relative));}
+                let digest=hash(file,&mut budget)?;
+                if hash(target,&mut budget)?!=digest{return Err(format!("Package file differs: {}. Leave the existing installation tracking-only.",file.relative));}
+                if file.relative.to_ascii_lowercase().ends_with(".exe"){executables.push(target.relative.clone());}
+                owned.push(Owned{path:target.relative.clone(),sha256:digest});
+            }
         }
         if executables.is_empty()||executables.len()>100{return Err("Package executable list is missing or ambiguous.".into());}
-        let extra:Vec<_>=actual.iter().filter(|(key,_)|!files.contains_key(*key)).map(|(_,f)|(&f.relative,f.size,f.modified)).collect();
+        let owned_keys:BTreeSet<_>=owned.iter().map(|f|relative_key(&f.path)).collect();
+        let owned_sample=owned.iter().take(100).map(|f|f.path.clone()).collect::<Vec<_>>();
+        let owned_count=owned.len();
+        let extra:Vec<_>=actual.iter().filter(|(key,_)|!owned_keys.contains(*key)).map(|(_,f)|(&f.relative,f.size,f.modified)).collect();
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,&root_text,version,identity,field("assetUrl")?,asset,&checksum,&owned,&extra)).map_err(|e|e.to_string())?));
         if let Some((expected_revision,executable))=expected{
             if revision!=expected_revision||!executables.iter().any(|v|v==executable){return Err("Installation or release changed; review again.".into());}
             if catalog(app,id,url,&root)?!=row{return Err("Catalog changed during adoption; review again.".into());}
             budget.check()?;
             let key=format!("{:X}",Sha256::digest(root_text.to_uppercase().as_bytes()));
-            let manifest=Manifest{schema:1,source_id:id.into(),source_url:url.into(),directory_key:key,version:version.into(),executable:executable.into(),files:owned};
+            let manifest=Manifest{schema:1,source_id:id.into(),source_url:url.into(),directory_key:key,version:version.into(),executable:executable.into(),files:owned,package_format:if standalone{"exe".into()}else{"zip".into()}};
             let bytes=serde_json::to_vec(&manifest).map_err(|e|e.to_string())?;
             if bytes.len()>8*1024*1024{return Err("Adoption manifest exceeds the supported size.".into());}
             let marker=root.join(MARKER);
@@ -225,7 +244,7 @@ mod windows{
             })();
             let _=fs::remove_file(&temp);result?;
         }
-        Ok(AdoptionPreview{directory:root_text,version:version.into(),owned_count:files.len(),extra_count:extra.len(),owned_sample:files.values().take(100).map(|f|f.relative.clone()).collect(),extra_sample:extra.into_iter().take(100).map(|(p,_,_)|p.clone()).collect(),executables,revision})
+        Ok(AdoptionPreview{directory:root_text,version:version.into(),owned_count,extra_count:extra.len(),owned_sample,extra_sample:extra.into_iter().take(100).map(|(p,_,_)|p.clone()).collect(),executables,revision})
     }
 }
 #[cfg(any(target_os="linux",target_os="macos"))]

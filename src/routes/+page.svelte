@@ -2141,13 +2141,13 @@ const downloadStatusLabel = $derived(
   }
 
   async function adoptPortable(source:TrackedSource,preview:AdoptionPreview,executable:string,requestId:string):Promise<void>{
-    if(platform?.os!=="windows"||isReleaseBlocked(source)||verifiedImportFormat(source,"windows")!==".zip"||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
+    if(platform?.os!=="windows"||isReleaseBlocked(source)||![".zip",".exe"].includes(verifiedImportFormat(source,"windows")??"")||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
     await withCatalogMutation(async()=>{
       const latest=sources.find(item=>item.id===source.id);
       if(!latest||isReleaseBlocked(latest)||releaseReviewKey(latest,"adoption")!==releaseReviewKey(source,"adoption")||preview.version!==latest.version)throw Error(t("adoption.changed"));
       if(portablePathConflicts(preview.directory,source.id))throw Error(t("portable.folderConflict"));
       const actual=await invoke<AdoptionPreview>("portable_adoption_commit",{requestId,sourceId:source.id,sourceUrl:source.url,directory:preview.directory,revision:preview.revision,executable});
-      const patch={portableDirectory:actual.directory,portableExecutable:executable,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:".zip",lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
+      const patch={portableDirectory:actual.directory,portableExecutable:executable,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:verifiedImportFormat(latest,"windows")!,lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
       try{await updateSettings(current=>{
         if(!current.sources.some(item=>item.id===source.id&&releaseReviewKey(item,"adoption")===releaseReviewKey(source,"adoption")&&!isReleaseBlocked(item)))throw Error(t("adoption.changed"));
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};

@@ -1022,177 +1022,19 @@ try {
         $current = Join-Path $txn 'current'
         try {
             [IO.Directory]::CreateDirectory($stage) | Out-Null
-            $manifest = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; version = $null; executable = $null; files = @() }
+            $manifest = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; version = $null; executable = $null; files = @(); packageFormat = $(if($old -and $old.packageFormat){[string]$old.packageFormat}else{'zip'}) }
             if ($inputData.operation -eq 'install') {
                 if (!$inputData.version) { Fail 'A versioned portable release is required.' }
                 $format = if ($inputData.standaloneExe -eq $true) { 'exe' } else { 'zip' }
-                if ($old -and $old.version) {
-                    $oldFormat = if ($old.packageFormat) { [string]$old.packageFormat } else { 'zip' }
+                if ($old -and ($old.version -or $previous)) {
+                    $oldFormat = if ($old.packageFormat) { [string]$old.packageFormat } elseif ($previous.packageFormat) { [string]$previous.packageFormat } else { 'zip' }
                     if ($oldFormat -ne $format) { Fail 'Cannot switch the format of an installed managed package.' }
                 }
                 $manifest.packageFormat = $format
                 if ($format -eq 'exe') {
-                    if ($inputData.archive -notmatch '\.exe
-                Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
-                $top = @(Get-ChildItem -LiteralPath $stage -Force)
-                if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
-                    $wrapped = $top[0].FullName
-                    foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
-                        if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
-                        Move-Item -LiteralPath $child.FullName -Destination $stage
-                    }
-                    [IO.Directory]::Delete($wrapped)
-                }
-                }
-                $manifest.version = [string]$inputData.version
-                $manifest.executable = Choose-Executable $stage ([string]$inputData.executable) $old
-                $manifest.files = @(Safe-Tree $stage | ForEach-Object {
-                    $relative = Relative-Path (Rel $stage $_.FullName)
-                    @{ path = $relative; sha256 = (Hash $_.FullName) }
-                })
-            } elseif ($inputData.operation -eq 'rollback') {
-                $manifest.packageFormat = if ($previous.packageFormat) { [string]$previous.packageFormat } else { "zip" }
-                $manifest.version = $previous.version
-                $manifest.executable = $previous.executable
-                $manifest.files = @($previous.files)
-                foreach ($f in $previous.files) {
-                    $relative = Relative-Path $f.path
-                    $from = Join-Path $restorePath $relative
-                    if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Hash $from) -ne $f.sha256) { Fail "Backup package file is missing or modified: $relative" }
-                    Copy-Safe $from (Join-Path $stage $relative)
-                }
-            }
-            if ($inputData.repair) {
-                if ($manifest.executable -cne $old.executable -or @($manifest.files).Count -ne @($old.files).Count) { Fail 'The release does not match the installed package manifest.' }
-                $original = @{}
-                foreach ($file in $old.files) { $original[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
-                foreach ($file in $manifest.files) {
-                    if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
-                }
-            }
-            Preserve-Data $root $old $stage
-            Write-Manifest $stage $manifest
-            Assert-Stopped $root
-            $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
-            if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
-            [IO.Directory]::Move($stage, $root)
-        } finally {
-            Recover-Transaction $txn $root $backup
-        }
-        State $root $backup | ConvertTo-Json -Depth 5 -Compress
-    } finally {
-        if ($locked) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
- -or $inputData.sha256 -notmatch '^[a-fA-F0-9]{64}
-                Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
-                $top = @(Get-ChildItem -LiteralPath $stage -Force)
-                if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
-                    $wrapped = $top[0].FullName
-                    foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
-                        if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
-                        Move-Item -LiteralPath $child.FullName -Destination $stage
-                    }
-                    [IO.Directory]::Delete($wrapped)
-                }
-                $manifest.version = [string]$inputData.version
-                $manifest.executable = Choose-Executable $stage ([string]$inputData.executable) $old
-                $manifest.files = @(Safe-Tree $stage | ForEach-Object {
-                    $relative = Relative-Path (Rel $stage $_.FullName)
-                    @{ path = $relative; sha256 = (Hash $_.FullName) }
-                })
-            } elseif ($inputData.operation -eq 'rollback') {
-                $manifest.version = $previous.version
-                $manifest.executable = $previous.executable
-                $manifest.files = @($previous.files)
-                foreach ($f in $previous.files) {
-                    $relative = Relative-Path $f.path
-                    $from = Join-Path $restorePath $relative
-                    if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Hash $from) -ne $f.sha256) { Fail "Backup package file is missing or modified: $relative" }
-                    Copy-Safe $from (Join-Path $stage $relative)
-                }
-            }
-            if ($inputData.repair) {
-                if ($manifest.executable -cne $old.executable -or @($manifest.files).Count -ne @($old.files).Count) { Fail 'The release does not match the installed package manifest.' }
-                $original = @{}
-                foreach ($file in $old.files) { $original[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
-                foreach ($file in $manifest.files) {
-                    if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
-                }
-            }
-            Preserve-Data $root $old $stage
-            Write-Manifest $stage $manifest
-            Assert-Stopped $root
-            $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
-            if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
-            [IO.Directory]::Move($stage, $root)
-        } finally {
-            Recover-Transaction $txn $root $backup
-        }
-        State $root $backup | ConvertTo-Json -Depth 5 -Compress
-    } finally {
-        if ($locked) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
-) { Fail 'A checksum-bound standalone EXE is required.' }
+                    if ($inputData.archive -notmatch '\.exe$' -or $inputData.sha256 -notmatch '^[a-fA-F0-9]{64}$') { Fail 'A checksum-bound standalone EXE is required.' }
                     $name = Relative-Path ([string]$inputData.executable)
-                    if ($name -match '[\\/]' -or $name -notmatch '\.exe
-                Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
-                $top = @(Get-ChildItem -LiteralPath $stage -Force)
-                if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
-                    $wrapped = $top[0].FullName
-                    foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
-                        if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
-                        Move-Item -LiteralPath $child.FullName -Destination $stage
-                    }
-                    [IO.Directory]::Delete($wrapped)
-                }
-                $manifest.version = [string]$inputData.version
-                $manifest.executable = Choose-Executable $stage ([string]$inputData.executable) $old
-                $manifest.files = @(Safe-Tree $stage | ForEach-Object {
-                    $relative = Relative-Path (Rel $stage $_.FullName)
-                    @{ path = $relative; sha256 = (Hash $_.FullName) }
-                })
-            } elseif ($inputData.operation -eq 'rollback') {
-                $manifest.version = $previous.version
-                $manifest.executable = $previous.executable
-                $manifest.files = @($previous.files)
-                foreach ($f in $previous.files) {
-                    $relative = Relative-Path $f.path
-                    $from = Join-Path $restorePath $relative
-                    if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Hash $from) -ne $f.sha256) { Fail "Backup package file is missing or modified: $relative" }
-                    Copy-Safe $from (Join-Path $stage $relative)
-                }
-            }
-            if ($inputData.repair) {
-                if ($manifest.executable -cne $old.executable -or @($manifest.files).Count -ne @($old.files).Count) { Fail 'The release does not match the installed package manifest.' }
-                $original = @{}
-                foreach ($file in $old.files) { $original[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
-                foreach ($file in $manifest.files) {
-                    if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
-                }
-            }
-            Preserve-Data $root $old $stage
-            Write-Manifest $stage $manifest
-            Assert-Stopped $root
-            $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
-            if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
-            [IO.Directory]::Move($stage, $root)
-        } finally {
-            Recover-Transaction $txn $root $backup
-        }
-        State $root $backup | ConvertTo-Json -Depth 5 -Compress
-    } finally {
-        if ($locked) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
-) { Fail 'A stable top-level executable filename is required.' }
+                    if ($name -match '[\\/]' -or $name -notmatch '\.exe$') { Fail 'A stable top-level executable filename is required.' }
                     if ($old -and $old.version -and $old.executable -cne $name) { Fail 'Cannot change a managed standalone executable filename.' }
                     $item = Check-Item $inputData.archive
                     if (!$item -or $item.PSIsContainer -or $item.Length -gt 16GB) { Fail 'Invalid standalone executable.' }
@@ -1200,16 +1042,28 @@ try {
                     Copy-Safe $inputData.archive $target
                     if ((Hash $target) -ine [string]$inputData.sha256) { Fail 'Standalone EXE checksum mismatch.' }
                 } else {
-                if ($inputData.archive -notmatch '\.zip
-                Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
-                $top = @(Get-ChildItem -LiteralPath $stage -Force)
-                if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
-                    $wrapped = $top[0].FullName
-                    foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
-                        if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
-                        Move-Item -LiteralPath $child.FullName -Destination $stage
+                    if ($inputData.archive -notmatch '\.zip { Fail 'A versioned ZIP release is required.' }
+                    Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
+                    $top = @(Get-ChildItem -LiteralPath $stage -Force)
+                    if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
+                        $wrapped = $top[0].FullName
+                        foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
+                            if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
+                            Move-Item -LiteralPath $child.FullName -Destination $stage
+                        }
+                        [IO.Directory]::Delete($wrapped)
                     }
-                    [IO.Directory]::Delete($wrapped)
+    ) { Fail 'A versioned ZIP release is required.' }
+                    Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
+                    $top = @(Get-ChildItem -LiteralPath $stage -Force)
+                    if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
+                        $wrapped = $top[0].FullName
+                        foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
+                            if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
+                            Move-Item -LiteralPath $child.FullName -Destination $stage
+                        }
+                        [IO.Directory]::Delete($wrapped)
+                    }
                 }
                 $manifest.version = [string]$inputData.version
                 $manifest.executable = Choose-Executable $stage ([string]$inputData.executable) $old
@@ -1218,58 +1072,7 @@ try {
                     @{ path = $relative; sha256 = (Hash $_.FullName) }
                 })
             } elseif ($inputData.operation -eq 'rollback') {
-                $manifest.version = $previous.version
-                $manifest.executable = $previous.executable
-                $manifest.files = @($previous.files)
-                foreach ($f in $previous.files) {
-                    $relative = Relative-Path $f.path
-                    $from = Join-Path $restorePath $relative
-                    if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Hash $from) -ne $f.sha256) { Fail "Backup package file is missing or modified: $relative" }
-                    Copy-Safe $from (Join-Path $stage $relative)
-                }
-            }
-            if ($inputData.repair) {
-                if ($manifest.executable -cne $old.executable -or @($manifest.files).Count -ne @($old.files).Count) { Fail 'The release does not match the installed package manifest.' }
-                $original = @{}
-                foreach ($file in $old.files) { $original[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
-                foreach ($file in $manifest.files) {
-                    if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
-                }
-            }
-            Preserve-Data $root $old $stage
-            Write-Manifest $stage $manifest
-            Assert-Stopped $root
-            $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
-            if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
-            [IO.Directory]::Move($stage, $root)
-        } finally {
-            Recover-Transaction $txn $root $backup
-        }
-        State $root $backup | ConvertTo-Json -Depth 5 -Compress
-    } finally {
-        if ($locked) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
-) { Fail 'A versioned ZIP release is required.' }
-                Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
-                $top = @(Get-ChildItem -LiteralPath $stage -Force)
-                if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
-                    $wrapped = $top[0].FullName
-                    foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
-                        if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
-                        Move-Item -LiteralPath $child.FullName -Destination $stage
-                    }
-                    [IO.Directory]::Delete($wrapped)
-                }
-                $manifest.version = [string]$inputData.version
-                $manifest.executable = Choose-Executable $stage ([string]$inputData.executable) $old
-                $manifest.files = @(Safe-Tree $stage | ForEach-Object {
-                    $relative = Relative-Path (Rel $stage $_.FullName)
-                    @{ path = $relative; sha256 = (Hash $_.FullName) }
-                })
-            } elseif ($inputData.operation -eq 'rollback') {
+                $manifest.packageFormat = if ($previous.packageFormat) { [string]$previous.packageFormat } else { 'zip' }
                 $manifest.version = $previous.version
                 $manifest.executable = $previous.executable
                 $manifest.files = @($previous.files)

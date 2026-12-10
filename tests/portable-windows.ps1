@@ -51,6 +51,28 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
 try {
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
+    # Disposable bytes from the build's own executable; never launch the fixture.
+    $singleDir=Join-Path $root 'Standalone'
+    $single1=Join-Path $root 'portable-v1.exe'
+    $single2=Join-Path $root 'portable-v2.exe'
+    [IO.File]::Copy($env:UPDAINIUM_EXTRACTOR,$single1)
+    [IO.File]::Copy($single1,$single2)
+    $stream=[IO.File]::Open($single2,[IO.FileMode]::Append)
+    try {$stream.WriteByte(42)} finally {$stream.Dispose()}
+    $state=Run-Operation -operation install -archive $single1 -version '4.0.0.8' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true
+    Assert ($state.version -eq '4.0.0.8') 'Standalone install failed'
+    Set-Content -LiteralPath (Join-Path $singleDir 'user.txt') -Value 'preserve'
+    Run-Operation -operation install -archive $single2 -version '4.0.0.9' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true -shouldFail $true -digestOverride ('0'*64) -expectedError 'checksum mismatch'
+    Assert ((Run-Operation status '' '' $singleDir).version -eq '4.0.0.8') 'Checksum failure changed active version'
+    $state=Run-Operation -operation install -archive $single2 -version '4.0.0.9' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true
+    Assert ($state.version -eq '4.0.0.9' -and $state.rollback) 'Standalone update failed'
+    $singleManifest=Get-Content -LiteralPath (Join-Path $singleDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    Assert ($singleManifest.packageFormat -eq 'exe' -and @($singleManifest.files).Count -eq 1) 'Standalone package ownership is not exact'
+    Assert ((Run-Operation rollback '' '' $singleDir).version -eq '4.0.0.8') 'Standalone rollback failed'
+    Assert (Test-Path -LiteralPath (Join-Path $singleDir 'user.txt')) 'Standalone update lost user data'
+    Run-Operation -operation install -archive $v2 -version '4.0.0.10' -target $singleDir -shouldFail $true -expectedError 'Cannot switch the format'
+    Run-Operation uninstall '' '' $singleDir | Out-Null
+    Assert (Test-Path -LiteralPath (Join-Path $singleDir 'user.txt')) 'Standalone uninstall removed user data'
     $state = Run-Operation install $v1 'v1'
     $sourceUrl = 'https://github.com/Example/Portable-Test'
     Assert ((Run-Operation status).version -eq 'v1') 'GitHub repository case change broke ownership'

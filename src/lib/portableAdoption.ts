@@ -12,7 +12,7 @@ export function verifiedImportFormat(source:ReleaseBinding,platform:string):stri
  const identity=source.releaseTag||source.version;
  if((source.pinnedVersion&&source.pinnedVersion!==identity)||source.skippedVersions?.includes(identity)||source.skippedVersion===identity)return null;
  const name=source.assetName.toLowerCase();
- const formats=platform==="linux"?[".appimage",".tar.gz",".zip"]:platform==="macos"?[".dmg",".zip"]:platform==="windows"?[".zip"]:[];
+ const formats=platform==="linux"?[".appimage",".tar.gz",".zip"]:platform==="macos"?[".dmg",".zip"]:platform==="windows"?[".zip",".exe"]:[];
  return formats.find(ext=>name.endsWith(ext))??null;
 }
 export function validImportLaunch(format:string,launch:string):boolean{

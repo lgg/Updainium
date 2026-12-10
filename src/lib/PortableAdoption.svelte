@@ -16,7 +16,8 @@
  function binding(){return releaseReviewKey(source,"windows-adoption");}
  const current=$derived(preview!==null&&reviewed===binding());
  onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>stop?.();});
- const ready=$derived(verifiedImportFormat(source,"windows")===".zip");
+ const format=$derived(verifiedImportFormat(source,"windows"));
+ const ready=$derived(format===".zip"||format===".exe");
  async function cancel(){cancelled=true;if(request)await invoke("cancel_portable_adoption",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
  onDestroy(()=>{disposed=true;if(!committing)void cancel();});
  async function discover(){
@@ -35,7 +36,7 @@
   catch(e){if(!disposed){error=String(e);preview=null;}}finally{committing=false;if(request===id)request=null;}
  }
 </script>
-<section class="adoption"><strong>{t("adoption.title")}</strong><p>{t("adoption.hint")}</p>
+<section class="adoption"><strong>{t("adoption.title")}</strong><p>{t(format===".exe"?"adoption.exeHint":"adoption.hint")}</p>
  <div class="actions"><button type="button" disabled={disabled||!!request||!ready} onclick={()=>inspect()}>{t("adoption.inspect")}</button>{#if request}{#if !committing}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}<span role="status">{t("adoption.working")}</span>{/if}</div>
  <details><summary>{t("adoption.discovery")}</summary><p>{t("adoption.discoveryHint")}</p>
   <label>{t("adoption.executableName")}<input type="text" bind:value={filename} placeholder="Example.exe" maxlength="255" disabled={!!request||disabled}/></label>

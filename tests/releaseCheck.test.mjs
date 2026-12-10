@@ -369,7 +369,7 @@ test("private release checks never request icons and pass scoped authentication"
 test("ContextMenuManager standalone executable requires explicit managed selection",()=>{
  const source={id:"cmm",repo:"Jack251970/ContextMenuManager",url:"https://github.com/Jack251970/ContextMenuManager",version:"4.0.0.9",assetName:"",assetUrl:"",checkedAt:"",error:"",portableDirectory:"C:/Apps/ContextMenuManager"};
  const asset={name:"ContextMenuManager.exe",browser_download_url:"https://github.com/Jack251970/ContextMenuManager/releases/download/4.0.0.9/ContextMenuManager.exe"};
- const windows={os:"windows",arch:"x64"};
+ const windows={os:"windows",arch:"x86_64"};
  assert.equal(selectReleaseAsset(source,[asset],windows),undefined);
  assert.equal(selectReleaseAsset({...source,assetExtension:".exe"},[asset],windows),undefined);
  assert.equal(selectReleaseAsset({...source,assetExtension:".exe",portableExecutable:"ContextMenuManager.exe"},[asset],windows)?.name,asset.name);
