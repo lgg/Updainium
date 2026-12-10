@@ -37,10 +37,23 @@ function Check-Ancestors([string]$path) {
 function Safe-Entries([string]$root) {
     $item = Check-Item $root
     if (!$item -or !$item.PSIsContainer) { Fail "Missing directory: $root" }
-    foreach ($child in Get-ChildItem -LiteralPath $root -Force) {
-        if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "Reparse point: $($child.FullName)" }
-        $child
-        if ($child.PSIsContainer) { Safe-Entries $child.FullName }
+    $stack=New-Object 'System.Collections.Generic.Stack[string]'
+    $stack.Push($root)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $count=0
+    while($stack.Count){
+        $folder=$stack.Pop()
+        Check-Ancestors $folder
+        foreach($path in [IO.Directory]::EnumerateFileSystemEntries($folder)){
+            $count++
+            if($count -gt 100000 -or $clock.Elapsed.TotalSeconds -gt 60){Fail 'Portable tree inventory budget exceeded.'}
+            $child=Check-Item $path
+            if(!$child){Fail 'Portable tree changed during inspection.'}
+            $relative=Rel $root $child.FullName
+            if($relative.Length -gt 4096 -or $relative.Split('\').Count -gt 128){Fail 'Portable path budget exceeded.'}
+            $child
+            if($child.PSIsContainer){$stack.Push($child.FullName)}
+        }
     }
 }
 function Safe-Tree([string]$root) { Safe-Entries $root | Where-Object { !$_.PSIsContainer } }
@@ -48,8 +61,17 @@ function Hash([string]$path) {
     $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try {
         $sha = [Security.Cryptography.SHA256]::Create()
-        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
-        finally { $sha.Dispose() }
+        try {
+            if($stream.Length -gt 16GB){Fail 'Portable file exceeds hash budget.'}
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $buffer=New-Object byte[] 65536
+            while(($n=$stream.Read($buffer,0,$buffer.Length)) -gt 0){
+                if($clock.Elapsed.TotalSeconds -gt 120){Fail 'Portable file hash timed out.'}
+                $null=$sha.TransformBlock($buffer,0,$n,$buffer,0)
+            }
+            $null=$sha.TransformFinalBlock($buffer,0,0)
+            return [BitConverter]::ToString($sha.Hash).Replace('-','')
+        } finally { $sha.Dispose() }
     } finally { $stream.Dispose() }
 }
 function Rel([string]$root, [string]$path) { $path.Substring($root.Length + 1) }

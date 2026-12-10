@@ -90,9 +90,9 @@ pub(super) fn find_executable(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, S
         .find(|path| is_candidate(path)).ok_or_else(|| format!("Required local executable {name} was not found."))
 }
 
-struct Capture { path: PathBuf }
+pub(crate) struct Capture { path: PathBuf }
 impl Capture {
-    fn new() -> Result<(Self, File), String> {
+    pub(crate) fn new() -> Result<(Self, File), String> {
         for _ in 0..32 {
             let path = std::env::temp_dir().join(format!("updainium-query-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             let mut opts = OpenOptions::new();
@@ -106,8 +106,8 @@ impl Capture {
         }
         Err("Could not allocate a package query output file.".into())
     }
-    fn len(&self) -> Result<u64,String> { fs::metadata(&self.path).map(|meta|meta.len()).map_err(|_|"Could not inspect package query output.".into()) }
-    fn read(&self) -> Result<String,String> {
+    pub(crate) fn len(&self) -> Result<u64,String> { fs::metadata(&self.path).map(|meta|meta.len()).map_err(|_|"Could not inspect package query output.".into()) }
+    pub(crate) fn read(&self) -> Result<String,String> {
         let mut bytes=Vec::new();
         File::open(&self.path).and_then(|file| file.take(MAX_OUTPUT+1).read_to_end(&mut bytes)).map_err(|_|"Could not read package query output.")?;
         if bytes.len() as u64 > MAX_OUTPUT { return Err("Package query output exceeded its size limit.".into()); }

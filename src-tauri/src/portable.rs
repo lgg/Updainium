@@ -207,26 +207,64 @@ fn run(input: serde_json::Value) -> Result<PortableState, String> {
 
 #[cfg(target_os = "windows")]
 fn run_locked(input: serde_json::Value) -> Result<PortableState, String> {
-    use std::{io::Write,os::windows::process::CommandExt,process::{Command,Stdio}};
-    let system_root = std::env::var_os("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
-    let powershell = std::path::PathBuf::from(system_root)
-        .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
-    // Stream the compiled script instead of exceeding Windows' environment-variable limit.
-    let mut child = Command::new(powershell)
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .env("UPDAINIUM_EXTRACTOR", std::env::current_exe().map_err(|error| error.to_string())?)
-        .env("UPDAINIUM_PORTABLE_INPUT", input.to_string())
-        .creation_flags(0x08000000)
-        .spawn().map_err(|error| error.to_string())?;
-    let sent=child.stdin.take().ok_or_else(||std::io::Error::other("PowerShell stdin unavailable")).and_then(|mut pipe|pipe.write_all(include_bytes!("portable.ps1")));
-    if let Err(e)=sent{let _=child.kill();let _=child.wait();return Err(format!("Could not send portable worker: {e}"));}
-    let output=child.wait_with_output().map_err(|e|e.to_string())?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if message.is_empty() { format!("Portable operation exited with {}", output.status) } else { message });
+    run_windows_worker(input)
+}
+#[cfg(windows)]
+fn run_windows_worker<T:serde::de::DeserializeOwned>(input:serde_json::Value)->Result<T,String>{
+    use std::{io::Write,os::windows::{process::CommandExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},process::{Command,Stdio},time::{Duration,Instant}};
+    use windows_sys::Win32::System::JobObjects::{CreateJobObjectW,SetInformationJobObject,AssignProcessToJobObject,JobObjectExtendedLimitInformation,JOBOBJECT_EXTENDED_LIMIT_INFORMATION,JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    use crate::package_managers::query::Capture;
+    const MAX_OUTPUT:u64=4*1024*1024;
+    let system_root=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows SystemRoot is unavailable.")?;
+    let powershell=system_root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    crate::check_regular_file(&powershell)?;
+    let raw=unsafe{CreateJobObjectW(std::ptr::null(),std::ptr::null())};
+    if raw.is_null(){return Err(format!("Could not allocate portable worker job: {}",std::io::Error::last_os_error()));}
+    let job=unsafe{OwnedHandle::from_raw_handle(raw)};
+    let mut limits=JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if unsafe{SetInformationJobObject(job.as_raw_handle(),JobObjectExtendedLimitInformation,(&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),std::mem::size_of_val(&limits) as u32)}==0{
+        return Err(format!("Could not configure portable worker job: {}",std::io::Error::last_os_error()));
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| format!("Invalid portable operation response: {error}"))
+    let (stdout,out)=Capture::new()?;let (stderr,err)=Capture::new()?;
+    let deadline=Instant::now()+Duration::from_secs(match input["operation"].as_str(){Some("status"|"open-folder"|"launch"|"relocate")=>240,_=>600});
+    let mut child=Command::new(powershell)
+        .args(["-NoLogo","-NoProfile","-NonInteractive","-Command","[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
+        .stdin(Stdio::piped()).stdout(Stdio::from(out)).stderr(Stdio::from(err))
+        .env("UPDAINIUM_EXTRACTOR",std::env::current_exe().map_err(|e|e.to_string())?)
+        .env("UPDAINIUM_PORTABLE_INPUT",input.to_string())
+        .creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
+    // The worker waits for the script on stdin; assign it before sending any executable work.
+    if unsafe{AssignProcessToJobObject(job.as_raw_handle(),child.as_raw_handle())}==0{
+        let error=std::io::Error::last_os_error();
+        let _=child.kill();let _=child.wait();
+        return Err(format!("Could not contain portable worker and its children: {error}"));
+    }
+    let mut pipe=match child.stdin.take(){Some(pipe)=>pipe,None=>{drop(job);let _=child.wait();return Err("Portable worker stdin unavailable.".into());}};
+    let sender=match std::thread::Builder::new().name("portable-script-input".into()).spawn(move||pipe.write_all(include_bytes!("portable.ps1"))){
+        Ok(sender)=>sender,Err(e)=>{drop(job);let _=child.wait();return Err(e.to_string());}
+    };
+    let status=loop{
+        let size=stdout.len().and_then(|a|stderr.len().map(|b|a.saturating_add(b)));
+        match (size,child.try_wait()){
+            (Ok(n),Ok(Some(status))) if n<=MAX_OUTPUT=>break Ok(status),
+            (Ok(n),Ok(None)) if n<=MAX_OUTPUT&&Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(40)),
+            (Ok(n),_) if n>MAX_OUTPUT=>break Err("Portable worker exceeded its output budget; review transaction state.".to_owned()),
+            (Ok(_),Ok(None))=>break Err("Portable worker timed out; review transaction state.".to_owned()),
+            _=>break Err("Could not monitor portable worker; review transaction state.".to_owned())
+        }
+    };
+    // Closing the job terminates any remaining child processes, including extractors.
+    drop(job);
+    let _=child.wait();
+    let sent=sender.join().map_err(|_|"Portable worker input failed.".to_owned())?;
+    let status=status?;
+    sent.map_err(|e|format!("Could not send portable worker: {e}"))?;
+    if !status.success(){
+        let message=stderr.read()?.trim().to_owned();
+        return Err(if message.is_empty(){format!("Portable operation exited with {status}")}else{message});
+    }
+    serde_json::from_str(&stdout.read()?).map_err(|e|format!("Invalid portable operation response: {e}"))
 }
 
 #[cfg(target_os="linux")]
