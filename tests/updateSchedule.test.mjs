@@ -68,7 +68,7 @@ test("unattempted and invalid timestamps are due immediately",()=>{
 
 
 test("scheduled metadata merges against current binding without reviving removed sources",()=>{
-  const a={id:"a",url:"https://github.com/a/a"},b={id:"b",url:"https://github.com/b/b"};
+  const a={id:"a",url:"https://github.com/a/a",version:"v9",releaseCheckSucceeded:true},b={id:"b",url:"https://github.com/b/b",version:"v2",releaseCheckSucceeded:true};
   const rebound={...a,url:"https://github.com/a/new"};
   const input={interval:"daily",attempts:{a:500,b:200,removed:100},notified:{b:"v1"}};
   const attempts=mergeScheduleRecords(input,[rebound,b],"attempts",[

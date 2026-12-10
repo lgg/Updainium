@@ -1,0 +1,62 @@
+import {executionBinding} from "./sourceAuthorization.ts";
+import {validSourceId} from "./sourceId.ts";
+import type {TrackedSource} from "./catalog.ts";
+
+/** Merge observations into the latest catalog transaction. A removed or rebound
+ * source must not inherit the previous binding's attempt or notification. */
+export function mergeScheduleRecords(
+  input:unknown, current:readonly TrackedSource[], key:"attempts"|"notified",
+  observations:readonly {source:TrackedSource;value:number|string}[], now=Date.now(),
+):Record<string,unknown>{
+  const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+  const checks=record(input)?input:{};
+  const previous=record(checks[key])?checks[key]:{};
+  const valid=(value:unknown):value is number|string=>key==="attempts"
+    ?typeof value==="number"&&Number.isSafeInteger(value)&&value>0&&value<=8640000000000000
+    :typeof value==="string"&&value.length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
+  const rows=new Map<string,TrackedSource>();
+  const ambiguous=new Set<string>();
+  for(const row of current){
+    if(!validSourceId(row.id)||ambiguous.has(row.id))continue;
+    if(rows.has(row.id)){rows.delete(row.id);ambiguous.add(row.id);continue;}
+    rows.set(row.id,row);
+  }
+  const next=new Map<string,number|string>();
+  for(const id of rows.keys()){
+    const value=Object.hasOwn(previous,id)?previous[id]:undefined;
+    if(valid(value))next.set(id,value);
+  }
+  for(const {source,value} of observations){
+    const row=rows.get(source.id);
+    if(!row||!valid(value)||executionBinding(row)!==executionBinding(source))continue;
+    // Permission prompts and settings writes can outlive an offer. Never record
+    // notification delivery for a changed release, policy or failed observation.
+    if(key==="notified"&&(!sameNotificationOffer(source,row)||value!==(row.releaseTag||row.version)))continue;
+    const old=next.get(source.id);
+    if(key==="attempts"&&typeof old==="number"&&typeof value==="number"&&old<=now&&old>value)continue;
+    next.set(source.id,value);
+  }
+  return {...checks,[key]:Object.fromEntries(next)};
+}
+
+/** A successful status from an earlier check or another source binding is not
+ * evidence that this scheduled attempt completed. */
+export function freshScheduledObservation(
+  target:TrackedSource, observed:TrackedSource|undefined, attemptedAt:number|undefined, now=Date.now(),
+):boolean{
+  if(!observed||observed.id!==target.id||executionBinding(observed)!==executionBinding(target)||
+     attemptedAt===undefined||!Number.isSafeInteger(attemptedAt)||attemptedAt<=0||observed.releaseCheckSucceeded!==true)return false;
+  const checked=Date.parse(observed.checkedAt);
+  return Number.isFinite(checked)&&checked>=attemptedAt&&checked<=now;
+}
+
+/** Identity of the actual offer, excluding local cache and transient UI fields. */
+export function sameNotificationOffer(source:TrackedSource,row:TrackedSource|undefined):boolean{
+  return !!row&&row.id===source.id&&executionBinding(row)===executionBinding(source)&&
+    source.releaseCheckSucceeded===true&&row.releaseCheckSucceeded===true&&
+    (row.releaseTag||row.version)===(source.releaseTag||source.version)&&row.version===source.version&&
+    row.assetUrl===source.assetUrl&&row.assetName===source.assetName&&row.sha256===source.sha256&&
+    row.pinnedVersion===source.pinnedVersion&&row.skippedVersion===source.skippedVersion&&
+    JSON.stringify(row.skippedVersions??[])===JSON.stringify(source.skippedVersions??[])&&
+    row.ignoreIndefinitely===source.ignoreIndefinitely&&row.ignoredUntil===source.ignoredUntil;
+}

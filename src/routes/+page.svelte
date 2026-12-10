@@ -70,7 +70,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
-  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
+  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -2090,18 +2090,23 @@ const downloadStatusLabel = $derived(
     });
   }
 
-  async function notifyUpdatesAvailable(count: number, explicit = false): Promise<boolean> {
+  async function notifyUpdatesAvailable(offers:readonly TrackedSource[], explicit = false, cancelled?:()=>boolean): Promise<TrackedSource[]> {
     try {
       const granted = (await isPermissionGranted()) || (explicit && (await requestPermission()) === "granted");
-      if (!granted) return false;
+      if (!granted||pageDisposed||cancelled?.()) return [];
+      const current=offers.filter(source=>{
+        const row=sources.find(item=>item.id===source.id);
+        return !!row&&sameNotificationOffer(source,row)&&!isIgnored(row)&&hasUpdate(row)&&!installedCheckErrors.includes(row.id)&&(appPreference(row.id).notify??getSetting("plugins.updateChecks.notifications")===true);
+      });
+      if(!current.length)return [];
       sendNotification({
         title: t("snackbar.updatesAvailable"),
-        body: t("snackbar.notificationBody", { count }),
+        body: t("snackbar.notificationBody", { count:current.length }),
       });
-      return true;
+      return current;
     } catch (error) {
       showSnackbar(t("errors.couldNotSendNotification", { error: messageOf(error) }), 6000, "error");
-      return false;
+      return [];
     }
   }
 
@@ -2135,9 +2140,10 @@ const downloadStatusLabel = $derived(
       const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
       const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
       const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
-      if(notified.length && await notifyUpdatesAvailable(notified.length,options.notify)) {
+      const delivered=notified.length?await notifyUpdatesAvailable(snapshotCatalog(notified),options.notify,options.cancelled):[];
+      if(delivered.length) {
         await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
-          current.plugins.updateChecks,current.sources,"notified",notified.map(source=>({source,value:source.releaseTag||source.version}))
+          current.plugins.updateChecks,current.sources,"notified",delivered.map(source=>({source,value:source.releaseTag||source.version}))
         )}}));
       }
       const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
