@@ -1,4 +1,5 @@
 import { safePatternMatches, capturedVersion, validSafePattern, validVersionPattern } from "./safePatterns.ts";
+import sharedExtractionTemplates from "./extractionTemplates.json" with {type:"json"};
 
 export const updateChannels = ["stable","pre-release","beta","alpha","nightly","custom"] as const;
 export type UpdateChannel = typeof updateChannels[number];
@@ -9,10 +10,7 @@ export type ReleasePreferences = {
   versionExtractionPattern?: string;
   versionExtractionSource?: VersionExtractionSource;
 };
-export const extractionTemplates = [
-  { id: "semver", pattern: String.raw`([vV]?\d+(?:\.\d+){0,7}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)` },
-  { id: "numeric", pattern: String.raw`(\d+(?:\.\d+){0,7})` },
-] as const;
+export const extractionTemplates = sharedExtractionTemplates as readonly {id:string;pattern:string}[];
 export function isUpdateChannel(value: unknown): value is UpdateChannel {
   return typeof value === "string" && (updateChannels as readonly string[]).includes(value);
 }

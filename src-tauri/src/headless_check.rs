@@ -10,9 +10,14 @@ fn version(value:&str)->bool{
     !value.is_empty()&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))&&
         !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
 }
+fn safe_opaque_tag(value:&str)->bool{
+    !value.is_empty()&&value.len()<=256&&value.is_ascii()&&!value.chars().any(char::is_control)&&
+    !value.starts_with('/')&&!value.starts_with('.')&&!value.contains(['\\','?',':','@','=','%'])&&
+    !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","bearer ","token","secret","password"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
+}
 fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool)->(bool,Option<String>){
     match installed{
-        Ok(value) if within_deadline&&value.as_deref().is_none_or(version)=>(true,value),
+        Ok(value) if within_deadline&&value.as_deref().is_none_or(|v|version(v)||safe_opaque_tag(v))=>(true,value),
         _=>(false,None),
     }
 }
@@ -100,7 +105,7 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     row["assetUrl"]=json!(observation.url);
     row["sha256"]=json!(observation.sha256);
     for field in ["releaseTag","releaseDate","releasePageUrl","releaseNotes","releasePrerelease","sha256"]{if row[field].is_null(){row.as_object_mut().expect("validated source").remove(field);}}
-    row.as_object_mut().expect("validated source").remove("normalizedVersion");
+    if let Some(normalized)=observation.normalized_version{row["normalizedVersion"]=json!(normalized);}else{row.as_object_mut().expect("validated source").remove("normalizedVersion");}
     row["releaseCheckSucceeded"]=json!(true);
     row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
     row["error"]=json!("");
@@ -110,9 +115,11 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let blocked=!version_semantics::policy_allows(row,Some(tag),false);
     let (installed_confirmed,safe_installed)=confirmed_installed(installed,Instant::now()<deadline);
     let state=if !installed_confirmed||blocked{"unknown"}else if let Some(i)=safe_installed.as_deref(){
-        match version_semantics::compare(latest,i){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
+        let current=version_semantics::normalized_installed(row,i);
+        let target=row["normalizedVersion"].as_str().unwrap_or(latest);
+        match current.as_deref().and_then(|current|version_semantics::compare(target,current)){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
     }else{"not-installed"};
-    let safe_latest=Some(latest).filter(|s|version(s)).map(str::to_owned);
+    let safe_latest=Some(latest).filter(|s|version(s)||row["normalizedVersion"].as_str().is_some_and(version_semantics::comparable)&&safe_opaque_tag(s)).map(str::to_owned);
     let status=if safe_latest.is_none(){"unknown"}else{state};
     row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
     (status=="unknown",json!({"id":id,"installedVersion":safe_installed,"latestVersion":safe_latest,"updateState":status,"checkedAt":now}))

@@ -219,3 +219,5 @@ Transfer control state is now a standalone tested contract; no native controls a
 ### Headless native manager deadline parity
 
 The headless check's shared deadline now flows through each native manager query, including every subprocess in a multi-step plan and exact-query fallbacks. Late/cancelled completion cannot publish fresh package evidence. Native available-version evidence is authoritative; inconsistent absent/install offers are unknown rather than successful. Added deterministic deadline and native-state fixtures. Native build/test execution remains pending.
+
+Headless release extraction now supports the two GUI-provided templates, sharing exact pattern strings and deterministic parity fixtures with RE2JS. Selection skips non-extractable candidates, preserves exact tags and uses only matching installed-normalization evidence. Arbitrary custom patterns remain explicitly GUI-only; native code does not execute them. Extraction never widens automatic-install consent. Native fixtures not yet executed.

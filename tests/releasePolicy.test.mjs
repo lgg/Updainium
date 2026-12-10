@@ -33,3 +33,12 @@ test("version extraction preserves opaque release identity and requires comparab
   assert.equal(comparableVersion("build-123"),false);
   assert.equal(normalizedReleaseVersion(source,"build-abc","no-version.exe"),undefined);
 });
+
+test("built-in extraction templates match the shared native parity fixtures",async()=>{
+ const {extractionTemplates}=await import("../src/lib/releasePolicy.ts");
+ const {default:fixtures}=await import("./fixtures/extraction-template-parity.json",{with:{type:"json"}});
+ for(const row of fixtures){
+  const pattern=extractionTemplates.find(t=>t.id===row.template).pattern;
+  assert.equal(normalizedReleaseVersion({versionExtractionPattern:pattern},row.input,"")??null,row.expected);
+ }
+});

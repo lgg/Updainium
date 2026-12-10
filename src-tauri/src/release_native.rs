@@ -1,6 +1,6 @@
 //! Shared built-in release selection for GUI refresh and closed-GUI live checks.
-//! Custom providers and user regex policies retain the existing JS engine;
-//! headless reports those configurations as unsupported rather than guessing.
+//! Custom providers and arbitrary user regex policies retain the JS engine;
+//! closed-GUI checks additionally support the two shared extraction templates.
 use crate::{external,private_provider::{PrivateAccess,Provider,Scope},version_semantics};
 use reqwest::Url;
 use serde::Serialize;
@@ -168,17 +168,28 @@ fn skipped(source:&Value,tag:&str)->bool{
     source["skippedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(tag)))||
     source["skippedVersion"].as_str().is_some_and(|s|version_semantics::equivalent(s,tag))
 }
-fn supported(source:&Value,os:&str,arch:&str)->bool{
+fn supported(source:&Value,os:&str,arch:&str)->bool{supported_policy(source,os,arch,false)}
+fn supported_policy(source:&Value,os:&str,arch:&str,templates:bool)->bool{
     let absent=|key:&str|source[key].is_null()||source[key].as_str()==Some("");
+    let extraction=absent("versionExtractionPattern")||templates&&source["versionExtractionPattern"].as_str().is_some_and(version_semantics::template_supported)&&
+        (source["versionExtractionSource"].is_null()||matches!(source["versionExtractionSource"].as_str(),Some("tag"|"asset")));
     !formats(os,false).is_empty()&&!aliases(arch).is_empty()&&
-    absent("releaseTagPattern")&&absent("versionExtractionPattern")&&
+    absent("releaseTagPattern")&&extraction&&
     (absent("assetPattern")||source["assetPatternMode"].as_str()==Some("exact")&&source["assetPattern"].as_str().is_some_and(|s|s.is_ascii()&&!s.trim().is_empty()&&s.len()<=1024))&&
     source["assetArchitecture"].as_str().map_or(true,|s|s=="auto"||!aliases(s).is_empty())&&
     matches!(source["updateChannel"].as_str().unwrap_or("stable"),"stable"|"pre-release"|"alpha"|"beta"|"nightly")&&
     source["assetExtension"].as_str().map_or(true,|s|s.is_ascii()&&s.len()<=64)
 }
 pub(crate) fn select(payload:&Value,source:&Value,os:&str,arch:&str)->Result<Option<Choice>,String>{
-    if !supported(source,os,arch){return Ok(None);}
+    select_policy(payload,source,os,arch,false)
+}
+fn selected_normalization(source:&Value,release:&Release,asset:&Asset)->Option<String>{
+    let pattern=source["versionExtractionPattern"].as_str().filter(|v|!v.is_empty())?;
+    let input=if source["versionExtractionSource"].as_str()==Some("asset"){asset.name.as_str()}else{release.tag()};
+    version_semantics::template_extract(pattern,input)
+}
+fn select_policy(payload:&Value,source:&Value,os:&str,arch:&str,templates:bool)->Result<Option<Choice>,String>{
+    if !supported_policy(source,os,arch,templates){return Ok(None);}
     let access=access(source)?;let scope=access.as_ref().map(Scope::from_access).transpose()?;
     let private_github=access.as_ref().is_some_and(|a|a.provider==Provider::Github);
     let mut releases:Vec<_>=match payload.as_array(){Some(a)=>a.iter().filter_map(normalize).collect(),None=>normalize(payload).into_iter().collect()};
@@ -192,17 +203,21 @@ pub(crate) fn select(payload:&Value,source:&Value,os:&str,arch:&str)->Result<Opt
     });
     let first=releases.first().ok_or("No published release matches the selected update channel.")?.clone();
     let mut first_compatible=None;
+    let extraction=source["versionExtractionPattern"].as_str().is_some_and(|v|!v.is_empty());
+    let mut extraction_failed=false;
     for release in releases{
         let selected={
             let safe=safe_assets(&release,scope.as_ref(),private_github);
             select_asset(&safe,source,os,arch).map(|i|(safe[i].0.clone(),safe[i].1.clone()))
         };
         let Some((asset,url))=selected else{continue};
+        if extraction&&selected_normalization(source,&release,&asset).is_none(){extraction_failed=true;continue;}
         let blocked=skipped(source,release.tag());
         let choice=Choice{release,asset:Some(asset),download_url:Some(url)};
         if !blocked{return Ok(Some(choice));}
         first_compatible.get_or_insert(choice);
     }
+    if first_compatible.is_none()&&extraction_failed{return Err("No compatible asset contains a version matching the built-in extraction template.".into());}
     Ok(Some(first_compatible.unwrap_or(Choice{release:first,asset:None,download_url:None})))
 }
 
@@ -298,17 +313,17 @@ fn release_page(source:&Value,choice:&Choice,provider:Provider)->Option<String>{
     if gitlab{segments.extend(["-","releases",tag]);}else{segments.extend(["releases","tag",tag]);}
     drop(segments);Some(url.to_string())
 }
-pub(crate) struct Observation{pub version:String,pub tag:Option<String>,pub date:Option<String>,pub notes:Option<String>,pub page:Option<String>,pub prerelease:Option<bool>,pub name:String,pub url:String,pub sha256:Option<String>}
+pub(crate) struct Observation{pub version:String,pub normalized_version:Option<String>,pub tag:Option<String>,pub date:Option<String>,pub notes:Option<String>,pub page:Option<String>,pub prerelease:Option<bool>,pub name:String,pub url:String,pub sha256:Option<String>}
 pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache,tokens:&crate::github::ApiTokenState)->Result<Observation,String>{
     let os=std::env::consts::OS;let arch=std::env::consts::ARCH;
-    if !supported(source,os,arch){return Err("This release policy still requires the GUI.".into());}
+    if !supported_policy(source,os,arch,true){return Err("This release policy still requires the GUI.".into());}
     let (urls,access,provider)=endpoints(source)?;
     let page=crate::provider_http::fetch_page(cache,tokens,urls,crate::provider_http::Mode::PublicTracking,access).await?;
-    let choice=select(&page.payload,source,os,arch)?.ok_or("This release response still requires the GUI.")?;
+    let choice=select_policy(&page.payload,source,os,arch,true)?.ok_or("This release response still requires the GUI.")?;
     let asset=choice.asset.as_ref().ok_or("No unambiguous compatible release asset.")?;
     let version=choice.release.tag();
     if version.is_empty()||version.len()>1024||version.chars().any(char::is_control){return Err("Missing or invalid exact release version.".into());}
-    Ok(Observation{version:version.into(),tag:choice.release.tag_name.clone(),date:choice.release.published_at.clone(),notes:choice.release.body.clone(),page:release_page(source,&choice,provider),prerelease:choice.release.prerelease,name:asset.name.clone(),url:choice.download_url.clone().ok_or("Missing validated download URL.")?,sha256:asset.sha256.clone()})
+    Ok(Observation{version:version.into(),normalized_version:selected_normalization(source,&choice.release,asset),tag:choice.release.tag_name.clone(),date:choice.release.published_at.clone(),notes:choice.release.body.clone(),page:release_page(source,&choice,provider),prerelease:choice.release.prerelease,name:asset.name.clone(),url:choice.download_url.clone().ok_or("Missing validated download URL.")?,sha256:asset.sha256.clone()})
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -357,6 +372,19 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
         assert_eq!(select(&payload,&source,"windows","x86_64").unwrap().unwrap().asset.unwrap().name,"app-win-x64.exe");
         let p=json!({"tag_name":"2.0","assets":[app("a.exe"),app("b.exe")]});
         assert!(select(&p,&source,"windows","x86_64").unwrap().unwrap().asset.is_none());
+    }
+    #[test]fn headless_templates_preserve_exact_tags_and_skip_non_extractable_assets(){
+        let template=serde_json::from_str::<Value>(include_str!("../../src/lib/extractionTemplates.json")).unwrap()[1]["pattern"].clone();
+        let source=json!({"url":"https://github.com/a/b","assetExtension":".exe","versionExtractionPattern":template,"versionExtractionSource":"asset"});
+        let payload=json!([{"tag_name":"opaque-newest","published_at":"2026-03-01T00:00:00Z","assets":[app("app.exe")]},{"tag_name":"opaque-release","published_at":"2026-02-01T00:00:00Z","assets":[app("app-4.0.0.9.exe")]}]);
+        assert!(select(&payload,&source,"windows","x86_64").unwrap().is_none());
+        let choice=select_policy(&payload,&source,"windows","x86_64",true).unwrap().unwrap();
+        assert_eq!(choice.release.tag(),"opaque-release");
+        assert_eq!(selected_normalization(&source,&choice.release,choice.asset.as_ref().unwrap()).as_deref(),Some("4.0.0.9"));
+        let mut skipped=source.clone();skipped["skippedVersions"]=json!(["opaque-release"]);
+        assert_eq!(select_policy(&payload,&skipped,"windows","x86_64",true).unwrap().unwrap().release.tag(),"opaque-release");
+        let mut arbitrary=source;arbitrary["versionExtractionPattern"]=json!("(.*)");
+        assert!(select_policy(&payload,&arbitrary,"windows","x86_64",true).unwrap().is_none());
     }
     #[test]fn endpoint_and_plugin_subset(){
         let source=json!({"url":"https://gitlab.com/group/sub/app","privateProvider":"gitlab"});

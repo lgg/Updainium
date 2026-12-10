@@ -45,6 +45,42 @@ fn prerelease(a:&str,b:&str)->Ordering{
     }}
 }
 pub(crate) fn comparable(raw:&str)->bool{parse(raw).is_some()}
+/// The two built-in templates share their exact pattern text with the GUI.
+/// Native execution deliberately supports only this reviewed ASCII subset.
+/// Arbitrary RE2JS patterns still use the GUI engine.
+fn templates()->&'static Vec<regex::Regex>{
+    static PATTERNS:OnceLock<Vec<regex::Regex>>=OnceLock::new();
+    PATTERNS.get_or_init(||{
+        let rows:serde_json::Value=serde_json::from_str(include_str!("../../src/lib/extractionTemplates.json")).expect("built-in extraction templates");
+        rows.as_array().expect("template array").iter().map(|row|{
+            regex::RegexBuilder::new(row["pattern"].as_str().expect("template pattern")).unicode(false).case_insensitive(true).size_limit(1024*1024).build().expect("fixed extraction pattern")
+        }).collect()
+    })
+}
+pub(crate) fn template_supported(pattern:&str)->bool{
+    templates().iter().any(|re|re.as_str()==pattern.trim())
+}
+pub(crate) fn template_extract(pattern:&str,input:&str)->Option<String>{
+    if !input.is_ascii()||input.len()>1024{return None;}
+    let re=templates().iter().find(|re|re.as_str()==pattern.trim())?;
+    let value=re.captures(input)?.get(1)?.as_str();
+    comparable(value).then(||value.to_owned())
+}
+pub(crate) fn normalized_installed(source:&serde_json::Value,installed:&str)->Option<String>{
+    if comparable(installed){return Some(installed.to_owned());}
+    let pattern=source["versionExtractionPattern"].as_str()?;
+    if !template_supported(pattern){return None;}
+    let tag=source["releaseTag"].as_str().or(source["version"].as_str());
+    if tag==Some(installed){
+        if let Some(value)=source["normalizedVersion"].as_str().filter(|v|comparable(v)){return Some(value.to_owned());}
+    }
+    let kind=source["versionExtractionSource"].as_str().unwrap_or("tag");
+    let known=&source["installedNormalization"];
+    if known["tag"].as_str()==Some(installed)&&known["pattern"].as_str()==Some(pattern)&&known["source"].as_str()==Some(kind){
+        if let Some(value)=known["version"].as_str().filter(|v|comparable(v)){return Some(value.to_owned());}
+    }
+    if kind=="tag"{template_extract(pattern,installed)}else{None}
+}
 pub(crate) fn compare(a:&str,b:&str)->Option<Ordering>{
     let (ac,ap)=parse(a)?;let (bc,bp)=parse(b)?;
     let order=core(&ac,&bc);if !order.is_eq(){return Some(order);}
@@ -120,6 +156,20 @@ pub(crate) fn policy_ignored(row:&serde_json::Value,now:u64)->bool{
         assert!(policy_ignored(&json!({"ignoredUntil":"invalid"}),now));
         assert!(!policy_ignored(&json!({"ignoredUntil":"2026-12-09"}),now));
         assert!(policy_ignored(&json!({"ignoredUntil":"2026-12-11"}),now));
+    }
+    #[test]fn shared_extraction_template_fixtures(){
+        let templates:serde_json::Value=serde_json::from_str(include_str!("../../src/lib/extractionTemplates.json")).unwrap();
+        let fixtures:serde_json::Value=serde_json::from_str(include_str!("../../tests/fixtures/extraction-template-parity.json")).unwrap();
+        for row in fixtures.as_array().unwrap(){
+            let pattern=templates.as_array().unwrap().iter().find(|v|v["id"]==row["template"]).unwrap()["pattern"].as_str().unwrap();
+            assert_eq!(template_extract(pattern,row["input"].as_str().unwrap()).as_deref(),row["expected"].as_str());
+        }
+        let pattern=templates[1]["pattern"].as_str().unwrap();
+        let source=serde_json::json!({"version":"build-new","versionExtractionPattern":pattern,"versionExtractionSource":"asset","normalizedVersion":"4.0.0.9","installedNormalization":{"tag":"build-old","version":"4.0.0.8","pattern":pattern,"source":"asset"}});
+        assert_eq!(normalized_installed(&source,"build-old").as_deref(),Some("4.0.0.8"));
+        assert_eq!(normalized_installed(&source,"unknown"),None);
+        assert_eq!(normalized_installed(&source,"build-new").as_deref(),Some("4.0.0.9"));
+        assert!(template_extract(pattern,"版本1.2").is_none());
     }
     #[test]fn numeric_precision_and_unknown(){
         assert_eq!(compare("4.0.0.8","4.0.0.9"),Some(Ordering::Less));
