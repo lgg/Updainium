@@ -15,7 +15,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import {mergeCatalogSnapshot,snapshotCatalog} from "#lib/catalogSnapshot";
+  import {advanceCatalogBaseline,mergeCatalogSnapshot,snapshotCatalog} from "#lib/catalogSnapshot";
   import { comparableInstalledVersion, compareVersions, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
@@ -1382,7 +1382,7 @@ const downloadStatusLabel = $derived(
       })));
       const save=sourceSaveQueue.then(async()=>{
         await updateSettings(current=>({...current,sources:mergeCatalogSnapshot(committedSources,proposed,current.sources)}));
-        committedSources=snapshotCatalog(getSettings().sources);
+        committedSources=advanceCatalogBaseline(committedSources,proposed);
       });
       sourceSaveQueue=save.catch(()=>{});
       await save;
@@ -1395,7 +1395,11 @@ const downloadStatusLabel = $derived(
   async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
     if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
     catalogMutationInProgress=true;
-    try{await persistSources(true);const result=await mutate();committedSources=snapshotCatalog(getSettings().sources);return result;}
+    try{await persistSources(true);const result=await mutate();
+      // Structural commits are authoritative. Rehydrate the visible catalog
+      // before advancing its baseline; in-flight observations must revalidate.
+      committedSources=snapshotCatalog(getSettings().sources);sources=snapshotCatalog(committedSources);return result;
+    }
     finally{catalogMutationInProgress=false;scheduleStatusSave();}
   }
 

@@ -6,7 +6,7 @@ function stable(value:unknown):string|undefined{
  return JSON.stringify(value,(_key,v:unknown)=>{
   if(v&&typeof v==="object"&&!Array.isArray(v)){
    const row=v as Record<string,unknown>;
-   return Object.fromEntries(Object.keys(row).sort().map(key=>[key,row[key]]));
+   return Object.fromEntries(Object.keys(row).sort().map(key=>[key,row[key]===null?undefined:row[key]]));
   }
   return v;
  });
@@ -43,4 +43,11 @@ export function mergeCatalogSnapshot(base:readonly TrackedSource[],proposed:read
 
 export function snapshotCatalog(rows:readonly TrackedSource[]):TrackedSource[]{
  return JSON.parse(JSON.stringify(rows)) as TrackedSource[];
+}
+
+/** Advance only the page's acknowledged rows. A concurrent change preserved
+ * by mergeCatalogSnapshot must never become the baseline of a stale page. */
+export function advanceCatalogBaseline(base:readonly TrackedSource[],proposed:readonly TrackedSource[]):TrackedSource[]{
+ const next=byId(proposed);
+ return snapshotCatalog(base.map(row=>next.get(row.id)??row));
 }
