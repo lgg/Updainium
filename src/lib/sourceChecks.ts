@@ -1,9 +1,11 @@
-type Entry={signature:string;promise:Promise<void>};
+type Entry={signature:string;promise:Promise<void>;current:()=>boolean};
 type CheckOptions={
   current:()=>boolean;
   execute:(current:()=>boolean)=>Promise<void>;
   start?:()=>void;
   finish?:()=>void;
+  /** Post-mutation read-back must start a new observation, not join an earlier query. */
+  fresh?:boolean;
 };
 
 /** Only the latest matching request owns its result and completion.
@@ -14,7 +16,7 @@ export class SourceChecks {
   pending(id:string):Promise<void>|undefined{return this.entries.get(id)?.promise;}
   run(id:string,signature:string,options:CheckOptions):Promise<void>{
     const existing=this.entries.get(id);
-    if(existing?.signature===signature)return existing.promise;
+    if(!options.fresh&&existing?.signature===signature&&existing.current())return existing.promise;
     const current=()=>this.entries.get(id)?.promise===promise&&options.current();
     const promise=Promise.resolve().then(async()=>{
       if(current())await options.execute(current);
@@ -23,7 +25,7 @@ export class SourceChecks {
       this.entries.delete(id);
       options.finish?.();
     });
-    this.entries.set(id,{signature,promise});
+    this.entries.set(id,{signature,promise,current:options.current});
     options.start?.();
     return promise;
   }

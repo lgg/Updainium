@@ -91,14 +91,15 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let tag=row["releaseTag"].as_str().unwrap_or(latest);
     let blocked=!version_semantics::policy_allows(row,Some(tag),false);
     let installed_ok=installed.is_ok()&&Instant::now()<deadline;
-    let installed=installed.ok().flatten();
+    let installed=if installed_ok{installed.ok().flatten()}else{None};
     let state=if !installed_ok||blocked{"unknown"}else if let Some(i)=installed.as_deref(){
         match version_semantics::compare(latest,i){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
     }else{"not-installed"};
     let safe_latest=Some(latest).filter(|s|version(s)).map(str::to_owned);
     let safe_installed=installed.as_deref().filter(|s|version(s)).map(str::to_owned);
-    let status=if safe_latest.is_none()||installed.is_some()&&safe_installed.is_none(){"unknown"}else{state};
-    row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_ok{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
+    let installed_confirmed=installed_ok&&(installed.is_none()||safe_installed.is_some());
+    let status=if safe_latest.is_none()||!installed_confirmed{"unknown"}else{state};
+    row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
     (status=="unknown",json!({"id":id,"installedVersion":safe_installed,"latestVersion":safe_latest,"updateState":status,"checkedAt":now}))
 }
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){

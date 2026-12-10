@@ -27,3 +27,29 @@ test("rejected and invalidated requests release their slot",async()=>{
   await checks.run("a","v",{current:()=>false,execute:async()=>assert.fail("stale"),finish:()=>finishes++});
   assert.equal(finishes,2);
 });
+
+
+test("post-mutation read-back never joins an earlier equal-signature observation",async()=>{
+  const checks=new SourceChecks();const events:string[]=[];
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  const old=checks.run("app","same",{current:()=>true,execute:async current=>{events.push("old started");await hold;if(current())events.push("stale applied");},finish:()=>events.push("old finished")});
+  await Promise.resolve();
+  const fresh=checks.run("app","same",{fresh:true,current:()=>true,execute:async current=>{assert.equal(current(),true);events.push("read back");},finish:()=>events.push("fresh finished")});
+  assert.notEqual(fresh,old);
+  await fresh;
+  release();await old;
+  assert.deepEqual(events,["old started","read back","fresh finished"]);
+  assert.equal(checks.has("app"),false);
+});
+
+test("an invalidated equal-signature query cannot swallow a new request",async()=>{
+  const checks=new SourceChecks();let oldActive=true,applied=0;
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  const old=checks.run("app","same",{current:()=>oldActive,execute:async current=>{await hold;if(current())applied+=100;}});
+  await Promise.resolve();oldActive=false;
+  const next=checks.run("app","same",{current:()=>true,execute:async()=>{applied++;}});
+  assert.notEqual(next,old);await next;release();await old;
+  assert.equal(applied,1);
+});
