@@ -280,12 +280,13 @@
     "couldNotPreviewAssets": "Could not preview matching assets: {error}",
     "noAssetMatchesPattern": "No release asset matches the pattern {pattern} for the selected architecture.",
     "noAssetEndsWith": "No release asset ends with {extension} for {architecture}.{availableLabel}",
-    "noAssetForExtension": "No release asset matched the requested file type.",
-    "noAssetMatchedAutomatically": "No release asset matched this system automatically.",
+    "noAssetForExtension": "No release asset matched {extension} for {architecture}.{availableLabel}{platformHint}",
+    "noAssetMatchedAutomatically": "No release asset matched this system automatically ({os} {arch}). Preferred formats: {supported}.",
     "noKnownFormats": "No known formats",
     "noUniqueAppMatched": "No unique app matched.",
     "nothingToTranslate": "Nothing to translate.",
     "platformHint": "{platformHint}",
+    "nativeFormatHint": "This release offers {nativeFormat} for {os}.",
     "releaseOffers": " This release offers: {extensions}.",
     "repoAlreadyInCatalog": "This repository is already in your catalog.",
     "showUpdateErrorFor": "Could not show update for {name}: {error}",
@@ -686,7 +687,10 @@
   "updateAll": {
     "updatingAll": "Updating all…",
     "updateAllCount": "Update all ({count})",
-    "cancelled": "Cancelled"
+    "cancelled": "Cancelled",
+    "cancelling": "Cancelling remaining updates…",
+    "progress": "{done}/{total} applications processed",
+    "summary": "{portable} portable updates completed, {opened} installers opened (completion not verified), {failed} failed, {skipped} skipped, {cancelled} cancelled."
   },
   "installAction": {
     "uninstalling": "Uninstalling…",

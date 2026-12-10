@@ -3,6 +3,7 @@ import {
   assetForPattern,
   assetForPlatform,
   assetMatchesArchitecture,
+  formats,
   isValidAssetPattern,
   normalizeAssetPatternMode,
   type Platform,
@@ -23,6 +24,7 @@ export type ReleaseCheckDependencies = {
   fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess) => Promise<unknown>;
   fetchRepositoryIcon?: (apiUrl: string, access?:PrivateAccess) => Promise<string | null | undefined>;
   now?: () => string;
+  active?:()=>boolean;
 };
 
 export type ReleaseCheckResult = {
@@ -237,64 +239,66 @@ export function mergeReleaseObservation(source:TrackedSource,release:Release,ass
     };
 }
 
-export async function checkSourceFlow(
-  source: TrackedSource,
-  platform: Platform | null,
-  dependencies: ReleaseCheckDependencies,
-): Promise<ReleaseCheckResult> {
-  const now = dependencies.now ?? (() => new Date().toISOString());
-  try {
-    const { provider, reference } = resolveProvider(source.url,source.privateProvider);
-    let iconUrl = source.privateProvider?undefined:source.iconUrl;
-    if (!source.privateProvider&&!iconUrl && dependencies.fetchRepositoryIcon) {
-      try {
-        const fetchedIcon = await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference),privateAccess(source));
-        iconUrl = fetchedIcon ? fetchedIcon : undefined;
-      } catch {
-      }
-    }
+export type ReleaseObservation={
+  release:Release;
+  asset:ReleaseAsset;
+  normalizedVersion?:string;
+  downloadUrl:string;
+  releasePageUrl?:string;
+  iconUrl?:string;
+  checkedAt:string;
+};
 
-    const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(getUpdateChannel(source)));
-    const payload = await dependencies.fetchReleaseMetadata(apiUrls,privateAccess(source));
-    const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
-    const assets = release.assets ?? [];
+function noCompatibleAsset(source:TrackedSource,release:Release,platform:Platform|null):Error{
+  if(source.assetPattern)return new Error(t("errors.noAssetMatchesPattern",{pattern:source.assetPattern}));
+  if(source.assetExtension){
+    const architecture=source.assetArchitecture??"auto";
+    const architectureLabel=t(({auto:"addApp.architectureAuto",x86_64:"addApp.architectureX86_64",aarch64:"addApp.architectureAarch64",x86:"addApp.architectureX86",arm:"addApp.architectureArm"})[architecture]);
+    const extensions=[...new Set((release.assets??[]).map(asset=>(asset.name.match(/(?:\.tar\.gz|\.[^./]+)$/i)?.[0]??"").toLowerCase()).filter(Boolean))].sort();
+    const availableLabel=extensions.length?t("errors.releaseOffers",{extensions:extensions.join(", ")}):"";
+    const os=platform?.os??"";
+    const nativeFormat=formats[os]?.find(format=>extensions.includes(format));
+    const platformHint=nativeFormat&&nativeFormat!==source.assetExtension.toLowerCase()?t("errors.platformHint",{platformHint:" "+t("errors.nativeFormatHint",{os,nativeFormat})}):"";
+    return new Error(t("errors.noAssetForExtension",{extension:source.assetExtension,architecture:architectureLabel,availableLabel,platformHint}));
+  }
+  return new Error(t("errors.noAssetMatchedAutomatically",{os:platform?.os??"",arch:platform?.arch??"",supported:formats[platform?.os??""]?.join(", ")??t("errors.noKnownFormats")}));
+}
 
-    if (!asset) {
-      if (source.assetPattern) {
-        throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
-      }
-      if (source.assetExtension) {
-        const architecture = source.assetArchitecture ?? "auto";
-        const availableExtensions = [
-          ...new Set(
-            assets
-              .map((item) => (item.name.match(/\.[^./]+$/)?.[0] ?? "").toLowerCase())
-              .filter(Boolean),
-          ),
-        ].sort();
-        const availableLabel = availableExtensions.length
-          ? t("errors.releaseOffers", { extensions: availableExtensions.join(", ") })
-          : "";
-        throw new Error(
-          t("errors.noAssetEndsWith", { extension: source.assetExtension, architecture, availableLabel }),
-        );
-      }
-      const supported = platform ? (assets.length ? "see release assets" : "no known formats") : "no platform";
-      throw new Error(
-        `No release asset matched ${platform?.os ?? "this system"} ${platform?.arch ?? ""} automatically. Preferred formats: ${supported}.`,
-      );
-    }
+/** Shared provider request, selection, and cancellation pipeline for the GUI and
+ * the standalone release flow. No network request or result is used after a
+ * source's review binding is no longer current. */
+export async function collectReleaseObservation(source:TrackedSource,platform:Platform|null,dependencies:ReleaseCheckDependencies):Promise<ReleaseObservation|undefined>{
+  const active=dependencies.active??(()=>true);
+  if(!active())return;
+  const {provider,reference}=resolveProvider(source.url,source.privateProvider);
+  const access=privateAccess(source);
+  const apiUrls=provider.releaseApiUrls(reference,legacyProviderChannel(getUpdateChannel(source)));
+  if(!active())return;
+  const payload=await dependencies.fetchReleaseMetadata(apiUrls,access);
+  if(!active())return;
+  const {release,asset,normalizedVersion}=selectCompatibleRelease(payload,getUpdateChannel(source),candidate=>provider.normalize(candidate),source,platform);
+  if(!asset)throw noCompatibleAsset(source,release,platform);
+  const downloadUrl=privateAssetUrl(source,asset);
+  if(!downloadUrl)throw new Error(t("privateProvider.noAsset"));
+  let iconUrl=source.privateProvider?undefined:source.iconUrl;
+  if(!source.privateProvider&&!iconUrl&&dependencies.fetchRepositoryIcon){
+    if(!active())return;
+    try{iconUrl=(await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference),access))??undefined;}
+    catch{/* Optional presentation metadata must not fail the release check. */}
+  }
+  if(!active())return;
+  return {release,asset,normalizedVersion,downloadUrl,releasePageUrl:resolveReleasePageUrl(provider,reference,release),iconUrl,checkedAt:(dependencies.now??(()=>new Date().toISOString()))()};
+}
 
-    const downloadUrl=privateAssetUrl(source,asset);
-    if(!downloadUrl)throw new Error("No supported authenticated asset endpoint.");
-    const updated = mergeReleaseObservation(source,release,asset,normalizedVersion,downloadUrl,resolveReleasePageUrl(provider,reference,release),iconUrl,now());
-    return { source: updated, ok: true };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      source: { ...source, checkedAt: now(), releaseCheckSucceeded: false, error: detail },
-      ok: false,
-      error: detail,
-    };
+export async function checkSourceFlow(source:TrackedSource,platform:Platform|null,dependencies:ReleaseCheckDependencies):Promise<ReleaseCheckResult>{
+  try{
+    const observation=await collectReleaseObservation(source,platform,dependencies);
+    if(!observation)return {source,ok:false,error:t("operations.notCompleted")};
+    const {release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt}=observation;
+    return {source:mergeReleaseObservation(source,release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt),ok:true};
+  }catch(error){
+    const detail=error instanceof Error?error.message:String(error);
+    if(dependencies.active&&!dependencies.active())return {source,ok:false,error:t("operations.notCompleted")};
+    return {source:{...source,checkedAt:(dependencies.now??(()=>new Date().toISOString()))(),releaseCheckSucceeded:false,error:detail},ok:false,error:detail};
   }
 }

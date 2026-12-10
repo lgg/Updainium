@@ -21,3 +21,12 @@ test("batch rejects concurrent execution and resets after completion",async()=>{
   assert.equal((await first).skipped,1);
   assert.equal((await manager.run([],options)).total,0);
 });
+
+test("bulk progress uses a consistent total and skips a changed source before downloading",async()=>{
+  const progress=[];
+  const manager=createUpdateAllManager({confirmMajor:()=>true,stillEligible:()=>false,onProgress:p=>progress.push(p),invoke:async()=>assert.fail("stale download"),openPath:async()=>assert.fail("stale install")});
+  const result=await manager.run([source,{...source,id:"ineligible",assetUrl:""}],options);
+  assert.equal(result.total,2);assert.equal(result.skipped,2);assert.equal(result.completed,0);
+  assert.ok(progress.every(p=>p.total===2));
+  assert.equal(progress.at(-1).skipped,2);
+});

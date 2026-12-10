@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { privateArgs, privateAssetUrl, type PrivateProvider } from "#lib/privateAccess";
+  import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -16,7 +16,7 @@
   import { comparableInstalledVersion, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
-  import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
+  import { collectReleaseObservation, selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
   import LibraryFilterSheet from "#lib/LibraryFilterSheet.svelte";
   import LibraryActionsSheet from "#lib/LibraryActionsSheet.svelte";
@@ -42,7 +42,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {type ExistingInstallation} from "#lib/installationLink";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
-  import { repositoryPageUrl, repositoryChildUrl, resolveReleasePageUrl } from "#lib/providers/releaseLinks";
+  import { repositoryPageUrl, repositoryChildUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
@@ -60,7 +60,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
-import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
+import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
   import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
   import Button from "@smui/button";
@@ -83,12 +83,6 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     { value: "x86", label: t("addApp.architectureX86") },
     { value: "arm", label: t("addApp.architectureArm") },
   ];
-  const osLabels: Record<string, string> = {
-    windows: t("os.windows"),
-    macos: t("os.macos"),
-    linux: t("os.linux"),
-  };
-
   let sources = $state<TrackedSource[]>([]);
   let catalogMutationInProgress = $state(false);
   let platform = $state<Platform | null>(null);
@@ -138,7 +132,10 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let checking = $state<string[]>([]);
   let downloading = $state<string | null>(null);
   let updateAllInProgress = $state(false);
-  let updateAllProgress = $state<any>(null);
+  let updateAllProgress = $state<UpdateAllProgress|null>(null);
+  let updateAllCancelling=$state(false);
+  let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
+  function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
   let verifying = $state<string | null>(null);
   let uninstalling = $state<string | null>(null);
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
@@ -212,7 +209,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     return nativeMutationReady(kind,nativeInstalledComplete[source.id]===true,nativeUpdatesComplete[source.id]===true);
   }
   const installWatches = new Map<string, symbol>();
-  const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter((source) => !isSelfPortable(source)), installedVersions).length);
+  const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter(batchUpdateCandidate), installedVersions).length);
   let installedCheckErrors = $state<string[]>([]);
   let installedVersionEditorOpenFor = $state<string | null>(null);
   let installedVersionDraft = $state("");
@@ -1278,81 +1275,21 @@ const downloadStatusLabel = $derived(
     return runReleaseCheck(source,current=>checkSourceImpl(source,device,current));
   }
 
-  async function checkSourceImpl(source: TrackedSource, device: Platform, isCurrent: () => boolean): Promise<void> {
-    const id = source.id;
-    try {
-      const { provider, reference } = resolveProvider(source.url,source.privateProvider);
-      if (!isCurrent()) return;
-      const repositoryApiUrl = provider.repoApiUrl(reference);
-      let iconUrl = source.privateProvider?undefined:source.iconUrl;
-      if (!source.privateProvider&&!iconUrl) {
-        try {
-          iconUrl =
-            (await invoke<string | null>("fetch_repository_icon", {
-              apiUrl: repositoryApiUrl,
-              ...privateArgs(source),
-            })) ?? undefined;
-          if (iconUrl && isCurrent()) {
-            sources = sources.map((item) =>
-              item.id === id ? { ...item, iconUrl } : item,
-            );
-          }
-        } catch {
-        }
-      }
-      if (!isCurrent()) return;
-      const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(getUpdateChannel(source)));
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(source) });
-      if (!isCurrent()) return;
-      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, device);
-      if (!asset) {
-        if (source.assetPattern) {
-          throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
-        }
-        if (source.assetExtension) {
-          const architecture = source.assetArchitecture ?? "auto";
-          const architectureLabel =
-            architectures.find((option) => option.value === architecture)?.label ??
-            "this device";
-          const availableExtensions = [
-            ...new Set(
-              (release.assets ?? [])
-                .map((item) => (item.name.match(/\.[^./]+$/)?.[0] ?? "").toLowerCase())
-                .filter(Boolean),
-            ),
-          ].sort();
-          const availableLabel = availableExtensions.length
-            ? t("errors.releaseOffers", { extensions: availableExtensions.join(", ") })
-            : "";
-          const osKey = device.os ?? "";
-          const nativeFormat = formats[osKey]?.find((format) =>
-            availableExtensions.includes(format),
-          );
-          const platformHint =
-            osKey && nativeFormat && nativeFormat !== source.assetExtension.toLowerCase()
-              ? t("errors.platformHint", { os: osLabels[osKey] ?? osKey, nativeFormat })
-              : "";
-          throw new Error(
-            t("errors.noAssetForExtension", { extension: source.assetExtension, architecture: architectureLabel, availableLabel, platformHint }),
-          );
-        }
-        const supported = formats[device.os]?.join(", ") ?? t("errors.noKnownFormats");
-        throw new Error(
-          t("errors.noAssetMatchedAutomatically", { os: device.os, arch: device.arch, supported }),
-        );
-      }
-      const downloadUrl=privateAssetUrl(source,asset);
-      if(!downloadUrl)throw new Error(t("privateProvider.noAsset"));
-      const checkedAt=new Date().toISOString();
-      const releasePageUrl=resolveReleasePageUrl(provider,reference,release);
-      sources=sources.map(item=>item.id===id?mergeReleaseObservation(item,release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt):item);
-    } catch (error) {
-      if (!isCurrent()) return;
-      const detail = messageOf(error);
-      sources = sources.map((item) =>
-        item.id === id ? { ...item, checkedAt: new Date().toISOString(), releaseCheckSucceeded: false, error: detail } : item,
-      );
-      showSnackbar(t("errors.couldNotCheckRepo", { repo: source.repo, detail }), 6000, "error");
+  async function checkSourceImpl(source:TrackedSource,device:Platform,isCurrent:()=>boolean):Promise<void>{
+    try{
+      const observation=await collectReleaseObservation(source,device,{
+        active:isCurrent,
+        fetchReleaseMetadata:(apiUrls,privateAccess)=>invoke("fetch_release_metadata",{apiUrls,privateAccess}),
+        fetchRepositoryIcon:(apiUrl,privateAccess)=>invoke<string|null>("fetch_repository_icon",{apiUrl,privateAccess}),
+      });
+      if(!observation||!isCurrent())return;
+      const {release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt}=observation;
+      sources=sources.map(item=>item.id===source.id?mergeReleaseObservation(item,release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt):item);
+    }catch(error){
+      if(!isCurrent())return;
+      const detail=messageOf(error);
+      sources=sources.map(item=>item.id===source.id?{...item,checkedAt:new Date().toISOString(),releaseCheckSucceeded:false,error:detail}:item);
+      showSnackbar(t("errors.couldNotCheckRepo",{repo:source.repo,detail}),6000,"error");
     }
   }
 
@@ -1793,13 +1730,21 @@ const downloadStatusLabel = $derived(
     }
   }
 
+  function batchUpdateCandidate(source:TrackedSource):boolean{
+    return !pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&(!source.appIdentifier||installedVersions[source.id]!==undefined);
+  }
   async function updateAllApps(): Promise<void> {
     if (batchBusy || scheduledCheckRunning || updateAllInProgress || anyOperationInFlight()) return;
     updateAllInProgress = true;
     downloading = "__update_all__";
     updateAllProgress = null;
+    updateAllCancelling=false;
     try {
       const manager = createUpdateAllManager({
+        stillEligible:source=>{
+          const current=sources.find(item=>item.id===source.id);
+          return !!current&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
+        },
         installedVersion:installedVersionForComparison,
         onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
@@ -1809,18 +1754,19 @@ const downloadStatusLabel = $derived(
         installedVersions,
         saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
         deleteResumeSession,
-        confirmMajor: async (majors: any[]) => {
+        confirmMajor: async majors => {
           const list = majors.map((item) => t("dialogs.majorUpdateItem", { appName: item.appName, from: item.from, to: item.to })).join("\\n");
           return requestConfirm(t("dialogs.majorUpdatesConfirm", { list }), {
             title: t("dialogs.majorUpdatesTitle"),
             actionLabel: t("dialogs.majorUpdatesAction"),
           });
         },
-        onProgress: (progress: any) => {
+        onProgress: progress => {
           updateAllProgress = progress;
         },
       });
-      const targets=sources.filter(source=>!checking.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source));
+      activeUpdateAll=manager;
+      const targets=sources.filter(batchUpdateCandidate);
       for(const source of getEligibleUpdates(targets,installedVersions))installWatches.delete(source.id);
       const result = await manager.run(targets);
       for (const item of result.results.filter((item) => !item.skipped && !item.cancelled)) {
@@ -1835,6 +1781,8 @@ const downloadStatusLabel = $derived(
     } catch (error) {
       showSnackbar(t("errors.couldNotUpdateAllApps", { error: messageOf(error) }), 6000, "error");
     } finally {
+      activeUpdateAll=null;
+      updateAllCancelling=false;
       updateAllInProgress = false;
       downloading = null;
       updateAllProgress = null;
@@ -3564,6 +3512,9 @@ const downloadStatusLabel = $derived(
             <Button class="primary-button" variant="unelevated" type="button" onclick={updateAllApps} disabled={updateAllInProgress || checking.length > 0 || !sources.length}>
               {updateAllInProgress ? t("updateAll.updatingAll") : t("updateAll.updateAllCount", { count: eligibleUpdateCount })}
             </Button>
+            {#if updateAllInProgress}
+              <button type="button" class="mark-current-button batch-cancel" disabled={updateAllCancelling} onclick={cancelUpdateAll}>{t(updateAllCancelling?"updateAll.cancelling":"actions.cancel")}</button>
+            {/if}
           {/if}
           <Button
             class="icon-button refresh-button"
@@ -3621,6 +3572,13 @@ aria-label={t("dialogs.checkForUpdates")}
         </div>
       </div>
 
+      {#if updateAllInProgress&&updateAllProgress}
+        <div class="batch-progress" role="status" aria-live="polite">
+          <span>{t("updateAll.progress",{done:updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled,total:updateAllProgress.total})}</span>
+          <progress aria-label={t("updateAll.updatingAll")} max={Math.max(1,updateAllProgress.total)} value={updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled}></progress>
+          {#if updateAllProgress.currentId}<span>{sources.find(item=>item.id===updateAllProgress?.currentId)?.repo??""}</span>{/if}
+        </div>
+      {/if}
       <div class="summary-row">
         <div class="summary-card">
           <span class="summary-icon purple">
@@ -3835,6 +3793,10 @@ aria-label={t("dialogs.checkForUpdates")}
 </div>
 
 <style>
+  .batch-progress {display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere;}
+  .batch-progress progress {min-width:100px;flex:1;accent-color:var(--accent);}
+  .batch-cancel {margin:0;white-space:nowrap;}
+
   .detail-external-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
   .detail-external-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
   .portable-folder-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkSourceFlow, pickRelease, selectReleaseAsset, sameReleaseAsset, fetchReleaseNotesForVersion } from "../src/lib/releaseCheck.ts";
+import { collectReleaseObservation, checkSourceFlow, pickRelease, selectReleaseAsset, sameReleaseAsset, fetchReleaseNotesForVersion } from "../src/lib/releaseCheck.ts";
 
 const source = {
   id: "source-1",
@@ -343,4 +343,25 @@ test("automatic release selection honors the explicit architecture without an ex
   const assets=["app-linux-x64.AppImage","app-linux-arm64.AppImage"].map(name=>({name,browser_download_url:"https://example.com/"+name}));
   assert.equal(selectReleaseAsset({...source,assetArchitecture:"aarch64"},assets,platform)?.name,"app-linux-arm64.AppImage");
   assert.equal(selectReleaseAsset({...source,assetExtension:".appimage"},[assets[0],{...assets[0],name:"other-linux-x64.AppImage",browser_download_url:"https://example.com/other"}],platform),undefined);
+});
+
+test("a superseded release check does not fetch optional images or apply a late result",async()=>{
+  let active=true;
+  const result=await collectReleaseObservation(source,platform,{
+    active:()=>active,
+    fetchReleaseMetadata:async()=>{active=false;return {tag_name:"v2",assets:[{name:"app-linux-x64.AppImage",browser_download_url:"https://host/app.AppImage"}]};},
+    fetchRepositoryIcon:async()=>assert.fail("stale icon request"),
+  });
+  assert.equal(result,undefined);
+});
+test("private release checks never request icons and pass scoped authentication",async()=>{
+  const privateSource={...source,privateProvider:"github",iconUrl:"https://example.com/private"};
+  const result=await checkSourceFlow(privateSource,platform,{
+    fetchReleaseMetadata:async(urls,access)=>{
+      assert.deepEqual(access,{provider:"github",repositoryUrl:source.url});
+      return {tag_name:"v2",assets:[{name:"app-linux-x64.AppImage",url:"https://api.github.com/repos/owner/repo/releases/assets/42",browser_download_url:"https://github.com/owner/repo/releases/download/v2/app.AppImage"}]};
+    },
+    fetchRepositoryIcon:async()=>assert.fail("private icon request"),
+  });
+  assert.equal(result.ok,true);assert.equal(result.source.iconUrl,undefined);
 });

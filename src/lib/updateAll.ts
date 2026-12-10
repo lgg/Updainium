@@ -58,6 +58,7 @@ export type UpdateAllDependencies = Partial<DownloadDependencies> & {
   onProgress?: (progress: UpdateAllProgress) => void;
   onUpdateProgress?: (progress: UpdateAllProgress) => void;
   onStatusChange?: (progress: UpdateAllProgress) => void;
+  stillEligible?: (source:TrackedSource)=>boolean;
   now?: () => number | string;
 };
 
@@ -281,7 +282,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     }
 
     emitProgress({
-      total: eligible.length,
+      total: allSources.length,
       eligible: eligible.length,
       completed,
       failed,
@@ -307,10 +308,17 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
+      if(deps.stillEligible&&!deps.stillEligible(source)){
+        statuses[source.id]="skipped";skipped++;
+        results.push({source,ok:false,skipped:true,skipReason:t("operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
+        emitProgress({total:allSources.length,eligible:eligible.length,completed,failed,skipped,cancelled:cancelledCount,currentId:null,statuses:{...statuses}});
+        continue;
+      }
+
       statuses[source.id] = "downloading";
       currentId = source.id;
       emitProgress({
-        total: eligible.length,
+        total: allSources.length,
         eligible: eligible.length,
         completed,
         failed,
@@ -337,7 +345,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         });
         currentId = null;
         emitProgress({
-          total: eligible.length,
+          total: allSources.length,
           eligible: eligible.length,
           completed,
           failed,
@@ -389,7 +397,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       }
 
       emitProgress({
-        total: eligible.length,
+        total: allSources.length,
         eligible: eligible.length,
         completed,
         failed,
@@ -428,11 +436,11 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       skipped,
       cancelled: cancelledCount,
       results,
-      summary: `${results.filter(item=>item.ok && item.source.portableDirectory).length} portable updates completed, ${results.filter(item=>item.ok && !item.source.portableDirectory).length} installers opened (completion not verified), ${failed} failed, ${skipped} skipped, ${cancelledCount} cancelled.`,
+      summary: t("updateAll.summary",{portable:results.filter(item=>item.ok&&item.source.portableDirectory).length,opened:results.filter(item=>item.ok&&!item.source.portableDirectory).length,failed,skipped,cancelled:cancelledCount}),
     };
 
     emitProgress({
-      total: eligible.length,
+      total: allSources.length,
       eligible: eligible.length,
       completed,
       failed,
