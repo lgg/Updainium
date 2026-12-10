@@ -30,3 +30,12 @@ test("bulk progress uses a consistent total and skips a changed source before do
   assert.ok(progress.every(p=>p.total===2));
   assert.equal(progress.at(-1).skipped,2);
 });
+
+test("successful batch emits only batch progress and verifies artifact",async()=>{
+  const progress=[],verified=[];
+  const manager=createUpdateAllManager({confirmMajor:()=>true,onProgress:p=>progress.push(p),verifyArtifact:async(s,path,digest)=>verified.push([s.id,path,digest]),invoke:async()=>({path:"/tmp/app.zip",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+  const result=await manager.run([source],options);
+  assert.equal(result.completed,1);
+  assert.deepEqual(verified,[["app","/tmp/app.zip",source.sha256]]);
+  assert.ok(progress.every(p=>p.total===1&&typeof p.completed==="number"&&typeof p.failed==="number"));
+});

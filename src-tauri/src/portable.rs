@@ -299,6 +299,7 @@ pub async fn portable_default_root(app: tauri::AppHandle) -> Result<String, Stri
 }
 
 pub(crate) fn installed_signature(directory:&str,id:&str,url:&str)->Result<crate::signature::InstalledReport,String>{
+    crate::external::repository_url(url)?;
     let lock=directory_lock(directory)?;
     let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
     let state=if let Some(state)=current_portable_state(directory,url)?{state}else{

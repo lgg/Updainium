@@ -154,7 +154,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     checkingInstalledSignature=source.id;
     delete installedSignatureReports[source.id];
     try{
-      await persistSources();
+      await persistSources(true);
+      if(!installedSourceIsCurrent(source))return;
       const result=await invoke<InstalledSignatureReport>("verify_installed_signature",{sourceId:source.id});
       if(!installedSourceIsCurrent(source)||installedVersionForComparison(source)!==observed)return;
       installedSignatureReports[source.id]={binding,observed,result};

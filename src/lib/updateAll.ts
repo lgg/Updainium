@@ -47,7 +47,7 @@ export type UpdateAllResult = {
   summary: string;
 };
 
-export type UpdateAllDependencies = Partial<DownloadDependencies> & {
+export type UpdateAllDependencies = Partial<Omit<DownloadDependencies,"onProgress"|"onStatusChange"|"now">> & {
   installedVersions?: Record<string, string | null | undefined>;
   confirm?: (majorUpdates: UpdateAllMajorUpdate[]) => boolean | Promise<boolean>;
   confirmMajor?: (majorUpdates: UpdateAllMajorUpdate[]) => boolean | Promise<boolean>;
@@ -189,7 +189,12 @@ export function getMajorUpdates(
 
 export function createUpdateAllManager(dependencies: UpdateAllDependencies = {}) {
   const deps: UpdateAllDependencies = { ...dependencies };
-  const downloadManager = createDownloadManager(deps as DownloadDependencies);
+  // Batch progress and single-download progress are different contracts.
+  const {onProgress:_progress,onStatusChange:_status,now,...downloadDeps}=deps;
+  const downloadManager = createDownloadManager({
+    ...downloadDeps,
+    ...(now?{now:()=>{const value=now();return typeof value==="number"&&Number.isFinite(value)?value:Date.now();}}:{}),
+  } as DownloadDependencies);
   let cancelled = false;
   let running = false;
   let currentId: string | null = null;
