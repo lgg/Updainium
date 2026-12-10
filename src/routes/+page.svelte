@@ -191,6 +191,13 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     try{await updateSettings(current=>({...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference)}));}
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
+  async function verifyDownloadArtifact(source:TrackedSource,path:string,digest:string,historical:boolean):Promise<void>{
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:digest});
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||pageDisposed||installedSignature(current)!==installedSignature(source)||releaseSignature(current)!==releaseSignature(source)||(!historical&&!sameReleaseAsset(current,source)))throw new Error("Release or installation changed during verification. Review it again.");
+      if(!historical)signatureReports[source.id]={source:{...source},path,digest,report};
+      if(report.status==="invalid")throw new Error(t("signature.invalid"));
+      }
   const downloadManager = createDownloadManager({
     installedVersion:installedVersionForComparison,
     onOutcome:recordDownloadOutcome,
@@ -198,13 +205,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
     invoke,
     openPath: openInstaller,
-    verifyArtifact: async(source,path,digest,historical)=>{
-      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:digest});
-      const current=sources.find(item=>item.id===source.id);
-      if(!current||pageDisposed||installedSignature(current)!==installedSignature(source)||releaseSignature(current)!==releaseSignature(source)||(!historical&&!sameReleaseAsset(current,source)))throw new Error("Release or installation changed during verification. Review it again.");
-      if(!historical)signatureReports[source.id]={source:{...source},path,digest,report};
-      if(report.status==="invalid")throw new Error(t("signature.invalid"));
-    },
+    verifyArtifact:verifyDownloadArtifact,
     onProgress: (progress) => {
       downloadProgress = {
         downloadId: progress.downloadId,
@@ -1794,6 +1795,7 @@ const downloadStatusLabel = $derived(
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
         invoke,
         openPath: openInstaller,
+        verifyArtifact:verifyDownloadArtifact,
         installedVersions,
         saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
         deleteResumeSession,

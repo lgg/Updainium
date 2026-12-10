@@ -109,6 +109,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
       if (getState(source.id).status === "cancelling") return { ok: false, message: t("download.cancelled") };
       if (!state.running) return { ok: true, session: null };
+      // Shutdown is a mutation; do not allow cancellation to race the close request.
+      setState(source.id,{status:"installing"});
+      dependencies.onProgress?.({downloadId:source.id,phase:"closing",received:0,total:null});
       const exited = await dependencies.invoke<boolean>("quit_running_app", {
         appName,
         appIdentifier: source.appIdentifier,
@@ -225,7 +228,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
 
         dependencies.onProgress?.({
           downloadId: source.id,
-          phase: working.portableDirectory && !options.downloadOnly ? "installing" : "opening",
+          phase: dependencies.verifyArtifact && !working.trackingOnly && !(options.downloadOnly&&options.stageOnly) ? "verifying" : working.portableDirectory && !options.downloadOnly ? "installing" : "opening",
           received: 0,
           total: null,
         });
@@ -284,6 +287,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
         }
     
+        if(dependencies.verifyArtifact){dependencies.onProgress?.({downloadId:source.id,phase:working.portableDirectory&&!options.downloadOnly?"installing":"opening",received:0,total:null});}
         if (working.portableDirectory) {
           setState(source.id, { status: "installing" });
           try {
