@@ -180,7 +180,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
   async function openInstaller(path:string,sha256:string,source?:TrackedSource):Promise<void>{
-    if(source&&!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
+    if(!source||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
+    const binding={sourceId:source.id,sourceUrl:source.url,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null};
     if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
       const location=source.installerDirectory;
       const confirmedAbsent=Boolean(source.appIdentifier)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);
@@ -190,19 +191,19 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
           const property=capability.properties[0];
           if(!await requestConfirm(t("installerLocation.confirm",{kind:capability.kind.toUpperCase(),property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
           try{
-            await invoke("open_installer_with_location",{path,sha256,sourceId:source.id,property,location});
+            await invoke("open_installer_with_location",{path,sha256,...binding,property,location});
             return;
           }catch(error){
             const detail=error instanceof Error?error.message:String(error);
             if(!await requestConfirm(t("installerLocation.launchFailed",{detail,location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
-            await invoke("open_cached_installer",{path,sha256});
+            await invoke("open_cached_installer",{path,sha256,...binding});
             return;
           }
         }
       }
       if(!await requestConfirm(t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
     }
-    await invoke("open_cached_installer",{path,sha256});
+    await invoke("open_cached_installer",{path,sha256,...binding});
   }
   async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
     try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
@@ -2699,7 +2700,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!lifecycleAllowed(source)||source.trackingOnly || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded===false || !sources.some(item=>sameReleaseAsset(item,source)&&!isReleaseBlocked(item))) return;
+    if (!lifecycleAllowed(source)||source.trackingOnly||source.portableDirectory || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded===false || !sources.some(item=>sameReleaseAsset(item,source)&&!isReleaseBlocked(item))) return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
@@ -3605,7 +3606,7 @@ const downloadStatusLabel = $derived(
                 {/each}
               {/if}
             {/if}
-            {#if selectedSource.downloadPath && (!selectedSource.portableDirectory || isSelfPortable(selectedSource))}
+            {#if selectedSource.downloadPath && !selectedSource.portableDirectory}
               <button class="reopen-link" type="button" disabled={selectedSource.trackingOnly || isReleaseBlocked(selectedSource) || anyOperationInFlight()} onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
             {/if}
           </section>

@@ -149,7 +149,7 @@ pub async fn inspect_installer_location(app:tauri::AppHandle,path:String,sha256:
     #[cfg(not(windows))]{let _=(app,path,sha256);Ok(unsupported("unsupported","Installer location requests are available only for supported Windows installer packages."))}
 }
 #[tauri::command]
-pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha256:String,source_id:String,property:String,location:String)->Result<(),String>{
+pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,asset_url:String,file_name:String,expected_sha256:Option<String>,property:String,location:String)->Result<(),String>{
     #[cfg(windows)]{
         tauri::async_runtime::spawn_blocking(move||{
             let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
@@ -168,12 +168,12 @@ pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha25
             if crate::installed_windows_version(id,None)?.is_some(){return Err("An installation already exists. Use ordinary interactive update, not relocation.".into());}
             let (installer,_verified)=crate::verify_cached_installer(&directory,Path::new(&path),&sha256)?;
             let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid installer filename.")?;
-            if crate::load_download_meta(&directory,name).and_then(|m|m.source_id).as_deref()!=Some(source_id.as_str()){return Err("Cached installer is not bound to this tracked source.".into());}
+            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&asset_url,&file_name,expected_sha256,&sha256)?;
             crate::signature::require_not_invalid(&installer)?;
             windows::open(&installer,&property,&location)
         }).await.map_err(|_|"Installer launch worker failed.".to_owned())?
     }
-    #[cfg(not(windows))]{let _=(app,path,sha256,source_id,property,location);Err("Installer location requests are unavailable on this platform.".into())}
+    #[cfg(not(windows))]{let _=(app,path,sha256,source_id,source_url,asset_url,file_name,expected_sha256,property,location);Err("Installer location requests are unavailable on this platform.".into())}
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn directory_property_requires_authored_ui_evidence(){

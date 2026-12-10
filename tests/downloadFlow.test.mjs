@@ -301,3 +301,11 @@ test("manual managed portable operation also requires native read-back",async()=
     if(!ok)assert.equal(result.reconciliationRequired,true);
   }
 });
+
+test("download-only portable fallback never launches or installs the downloaded package",async()=>{
+ const commands=[];
+ const manager=createDownloadManager({invoke:async(command)=>{commands.push(command);if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};assert.fail(command);},openPath:async()=>assert.fail("download-only must never open the package")});
+ const result=await manager.downloadAndOpen({...source,portableDirectory:"C:/Apps/Test",assetName:"app.zip"},{downloadOnly:true});
+ assert.equal(result.ok,true);assert.deepEqual(commands,["download_release_asset_resilient"]);
+ assert.equal(result.source.downloadPath,"/tmp/app.zip");
+});

@@ -277,7 +277,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           setState(source.id,{status:"idle",error:t("download.cancelled")});
           return {source:working,ok:false,error:t("download.cancelled")};
         }
-        if (working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
+        if (!options.downloadOnly && working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
           try {
             const prepared = await prepareUpdateSession(working);
             if (!prepared.ok) {
@@ -299,9 +299,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         if (working.portableDirectory) {
           setState(source.id, { status: "installing" });
           try {
-            if (options.downloadOnly) {
-              if (!options.stageOnly) await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
-            } else {
+            if (!options.downloadOnly) {
               const result=await dependencies.invoke<{version?:string|null;executable?:string|null}>("portable_install", {
                 assetName:working.assetName,
                 assetUrl:working.assetUrl,
@@ -328,7 +326,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
             setState(source.id, { status: "error", error: message });
             return { source: { ...working, error: message }, ok: false, error: message };
           }
-        } else if(!working.trackingOnly) {
+        } else if(!working.trackingOnly&&!options.downloadOnly) {
           setState(source.id,{status:"installing"});
           await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256,working);
         }

@@ -485,22 +485,30 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
 }
 
 #[tauri::command]
-async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256))
+async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String, source_id:String,source_url:String,asset_url:String,file_name:String,expected_sha256:Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256,source_id,source_url,asset_url,file_name,expected_sha256))
         .await.map_err(|_|"Installer launch worker failed.".to_owned())?
 }
 
-fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String)->Result<(),String>{
+fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str)->Result<(),String>{
+    let row=tracked_authority::source(config,source_id)?;
+    tracked_authority::direct(&row)?;
+    if row["url"].as_str()!=Some(source_url){return Err("Reviewed repository binding changed.".into());}
+    let expected=normalize_expected_sha256(expected_sha256)?;
+    let actual=normalize_expected_sha256(Some(actual_sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+    if expected.as_ref().is_some_and(|digest|digest!=&actual){return Err("Published SHA-256 verification failed.".into());}
+    let key=verified_cache_name(asset_url,file_name,expected.as_deref().unwrap_or("unverified"),Some(source_id))?;
+    if key!=name||load_download_meta(cache,name).and_then(|m|m.source_id).as_deref()!=Some(source_id){return Err("Cached installer belongs to a different or unbound release asset. Download it again.".into());}
+    Ok(())
+}
+fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,asset_url:String,file_name:String,expected_sha256:Option<String>)->Result<(),String>{
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
     let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
     let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached installer name.")?;
-    if let Some(id)=load_download_meta(&directory,name).and_then(|m|m.source_id){
-        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        let row=tracked_authority::source(&config,&id)?;
-        tracked_authority::direct(&row)?;
-    }else if name.starts_with("asset-"){return Err("Cached installer source binding is missing; download again.".into());}
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&asset_url,&file_name,expected_sha256,&sha256)?;
     signature::require_not_invalid(&installer)?;
     #[cfg(unix)]
     if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
@@ -1174,7 +1182,8 @@ fn save_download_meta(
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
         Err(e)=>return Err(e.to_string()),
     }
-    let tmp=path.with_extension("meta.tmp");
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"System clock unavailable.")?.as_nanos();
+    let tmp=path.with_extension(format!("meta-{}-{nonce}.tmp",std::process::id()));
     let mut options=fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]{
