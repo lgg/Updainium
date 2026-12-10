@@ -137,6 +137,23 @@ pub async fn startup_runtime_action(adapter:String,id:String,revision:String,exp
         run(&ctx,&id,&revision,&expected_runtime,&action)
     }).await.map_err(|_|"Service action worker failed.".to_owned())?
 }
+#[tauri::command]
+pub async fn startup_open_native_settings()->Result<(),String>{
+    // Fixed platform-native settings destination; no arbitrary commands or mutation.
+    tauri::async_runtime::spawn_blocking(||{
+        #[cfg(target_os="macos")]{
+            let status=std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension").status().map_err(|e|e.to_string())?;
+            if !status.success(){return Err("Could not open Login Items settings.".into());}Ok(())
+        }
+        #[cfg(windows)]{
+            use std::os::windows::process::CommandExt;
+            let root=std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows system directory unavailable.")?;
+            std::process::Command::new(root.join("explorer.exe")).arg("ms-settings:startupapps").creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
+            Ok(())
+        }
+        #[cfg(not(any(windows,target_os="macos")))]{Err("Native startup settings handoff is not supported on this platform.".into())}
+    }).await.map_err(|_|"Native settings worker failed.".to_owned())?
+}
 fn safe_directory(path:&Path)->bool{
     path.is_absolute()&&path.ancestors().all(|p|std::fs::symlink_metadata(p).is_ok_and(|m|{
         if !m.is_dir()||m.file_type().is_symlink(){return false;}
