@@ -42,8 +42,7 @@ fn local_directory(path:&Path)->Result<(),String>{
     if !path.is_absolute()||path.parent().is_none()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){
         return Err("Select an absolute local directory.".into());
     }
-    #[cfg(target_os="linux")]
-    crate::portable::appimage::validate_inventory_mount(path)?;
+    validate_file_mount(path)?;
     #[cfg(windows)]
     {
         crate::storage::fixed_drive(path)?;
@@ -56,10 +55,18 @@ fn local_directory(path:&Path)->Result<(),String>{
     }
     Ok(())
 }
-fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
-    local_directory(path.parent().ok_or("Missing manifest directory.")?)?;
+pub(super) fn validate_file_mount(path:&Path)->Result<(),String>{
     #[cfg(target_os="linux")]
     crate::portable::appimage::validate_inventory_mount(path)?;
+    #[cfg(target_os="macos")]
+    crate::portable::unix_archive::validate_inventory_mount(path)?;
+    #[cfg(not(any(target_os="linux",target_os="macos")))]
+    let _=path;
+    Ok(())
+}
+fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
+    local_directory(path.parent().ok_or("Missing manifest directory.")?)?;
+    validate_file_mount(path)?;
     let file=crate::open_regular_file(path)?;
     let len=file.metadata().map_err(|_|"Manifest unavailable.")?.len();
     if len==0||len>MAX_MANIFEST||len>*remaining{return Err("Manifest size limit exceeded.".into());}
@@ -77,8 +84,7 @@ fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
     if !relative.components().all(|c|matches!(c,Component::Normal(_))){return Err("Unsafe application file path.".into());}
     let file=root.join(relative);
     local_directory(file.parent().ok_or("Missing application file directory.")?)?;
-    #[cfg(target_os="linux")]
-    crate::portable::appimage::validate_inventory_mount(&file)?;
+    validate_file_mount(&file)?;
     crate::check_regular_file(&file)
 }
 #[derive(Clone,Copy)]

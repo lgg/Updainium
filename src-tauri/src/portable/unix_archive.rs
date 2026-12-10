@@ -58,17 +58,37 @@ mod mac_mounts {
            !matches!(field(&st.f_fstypename)?,"apfs"|"hfs"){return Err("Only writable local APFS/HFS volumes with ownership enabled are supported.".into());}
         Ok(())
     }
-    pub(super) fn reject_nested(root:&Path)->Result<(),String>{
+    fn entries()->Result<Vec<libc::statfs>,String>{
         const CAP:usize=4096;
         let mut entries=Vec::<libc::statfs>::with_capacity(CAP);
         let count=unsafe{libc::getfsstat(entries.as_mut_ptr(),(CAP*std::mem::size_of::<libc::statfs>()) as libc::c_int,libc::MNT_NOWAIT)};
         if count<=0||count as usize>=CAP{return Err("Native mount inventory unavailable or incomplete.".into());}
         unsafe{entries.set_len(count as usize);}
-        for st in entries{
+        Ok(entries)
+    }
+    pub(super) fn reject_nested(root:&Path)->Result<(),String>{
+        for st in entries()?{
             let mount=Path::new(field(&st.f_mntonname)?);
             if !mount.is_absolute(){return Err("Invalid mount inventory.".into());}
             if mount.starts_with(root){return Err("Managed installation cannot contain a mount point.".into());}
         }Ok(())
+    }
+    pub(super) fn validate_inventory(path:&Path)->Result<(),String>{
+        if !path.is_absolute(){return Err("Inventory requires an absolute path.".into());}
+        let mut seen=std::collections::HashSet::new();
+        let mut covered=false;
+        for st in entries()?{
+            let mount=Path::new(field(&st.f_mntonname)?);
+            if !mount.is_absolute(){return Err("Invalid mount inventory.".into());}
+            if !path.starts_with(mount){continue;}
+            if !seen.insert(mount.to_path_buf())||st.f_flags&(libc::MNT_LOCAL as u32)==0||
+               !matches!(field(&st.f_fstypename)?,"apfs"|"hfs"|"msdos"|"exfat"){
+                return Err("Remote, ambiguous or unsupported inventory filesystem.".into());
+            }
+            covered=true;
+        }
+        if !covered{return Err("No covering local filesystem.".into());}
+        Ok(())
     }
     fn disk_identity(s:&str)->bool{
         let Some(rest)=s.strip_prefix("disk")else{return false;};
@@ -131,6 +151,8 @@ mod mac_mounts {
 }
 #[cfg(target_os="macos")]
 pub(super) fn reject_nested_mounts(root:&Path)->Result<(),String>{mac_mounts::reject_nested(root)}
+#[cfg(target_os="macos")]
+pub(crate) fn validate_inventory_mount(path:&Path)->Result<(),String>{mac_mounts::validate_inventory(path)}
 #[cfg(target_os="macos")]
 pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
     use std::path::Component;

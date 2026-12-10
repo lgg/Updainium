@@ -40,16 +40,16 @@ pub(super) fn candidates(root:&Path,scan:&mut Scan<'_>)->Result<Vec<Result<Candi
         if scan.interrupted(){break;}
         scan.visited+=1;
         let result=(||{
-            let (folder,name)=match id.as_str(){
-                "wow"=>("_retail_","World of Warcraft"),
-                "wow_classic"=>("_classic_","World of Warcraft Classic"),
-                "wow_classic_era"=>("_classic_era_","World of Warcraft Classic Era"),
+            let (folder,name,exe)=match id.as_str(){
+                "wow"=>("_retail_","World of Warcraft","Wow.exe"),
+                "wow_classic"=>("_classic_","World of Warcraft Classic","WowClassic.exe"),
+                "wow_classic_era"=>("_classic_era_","World of Warcraft Classic Era","WowClassic.exe"),
                 _=>return Err("Unsupported Blizzard product.".into()),
             };
             let build=build.ok_or("Conflicting Blizzard builds.")?;
             let path=root.join(folder);
             local_directory(&path)?;
-            let windows=checked_relative_file(&path,"Wow.exe").is_ok()||checked_relative_file(&path,"WowClassic.exe").is_ok();
+            let windows=checked_relative_file(&path,exe).is_ok();
             let mac=checked_relative_file(&path,"World of Warcraft.app/Contents/MacOS/World of Warcraft").is_ok();
             if !windows&&!mac{return Err("Blizzard product payload not confirmed.".into());}
             Ok(Candidate{product_id:id,name:name.into(),path,build:Some(build)})

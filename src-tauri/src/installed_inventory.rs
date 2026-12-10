@@ -82,7 +82,7 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let exe=system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let script=r#"
 $ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$rows=New-Object 'System.Collections.Generic.List[object]';$partial=$false
+$rows=New-Object 'System.Collections.Generic.List[object]';$partial=$false;$visited=0
 $spec=@(@{hive='CurrentUser';view='Default';scope='user'},@{hive='LocalMachine';view='Registry32';scope='machine'})
 if([Environment]::Is64BitOperatingSystem){$spec+=@{hive='LocalMachine';view='Registry64';scope='machine'}}
 foreach($s in $spec){
@@ -92,7 +92,7 @@ foreach($s in $spec){
     if(!$root){continue}
     try{
       foreach($id in $root.GetSubKeyNames()){
-        if($rows.Count -ge 4096){$partial=$true;break}
+        $visited++;if($rows.Count -ge 4096 -or $visited -gt 16384){$partial=$true;break}
         try{
           $k=$root.OpenSubKey($id);if(!$k){$partial=$true;continue}
           try{
@@ -283,14 +283,23 @@ fn workspace_scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
 #[tauri::command]
 pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Result<Inventory,String>{
     let lease=Lease::acquire(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||{
+    let flag=lease.flag.clone();
+    let worker=tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
         let (mut rows,complete,error)=match if workspace==Some(true){workspace_scan(&ctx)}else{scan(&ctx)}{Ok((rows,complete))=>(rows,complete,None),Err(e)=>(vec![],false,Some(e))};
         let cancelled=lease.flag.load(Ordering::Acquire);
+        let complete=complete&&ctx.check().is_ok();
         mark_ambiguity(&mut rows,complete&&!cancelled);
         rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)).then(a.scope.cmp(&b.scope)));
         Inventory{rows,complete:complete&&!cancelled,cancelled,error}
-    }).await.map_err(|_|"Installed inventory worker failed.".into())
+    });
+    match tokio::time::timeout(Duration::from_secs(32),worker).await{
+        Ok(result)=>result.map_err(|_|"Installed inventory worker failed.".into()),
+        Err(_)=>{
+            flag.store(true,Ordering::Release);
+            Err("Installed inventory timed out; the previous worker must finish before retrying.".into())
+        }
+    }
 }
 #[tauri::command]
 pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
