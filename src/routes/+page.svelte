@@ -30,6 +30,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {originName,parseLocalInventory,type LocalEntry} from "#lib/localInventory";
   import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview,nativeBindingConflict} from "#lib/inventoryLink";
   import {executionBinding} from "#lib/sourceAuthorization";
+  import DetachedSignaturePanel from "#lib/DetachedSignaturePanel.svelte";
+  import {detachedRule,withDetachedRule,detachedRuleMatches,type DetachedSignatureRule} from "#lib/detachedSignaturePolicy";
   import NativePackagePanel from "#lib/NativePackagePanel.svelte";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
   import {parseResumeSessions,resumeMatches, type ResumeSession} from "#lib/resumeSessions";
@@ -188,6 +190,19 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
     finally{checkingInstalledSignature=null;}
   }
+  async function saveDetachedSignature(source:TrackedSource,rule:DetachedSignatureRule|undefined):Promise<void>{
+    if(platform?.os!=="linux"||!ready||pageDisposed||anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning)return;
+    const binding=executionBinding(source);
+    if(rule&&!detachedRuleMatches(rule,source))throw Error(t("operations.notCompleted"));
+    const existing=JSON.stringify(detachedRule(getSettings().plugins,source.id));
+    if(!await requestConfirm(rule?t("signature.detached.confirm",{fingerprint:rule.fingerprint,asset:source.assetName,version:source.version}):t("signature.detached.removeConfirm"),{title:t("signature.detached.title"),actionLabel:rule?t("signature.detached.save"):t("actions.remove")}))return;
+    await withCatalogMutation(()=>updateSettings(current=>{
+      const row=current.sources.find(item=>item.id===source.id);
+      if(!row||executionBinding(row)!==binding||JSON.stringify(detachedRule(current.plugins,source.id))!==existing||rule&&(!sameReleaseAsset(row,source)||!detachedRuleMatches(rule,row)||row.releaseCheckSucceeded!==true))throw Error(t("operations.notCompleted"));
+      return {...current,plugins:withDetachedRule(current.plugins,source.id,rule)};
+    }));
+    delete signatureReports[source.id];
+  }
   function currentSignature(source:TrackedSource):SignatureReport|undefined{
     const evidence=signatureReports[source.id];
     return evidence&&sameReleaseAsset(evidence.source,source)&&evidence.path===source.downloadPath&&evidence.digest===source.downloadedSha256?evidence.report:undefined;
@@ -278,11 +293,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
   async function verifyDownloadArtifact(source:TrackedSource,path:string,digest:string,historical:boolean):Promise<void>{
-      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:digest});
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:digest});
       const current=sources.find(item=>item.id===source.id);
       if(!current||pageDisposed||installedSignature(current)!==installedSignature(source)||releaseSignature(current)!==releaseSignature(source)||(!historical&&!sameReleaseAsset(current,source)))throw new Error("Release or installation changed during verification. Review it again.");
       if(!historical)signatureReports[source.id]={source:{...source},path,digest,report};
-      if(report.status==="invalid")throw new Error(t("signature.invalid"));
+      if(report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted")throw new Error(report.detail);
       }
   const downloadManager = createDownloadManager({
     installedVersion:installedVersionForComparison,
@@ -2744,7 +2759,7 @@ const downloadStatusLabel = $derived(
       if(source.sha256&&!verified){
         showSnackbar(t("snackbar.checksumVerificationFailed"),6000,"error");return;
       }
-      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:actual});
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:actual});
       if(!sources.some(item=>sameReleaseAsset(item,source)&&item.downloadPath===path&&item.downloadedSha256===actual))return;
       signatureReports[source.id]={source:{...source},path,digest:actual,report};
       showSnackbar(report.status==="invalid"?t("signature.invalid"):verified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,report.status==="invalid"?"error":"info");
@@ -3991,6 +4006,11 @@ const downloadStatusLabel = $derived(
             <button class="mark-current-button" type="button" title={t("signature.verify")} disabled={!selectedSource.assetUrl || selectedSource.releaseCheckSucceeded === false || anyOperationInFlight() || updateAllInProgress || !!verifying} onclick={() => verifySource(selectedSource)}>
               {verifying === selectedSource.id ? t("actions.verifying") : t("signature.verify")}
             </button>
+            {#if platform?.os==="linux"&&!selectedSource.packageIdentity}
+              {#key JSON.stringify([selectedSource.id,selectedSource.version,selectedSource.assetUrl,selectedSource.assetName])}
+                <DetachedSignaturePanel source={selectedSource} rule={detachedRule(getSettings().plugins,selectedSource.id)} disabled={anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning} onSave={saveDetachedSignature}/>
+              {/key}
+            {/if}
           </section>
           <section class="detail-card source-card" aria-label={t("detail.sourceDetails")}>
             <a class="detail-repository" href={selectedSource.url} target="_blank" rel="noreferrer">{selectedSource.url}</a>

@@ -410,8 +410,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         crate::require_cached_asset_binding(&cache,cached_name,&source_id,reviewed_url,original,published.as_deref(),&digest)?;
         // Keep the verified file handle alive through the worker's independent checksum check.
         let (_, _verified_handle)=crate::verify_cached_installer(&cache,&archive,&digest)?;
-        let signature=crate::signature::inspect(&archive);
-        if signature.status==crate::signature::Status::Invalid{return Err("Managed asset signature is invalid.".into());}
+        let (signature,signature_policy)=crate::signature::require_release(config,&source_id,&source_url,&version,reviewed_url,original,&archive)?;
         #[cfg(windows)]
         if standalone{
             let name=executable.as_deref().ok_or("A stable executable filename is required.")?;
@@ -435,6 +434,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         }
         crate::require_reviewed_release(&latest,&version,reviewed_url,original,published.as_deref(),historical)?;
         if crate::file_digest(&archive)?!=digest{return Err("Managed asset changed during verification.".into());}
+        crate::signature::require_same_policy(config,&source_id,&signature_policy)?;
         run_locked(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
             "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from,"standaloneExe":standalone

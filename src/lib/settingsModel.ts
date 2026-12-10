@@ -74,6 +74,7 @@ export function removeTrackedSource(current:Settings,id:string,expectedUrl:strin
   }
   plugins.libraryOrganization=normalizeOrganization(plugins.libraryOrganization,sources.map(item=>item.id));
   if(record(plugins.resumeSessions)){const sessions={...plugins.resumeSessions};delete sessions[id];plugins.resumeSessions=sessions;}
+  if(record(plugins.detachedSignatures)){const rules={...plugins.detachedSignatures};delete rules[id];plugins.detachedSignatures=rules;}
   if(Array.isArray(plugins.automationJobs))plugins.automationJobs=plugins.automationJobs.filter(job=>!record(job)||job.sourceId!==id);
   if(record(plugins.automaticUpdates)){
     const automatic={...plugins.automaticUpdates};

@@ -29,6 +29,10 @@ export function revokeChangedBindings<T extends Catalog>(previous:Catalog,next:T
   for(const id of nextBindings.keys())if(!old.has(id))changed.add(id);
   if(!changed.size)return next;
   const plugins={...next.plugins};
+  // Signature rules are restrictions, not installation consent. Retain them
+  // for a changed existing source so a new binding cannot silently bypass review.
+  const membership=new Set([...changed].filter(id=>!old.has(id)||!nextBindings.has(id)));
+  if(record(plugins.detachedSignatures))plugins.detachedSignatures=omitKeys(plugins.detachedSignatures,membership);
   if(record(plugins.resumeSessions))plugins.resumeSessions=omitKeys(plugins.resumeSessions,changed);
   if(record(plugins.automaticUpdates)){
     const automatic={...plugins.automaticUpdates};

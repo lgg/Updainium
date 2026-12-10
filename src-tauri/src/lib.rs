@@ -476,7 +476,7 @@ fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Resul
 }
 
 #[tauri::command]
-async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:String,file_name:String,source_id:String,expected_sha256:Option<String>,sha256:String)->Result<signature::Report,String>{
+async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:String,file_name:String,source_id:String,source_url:String,reviewed_version:String,expected_sha256:Option<String>,sha256:String)->Result<signature::Report,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<DownloadsState>();
         let _transfer=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
@@ -488,7 +488,10 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
         let (installer,_handle)=verify_cached_installer(&directory,Path::new(&path),&digest)?;
         if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached installer belongs to a different release asset.".into());}
         require_cached_asset_binding(&directory,&name,&source_id,&url,&file_name,expected.as_deref(),&digest)?;
-        let evidence=signature::inspect(&installer);
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let row=tracked_authority::source(&config,&source_id)?;
+        if row["url"].as_str()!=Some(source_url.as_str()){return Err("Signature source binding changed.".into());}
+        let (evidence,_)=signature::inspect_release(&config,&source_id,&source_url,&reviewed_version,&url,&file_name,&installer)?;
         if file_digest(&installer)?!=digest{return Err("Package changed during signature verification.".into());}
         Ok(evidence)
     }).await.map_err(|_|"Signature verification worker failed.".to_owned())?
@@ -571,10 +574,11 @@ fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,so
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
     let proof=historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical)?;
     require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
-    signature::require_not_invalid(&installer)?;
+    let (_,signature_policy)=signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,&installer)?;
     require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
     #[cfg(unix)]
     if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
+    signature::require_same_policy(&config,&source_id,&signature_policy)?;
     #[cfg(target_os = "linux")]
     {
         if has_appimage_extension(&installer) || is_executable(&installer) {

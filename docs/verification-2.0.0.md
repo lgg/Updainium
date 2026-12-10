@@ -291,3 +291,7 @@ GUI, native headless selection, history and installed release notes require vali
 ### Batch and transfer observation isolation
 
 Operation results and control state remain authoritative if progress/status observers throw, reject asynchronously, or mutate their received snapshots. Batch confirmations and eligibility callbacks receive detached catalog snapshots. A failed eligibility check skips its own item rather than losing earlier outcomes; a failed cancellation check stops work. Reentrant queue controls publish only the newest progress to later observers. Added batch and single-transfer regression tests.
+
+### Local detached OpenPGP verification
+
+Added optional Linux exact-release signature policy with independent full primary fingerprint, selected binary public keyring and detached binary signature. No network key retrieval or personal keyring changes. Native verification uses bounded process execution and private scratch copies; only a strong complete binary signature from the pinned primary is accepted. Direct installer, managed package and Unix import paths revalidate the restriction before mutation; changed assets and missing or unknown evidence cannot downgrade the rule. Policy remains local and does not widen existing automatic-update consent or published checksum requirements. Added focused policy/parser fixtures; integrated native acceptance remains pending.

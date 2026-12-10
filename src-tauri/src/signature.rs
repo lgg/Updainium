@@ -2,6 +2,8 @@
 //! signer trust are separate claims; missing tools/unsupported formats are never trusted.
 use serde::Serialize;
 use std::path::Path;
+mod detached;
+pub(crate) use detached::Rule as DetachedRule;
 #[cfg(any(windows,target_os="macos",target_os="linux"))]
 use std::time::{Duration,Instant};
 
@@ -211,6 +213,26 @@ fn native(_path:&Path)->Report{unsupported()}
 pub fn inspect(path:&Path)->Report{
     if !path.is_absolute()||path.to_str().is_none_or(|value|value.chars().any(char::is_control)){return report(Status::Unavailable,"none",None,"An absolute local artifact path without control characters is required.");}
     native(path)
+}
+/// Read the optional exact local policy once, verify the artifact, and recheck
+/// the persisted policy before a caller enters an installation mutation.
+pub(crate) fn inspect_release(config:&Path,id:&str,source:&str,version:&str,url:&str,name:&str,path:&Path)->Result<(Report,Option<DetachedRule>),String>{
+    let rule=detached::load(config,id)?;
+    let native=inspect(path);
+    let evidence=if native.status==Status::Invalid{native}else if let Some(rule)=&rule{detached::inspect(rule,source,version,url,name,path)}else{native};
+    require_same_policy(config,id,&rule)?;
+    Ok((evidence,rule))
+}
+pub(crate) fn require_same_policy(config:&Path,id:&str,rule:&Option<DetachedRule>)->Result<(),String>{
+    if &detached::load(config,id)?!=rule{return Err("Local OpenPGP policy changed during verification.".into());}
+    Ok(())
+}
+pub(crate) fn require_release(config:&Path,id:&str,source:&str,version:&str,url:&str,name:&str,path:&Path)->Result<(Report,Option<DetachedRule>),String>{
+    let (evidence,rule)=inspect_release(config,id,source,version,url,name,path)?;
+    if evidence.status==Status::Invalid||rule.is_some()&&evidence.status!=Status::Trusted{
+        return Err(format!("Release signature verification blocked installation: {}",evidence.detail));
+    }
+    Ok((evidence,rule))
 }
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]

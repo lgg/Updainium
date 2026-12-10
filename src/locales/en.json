@@ -1452,7 +1452,20 @@
       "executable": "Managed executable",
       "registered-executable": "Registered executable only"
     },
-    "installedManagerUnsupported": "The installed package database does not establish a publisher signature. Inspect a supported downloaded package instead."
+    "installedManagerUnsupported": "The installed package database does not establish a publisher signature. Inspect a supported downloaded package instead.",
+    "detached": {
+      "title": "Detached OpenPGP signature (Linux)",
+      "description": "Optional local policy. Obtain the publisher's primary fingerprint independently, then select an exported binary public keyring and the detached binary signature for this exact asset. No keys are downloaded or added to your personal keyring. Once enabled, installation requires a matching signature until you explicitly replace or remove the policy.",
+      "fingerprint": "Full primary key fingerprint (40 or 64 hexadecimal characters)",
+      "signature": "Select detached signature",
+      "keyring": "Select public keyring (.gpg)",
+      "save": "Require this signature",
+      "remove": "Remove local signature policy",
+      "active": "A signature is required for this exact release.",
+      "stale": "The saved signature policy does not match this release. Installation is blocked until it is reviewed or explicitly removed.",
+      "confirm": "Require a signature from primary fingerprint {fingerprint} for {asset} ({version})? Verify this fingerprint using a trusted independent source. A valid signature does not establish safety by itself.",
+      "removeConfirm": "Remove the local OpenPGP requirement? Future installations will use the normal checksum and native signature policy only."
+    }
   },
   "automatic": {
     "title": "Automatic managed updates",

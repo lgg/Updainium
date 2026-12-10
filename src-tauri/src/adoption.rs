@@ -441,6 +441,9 @@ mod unix_import{
         let archive=crate::cached_installer_path(&cache,Path::new(field("downloadPath")?))?;
         let name=crate::verified_cache_name(field("assetUrl")?,asset,&checksum,Some(id))?;
         if archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached package does not match the reviewed release.".into());}
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::require_cached_asset_binding(&cache,&name,id,field("assetUrl")?,asset,Some(&checksum),&checksum)?;
+        let (_,signature_policy)=crate::signature::require_release(&config,id,url,version,field("assetUrl")?,asset,&archive)?;
         let evidence=match format{
             #[cfg(target_os="linux")]
             "appimage"=>crate::portable::appimage::review_import(&original,&archive,&checksum,deadline,&check)?,
@@ -452,6 +455,7 @@ mod unix_import{
             if revision!=expected{return Err("Original installation or selected release changed; review again.".into());}
             if catalog(app,id,url,&original,&dest)?!=row{return Err("Catalog changed during import; review again.".into());}
             check()?;
+            crate::signature::require_same_policy(&config,id,&signature_policy)?;
             crate::portable::install_verified_import(&dest,id,url,&archive,version,&checksum,launch)?;
         }
         Ok(ImportPreview{original_path:text(&original)?.into(),directory:text(&dest)?.into(),version:version.into(),asset_extension:format!(".{format}"),executable:launch.map(str::to_owned),owned_count:evidence.owned_count,extra_count:evidence.extra_count,owned_sample:evidence.owned_sample,extra_sample:evidence.extra_sample,revision})
