@@ -76,12 +76,12 @@ jobs:
             rustTargets: aarch64-unknown-linux-gnu
             bundles: deb,rpm
           # Windows x64
-          - os: windows-latest
+          - os: [self-hosted, Windows, X64, updainium]
             target: x86_64-pc-windows-msvc
             rustTargets: x86_64-pc-windows-msvc
             bundles: msi,nsis
           # Windows ARM64
-          - os: windows-latest
+          - os: [self-hosted, Windows, X64, updainium]
             target: aarch64-pc-windows-msvc
             rustTargets: aarch64-pc-windows-msvc
             bundles: msi

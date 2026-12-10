@@ -201,7 +201,14 @@ test("opening a completed download receives the exact integrity digest",async()=
     const opened=[];
     const manager=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:Boolean(published)}),openPath:async(...args)=>opened.push(args)});
     assert.equal((await manager.downloadAndOpen({...source,sha256:published})).ok,true);
-    assert.deepEqual(opened,[["/tmp/app.msi",source.sha256]]);
+    assert.equal(opened.length,1);
+    const [path,digest,reviewedSource]=opened[0];
+    assert.equal(path,"/tmp/app.msi");
+    assert.equal(digest,source.sha256);
+    assert.equal(reviewedSource.id,source.id);
+    assert.equal(reviewedSource.downloadedSha256,source.sha256);
+    assert.equal(reviewedSource.sha256,published);
+    assert.equal(reviewedSource.hashVerified,Boolean(published));
   }
 });
 

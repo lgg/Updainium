@@ -238,7 +238,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let repo=source_url.strip_prefix("https://github.com/").ok_or("Invalid release source.")?;
         let api=format!("https://api.github.com/repos/{repo}/releases/tags/{tag}");
         let cache=app.state::<crate::provider_http::PageCache>();let tokens=app.state::<crate::github::ApiTokenState>();
-        let response=crate::provider_http::fetch_page(&cache,&tokens,vec![api],crate::provider_http::Mode::PublicTracking).await?.payload;
+        let response=crate::provider_http::fetch_page(&cache,&tokens,vec![api],crate::provider_http::Mode::PublicTracking,None).await?.payload;
         let published=response["tag_name"].as_str()==Some(tag.as_str())&&response["draft"].as_bool()==Some(false)&&response["prerelease"].as_bool()==Some(false);
         let expected_url=format!("{source_url}/releases/download/{tag}/{asset_name}");
         let digest=format!("sha256:{}",sha256.to_ascii_lowercase());

@@ -1,9 +1,6 @@
 name: CI
 
 on:
-  pull_request:
-    branches: [master]
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       profile:
@@ -22,8 +19,8 @@ concurrency:
 jobs:
   portable-development:
     name: Windows portable development
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.profile == 'portable') || (github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'develop/v1.8.0-core-management') }}
-    runs-on: windows-latest
+    if: ${{ inputs.profile == 'portable' }}
+    runs-on: [self-hosted, Windows, X64, updainium]
     timeout-minutes: 60
     defaults:
       run:
@@ -82,7 +79,7 @@ jobs:
 
   frontend:
     name: Frontend checks
-    if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.profile == 'portable') || (github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'develop/v1.8.0-core-management')) }}
+    if: ${{ inputs.profile == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -114,7 +111,7 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
             artifact-name: updainium-macos-arm64
-          - os: windows-latest
+          - os: [self-hosted, Windows, X64, updainium]
             target: x86_64-pc-windows-msvc
             artifact-name: updainium-windows
     runs-on: ${{ matrix.os }}

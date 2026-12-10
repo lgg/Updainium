@@ -82,6 +82,8 @@ test("portable asset selection rejects ambiguous and auxiliary ZIP files", () =>
   assert.equal(selectReleaseAsset(source, [zip("app-linux.zip"), zip("source.zip"), zip("app-symbols-win.zip")], platform), undefined);
   assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("another.zip")], platform), undefined);
   assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-win-arm64.zip")], platform), undefined);
+  assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-win-arm64.zip")], {...platform,arch:"aarch64"})?.name, "app-win-arm64.zip");
+  assert.equal(selectReleaseAsset({...source,assetPattern:"app.zip",assetPatternMode:"exact"}, [zip("app.zip"), zip("app-win-arm64.zip")], platform)?.name, "app.zip");
   assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-symbols.zip")], platform)?.name, "app.zip");
 });
 

@@ -81,14 +81,15 @@ export function selectReleaseAsset(
     if (!formats.includes(extension)) return undefined;
     const foreign = marker([...Object.entries(managedOsMarkers).filter(([os]) => os !== platform.os).map(([,value]) => value),
       "android|ios|freebsd|openbsd|netbsd"].join("|"));
-    assets = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name) &&
-      assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
+    const localFormats = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name));
+    assets = localFormats.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
     if (!source.assetPattern) {
       const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksums");
-      const candidates = assets.filter(asset => !auxiliary.test(asset.name));
-      const native = candidates.filter(asset => marker(managedOsMarkers[platform.os]).test(asset.name));
+      const nativeMarker = marker(managedOsMarkers[platform.os]);
+      const binaryCandidates = localFormats.filter(asset => !auxiliary.test(asset.name));
+      const native = binaryCandidates.filter(asset => nativeMarker.test(asset.name));
       if (native.length) return assetForExtension(native, extension, source.assetArchitecture ?? "auto", platform, true);
-      // Without a native OS marker, an archive must be the only compatible binary candidate.
+      const candidates = binaryCandidates.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
       return candidates.length === 1 ? candidates[0] : undefined;
     }
     source = {...source, assetExtension: extension};
