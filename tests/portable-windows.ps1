@@ -238,6 +238,13 @@ try {
     $null=Run-Operation relocate '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean
     $catalogPath=Join-Path $root 'settings.json'
     @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newClean})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
+    # A disposable fixture may run under an administrator account whose default owner is Administrators.
+    # Set only its owner to the current test account so the current-user policy is exercised.
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach($folder in @($oldClean,$newClean)){
+        $paths=@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force)
+        foreach($entry in $paths){$acl=Get-Acl -LiteralPath $entry.FullName;$acl.SetOwner($sid);Set-Acl -LiteralPath $entry.FullName -AclObject $acl}
+    }
     $review=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
     Assert ($review.files -ge 2 -and $review.bytes -gt 0) 'Exact original recovery review failed'
     Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Recovery review changed' 1 '' $newClean $false $catalogPath ('A'*64)
@@ -246,6 +253,13 @@ try {
     Assert (!(Test-Path -LiteralPath $oldClean)) 'Verified original was not reclaimed'
     Assert ((Run-Operation status '' '' $newClean).version -eq 'v2') 'Reclamation modified current installation'
     Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'already reclaimed' 1 '' $newClean $false $catalogPath
+    # A new installation at the original path must never be treated as an interrupted duplicate.
+    $destManifest=Get-Content -LiteralPath (Join-Path $newClean '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $stage=Join-Path $root ('.updainium-move-'+$destManifest.directoryKey)
+    Remove-Item -LiteralPath (Join-Path $stage 'reclaim.done')
+    $null=Run-Operation install $v2 'v2' $oldClean
+    Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'reappeared' 1 '' $newClean $false $catalogPath $review.revision
+    Assert ((Run-Operation status '' '' $oldClean).version -eq 'v2') 'Stale recovery authorization deleted a new installation'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

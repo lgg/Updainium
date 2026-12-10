@@ -224,54 +224,74 @@ function Snapshot-List {
         [PSCustomObject]@{ id = $id; version = [string]$manifest.version; path = $path }
     }
 }
-function Test-TreeRedundant([string]$candidate, [string]$live) {
+function Get-RedundantTreePlan([string]$candidate, [string]$live) {
     try {
-        $m = Read-Manifest $candidate
-        if (!$m -or !(Check-Item $live)) { return $false }
+        $m=Read-Manifest $candidate
+        if(!$m -or !(Check-Item $live)){return $null}
         Initialize-ReclaimMetadata
-        $null=Reclaim-Metadata $candidate $true
-        $owned = @{}
-        $ownedDirs=@{}
-        foreach ($file in $m.files) {
+        Assert-Stopped $candidate
+        $rootMetadata=Reclaim-Metadata $candidate $true
+        $owned=@{};$ownedDirs=@{}
+        foreach($file in $m.files){
             $rel=Relative-Path ([string]$file.path)
-            $owned[$rel] = [string]$file.sha256
+            $owned[$rel]=[string]$file.sha256
             $d=[IO.Path]::GetDirectoryName($rel)
             while($d){$ownedDirs[$d]=$true;$d=[IO.Path]::GetDirectoryName($d)}
         }
-        $clock = [Diagnostics.Stopwatch]::StartNew()
-        $count = 0
-        $bytes = 0L
-        foreach ($file in @(Safe-Entries $candidate)) {
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $count=0;$bytes=0L
+        $entries=@(foreach($file in @(Safe-Entries $candidate)){
             $count++
-            if ($count -gt 100000 -or $clock.Elapsed.TotalSeconds -gt 30) { return $false }
-            $relative = Rel $candidate $file.FullName
-            $null=Reclaim-Metadata $file.FullName ([bool]$file.PSIsContainer)
-            if ($file.PSIsContainer) {
-                if(!$ownedDirs.ContainsKey($relative)){
-                    $target=Join-Path $live $relative
-                    Check-Ancestors $target
-                    $targetItem=Check-Item $target
-                    if(!$targetItem -or !$targetItem.PSIsContainer){return $false}
-                    Reclaim-CompareMetadata $file.FullName $target $true
+            if($count -gt 100000 -or $clock.Elapsed.TotalSeconds -gt 30){return $null}
+            $rel=Rel $candidate $file.FullName
+            $isDir=[bool]$file.PSIsContainer
+            $meta=Reclaim-Metadata $file.FullName $isDir
+            $hash=if($isDir){''}else{Hash $file.FullName}
+            if(!$isDir){$bytes += [long]$file.Length;if($bytes -gt 8GB){return $null}}
+            $package=if($isDir){$ownedDirs.ContainsKey($rel)}else{$rel -ieq $marker -or ($owned.ContainsKey($rel) -and $hash -ieq $owned[$rel])}
+            if(!$package){
+                $null=Relative-Path $rel
+                $target=Join-Path $live $rel
+                Check-Ancestors ([IO.Path]::GetDirectoryName($target))
+                $item=Check-Item $target
+                if(!$item -or [bool]$item.PSIsContainer -ne $isDir){return $null}
+                Reclaim-CompareMetadata $file.FullName $target $isDir
+                if(!$isDir){
+                    $bytes += [long]$item.Length
+                    if($bytes -gt 8GB -or (Hash $target) -ine $hash){return $null}
                 }
-                continue
             }
-            if ($relative -ieq $marker) { continue }
-            $null = Relative-Path $relative
-            $bytes += [long]$file.Length
-            if ($bytes -gt 8GB) { return $false }
-            $digest = Hash $file.FullName
-            if ($owned.ContainsKey($relative) -and $owned[$relative] -ieq $digest) { continue }
-            $target = Join-Path $live $relative
+            [PSCustomObject]@{path=$rel;directory=$isDir;hash=$hash;metadata=$meta;package=$package}
+        })
+        return @{entries=$entries;rootMetadata=$rootMetadata}
+    } catch {return $null}
+}
+function Remove-RedundantTree([string]$candidate,[string]$live,$plan){
+    Assert-Stopped $candidate
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $remove=@($plan.entries|Where-Object {!$_.directory -and $_.path -ine $marker})
+    $remove+=@($plan.entries|Where-Object {$_.directory}|Sort-Object {$_.path.Length} -Descending)
+    $remove+=@($plan.entries|Where-Object {$_.path -ieq $marker})
+    foreach($e in $remove){
+        if($clock.Elapsed.TotalSeconds -gt 60){Fail 'Retirement cleanup time budget exceeded.'}
+        $path=Join-Path $candidate $e.path
+        Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+        if((Reclaim-Metadata $path $e.directory) -cne $e.metadata){Fail 'Retirement metadata changed.'}
+        if(!$e.directory -and (Hash $path) -cne $e.hash){Fail 'Retirement file changed.'}
+        if(!$e.package){
+            $target=Join-Path $live $e.path
             Check-Ancestors ([IO.Path]::GetDirectoryName($target))
-            $item = Check-Item $target
-            if (!$item -or $item.PSIsContainer -or $item.Length -ne $file.Length) { return $false }
-            Reclaim-CompareMetadata $file.FullName $target $false
-            $bytes += [long]$item.Length
-            if ($bytes -gt 8GB -or (Hash $target) -ine $digest) { return $false }
+            Reclaim-CompareMetadata $path $target $e.directory
+            if(!$e.directory -and (Hash $target) -cne $e.hash){Fail 'Duplicate recovery data changed.'}
         }
-        return $true
-    } catch { return $false }
+        if($e.directory){[IO.Directory]::Delete($path,$false)}
+        else{
+            if($e.path -ieq $marker -and @([IO.Directory]::EnumerateFileSystemEntries($candidate)).Count -ne 1){Fail 'Additional recovery data remains protected.'}
+            [IO.File]::Delete($path)
+        }
+    }
+    if((Reclaim-Metadata $candidate $true) -cne $plan.rootMetadata){Fail 'Retired root metadata changed.'}
+    [IO.Directory]::Delete($candidate,$false)
 }
 function Preserve-RecoveryTree([string]$candidate) {
     if (!(Check-Item $candidate)) { return }
@@ -282,8 +302,15 @@ function Preserve-RecoveryTree([string]$candidate) {
 }
 function Retire-Safely([string]$candidate, [string]$live) {
     if (!(Check-Item $candidate)) { return }
-    if (Test-TreeRedundant $candidate $live) { Remove-OwnedTree $candidate }
-    else { Preserve-RecoveryTree $candidate }
+    $plan=Get-RedundantTreePlan $candidate $live
+    if(!$plan){Preserve-RecoveryTree $candidate;return}
+    try{Remove-RedundantTree $candidate $live $plan}
+    catch{
+        if(Check-Item $candidate){
+            if(Check-Item (Join-Path $candidate $marker)){Preserve-RecoveryTree $candidate}
+            else{Fail 'Retirement cleanup requires manual reconciliation; remaining files are protected.'}
+        }
+    }
 }
 function Prune-Snapshots([int]$retention, [string]$backup, [int]$budgetGiB, [string]$live) {
     $primary = Read-Manifest $backup
@@ -604,6 +631,10 @@ public static class UpdainiumNativeMetadata {
     static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoStatus { public IntPtr Status; public UIntPtr Information; }
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus status, out uint eaSize, uint length, int informationClass);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern IntPtr FindFirstStreamW(string path, int level, out StreamInfo data, uint flags);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
@@ -611,12 +642,15 @@ public static class UpdainiumNativeMetadata {
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool FindClose(IntPtr handle);
     public static uint Verify(string path, bool directory) {
-        using (var file=CreateFileW(path,0,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) {
+        using (var file=CreateFileW(path,0x88,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) {
             Info i;
             if(file.IsInvalid || !GetFileInformationByHandle(file,out i))
                 throw new System.IO.IOException("Native file identity unavailable.");
             if((i.Attributes & ~0xB0u)!=0 || ((i.Attributes & 0x10u)!=0)!=directory || (!directory && i.Links!=1))
                 throw new System.IO.IOException("Special attributes, links or reparse points are protected.");
+            IoStatus status; uint eaSize;
+            if(NtQueryInformationFile(file,out status,out eaSize,4,7)!=0 || eaSize!=0)
+                throw new System.IO.IOException("Extended attributes are protected or cannot be verified.");
             StreamInfo data;
             IntPtr h=FindFirstStreamW(path,0,out data,0);
             if(h==new IntPtr(-1)) {
@@ -786,7 +820,10 @@ function Reclaim-Managed([string]$root,[string]$backup){
         foreach($item in $planned){
             $quarantine=Join-Path $parent ('.updainium-reclaim-'+$key+'-'+$destKey+'-'+$item.index)
             $exists=[bool](Check-Item $item.from);$held=[bool](Check-Item $quarantine)
-            if(($exists -and $held) -or ($held -and !$recovering) -or (!$exists -and !$held -and !$recovering)){Fail 'Ambiguous original recovery tree.'}
+            $moved=Join-Path $stage ('reclaim.moved-'+$item.index)
+            $renamed=[bool](Check-Item $moved)
+            if($renamed -and (!$recovering -or (Reclaim-Read $moved 128) -cne $record.revision)){Fail 'Invalid recovery move receipt.'}
+            if(($exists -and ($held -or $renamed)) -or ($held -and !$recovering) -or (!$exists -and !$held -and !$renamed)){Fail 'Original recovery tree reappeared or is ambiguous.'}
             if($exists -or $held){
                 $folder=if($exists){$item.from}else{$quarantine}
                 Assert-Stopped $folder
@@ -802,12 +839,16 @@ function Reclaim-Managed([string]$root,[string]$backup){
             $quarantine=Join-Path $parent ('.updainium-reclaim-'+$key+'-'+$destKey+'-'+$item.index)
             Reclaim-CheckCatalog $root $dest
             Move-Verify $item.target $item;Assert-Stopped $item.target
+            $moved=Join-Path $stage ('reclaim.moved-'+$item.index)
+            $renamed=[bool](Check-Item $moved)
+            if($renamed -and (Reclaim-Read $moved 128) -cne $record.revision){Fail 'Invalid recovery move receipt.'}
             if(Check-Item $item.from){
-                if(Check-Item $quarantine){Fail 'Recovery quarantine already exists.'}
+                if($renamed -or (Check-Item $quarantine)){Fail 'Original recovery tree reappeared or quarantine already exists.'}
                 $null=@(Reclaim-Subset $item.from $item $false);Assert-Stopped $item.from
                 [IO.Directory]::Move($item.from,$quarantine)
             }
-            if(!(Check-Item $quarantine)){continue}
+            if(!(Check-Item $quarantine)){if(!$renamed){Fail 'Original recovery tree disappeared.'};continue}
+            if(!$renamed){Reclaim-Write $moved ([string]$record.revision)}
             Assert-Stopped $quarantine
             $entries=@(Reclaim-Subset $quarantine $item $true)
             # Exact files first; only empty directories; ownership marker last.
@@ -830,8 +871,10 @@ function Reclaim-Managed([string]$root,[string]$backup){
                 $expected=@($item.entries|Where-Object {$_.path -ieq $marker})[0]
                 Reclaim-CompareMetadata $markerPath (Join-Path $item.target $marker) $false
                 if((Move-Hash $markerPath) -cne $expected.hash){Fail 'Original ownership marker changed.'}
+                if(@([IO.Directory]::EnumerateFileSystemEntries($quarantine)).Count -ne 1){Fail 'Additional recovery data remains protected.'}
                 [IO.File]::Delete($markerPath)
             }
+            Reclaim-CompareMetadata $quarantine $item.target $true
             [IO.Directory]::Delete($quarantine,$false)
         }
         Reclaim-Write $done ([string]$record.revision)

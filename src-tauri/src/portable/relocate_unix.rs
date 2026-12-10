@@ -441,6 +441,11 @@ fn erase_reviewed_tree(root:&Path,plan:&Plan,dev:u64,deadline:Instant)->Result<(
     fs::remove_dir(root).map_err(|e|e.to_string())?;
     sync_dir(root.parent().ok_or("Missing recovery parent.")?)
 }
+fn recovery_phase(source:bool,quarantine:bool,pending:bool,moved:bool)->Result<(),String>{
+    if source&&(quarantine||moved)||quarantine&&!pending||moved&&!pending||!source&&!quarantine&&!moved{
+        return Err("Original relocation copy is missing, reappeared or ambiguous.".into());
+    }Ok(())
+}
 pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&str>,catalog:impl Fn()->Result<(),String>)->Result<super::ReclaimPreview,String>{
     let deadline=Instant::now()+Duration::from_secs(180);
     let source_parent=source.parent().ok_or("Missing original parent.")?;
@@ -462,14 +467,16 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     if plan.source!=text(source)?||plan.destination!=text(dest)?||plan.source_url!=url{return Err("Relocation journal does not match the reviewed catalog source.".into());}
     let packages=plan_packages(&plan)?;
     let revision=hash(&raw);
-    let pending=stage.join("reclaim.pending");let done=stage.join("reclaim.done");
+    let pending=stage.join("reclaim.pending");let moved=stage.join("reclaim.moved");let done=stage.join("reclaim.done");
     let receipt=serde_json::to_vec(&(id,url,&revision)).map_err(|e|e.to_string())?;
     if !absent(&done)?{return Err("This relocation copy has already been reclaimed.".into());}
     let recovering=!absent(&pending)?;
     if recovering&&read_bounded(&pending,dest_dev,16384)?!=receipt{return Err("Different recovery authorization exists.".into());}
     let quarantine=source_parent.join(format!(".updainium-reclaim-{}",&key[..32]));
     let source_exists=!absent(source)?;let quarantined=!absent(&quarantine)?;
-    if source_exists&&quarantined||quarantined&&!recovering||!source_exists&&!quarantined&&!recovering{return Err("Original relocation copy is missing or ambiguous.".into());}
+    let renamed=!absent(&moved)?;
+    if renamed&&(!recovering||read_bounded(&moved,dest_dev,16384)?!=receipt){return Err("Invalid recovery move receipt.".into());}
+    recovery_phase(source_exists,quarantined,recovering,renamed)?;
     let old=if source_exists{Some(source)}else if quarantined{Some(quarantine.as_path())}else{None};
     // Validate the native destination manifest before opening its store lock.
     if known_packages(dest,&plan,deadline)?!=packages{return Err("Destination package identities changed.".into());}
@@ -493,6 +500,7 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
         publish(source,&quarantine)?;sync_dir(source_parent)?;
     }
     if !absent(&quarantine)?{
+        if !renamed{write_new(&moved,&receipt)?;sync_dir(&stage)?;}
         check_reclaim_tree(dest,&plan,dest_dev,false,false,deadline)?;
         stopped(dest,&plan,&packages,deadline)?;stopped(&quarantine,&plan,&packages,deadline)?;
         catalog()?;
@@ -502,6 +510,16 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     Ok(preview)
 }
 #[cfg(test)]mod reclaim_tests{use super::*;
+ #[test]fn durable_move_receipt_prevents_replaying_cleanup_against_recreated_source(){
+    assert!(recovery_phase(true,false,false,false).is_ok());
+    assert!(recovery_phase(true,false,true,false).is_ok());
+    assert!(recovery_phase(false,true,true,false).is_ok());
+    assert!(recovery_phase(false,true,true,true).is_ok());
+    assert!(recovery_phase(false,false,true,true).is_ok());
+    assert!(recovery_phase(true,false,true,true).is_err());
+    assert!(recovery_phase(false,false,true,false).is_err());
+    assert!(recovery_phase(false,true,false,false).is_err());
+ }
  #[test]fn reclaim_plan_rejects_duplicate_outside_and_missing_parent_paths(){
     let store=Entry{path:"store".into(),directory:true,mode:0o700,bytes:0,digest:None};
     let file=Entry{path:"store/file".into(),directory:false,mode:0o700,bytes:4,digest:Some("a".repeat(64))};
