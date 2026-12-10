@@ -930,7 +930,7 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
         let owned_id = id.clone();
         let owned_expected = expected.to_owned();
         let owned_token = token.clone();
-        let owned_state=state.clone();
+        let owned_state=(*state).clone();
         let owned_target=sync_target.map(|(directory,account)|(directory.to_path_buf(),account.to_owned()));
         let worker_lease=lease.clone();
         let written = tauri::async_runtime::spawn_blocking(move || {

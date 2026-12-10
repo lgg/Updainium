@@ -13,7 +13,10 @@ let running:Promise<void>|undefined;
 const manual=new ManualSyncGate();
 export function getSyncConfig(){return normalizeSyncConfig(getSettings().plugins.gistSync);}
 export function syncBusy(){return busy;}
-function current(identity:string,attempt:number){const config=getSyncConfig();return attempt===generation&&config&&syncTargetsMain(config,getSettings().mainBackups)&&syncIdentity(config)===identity;}
+function current(identity:string,attempt:number):SyncConfig|null{
+  const config=getSyncConfig();
+  return attempt===generation&&config&&syncTargetsMain(config,getSettings().mainBackups)&&syncIdentity(config)===identity?config:null;
+}
 async function patch(identity:string,attempt:number,changes:Partial<SyncConfig>){
   if(!current(identity,attempt))return;
   await updateSettings(settings=>{

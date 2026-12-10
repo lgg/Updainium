@@ -104,7 +104,7 @@ fn size_within(path:&Path,remaining:&mut u64,entries:&mut usize)->bool{
     let mut pending=vec![(path.to_path_buf(),0u8)];
     while let Some((directory,depth))=pending.pop(){
         if depth>32{return false;}
-        let items=match fs::read_dir(directory){Ok(items)=>items,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>return false};
+        let items=match fs::read_dir(directory){Ok(items)=>items,Err(e) if depth>0&&e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>return false};
         for item in items{
             let Ok(item)=item else{return false;};
             if *entries==0{return false;}*entries-=1;

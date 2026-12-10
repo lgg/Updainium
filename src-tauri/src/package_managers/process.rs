@@ -159,6 +159,8 @@ pub(crate) fn run_contained(mut command:Command,deadline:Instant,cancel:Option<&
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
     if Instant::now()>=deadline{return Err("Package query timed out.".into());}
     monitor()?;
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
+    if Instant::now()>=deadline{return Err("Package query timed out.".into());}
     Ok(status)
 }
 
