@@ -1,5 +1,5 @@
 //! Read only the published Legendary installed-game metadata format.
-use super::{Candidate,local_directory,valid_text,checked_relative_file};
+use super::{Candidate,Scan,local_directory,valid_text,checked_relative_file};
 use serde::{Deserialize,Deserializer,de::{MapAccess,Visitor}};
 use std::{collections::BTreeMap,fmt,path::PathBuf};
 #[derive(Deserialize)]
@@ -26,13 +26,20 @@ impl<'de> Deserialize<'de> for Games{
         d.deserialize_map(Map)
     }
 }
-pub(super) fn candidates(raw:&str)->Result<Vec<Result<Candidate,String>>,String>{
+pub(super) fn candidates(raw:&str,scan:&mut Scan<'_>)->Result<Vec<Result<Candidate,String>>,String>{
     let Games(games)=serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_|"Invalid Legendary installed inventory.")?;
-    Ok(games.into_iter().filter(|(_,game)|!game.is_dlc&&!game.is_preloaded).map(|(id,game)|{
+    let mut rows=Vec::new();
+    for (id,game) in games{
+        if scan.interrupted(){break;}
+        scan.visited+=1;
+        if game.is_dlc||game.is_preloaded{continue;}
+        let result=(||{
         if id!=game.app_name||!valid_text(&id,128)||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')||!valid_text(&game.title,256)||!valid_text(&game.install_path,4096)||game.needs_verification{return Err("Unconfirmed Legendary installation.".into());}
         let path=PathBuf::from(game.install_path);
         local_directory(&path)?;
         checked_relative_file(&path,&game.executable)?;
         Ok(Candidate{product_id:id,name:game.title,path,build:Some(game.version).filter(|v|valid_text(v,256))})
-    }).collect())
+        })();rows.push(result);
+    }
+    Ok(rows)
 }

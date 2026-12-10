@@ -6,6 +6,7 @@ mod epic;
 mod gog;
 mod legendary;
 mod heroic;
+mod itch;
 
 const MAX_ENTRIES:usize=4096;
 const MAX_MANIFEST:u64=512*1024;
@@ -69,16 +70,16 @@ fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
     crate::check_regular_file(&file)
 }
 #[derive(Clone,Copy)]
-enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog}
+enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog,Itch}
 impl Adapter{
     fn parse(id:&str)->Result<Self,String>{
-        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),_=>Err("Unsupported launcher adapter.".into())}
+        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),"itch"=>Ok(Self::Itch),_=>Err("Unsupported launcher adapter.".into())}
     }
     fn check_root(self,root:&Path)->Result<(),String>{
         local_directory(root)?;
         let name=|p:&Path,n:&str|p.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case(n));
         let valid=match self{
-            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog=>true,
+            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog|Self::Itch=>true,
             Self::Legendary=>name(root,"legendary"),
             Self::HeroicEpic=>name(root,"legendary")&&root.parent().is_some_and(|p|name(p,"legendaryConfig")),
             Self::HeroicGog=>name(root,"gog_store"),
@@ -114,15 +115,17 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candi
             Err(_)=>scan.reject(),
         }
     };
-    if matches!(adapter,Adapter::Legendary|Adapter::HeroicEpic|Adapter::HeroicGog){
+    if matches!(adapter,Adapter::Itch){
+        if !scan.interrupted(){scan.visited+=1;let result=itch::candidate(root,scan);insert(result,scan);}
+    }else if matches!(adapter,Adapter::Legendary|Adapter::HeroicEpic|Adapter::HeroicGog){
         if scan.interrupted(){return Ok(vec![]);}
         let raw=read_manifest(&root.join("installed.json"),&mut scan.remaining)?;
         // One bounded manifest per selected directory; validate each returned row.
         let rows=match adapter{
-            Adapter::HeroicGog=>heroic::candidates(&raw,&mut scan.remaining,scan.cancel,scan.deadline)?,
-            _=>legendary::candidates(&raw)?,
+            Adapter::HeroicGog=>heroic::candidates(&raw,scan)?,
+            _=>legendary::candidates(&raw,scan)?,
         };
-        for result in rows{if scan.interrupted(){break;}scan.visited+=1;insert(result,scan);}
+        for result in rows{insert(result,scan);}
     }else{
         let entries=fs::read_dir(root).map_err(|_|"Manifest directory unavailable.")?;
         for entry in entries{

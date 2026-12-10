@@ -12,7 +12,8 @@
     "gog-distribution": "gog-distribution",
     "legendary": "legendary",
     "heroic-epic": "heroic",
-    "heroic-gog": "heroic"
+    "heroic-gog": "heroic",
+    "itch": "itch"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -86,6 +87,10 @@
     "heroic-gog": {
       "label": "Heroic (GOG)",
       "directory": "gog_store"
+    },
+    "itch": {
+      "label": "itch.io (butler receipt)",
+      "directory": "game installation"
     }
   }
 }
