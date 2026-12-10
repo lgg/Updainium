@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {automationTimeAllowed,effectiveAutomationPolicy,patchAutomationPolicy,readAutomationOverride,windowRetryDue} from "../src/lib/automationPolicy.ts";
+import {automationTimeAllowed,effectiveAutomationPolicy,patchAutomationPolicy,readAutomationOverride,windowRetryDue,deferredRetryDue} from "../src/lib/automationPolicy.ts";
 const at=(hour,minute=0)=>new Date(2026,0,5,hour,minute).getTime();
 test("overnight and daytime windows have exact inclusive/exclusive boundaries",()=>{
   const config={policy:{mode:"window"}};
@@ -43,4 +43,14 @@ test("a short window is not starved by an earlier ordinary check",()=>{
   const inside=new Date(2026,0,4,23,51).getTime();
   assert.equal(windowRetryDue(overnight,"app",previous,at(0,1)),true);
   assert.equal(windowRetryDue(overnight,"app",inside,at(0,1)),false);
+});
+
+test("running-app deferral retries are bounded by the most recent discovery attempt",()=>{
+ const now=at(12),deferred=now-3600000;
+ assert.equal(deferredRetryDue(deferred,undefined,now),true);
+ assert.equal(deferredRetryDue(deferred,now-3600000,now),true);
+ assert.equal(deferredRetryDue(deferred,now-60000,now),false);
+ assert.equal(deferredRetryDue(now-3599999,undefined,now),false);
+ for(const invalid of [NaN,Infinity,now+1,"bad"])assert.equal(deferredRetryDue(deferred,invalid,now),false);
+ assert.equal(deferredRetryDue(now+1,undefined,now),false);
 });

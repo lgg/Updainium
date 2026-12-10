@@ -396,3 +396,18 @@ test("native uncertainty finalizes the exact durable attempt",async()=>{
  assert.equal((await manager.downloadAndOpen(item)).reconciliationRequired,true);
  assert.deepEqual(events,["download_release_asset_resilient","journal","portable_install",["attempt",true]]);
 });
+
+test("a managed install is not completed until independent readback confirms it",async()=>{
+ for(const evidence of [true,false,"unavailable"]){
+  const events=[];
+  const manager=createDownloadManager({beginMutation:async()=> "attempt",invoke:async command=>{
+    if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
+    if(command==="portable_install"){events.push("install");return {version:source.version,executable:"app.exe"};}
+    assert.fail(command);
+  },openPath:async()=>assert.fail(),verifyManagedOutcome:async item=>{events.push("readback");assert.equal(item.version,source.version);if(evidence==="unavailable")throw Error("Readback unavailable");return evidence;},onOutcome:async(_s,_k,_f,result)=>events.push(result.ok?"completed":"uncertain")});
+  const result=await manager.downloadAndOpen({...source,portableDirectory:"C:/App",assetName:"app.zip"});
+  assert.equal(result.ok,evidence===true);
+  if(evidence!==true)assert.equal(result.reconciliationRequired,true);
+  assert.deepEqual(events,["install","readback",evidence===true?"completed":"uncertain"]);
+ }
+});

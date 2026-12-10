@@ -47,6 +47,12 @@ export function automationTimeAllowed(raw:unknown,id:string,now=Date.now()):bool
   return start<end?at>=start&&at<end:at>=start||at<end;
 }
 const retryInterval=60*60*1000;
+/** A failed discovery after deferral must also consume the retry interval. */
+export function deferredRetryDue(deferredAt:number,lastAttempt:unknown,now=Date.now()):boolean{
+  if(!Number.isFinite(now)||!Number.isFinite(deferredAt)||deferredAt>now)return false;
+  if(lastAttempt!==undefined&&(typeof lastAttempt!=="number"||!Number.isFinite(lastAttempt)||lastAttempt>now))return false;
+  return now-Math.max(deferredAt,typeof lastAttempt==="number"?lastAttempt:deferredAt)>=retryInterval;
+}
 /** Permit one fresh observation at the beginning of each local window, even
  * if a regular check occurred just before it. Further attempts are hourly.
  * Calendar arithmetic (not subtraction of 24 hours) respects DST changes. */

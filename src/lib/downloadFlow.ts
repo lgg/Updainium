@@ -38,6 +38,7 @@ export type DownloadDependencies = {
   portableRetention?: () => number;
   portableRetentionBudget?:()=>number;
   installedVersion?: (source:TrackedSource)=>string|null|undefined;
+  verifyManagedOutcome?: (source:TrackedSource)=>Promise<boolean>;
   beginMutation?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined)=>Promise<string>;
   onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string)=>Promise<void>|void;
 };
@@ -358,7 +359,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
               ...(dependencies.portableRetentionBudget?{retentionBudgetGib:dependencies.portableRetentionBudget()}:{}),
             });
-              if(!result||result.version!==working.version||!result.executable){
+              if(!result||result.version!==working.version||!result.executable||dependencies.verifyManagedOutcome&&!(await dependencies.verifyManagedOutcome(working))){
                 const error="Managed installation result requires reconciliation.";
                 setState(source.id,{status:"error",error});return {source:working,ok:false,error,reconciliationRequired:true};
               }

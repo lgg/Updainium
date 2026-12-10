@@ -1,7 +1,7 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
-  import {patchAutomationPolicy,windowRetryDue,type AutomationOverride} from "#lib/automationPolicy";
+  import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
@@ -248,6 +248,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   function beginDownloadMutation(source:TrackedSource,kind:OperationKind,from?:string|null):Promise<string>{
     return beginOperationAttempt(source,kind,from,source.portableDirectory?source.version:source.normalizedVersion??source.version);
   }
+  async function verifyManagedInstallOutcome(source:TrackedSource):Promise<boolean>{
+    const began=Date.now();
+    // Query the managed installation after the worker returned, rather than
+    // reporting completion solely from its response or an old observation.
+    await checkInstalled(source);
+    return installedSourceIsCurrent(source)&&installedVersions[source.id]===source.version&&!!portableStates[source.id]?.executable&&
+      !installedCheckErrors.includes(source.id)&&(installedObservedAt[source.id]??0)>=began;
+  }
   async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string) {
     const outcome:OperationOutcome=result.reconciliationRequired?"reconciliation-required":result.ok ? source.trackingOnly||kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
     if(result.ok && source.portableDirectory && kind!=="self-update" && source.normalizedVersion && source.versionExtractionPattern){
@@ -273,6 +281,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   const downloadManager = createDownloadManager({
     installedVersion:installedVersionForComparison,
     beginMutation:beginDownloadMutation,
+    verifyManagedOutcome:verifyManagedInstallOutcome,
     onOutcome:recordDownloadOutcome,
     portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
@@ -421,12 +430,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
     const now=Date.now(),automatic=getSettings().plugins.automaticUpdates;
+    const ids=new Set(sources.map(source=>source.id));
+    for(const id of deferredAutomatic.keys())if(!ids.has(id))deferredAutomatic.delete(id);
     return sources.filter(source=>{
       if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||isIgnored(source))return false;
       const pref=appPreference(source.id),last=attempts?.[source.id];
       const deferred=deferredAutomatic.get(source.id);
       if(deferred&&(deferred.binding!==executionBinding(source)||deferred.offer!==automaticOffer(source)))deferredAutomatic.delete(source.id);
-      const retry=deferred&&deferred.binding===executionBinding(source)&&deferred.offer===automaticOffer(source)&&now>=deferred.at&&now-deferred.at>=60*60*1000;
+      const retry=deferred&&deferred.binding===executionBinding(source)&&deferred.offer===automaticOffer(source)&&deferredRetryDue(deferred.at,last,now);
       return scheduledSourceDue(source,pref,global,last,now)||
         (pref.interval??global)!=="disabled"&&!hasScheduledInstall(source)&&!isSelfPortable(source)&&
         (windowRetryDue(automatic,source.id,last,now)||retry===true)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os,now);
@@ -991,7 +1002,7 @@ const downloadStatusLabel = $derived(
       installed:installedVersions[source.id],installedComplete:nativeInstalledComplete[source.id]===true,updatesComplete:nativeUpdatesComplete[source.id]===true};
   }
   function canReviewNativeAction(source:TrackedSource):boolean{
-    return !pageDisposed&&isSettingsFileValid()&&!anyOperationInFlight()&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
+    return !pageDisposed&&isSettingsFileValid()&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
   }
   function nativeReviewMessage(plan:NativeActionReview):string{
     const {identity,kind,expectedInstalled:installed,target,options}=plan;
@@ -2246,6 +2257,7 @@ const downloadStatusLabel = $derived(
         },
         installedVersion:installedVersionForComparison,
         beginMutation:beginDownloadMutation,
+    verifyManagedOutcome:verifyManagedInstallOutcome,
     onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
@@ -2689,7 +2701,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function verifySource(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight() || verifying) return;
+    if (weeklyRunning||scheduledCheckRunning||!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight() || verifying) return;
     verifying = source.id;
     delete signatureReports[source.id];
     sources = sources.map(item=>sameReleaseAsset(item,source)?{...item,error:""}:item);
@@ -2770,7 +2782,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset): Promise<void> {
-    if (!lifecycleAllowed(source)||!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source) || source.trackingOnly) return;
+    if (weeklyRunning||scheduledCheckRunning||!lifecycleAllowed(source)||!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source) || source.trackingOnly) return;
     const candidate = historicalSource(source,release,asset,platform);
     if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
     if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
@@ -2778,7 +2790,7 @@ const downloadStatusLabel = $derived(
       t("history.confirmInstaller",{version:candidate.version,asset:candidate.assetName});
     if (!(await requestConfirm(description,{title:t("history.heading"),actionLabel:t("history.install")}))) return;
     const current = sources.find(item => item.id === source.id);
-    if (!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
+    if (weeklyRunning||scheduledCheckRunning||!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
         installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source)) return;
     const target = historicalSource(current,release,asset,platform);
     if (!target || isSelfPortable(current)) return;
@@ -2817,6 +2829,7 @@ const downloadStatusLabel = $derived(
     await downloadAndOpen(source,true);
   }
   async function downloadAndOpen(source: TrackedSource,repair=false,automaticFrom?:string): Promise<boolean> {
+    if(!automaticFrom&&(weeklyRunning||scheduledCheckRunning))return false;
     if(automaticFrom&&(!automaticCandidate(getSettings().plugins.automaticUpdates,source,automaticFrom,platform?.os)||installedVersions[source.id]!==automaticFrom||isSelfPortable(source)))return false;
     if(repair&&!canRepairPortable(source))return false;
     if(!repair&&!canInstallOrUpdate(source))return false;
