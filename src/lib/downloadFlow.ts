@@ -41,6 +41,7 @@ export type DownloadResult = {
   source: TrackedSource;
   ok: boolean;
   error?: string;
+  reconciliationRequired?:boolean;
 };
 
 const MAX_RETRIES = 5;
@@ -294,7 +295,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           try {
             if (options.downloadOnly) {
               if (!options.stageOnly) await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
-            } else await dependencies.invoke("portable_install", {
+            } else {
+              const result=await dependencies.invoke<{version?:string|null;executable?:string|null}>("portable_install", {
               directory: working.portableDirectory,
               sourceId: working.id,
               sourceUrl: working.url,
@@ -307,6 +309,11 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
               ...(dependencies.portableRetentionBudget?{retentionBudgetGib:dependencies.portableRetentionBudget()}:{}),
             });
+              if(options.automaticFrom&&(!result||result.version!==working.version||!result.executable)){
+                const error="Managed update result requires reconciliation.";
+                setState(source.id,{status:"error",error});return {source:working,ok:false,error,reconciliationRequired:true};
+              }
+            }
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             setState(source.id, { status: "error", error: message });

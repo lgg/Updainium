@@ -38,7 +38,7 @@ export function sameMajorUpgrade(from:string|null|undefined,to:string):boolean{
   return !!a&&!!b&&a[0]===b[0]&&(b[1]>a[1]||b[1]===a[1]&&b[2]>a[2]);
 }
 export function automaticCandidate(raw:unknown,source:TrackedSource,installed:string|null|undefined,os:string|undefined):boolean{
-  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||source.pinnedVersion||isIgnored(source)||isReleaseBlocked(source)||source.releaseCheckSucceeded!==true||source.releasePrerelease||source.versionExtractionPattern||source.verificationStatus==="failed"||source.hashVerified===false||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256)||!sameMajorUpgrade(installed,source.version))return false;
+  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||source.pinnedVersion||source.ignoredUntil||isIgnored(source)||isReleaseBlocked(source)||source.releaseCheckSucceeded!==true||source.releasePrerelease||source.versionExtractionPattern||source.verificationStatus==="failed"||source.hashVerified===false||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256)||!sameMajorUpgrade(installed,source.version))return false;
   const formats=os==="windows"?/\.zip$/i:os==="linux"?/\.(zip|appimage|tar\.gz)$/i:os==="macos"?/\.(zip|dmg)$/i:null;
   return !!formats&&formats.test(source.assetName);
 }

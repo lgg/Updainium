@@ -272,3 +272,16 @@ test("historical installation verifies the explicitly reviewed artifact rather t
   assert.equal((await manager.downloadAndOpen({...source,version:"1.0.0"},{historical:true})).ok,true);
   assert.deepEqual(seen,[["1.0.0","/tmp/old.msi",source.sha256,true]]);
 });
+
+test("automatic portable update requires native read-back before success",async()=>{
+  const managed={...source,portableDirectory:"C:/apps/a",portableExecutable:"a.exe"};
+  for(const nativeResult of [{version:"1.0.0",executable:"a.exe"},{version:source.version,executable:null}]){
+    const manager=createDownloadManager({installedVersion:()=>"1.0.0",invoke:async(command,args)=>{
+      if(command==="download_release_asset_resilient")return {path:"/tmp/a.zip",sha256:source.sha256,verified:true};
+      if(command==="portable_install"){assert.equal(args.automaticFrom,"1.0.0");return nativeResult;}
+      assert.fail(command);
+    },openPath:async()=>assert.fail("no interactive fallback")});
+    const result=await manager.downloadAndOpen({...managed,assetName:"a.zip"},{automaticFrom:"1.0.0"});
+    assert.equal(result.ok,false);assert.equal(result.reconciliationRequired,true);
+  }
+});

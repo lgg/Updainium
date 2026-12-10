@@ -200,7 +200,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
   }
   async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult) {
-    const outcome:OperationOutcome=result.ok ? source.trackingOnly||kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
+    const outcome:OperationOutcome=result.reconciliationRequired?"reconciliation-required":result.ok ? source.trackingOnly||kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
     if(result.ok && source.portableDirectory && kind!=="self-update" && source.normalizedVersion && source.versionExtractionPattern){
       sources=sources.map(item=>item.id===source.id?{...item,installedNormalization:{tag:source.version,version:source.normalizedVersion!,pattern:source.versionExtractionPattern!,source:source.versionExtractionSource??"tag"}}:item);
     }
@@ -257,6 +257,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
     if(anyOperationInFlight()||scheduledCheckRunning||!installedSourceIsCurrent(source))return;
     if(enabled&&!await requestConfirm(t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm"),{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
+    if(anyOperationInFlight()||scheduledCheckRunning||!installedSourceIsCurrent(source))return;
     try{
       await updateSettings(current=>{
         const item=current.sources.find(item=>item.id===source.id);
@@ -1807,7 +1808,7 @@ const downloadStatusLabel = $derived(
           if(pageDisposed||anyOperationInFlight()||batchBusy)break;
           const source=sources.find(item=>item.id===id);
           const installed=source?installedVersions[id]:undefined;
-          if(!source||!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os))continue;
+          if(!source||!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!hasUpdate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os))continue;
           await downloadAndOpen(source,false,installed);
         }
       }
