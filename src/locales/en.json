@@ -1238,5 +1238,18 @@
     "bytes": "{count} bytes",
     "remove": "Remove selected ({count})",
     "confirm": "Permanently remove only these verified owned leftovers? Retained rollback versions and user data remain protected.\n{paths}"
+  },
+  "portableImport": {
+    "title": "Import a verified existing portable application",
+    "hint": "Compare an existing installation against the exact published release, then install a clean managed copy in a separate empty folder. The original, its settings and extra data are not moved, deleted or copied.",
+    "needsRelease": "Select and download a compatible archive or AppImage with a published checksum in tracking-only mode first.",
+    "original": "Existing installation (for archives, select the directory matching the extracted release)",
+    "destination": "New empty managed directory",
+    "chooseOriginal": "Choose existing installation",
+    "chooseDestination": "Choose empty managed folder",
+    "launch": "Exact executable or bundle path relative to the extracted package",
+    "apply": "Create verified managed copy",
+    "confirm": "Import version {version} from {original} into {destination}? {owned} matching package files will be installed from the verified release; {extra} extra paths stay only in the original. The original is not modified.",
+    "reconcile": "A managed copy was installed at {directory}, but catalog save failed. Reattach the same directory and repository; the original is unchanged. {error}"
   }
 }

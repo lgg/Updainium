@@ -1,8 +1,7 @@
 <script lang="ts">
  import {open,confirm} from "@tauri-apps/plugin-dialog";
  import {onDestroy} from "svelte";
- import type {PortableDiscovery} from "./portableAdoption";
- import {managedReviewKey} from "./managedReview";
+ import {releaseReviewKey,type PortableDiscovery} from "./portableAdoption";
  import {invoke} from "@tauri-apps/api/core";
  import type {TrackedSource} from "./catalog";
  import type {ExistingInstallation} from "./installationLink";
@@ -17,7 +16,7 @@
  let disposed=false;
  let discovered=$state<PortableDiscovery|null>(null),filename=$state(""),depth=$state(2),limit=$state(2500),discoveryRequest=$state<string|null>(null);
  let cancelled=$state(false);
- function binding(){return managedReviewKey(source,"existing-link");}
+ function binding(){return releaseReviewKey(source,"existing-link");}
  let reviewed=$state("");
  const current=$derived(preview!==null&&reviewed===binding());
  async function searchPortable(){

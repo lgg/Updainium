@@ -26,8 +26,9 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
   import PortableAdoption from "#lib/PortableAdoption.svelte";
+  import PortableImport from "#lib/PortableImport.svelte";
   import PortableMove from "#lib/PortableMove.svelte";
-  import type {AdoptionPreview} from "#lib/portableAdoption";
+  import {releaseReviewKey,verifiedImportFormat,type AdoptionPreview,type ImportPreview} from "#lib/portableAdoption";
   import ShortcutManager from "#lib/ShortcutManager.svelte";
   import LeftoverManager from "#lib/LeftoverManager.svelte";
   import {type ExistingInstallation} from "#lib/installationLink";
@@ -2073,8 +2074,10 @@ const downloadStatusLabel = $derived(
   }
 
   async function adoptPortable(source:TrackedSource,preview:AdoptionPreview,executable:string,requestId:string):Promise<void>{
-    if(!source.trackingOnly||source.appIdentifier||platform?.os!=="windows"||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
+    if(platform?.os!=="windows"||verifiedImportFormat(source,"windows")!==".zip"||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
     await withCatalogMutation(async()=>{
+      const latest=sources.find(item=>item.id===source.id);
+      if(!latest||releaseReviewKey(latest,"adoption")!==releaseReviewKey(source,"adoption")||preview.version!==latest.version)throw Error(t("adoption.changed"));
       if(portablePathConflicts(preview.directory,source.id))throw Error(t("portable.folderConflict"));
       const actual=await invoke<AdoptionPreview>("portable_adoption_commit",{requestId,sourceId:source.id,sourceUrl:source.url,directory:preview.directory,revision:preview.revision,executable});
       const patch={portableDirectory:actual.directory,portableExecutable:executable,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:".zip",lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
@@ -2084,6 +2087,24 @@ const downloadStatusLabel = $derived(
       });}catch(e){throw Error(t("adoption.reconcile",{directory:actual.directory,error:messageOf(e)}));}
       sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
       delete installedVersions[source.id];delete installedObservedAt[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
+  }
+
+  async function importPortable(source:TrackedSource,preview:ImportPreview,requestId:string):Promise<void>{
+    const os=platform?.os??"";
+    if(!["linux","macos"].includes(os)||verifiedImportFormat(source,os)!==preview.assetExtension||preview.version!==source.version||!installedSourceIsCurrent(source))throw Error(t("adoption.changed"));
+    await withCatalogMutation(async()=>{
+      const latest=sources.find(item=>item.id===source.id);
+      if(!latest||releaseReviewKey(latest,"import")!==releaseReviewKey(source,"import")||portablePathConflicts(preview.directory,source.id))throw Error(t("adoption.changed"));
+      const actual=await invoke<ImportPreview>("portable_import_commit",{requestId,sourceId:source.id,sourceUrl:source.url,original:preview.originalPath,destination:preview.directory,executable:preview.executable??null,revision:preview.revision});
+      const patch={portableDirectory:actual.directory,portableExecutable:actual.executable??undefined,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:actual.assetExtension,lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
+      try{await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&releaseReviewKey(item,"import")===releaseReviewKey(source,"import")))throw Error(t("adoption.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
+      });}catch(e){throw Error(t("portableImport.reconcile",{directory:actual.directory,error:messageOf(e)}));}
+      sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
     });
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
@@ -3131,7 +3152,8 @@ const downloadStatusLabel = $derived(
           {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#if platform&&["windows","linux","macos"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} withOperation={withCatalogMutation}/>{/key}
-          {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforePreview={()=>persistSources(true)} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
+          {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
+          {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
           <section class="detail-card" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>
