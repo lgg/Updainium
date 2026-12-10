@@ -1,5 +1,5 @@
 use super::is_candidate;
-use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicU64, AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{fs::{self, File, OpenOptions}, io::{Read,Seek,SeekFrom}, path::{Path, PathBuf}, process::{Child,Command,ExitStatus,Stdio}, sync::atomic::{AtomicU64, AtomicBool, Ordering}, time::{Duration, Instant}};
 
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -9,26 +9,30 @@ pub(super) fn find_executable(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, S
         .find(|path| is_candidate(path)).ok_or_else(|| format!("Required local executable {name} was not found."))
 }
 
-pub(crate) struct Capture { path: PathBuf }
+pub(crate) struct Capture { path: PathBuf, file: File }
 impl Capture {
     pub(crate) fn new() -> Result<(Self, File), String> {
         for _ in 0..32 {
             let path = std::env::temp_dir().join(format!("updainium-query-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
+            opts.read(true).write(true).create_new(true);
             #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
             match opts.open(&path) {
-                Ok(file) => return Ok((Self {path},file)),
+                Ok(file) => match file.try_clone(){
+                    Ok(writer)=>return Ok((Self{path,file},writer)),
+                    Err(_)=>{drop(file);let _=fs::remove_file(path);return Err("Could not duplicate private query output handle.".into());}
+                },
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => return Err("Could not create a private package query output file.".into()),
             }
         }
         Err("Could not allocate a package query output file.".into())
     }
-    pub(crate) fn len(&self) -> Result<u64,String> { fs::metadata(&self.path).map(|meta|meta.len()).map_err(|_|"Could not inspect package query output.".into()) }
+    pub(crate) fn len(&self) -> Result<u64,String> { self.file.metadata().map(|meta|meta.len()).map_err(|_|"Could not inspect package query output.".into()) }
     pub(crate) fn read(&self) -> Result<String,String> {
         let mut bytes=Vec::new();
-        File::open(&self.path).and_then(|file| file.take(MAX_OUTPUT+1).read_to_end(&mut bytes)).map_err(|_|"Could not read package query output.")?;
+        let mut file=self.file.try_clone().map_err(|_|"Could not duplicate query output handle.")?;
+        file.seek(SeekFrom::Start(0)).and_then(|_|file.take(MAX_OUTPUT+1).read_to_end(&mut bytes)).map_err(|_|"Could not read package query output.")?;
         if bytes.len() as u64 > MAX_OUTPUT { return Err("Package query output exceeded its size limit.".into()); }
         String::from_utf8(bytes).map_err(|_|"Package manager returned non-UTF-8 output.".into())
     }
@@ -60,33 +64,91 @@ fn capture_command(executable: &Path, args: &[String], deadline: Instant,cancel:
     capture_prepared(native_command(executable,args,structured)?,deadline,cancel)
 }
 
-fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBool>)->Result<(std::process::ExitStatus,Capture,Capture),String>{
+// Native query helpers may spawn interpreters or subprocesses. Own only the
+// group/job created for this invocation; never kill processes by image name.
+#[cfg(windows)]
+struct QueryJob(std::os::windows::io::OwnedHandle);
+#[cfg(windows)]
+impl QueryJob{
+    fn new()->Result<Self,String>{
+        use std::os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{CreateJobObjectW,SetInformationJobObject,JobObjectExtendedLimitInformation,JOBOBJECT_EXTENDED_LIMIT_INFORMATION,JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+        let raw=unsafe{CreateJobObjectW(std::ptr::null(),std::ptr::null())};
+        if raw.is_null(){return Err("Could not allocate native query job.".into());}
+        let handle=unsafe{OwnedHandle::from_raw_handle(raw)};
+        let mut limits=JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe{SetInformationJobObject(handle.as_raw_handle(),JobObjectExtendedLimitInformation,(&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),std::mem::size_of_val(&limits) as u32)}==0{return Err("Could not configure native query job.".into());}
+        Ok(Self(handle))
+    }
+    fn assign(&self,child:&Child)->Result<(),String>{
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        if unsafe{AssignProcessToJobObject(self.0.as_raw_handle(),child.as_raw_handle())}==0{return Err("Could not contain native query process.".into());}Ok(())
+    }
+}
+#[cfg(unix)]
+fn terminate_group(child:&Child){
+    // The unreaped direct child reserves the group ID until wait completes.
+    // Processes that deliberately leave the group are outside this boundary.
+    let pid=child.id() as libc::pid_t;
+    if pid>1{unsafe{libc::kill(-pid,libc::SIGKILL);}}
+}
+#[cfg(unix)]
+fn exited(child:&mut Child)->std::io::Result<Option<ExitStatus>>{
+    // Observe without reaping, so we can terminate remaining group members
+    // before the process ID can be reused by an unrelated process.
+    let mut info:libc::siginfo_t=unsafe{std::mem::zeroed()};
+    let result=unsafe{libc::waitid(libc::P_PID,child.id() as libc::id_t,&mut info,libc::WEXITED|libc::WNOHANG|libc::WNOWAIT)};
+    if result!=0{
+        let error=std::io::Error::last_os_error();
+        if error.kind()==std::io::ErrorKind::Interrupted{return Ok(None);}
+        return Err(error);
+    }
+    if info.si_signo==0{return Ok(None);}
+    terminate_group(child);
+    child.wait().map(Some)
+}
+#[cfg(not(unix))]
+fn exited(child:&mut Child)->std::io::Result<Option<ExitStatus>>{child.try_wait()}
+fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBool>)->Result<(ExitStatus,Capture,Capture),String>{
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Native query cancelled.".into());}
     if Instant::now() >= deadline { return Err("Native query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
     let (stderr, err)=Capture::new()?;
     command.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
-    let mut child=command.spawn().map_err(|_|"Could not start the local package manager.")?;
-    loop {
-        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){
-            let _=child.kill();let _=child.wait();return Err("Package query cancelled.".into());
-        }
-        let exceeded=stdout.len().and_then(|a|stderr.len().map(|b|a.saturating_add(b)>MAX_OUTPUT));
-        let status=child.try_wait();
-        match (exceeded,status) {
-            (Ok(false),Ok(Some(status))) => {
-                if Instant::now()>=deadline{return Err("Package query timed out.".into());}
-                if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
-                return Ok((status,stdout,stderr));
-            }
-            (Ok(false),Ok(None)) if Instant::now()<deadline => std::thread::sleep(Duration::from_millis(40)),
-            (output,status) => {
-                let _=child.kill();
-                let _=child.wait();
-                return Err(if matches!(output,Ok(true)) {"Package query output exceeded its size limit."} else if output.is_err()||status.is_err() {"Could not monitor package manager query."} else {"Package query timed out."}.into());
-            }
-        }
+    #[cfg(unix)]{
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
+    #[cfg(windows)]let job=QueryJob::new()?;
+    let mut child=command.spawn().map_err(|_|"Could not start the local package manager.")?;
+    #[cfg(windows)]if let Err(error)=job.assign(&child){let _=child.kill();let _=child.wait();return Err(error);}
+    let mut reaped=false;
+    let outcome=loop{
+        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){break Err("Package query cancelled.");}
+        if Instant::now()>=deadline{break Err("Package query timed out.");}
+        match stdout.len().and_then(|a|stderr.len().map(|b|a.saturating_add(b))){
+            Ok(n) if n<=MAX_OUTPUT=>(),
+            Ok(_)=>break Err("Package query output exceeded its size limit."),
+            Err(_)=>break Err("Could not monitor package manager query."),
+        }
+        match exited(&mut child){
+            Ok(Some(status))=>{reaped=true;break Ok(status);},
+            Ok(None)=>std::thread::sleep(Duration::from_millis(40)),
+            Err(_)=>break Err("Could not monitor package manager query."),
+        }
+    };
+    #[cfg(windows)]drop(job);
+    if !reaped{
+        #[cfg(unix)]terminate_group(&child);
+        let _=child.kill();let _=child.wait();
+    }
+    let status=outcome?;
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
+    if Instant::now()>=deadline{return Err("Package query timed out.".into());}
+    if stdout.len()?.saturating_add(stderr.len()?)>MAX_OUTPUT{return Err("Package query output exceeded its size limit.".into());}
+    Ok((status,stdout,stderr))
 }
 
 pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<String,String>{
@@ -105,4 +167,35 @@ pub(crate) fn run_raw(executable:&Path,args:&[String],deadline:Instant)->Result<
 pub(crate) fn run_raw_command(command:Command,deadline:Instant)->Result<(Option<i32>,String,String),String>{
     let (status,stdout,stderr)=capture_prepared(command,deadline,None)?;
     Ok((status.code(),stdout.read()?,stderr.read()?))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn capture_reads_the_original_opened_handle(){
+        use std::io::Write;
+        let (capture,mut writer)=Capture::new().unwrap();
+        writer.write_all(b"native output").unwrap();drop(writer);
+        assert_eq!(capture.len().unwrap(),13);
+        assert_eq!(capture.read().unwrap(),"native output");
+        assert_eq!(capture.read().unwrap(),"native output");
+    }
+    #[cfg(unix)]
+    #[test]fn query_cancellation_stops_its_own_subprocess_group(){
+        let path=std::env::temp_dir().join(format!("updainium-query-orphan-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        let mut command=Command::new("/bin/sh");
+        command.args(["-c","(sleep 1; printf orphan > \"$1\") & wait","query-test"]).arg(&path);
+        let result=capture_prepared(command,Instant::now()+Duration::from_millis(150),None);
+        assert!(result.err().unwrap().contains("timed out"));
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!path.exists(),"query child survived its deadline");
+    }
+    #[cfg(unix)]
+    #[test]fn completed_query_does_not_leave_output_writers(){
+        let mut command=Command::new("/bin/sh");
+        command.args(["-c","(sleep 1; printf late) & printf early"]);
+        let (_,stdout,_)=capture_prepared(command,Instant::now()+Duration::from_secs(3),None).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(stdout.read().unwrap(),"early");
+    }
 }
