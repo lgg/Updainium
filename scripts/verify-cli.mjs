@@ -10,7 +10,7 @@ try {
   const run=(...args)=>execFileSync(exe,args,{env,encoding:"utf8",timeout:10000}).trim();
   assert.equal(run("--version"),JSON.parse(readFileSync("package.json","utf8")).version);
   const capabilities=JSON.parse(run("capabilities","--json"));assert.equal(capabilities.apiVersion,1);
-  assert.ok(capabilities.readOnly.includes("managers"));assert.ok(capabilities.readOnly.includes("history"));
+  assert.ok(capabilities.readOnly.includes("managers"));assert.ok(capabilities.readOnly.includes("history"));assert.ok(capabilities.interactive.includes("release-history"));assert.ok(capabilities.interactive.includes("release-review"));
   const catalog=JSON.parse(run("list","--json"));assert.equal(catalog.state,"missing");assert.deepEqual(catalog.apps,[]);
   const managers=JSON.parse(run("managers","--json"));assert.equal(managers.managerContractVersion,1);assert.ok(Array.isArray(managers.managers));assert.ok(managers.managers.every(row=>row.enabled===false));
   const manager=managers.managers.find(row=>row.platformSupported);

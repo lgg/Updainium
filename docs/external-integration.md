@@ -17,6 +17,8 @@ The Windows distribution includes the native console companion **updainium-cli.e
 .\updainium-cli.exe update --id <catalog-id>
 .\updainium-cli.exe rollback --id <catalog-id>
 .\updainium-cli.exe open-folder --id <catalog-id>
+.\updainium-cli.exe release-history --id <catalog-id>
+.\updainium-cli.exe release-review --id <catalog-id> --tag "v1.2.3"
 .\updainium-cli.exe open
 .\updainium-cli.exe library
 .\updainium-cli.exe add https://github.com/webtorrent/webtorrent-desktop
@@ -52,6 +54,8 @@ updainium://action/remove?id=CATALOG_ID
 updainium://action/update?id=CATALOG_ID
 updainium://action/rollback?id=CATALOG_ID
 updainium://action/open-folder?id=CATALOG_ID
+updainium://action/release-history?id=CATALOG_ID
+updainium://action/release-review?json=%7B%22id%22%3A%22CATALOG_ID%22%2C%22tag%22%3A%22v1.2.3%22%7D
 updainium://action/settings
 ```
 
@@ -144,3 +148,7 @@ The GUI's update settings can register a single least-privilege user-session tri
 `updainium-cli local-inventory --json` returns the separate device-local observation collection (schema API version 1), including stable local ID, name, adapter, detected and user-assigned classification, and observation timestamp. All entries report installed state unknown and read-only; no path, native identifier, source URL or execution binding is exposed. These observations are not targets in the interactive tracked-source API.
 
 Tracked-app JSON adds optional `installationOrigin`, `updateAuthority` and `lifecycleAllowed` fields. The latter is a classification restriction only, not a statement that all other action requirements are satisfied. Native actions, managed lifecycle and unattended installation recheck this policy against the current catalog. Cached release installer opening checks the saved source binding; older unbound non-content-addressed cache entries retain the explicit manual opener contract.
+
+### Exact release review
+
+`release-history --id ID` opens the tracked source's paginated history. `release-review --id ID --tag TAG` opens the exact published tag using the provider's by-tag endpoint (no full history scan). Tags are opaque case-sensitive identities, including valid slash and Unicode tags. The GUI verifies the exact returned tag, rejects drafts, displays only compatible validated assets and requires the ordinary historical-install confirmation. The command carries neither a download URL nor an installation authorization. Unsupported providers, native packages, delegated sources and unknown IDs cannot initiate an install through this command. CLI success means dispatch, not successful lookup or installation.

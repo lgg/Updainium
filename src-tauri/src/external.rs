@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +22,7 @@ fn kind(name: &str) -> Option<Kind> {
         "library" | "list" => Kind::Library, "search" => Kind::Search,
         "refresh" => Kind::Refresh, "review" => Kind::Review,
         "launch" => Kind::Launch, "remove" => Kind::Remove, "update"=>Kind::Update, "rollback"=>Kind::Rollback, "open-folder"=>Kind::OpenFolder,
+        "release-history"=>Kind::ReleaseHistory, "release-review"=>Kind::ReleaseReview,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
         "native-install"=>Kind::NativeInstall,"native-update"=>Kind::NativeUpdate,"native-uninstall"=>Kind::NativeUninstall,"native-track"=>Kind::NativeTrack,
         _ => return None,
@@ -67,6 +68,17 @@ pub fn repository_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseReview { id:String,tag:String }
+fn valid_review_tag(tag:&str)->bool{
+    !tag.trim().is_empty()&&tag.len()<=1024&&!matches!(tag,"."|"..")&&!tag.chars().any(char::is_control)
+}
+fn release_review(payload:&str)->Result<ReleaseReview,String>{
+    let value:ReleaseReview=serde_json::from_str(payload).map_err(|_|"Invalid release review.")?;
+    if !valid_id(&value.id)||!valid_review_tag(&value.tag){return Err("Invalid release review identity.".into());}
+    Ok(value)
+}
 impl Action {
     pub fn new(kind: Kind, payload: Option<String>) -> Result<Self, String> {
         let p = payload.as_deref();
@@ -83,9 +95,10 @@ impl Action {
             Kind::Refresh | Kind::Review => {
                 if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
             }
-            Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
+            Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
                 if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
             }
+            Kind::ReleaseReview=>{release_review(p.ok_or("Missing release review.")?)?;}
             Kind::NativeTrack => {
                 let payload=p.ok_or("Missing package identity JSON.")?;
                 let value:serde_json::Value=serde_json::from_str(payload).map_err(|_|"Invalid package identity JSON.")?;
@@ -110,7 +123,7 @@ impl Action {
             Kind::Search => ("search", Some("q")), Kind::Refresh => ("refresh", Some("id")),
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
             Kind::Remove => ("remove", Some("id")), Kind::Update=>("update",Some("id")), Kind::Rollback=>("rollback",Some("id")), Kind::OpenFolder=>("open-folder",Some("id")), Kind::App => ("app", Some("json")),
-            Kind::Apps => ("apps", Some("json")),
+            Kind::Apps => ("apps", Some("json")), Kind::ReleaseHistory=>("release-history",Some("id")), Kind::ReleaseReview=>("release-review",Some("json")),
             Kind::NativeInstall=>("native-install",Some("id")),Kind::NativeUpdate=>("native-update",Some("id")),Kind::NativeUninstall=>("native-uninstall",Some("id")),Kind::NativeTrack=>("native-track",Some("json")),
         };
         let mut uri = Url::parse(&format!("{SCHEME}://action/{name}")).expect("static scheme");
@@ -146,8 +159,8 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     let kind = kind(name).ok_or("Unknown deep-link action.")?;
     let key = match kind {
         Kind::Add => Some("url"), Kind::Search => Some("q"),
-        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
-        Kind::NativeTrack=>Some("json"),
+        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
+        Kind::NativeTrack|Kind::ReleaseReview=>Some("json"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
     };
     let mut args = BTreeMap::new();
@@ -221,8 +234,12 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), None)?)),
         "add" | "install" | "search" =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
+        "release-review" => match rest {
+            [id_flag,id,tag_flag,tag] if id_flag=="--id"&&tag_flag=="--tag"=>Ok(Cli::Interactive(Action::new(Kind::ReleaseReview,Some(serde_json::json!({"id":id,"tag":tag}).to_string()))?)),
+            _=>Err("Use release-review --id ID --tag TAG.".into()),
+        },
         "native-track" if rest.len()==1=>Ok(Cli::Interactive(Action::new(Kind::NativeTrack,Some(rest[0].clone()))?)),
-        "refresh" | "review" | "launch" | "remove" | "update" | "rollback" | "open-folder" | "native-install" | "native-update" | "native-uninstall" => {
+        "refresh" | "review" | "launch" | "remove" | "update" | "rollback" | "open-folder" | "release-history" | "native-install" | "native-update" | "native-uninstall" => {
             let k = kind(verb).unwrap();
             let payload = match rest {
                 [] if matches!(k, Kind::Refresh | Kind::Review) => None,
@@ -270,6 +287,18 @@ mod tests {
         assert!(parse_uri(&format!("updainium://action/search?q={}", "x".repeat(4097))).is_err());
     }
     #[test]
+    fn exact_release_review_is_an_opaque_gui_request(){
+        let args=["release-review","--id","app-1","--tag","release/版本+1"].map(str::to_owned);
+        let Cli::Interactive(action)=parse_cli(&args).unwrap()else{panic!("expected GUI action");};
+        assert_eq!(action.kind,Kind::ReleaseReview);
+        assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
+        assert_eq!(release_review(action.payload.as_deref().unwrap()).unwrap().tag,"release/版本+1");
+        for payload in [r#"{"id":"../x","tag":"v1"}"#,r#"{"id":"app","tag":".."}"#,r#"{"id":"app","tag":"v1","url":"https://evil.example/x"}"#,r#"{"id":"app","tag":"v1","tag":"v2"}"#]{
+            assert!(Action::new(Kind::ReleaseReview,Some(payload.into())).is_err());
+        }
+        assert!(parse_cli(&["release-review","--id","app"].map(str::to_owned)).is_err());
+    }
+    #[test]
     fn cli_contract() {
         let parse = |s: &[&str]| parse_cli(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert_eq!(parse(&["list","--json"]).unwrap(), Cli::Read("list"));
@@ -287,7 +316,7 @@ mod tests {
         assert!(parse(&["managers","--install"]).is_err());
         assert_eq!(parse(&["review","--all"]).unwrap(), Cli::Interactive(Action::new(Kind::Review,None).unwrap()));
         assert!(parse(&["launch"]).is_err());
-        for command in ["update","rollback","open-folder"]{
+        for command in ["update","rollback","open-folder","release-history"]{
             let Cli::Interactive(action)=parse(&[command,"--id","app-1"]).unwrap()else{panic!("expected interactive action");};
             assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
             assert!(parse(&[command,"--all"]).is_err());

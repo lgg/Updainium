@@ -60,7 +60,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
-  import { registerExternalHandler, notifyExternalReady, externalImportUrls, type ExternalAction } from "#lib/externalActions";
+  import { registerExternalHandler, notifyExternalReady, externalImportUrls, externalReleaseReview, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
@@ -107,6 +107,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filter = $state("");
   let showAddSection = $state(false);
   let selectedSourceId = $state<string | null>(null);
+  let historyRequest=$state<{id:string;tag?:string;nonce:number}|null>(null);
+  let historyNonce=0;
   let inventoryReview=$state<{sourceId:string;observation:LocalEntry}|null>(null);
   let editingSourceId = $state<string | null>(null);
   let sourceUrl = $state("");
@@ -1037,6 +1039,7 @@ const downloadStatusLabel = $derived(
     showAddSection = false;
     editingSourceId = null;
     selectedSourceId = null;
+    historyRequest=null;
     clearFilters();
     filter = query;
     primaryView = "all";
@@ -1083,6 +1086,15 @@ const downloadStatusLabel = $derived(
           if (source) selectedSourceId = source.id;
           else if (!sources.some(hasUpdate)) showSnackbar(t("external.noConfirmedUpdates"), 5000);
           break;
+        case "release-history":
+        case "release-review": {
+          const requested=action.kind==="release-review"?externalReleaseReview(action.payload):{id:action.payload??"",tag:undefined};
+          const target=sources.find(item=>item.id===requested.id);
+          if(!target||target.packageIdentity||!platform||!lifecycleAllowed(target)||target.trackingOnly||isSelfPortable(target))throw Error(t("external.rejected"));
+          showLibrary();selectedSourceId=target.id;
+          historyRequest={id:target.id,tag:requested.tag,nonce:++historyNonce};
+          break;
+        }
         case "launch":
           if (!source) throw Error(t("external.unknownApp"));
           showLibrary(); selectedSourceId = source.id;
@@ -3719,8 +3731,8 @@ const downloadStatusLabel = $derived(
           {/if}
           {#if platform}
             <section class="detail-card" aria-label={t("history.heading")}>
-              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource])}
-                <ReleaseHistory source={selectedSource} {platform} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true}
+              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource,historyRequest?.id===selectedSource.id?historyRequest.nonce:null])}
+                <ReleaseHistory source={selectedSource} {platform} initialRequest={historyRequest?.id===selectedSource.id?historyRequest:undefined} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true || !lifecycleAllowed(selectedSource)}
                   onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
               {/key}
             </section>
