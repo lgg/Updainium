@@ -28,3 +28,18 @@ test("lost acknowledgement response does not suppress the next command in the sa
  const consumer=createExternalConsumer({peek:q.peek,ack:async id=>{await q.ack(id);if(fail){fail=false;throw Error("response lost");}},dispatch:async()=>{count++;return true;},onError:()=>{}});
  await consumer.wake();await consumer.wake();assert.equal(count,2);assert.equal(q.normal.length,0);
 });
+
+test("a priority wake during a failed acknowledgement is not lost",async()=>{
+ const q=fixture();q.normal.push(item(1,"remove"),item(2,"review"));
+ let rejectAck,ackStarted;const started=new Promise(resolve=>ackStarted=resolve);
+ let first=true,errors=0;const delivered=[];
+ const consumer=createExternalConsumer({peek:q.peek,ack:async id=>{
+  if(first){first=false;await new Promise((_,reject)=>{rejectAck=reject;ackStarted();});}
+  await q.ack(id);
+ },dispatch:async a=>{delivered.push(a.kind);return true;},onError:()=>errors++});
+ const initial=consumer.wake();await started;
+ q.control.push(item(3,"queue-cancel"));const wake=consumer.wake();
+ rejectAck(Error("ack unavailable"));await Promise.all([initial,wake]);
+ assert.equal(errors,1);assert.deepEqual(delivered,["remove","queue-cancel","review"]);
+ assert.equal(q.normal.length+q.control.length,0);
+});

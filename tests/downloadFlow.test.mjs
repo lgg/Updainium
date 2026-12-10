@@ -411,3 +411,20 @@ test("a managed install is not completed until independent readback confirms it"
   assert.deepEqual(events,["install","readback",evidence===true?"completed":"uncertain"]);
  }
 });
+
+test("cancellation-shaped and checksum-shaped installer IPC errors remain uncertain",async()=>{
+ const cancelled=await createDownloadManager({shouldCancel:()=>true,invoke:async()=>assert.fail(),openPath:async()=>assert.fail()}).downloadAndOpen(source);
+ assert.ok(cancelled.error);
+ for(const message of [cancelled.error,`failed SHA-256 verification. Expected ${"a".repeat(64)}, got ${"b".repeat(64)}.`]){
+  const outcomes=[];
+  const manager=createDownloadManager({invoke:async command=>{
+    if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};
+    assert.fail(command);
+  },openPath:async()=>{throw Error(message);},beginMutation:async()=>"attempt",onOutcome:async(_s,_k,_f,result,id)=>outcomes.push([result.reconciliationRequired,id])});
+  const result=await manager.downloadAndOpen(source);
+  assert.equal(result.ok,false);assert.equal(result.reconciliationRequired,true);
+  assert.equal(result.source.hashVerified,true);
+  assert.equal(manager.getState(source.id).status,"error");
+  assert.deepEqual(outcomes,[[true,"attempt"]]);
+ }
+});

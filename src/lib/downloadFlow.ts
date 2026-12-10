@@ -384,6 +384,14 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           catch(revokeError){message += "; Could not revoke restart consent: "+(revokeError instanceof Error?revokeError.message:String(revokeError));}
         }
 
+        // Once installer IPC has started, even cancellation-shaped or checksum-shaped
+        // errors cannot prove that the external installer made no changes.
+        if (directMutationEntered) {
+          const detail = `The installer downloaded, but its launch outcome could not be confirmed: ${message}`;
+          setState(source.id, { status: "error", error: detail });
+          return { source: { ...working, error: detail }, ok: false, error: detail, reconciliationRequired: true };
+        }
+
         if (message === t("download.cancelled") || getState(source.id).status !== "installing" && cancellationRequested(source.id)) {
           setState(source.id, { status: "idle", error: undefined });
           return { source: { ...working, error: t("download.cancelled") }, ok: false, error: t("download.cancelled") };
@@ -411,7 +419,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           ? `The installer downloaded, but it could not be opened: ${message}`
           : `Could not download the installer: ${message}`;
         setState(source.id, { status: "error", error: detail });
-        return { source: { ...working, error: detail }, ok: false, error: detail,reconciliationRequired:directMutationEntered||undefined };
+        return { source: { ...working, error: detail }, ok: false, error: detail };
       }
     }
   }

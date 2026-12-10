@@ -170,3 +170,9 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 - Missing executable evidence preserves the manifest version for explicit repair but does not publish a fresh healthy observation. Completion/absence checks require matching observed native state, current binding and a timestamp from the new check. History reconciliation rechecks the persisted execution binding inside the settings transaction.
 - Headless direct release checks no longer publish late installed-version observations or mark an unprojectable installed version as freshly confirmed.
 - Added regression tests for superseded equal-signature requests, explicit fresh observations and damaged/missing/healthy managed state. Full frontend/native integration and platform acceptance remain pending; no CI dispatched.
+
+### IPC delivery and outcome audit
+
+- Priority queue wake signals are retained across failed acknowledgements or reads, with no unsolicited retry loop. Already-dispatched commands still deduplicate across the retry.
+- After invoking an external installer, cancellation-like and verification-like IPC errors preserve an uncertain mutation outcome rather than claiming that nothing changed. Cache verification evidence remains independent from the launch outcome.
+- Added regression coverage for concurrent priority wake/ack failure, misleading installer errors, and native installed-version projection (including explicit absence and unavailable/late/unsafe evidence). Native and full integration tests remain pending.

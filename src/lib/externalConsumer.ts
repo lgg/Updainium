@@ -13,9 +13,9 @@ export function createExternalConsumer(deps: {
   // Only the unacknowledged head of each FIFO lane can have been handled.
   const handled=new Map<"control"|"normal",number>();
   async function drain(): Promise<void> {
-    try {
-      while (requested && !stopped) {
-        requested = false;
+    while (requested && !stopped) {
+      requested = false;
+      try {
         while (!stopped) {
           const pending = await deps.peek();
           if (!pending || stopped) break;
@@ -27,10 +27,10 @@ export function createExternalConsumer(deps: {
           await deps.ack(pending.deliveryId);
           handled.delete(lane);
         }
+      } catch (error) {
+        // A wake received during a failed IPC must survive the error.
+        deps.onError(error);
       }
-    } catch (error) {
-      requested = false;
-      deps.onError(error);
     }
   }
   function wake(): Promise<void> {

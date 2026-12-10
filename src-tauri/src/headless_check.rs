@@ -10,6 +10,12 @@ fn version(value:&str)->bool{
     !value.is_empty()&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))&&
         !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
 }
+fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool)->(bool,Option<String>){
+    match installed{
+        Ok(value) if within_deadline&&value.as_deref().is_none_or(version)=>(true,value),
+        _=>(false,None),
+    }
+}
 fn blocked(row:&Value,target:&str)->bool{
     !version_semantics::policy_allows(row,Some(target),true)
 }
@@ -90,15 +96,12 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let latest=row["version"].as_str().unwrap_or("");
     let tag=row["releaseTag"].as_str().unwrap_or(latest);
     let blocked=!version_semantics::policy_allows(row,Some(tag),false);
-    let installed_ok=installed.is_ok()&&Instant::now()<deadline;
-    let installed=if installed_ok{installed.ok().flatten()}else{None};
-    let state=if !installed_ok||blocked{"unknown"}else if let Some(i)=installed.as_deref(){
+    let (installed_confirmed,safe_installed)=confirmed_installed(installed,Instant::now()<deadline);
+    let state=if !installed_confirmed||blocked{"unknown"}else if let Some(i)=safe_installed.as_deref(){
         match version_semantics::compare(latest,i){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
     }else{"not-installed"};
     let safe_latest=Some(latest).filter(|s|version(s)).map(str::to_owned);
-    let safe_installed=installed.as_deref().filter(|s|version(s)).map(str::to_owned);
-    let installed_confirmed=installed_ok&&(installed.is_none()||safe_installed.is_some());
-    let status=if safe_latest.is_none()||!installed_confirmed{"unknown"}else{state};
+    let status=if safe_latest.is_none(){"unknown"}else{state};
     row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
     (status=="unknown",json!({"id":id,"installedVersion":safe_installed,"latestVersion":safe_latest,"updateState":status,"checkedAt":now}))
 }
@@ -198,6 +201,14 @@ mod tests{
         assert!(select(&json!({"version":1,"sources":[{"id":"a"},{"id":"a"}]}),&CheckScope::All).is_err());
         assert!(blocked(&json!({"skippedVersions":["2.0"]}),"2.0"));
         assert!(!version("ghp_secret"));
+    }
+    #[test]fn installed_projection_requires_timely_safe_evidence(){
+        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),true),(true,Some("1.2.3".into())));
+        assert_eq!(confirmed_installed(Ok(None),true),(true,None));
+        assert_eq!(confirmed_installed(Ok(None),false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("ghp_secret".into())),true),(false,None));
+        assert_eq!(confirmed_installed(Err("native unavailable".into()),true),(false,None));
     }
     #[test]fn writer_lease_is_exclusive_and_released(){
         let path=std::env::temp_dir().join(format!("updainium-writer-{}-{}",std::process::id(),external_store::now_ms()));
