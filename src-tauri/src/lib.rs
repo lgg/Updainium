@@ -383,6 +383,8 @@ pub fn run() {
             portable::portable_rollback,
             portable::portable_open_folder,
             portable::portable_relocate,
+            portable::portable_reclaim_preview,
+            portable::portable_reclaim_commit,
             portable::portable_uninstall,
             portable::portable_launch,
             open_in_editor,

@@ -194,14 +194,14 @@ fn launch_evidence(root:&Path,launch:&str,deadline:Instant)->Result<(),String>{
     Ok(())
 }
 #[cfg(target_os="macos")]
-fn running(root:&Path)->Result<bool,String>{
+pub(super) fn running(root:&Path)->Result<bool,String>{
     let tool=["/usr/sbin/lsof","/usr/bin/lsof"].iter().map(|s|Path::new(*s)).find(|p|p.is_file()).ok_or("Native open-file inspection unavailable.")?;
     let out=crate::package_managers::query::run(tool,&["-t".into(),"+D".into(),path_text(root)?.into()],Instant::now()+Duration::from_secs(8),true,None)?;
     if out.lines().filter(|l|!l.trim().is_empty()).any(|l|l.trim().parse::<u32>().is_err()){return Err("Open-file inventory is incomplete.".into());}
     Ok(!out.trim().is_empty())
 }
 #[cfg(target_os="linux")]
-fn running(root:&Path)->Result<bool,String>{
+pub(super) fn running(root:&Path)->Result<bool,String>{
     let deadline=Instant::now()+Duration::from_secs(5);let mut unknown=false;let user=uid()?;
     for (count,item) in fs::read_dir("/proc").map_err(|_|"Process inventory unavailable.")?.enumerate(){
         if count>32768||Instant::now()>=deadline{return Err("Process inventory incomplete.".into());}

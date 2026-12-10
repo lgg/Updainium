@@ -433,6 +433,65 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is unavailable on this platform.".into())}
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ReclaimPreview{original_path:String,bytes:u64,files:usize,revision:String,recovering:bool}
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,original:String,revision:Option<String>)->Result<ReclaimPreview,String>{
+    use tauri::Manager;
+    use std::path::Path;
+    if !crate::external::valid_id(&id){return Err("Invalid tracked application identity.".into());}
+    crate::external::repository_url(&url)?;
+    ensure_not_current_directory(&directory)?;ensure_not_current_directory(&original)?;
+    #[cfg(target_os="linux")]
+    let (source,dest)=(appimage::directory(&original,false)?,appimage::directory(&directory,false)?);
+    #[cfg(target_os="macos")]
+    let (source,dest)=(unix_archive::directory(&original,false)?,unix_archive::directory(&directory,false)?);
+    let overlaps=|a:&Path,b:&Path|{
+        #[cfg(target_os="macos")]
+        let (a,b)=(a.to_string_lossy().to_lowercase(),b.to_string_lossy().to_lowercase());
+        #[cfg(target_os="macos")]
+        let (a,b)=(Path::new(&a),Path::new(&b));
+        a==b||a.starts_with(b)||b.starts_with(a)
+    };
+    if overlaps(&source,&dest){return Err("Original and current installation paths overlap.".into());}
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    if overlaps(&config,&source)||overlaps(&config,&dest){return Err("Relocation paths overlap application configuration.".into());}
+    let catalog=||->Result<(),String>{
+        let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+        let data:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        let rows=data["sources"].as_array().ok_or("Invalid catalog.")?;
+        let mut found=false;
+        for row in rows{
+            if row["id"].as_str()==Some(id.as_str()){
+                if found||row["url"].as_str()!=Some(url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["trackingOnly"].as_bool()==Some(true){return Err("Current catalog binding changed.".into());}
+                found=true;
+            }else if let Some(path)=row["portableDirectory"].as_str(){
+                if overlaps(Path::new(path),&source)||overlaps(Path::new(path),&dest){return Err("Relocation paths overlap another tracked installation.".into());}
+            }
+        }
+        if !found{return Err("Tracked application is unavailable.".into());}Ok(())
+    };
+    catalog()?;
+    let source_lock=directory_lock(&original)?;let dest_lock=directory_lock(&directory)?;
+    let _src=source_lock.try_lock().map_err(|_|"Original directory is busy.")?;
+    let _dst=dest_lock.try_lock().map_err(|_|"Current directory is busy.")?;
+    relocate_unix::reclaim(&source,&dest,&id,&url,revision.as_deref(),catalog)
+}
+#[tauri::command]
+pub async fn portable_reclaim_preview(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,original:String)->Result<ReclaimPreview,String>{
+    #[cfg(any(target_os="linux",target_os="macos"))]{
+        tauri::async_runtime::spawn_blocking(move||reclaim_operation(app,source_id,source_url,directory,original,None)).await.map_err(|_|"Recovery review worker failed.".to_owned())?
+    }
+    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original);Err("Verified relocation reclamation is unavailable on this platform.".into())}
+}
+#[tauri::command]
+pub async fn portable_reclaim_commit(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,original:String,revision:String)->Result<(),String>{
+    #[cfg(any(target_os="linux",target_os="macos"))]{
+        tauri::async_runtime::spawn_blocking(move||reclaim_operation(app,source_id,source_url,directory,original,Some(revision)).map(|_|())).await.map_err(|_|"Recovery cleanup worker failed; review the original path again.".to_owned())?
+    }
+    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original,revision);Err("Verified relocation reclamation is unavailable on this platform.".into())}
+}
 #[tauri::command]
 pub async fn portable_open_folder(directory: String, source_id: String, source_url: String) -> Result<(), String> {
     #[cfg(windows)]

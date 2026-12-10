@@ -273,3 +273,180 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
         fs::remove_dir_all(base).unwrap();
     }
 }
+
+fn digest_shape(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+fn plan_packages(plan:&Plan)->Result<HashSet<String>,String>{
+    if plan.schema!=1||plan.entries.is_empty()||plan.entries.len()>MAX_ENTRIES||!digest_shape(&plan.source_digest)||!digest_shape(&plan.target_digest){return Err("Invalid relocation plan.".into());}
+    let mut dirs=HashSet::new();let mut packages=HashSet::new();let mut prior=None;let mut total=0u64;
+    let store=Path::new(&plan.store);
+    for e in &plan.entries{
+        let path=Path::new(&e.path);
+        if safe_relative(path)?!=e.path||!path.starts_with(store)||prior.is_some_and(|p:&str|p>=e.path.as_str())||
+           e.mode&!0o777!=0||e.mode&0o022!=0||e.directory&&(e.bytes!=0||e.digest.is_some())||
+           !e.directory&&!e.digest.as_deref().is_some_and(digest_shape){return Err("Invalid relocation entry evidence.".into());}
+        prior=Some(e.path.as_str());
+        if path==store{
+            if !e.directory{return Err("Invalid package store evidence.".into());}
+        }else{
+            let parent=path.parent().ok_or("Missing package parent.")?;
+            if !dirs.contains(parent){return Err("Missing parent in relocation plan.".into());}
+            if parent==store{packages.insert(text(Path::new(path.file_name().ok_or("Invalid package name.")?))?.to_owned());}
+        }
+        if e.directory{dirs.insert(path);}
+        total=total.checked_add(e.bytes).filter(|n|*n<=MAX_BYTES).ok_or("Relocation plan size exceeds limit.")?;
+    }
+    if packages.is_empty()||packages.contains("lock"){return Err("No verified package evidence.".into());}Ok(packages)
+}
+fn check_reclaim_tree(root:&Path,plan:&Plan,dev:u64,original:bool,partial:bool,deadline:Instant)->Result<Vec<Entry>,String>{
+    #[cfg(target_os="linux")]
+    super::appimage::reject_nested_mounts(root)?;
+    directory(root,dev)?;
+    let names=names(root,3)?;
+    let marker=root.join(&plan.marker);let store=root.join(&plan.store);
+    if !names.iter().all(|n|n==&plan.marker||n==&plan.store)||!partial&&names.len()!=2{return Err("Unexpected or missing relocation tree data.".into());}
+    let digest=if original{&plan.source_digest}else{&plan.target_digest};
+    if !absent(&marker)?{
+        if &hash(&read_bounded(&marker,dev,8*1024*1024)?)!=digest{return Err("Relocation manifest changed.".into());}
+    }else if !partial||!absent(&store)?{return Err("Relocation manifest is missing.".into());}
+    let actual=inventory(root,&plan.store,dev,deadline)?;
+    if if partial{!subset(&actual,&plan.entries)}else{actual!=plan.entries}{return Err("Relocation copy contains changed, missing or additional data.".into());}
+    Ok(actual)
+}
+fn reclaim_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::File>,String>{
+    let folder=root.join(store);
+    if absent(&folder)?{return Ok(None);}
+    directory(&folder,dev)?;
+    let path=folder.join("lock");
+    let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(|e|e.to_string())?;
+    let m=meta(&path,dev)?;
+    if !m.is_file()||m.len()!=0{return Err("Unexpected native operation lock contents.".into());}
+    no_extra_metadata(&file,&m)?;
+    file.try_lock().map_err(|_|"Another native portable operation is active.")?;
+    Ok(Some(file))
+}
+fn stopped(root:&Path,plan:&Plan,packages:&HashSet<String>,deadline:Instant)->Result<(),String>{
+    for name in packages{
+        check(deadline)?;
+        let path=root.join(&plan.store).join(name);
+        if absent(&path)?{continue;}
+        let running=match plan.marker.as_str(){
+            #[cfg(target_os="linux")]
+            ".updainium-appimage.json"=>super::appimage::running(&path)?,
+            ".updainium-archive.json"=>super::unix_archive::running(&path)?,
+            _=>return Err("Unsupported managed relocation source.".into()),
+        };
+        if running{return Err("Close original and destination packages before reclaiming files.".into());}
+    }Ok(())
+}
+fn known_packages(dest:&Path,plan:&Plan,deadline:Instant)->Result<HashSet<String>,String>{
+    let raw=text(dest)?;
+    let paths:Vec<PathBuf>=match plan.marker.as_str(){
+        #[cfg(target_os="linux")]
+        ".updainium-appimage.json" if plan.store==".updainium-appimage-packages"=>{
+            let info=super::appimage::storage_info(raw,&plan.source_url)?;
+            if !info.packages.iter().any(|p|p.active){return Err("Destination no longer has an active package.".into());}
+            info.packages.into_iter().map(|p|p.path).collect()
+        },
+        ".updainium-archive.json" if plan.store==".updainium-archive-packages"=>{
+            let info=super::unix_archive::storage_info(raw,&plan.source_url,deadline)?;
+            if !info.packages.iter().any(|p|p.active){return Err("Destination no longer has an active package.".into());}
+            info.packages.into_iter().map(|p|p.path).collect()
+        },
+        _=>return Err("Unsupported relocation journal.".into()),
+    };
+    paths.into_iter().map(|path|path.file_name().and_then(|v|v.to_str()).map(str::to_owned).ok_or("Invalid retained package name.".into())).collect()
+}
+fn erase_reviewed_tree(root:&Path,plan:&Plan,dev:u64,deadline:Instant)->Result<(),String>{
+    let actual=check_reclaim_tree(root,plan,dev,true,true,deadline)?;
+    for e in actual.iter().rev(){
+        check(deadline)?;
+        if e.path==plan.store{continue;}
+        let path=root.join(&e.path);
+        for ancestor in path.ancestors().skip(1).take_while(|p|p.starts_with(root)){directory(ancestor,dev)?;}
+        if inspect(&path,root,dev,deadline)?!=*e{return Err("Reviewed recovery file changed during cleanup.".into());}
+        if e.directory{fs::remove_dir(&path)}else{fs::remove_file(&path)}.map_err(|e|e.to_string())?;
+    }
+    let store=root.join(&plan.store);
+    if !absent(&store)?{
+        directory(&store,dev)?;
+        let lock=store.join("lock");
+        if !absent(&lock)?{
+            if !read_bounded(&lock,dev,0)?.is_empty(){return Err("Operation lock changed.".into());}
+            fs::remove_file(&lock).map_err(|e|e.to_string())?;
+        }
+        fs::remove_dir(&store).map_err(|e|e.to_string())?;
+    }
+    let marker=root.join(&plan.marker);
+    if !absent(&marker)?{
+        if hash(&read_bounded(&marker,dev,8*1024*1024)?)!=plan.source_digest{return Err("Original manifest changed.".into());}
+        fs::remove_file(&marker).map_err(|e|e.to_string())?;
+    }
+    fs::remove_dir(root).map_err(|e|e.to_string())?;
+    sync_dir(root.parent().ok_or("Missing recovery parent.")?)
+}
+pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&str>,catalog:impl Fn()->Result<(),String>)->Result<super::ReclaimPreview,String>{
+    let deadline=Instant::now()+Duration::from_secs(180);
+    let source_parent=source.parent().ok_or("Missing original parent.")?;
+    let dest_parent=dest.parent().ok_or("Missing destination parent.")?;
+    if source==dest||source.starts_with(dest)||dest.starts_with(source)||fs::canonicalize(source_parent).map_err(|e|e.to_string())?!=source_parent||
+       fs::canonicalize(dest).map_err(|e|e.to_string())?!=dest{return Err("Relocation paths changed.".into());}
+    let source_dev=fs::metadata(source_parent).map_err(|e|e.to_string())?.dev();
+    let dest_dev=fs::metadata(dest).map_err(|e|e.to_string())?.dev();
+    directory(source_parent,source_dev)?;directory(dest_parent,dest_dev)?;
+    let key=hash(format!("{}\0{}",text(source)?,text(dest)?).as_bytes());
+    let stage=dest_parent.join(format!(".updainium-move-{}",&key[..32]));
+    directory(&stage,dest_dev)?;
+    let raw=read_bounded(&stage.join("plan.json"),dest_dev,MAX_PLAN)?;
+    let plan:Plan=serde_json::from_slice(&raw).map_err(|_|"Invalid relocation journal.")?;
+    if plan.source!=text(source)?||plan.destination!=text(dest)?||plan.source_url!=url{return Err("Relocation journal does not match the reviewed catalog source.".into());}
+    let packages=plan_packages(&plan)?;
+    let revision=hash(&raw);
+    let pending=stage.join("reclaim.pending");let done=stage.join("reclaim.done");
+    let receipt=serde_json::to_vec(&(id,url,&revision)).map_err(|e|e.to_string())?;
+    if !absent(&done)?{return Err("This relocation copy has already been reclaimed.".into());}
+    let recovering=!absent(&pending)?;
+    if recovering&&read_bounded(&pending,dest_dev,16384)?!=receipt{return Err("Different recovery authorization exists.".into());}
+    let quarantine=source_parent.join(format!(".updainium-reclaim-{}",&key[..32]));
+    let source_exists=!absent(source)?;let quarantined=!absent(&quarantine)?;
+    if source_exists&&quarantined||quarantined&&!recovering||!source_exists&&!quarantined&&!recovering{return Err("Original relocation copy is missing or ambiguous.".into());}
+    let old=if source_exists{Some(source)}else if quarantined{Some(quarantine.as_path())}else{None};
+    // Validate the native destination manifest before opening its store lock.
+    if known_packages(dest,&plan,deadline)?!=packages{return Err("Destination package identities changed.".into());}
+    let _dst=reclaim_lock(dest,&plan.store,dest_dev)?.ok_or("Destination store is missing.")?;
+    if known_packages(dest,&plan,deadline)?!=packages{return Err("Destination package identities changed.".into());}
+    check_reclaim_tree(dest,&plan,dest_dev,false,false,deadline)?;
+    let _src=if let Some(old)=old{reclaim_lock(old,&plan.store,source_dev)?}else{None};
+    let entries=if let Some(old)=old{check_reclaim_tree(old,&plan,source_dev,true,quarantined,deadline)?}else{vec![]};
+    stopped(dest,&plan,&packages,deadline)?;
+    if let Some(old)=old{stopped(old,&plan,&packages,deadline)?;}
+    catalog()?;
+    let preview=super::ReclaimPreview{original_path:text(source)?.into(),bytes:entries.iter().map(|e|e.bytes).sum(),files:entries.iter().filter(|e|!e.directory).count(),revision:revision.clone(),recovering};
+    let Some(expected)=expected else{return Ok(preview);};
+    if expected!=revision{return Err("Relocation journal changed; review again.".into());}
+    if !recovering{write_new(&pending,&receipt)?;sync_dir(&stage)?;}
+    if source_exists{
+        check_reclaim_tree(source,&plan,source_dev,true,false,deadline)?;
+        stopped(source,&plan,&packages,deadline)?;
+        catalog()?;
+        publish(source,&quarantine)?;sync_dir(source_parent)?;
+    }
+    if !absent(&quarantine)?{
+        check_reclaim_tree(dest,&plan,dest_dev,false,false,deadline)?;
+        stopped(dest,&plan,&packages,deadline)?;stopped(&quarantine,&plan,&packages,deadline)?;
+        catalog()?;
+        erase_reviewed_tree(&quarantine,&plan,source_dev,deadline)?;
+    }
+    write_new(&done,&receipt)?;sync_dir(&stage)?;
+    Ok(preview)
+}
+#[cfg(test)]mod reclaim_tests{use super::*;
+ #[test]fn reclaim_plan_rejects_duplicate_outside_and_missing_parent_paths(){
+    let store=Entry{path:"store".into(),directory:true,mode:0o700,bytes:0,digest:None};
+    let file=Entry{path:"store/file".into(),directory:false,mode:0o700,bytes:4,digest:Some("a".repeat(64))};
+    let mut p=Plan{schema:1,source:"/old".into(),destination:"/new".into(),source_url:"https://github.com/a/b".into(),marker:"marker".into(),store:"store".into(),source_digest:"a".repeat(64),target_digest:"b".repeat(64),entries:vec![store.clone(),file.clone()]};
+    assert_eq!(plan_packages(&p).unwrap(),HashSet::from(["file".into()]));
+    p.entries.push(file.clone());assert!(plan_packages(&p).is_err());
+    p.entries=vec![store.clone(),Entry{path:"store/missing/file".into(),..file.clone()}];assert!(plan_packages(&p).is_err());
+    p.entries=vec![store,Entry{path:"other/file".into(),..file}];assert!(plan_packages(&p).is_err());
+ }
+}

@@ -106,6 +106,9 @@ pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
     if mounts.iter().any(|m|m.point.starts_with(&path)){return Err("A managed installation cannot contain a mount point.".into());}
     Ok(path)
 }
+pub(super) fn reject_nested_mounts(root:&Path)->Result<(),String>{
+    if mount_inventory()?.iter().any(|m|m.point.starts_with(root)){return Err("Cleanup cannot traverse a mount point.".into());}Ok(())
+}
 pub(super) fn validate_root(raw:&str)->Result<String,String>{
     let root=directory(raw,false)?;
     if !root.is_dir()||root.join(MARKER).exists()||root.join(super::unix_archive::MARKER).exists(){return Err("Choose an existing application root outside managed apps.".into());}
@@ -197,7 +200,7 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
     }
     promote(m,p.package,p.retention);trim_budget(m,store,p.budget_gib);write_manifest(root,m)
 }
-fn running(path:&Path)->Result<bool,String>{
+pub(super) fn running(path:&Path)->Result<bool,String>{
     let uid=user_id()?;let expected=path_text(path)?.as_bytes();let deadline=Instant::now()+Duration::from_secs(5);let mut unknown=false;
     for (count,item) in fs::read_dir("/proc").map_err(|_|"Process inventory unavailable.")?.enumerate(){
         if count>32768||Instant::now()>=deadline{return Err("Process inventory incomplete.".into());}
