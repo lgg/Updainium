@@ -190,6 +190,11 @@ pub async fn get_running_app_state(
                 is_self: true,
             });
         }
+        if let Some(id)=app_identifier.as_deref(){
+            if crate::get_installed_app_version_inner(id.to_owned(),None)?.is_none(){
+                return Ok(RunningAppState{running:false,launch_path:None,is_self:false});
+            }
+        }
         running_state(&name, app_identifier.as_deref())
     })
     .await
@@ -230,7 +235,9 @@ fn exact_linux_launch_path(name:&str,identifier:&str,hint:Option<&str>)->Result<
     let path=fs::canonicalize(path).map_err(|_|"Native executable unavailable.")?;
     crate::check_regular_file(&path)?;
     let raw=path.to_str().ok_or("Invalid native executable path.")?.to_owned();
-    if crate::direct_linux::identify_path(&path)?!=identifier{return Err("Native executable ownership does not match the tracked identifier.".into());}
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let canonical=crate::direct_linux::canonical_installed_id(identifier,deadline)?;
+    if crate::direct_linux::identify_path_until(&path,deadline)?!=canonical{return Err("Native executable ownership does not match the tracked identifier.".into());}
     Ok(raw)
 }
 #[tauri::command]
@@ -323,24 +330,24 @@ pub async fn open_installed_app(
     .map_err(|error| error.to_string())?
 }
 
-fn running_state(app_name: &str, #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app_identifier: Option<&str>) -> Result<RunningAppState, String> {
+fn running_state(app_name: &str, app_identifier: Option<&str>) -> Result<RunningAppState, String> {
     #[cfg(target_os = "macos")]
     {
         return running_macos(app_name, app_identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return running_windows(app_name);
+        return running_windows(app_name,app_identifier);
     }
     #[cfg(target_os = "linux")]
     {
-        return running_linux(app_name);
+        return running_linux(app_name,app_identifier);
     }
     #[allow(unreachable_code)]
     Err("App state detection is not supported on this operating system.".into())
 }
 
-fn quit_app(app_name: &str, #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app_identifier: Option<&str>) -> Result<bool, String> {
+fn quit_app(#[cfg_attr(windows,allow(unused_variables))] app_name: &str, app_identifier: Option<&str>) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         return quit_macos(app_name, app_identifier);
@@ -398,16 +405,17 @@ fn parse_ps_rows(output: &str) -> Vec<PsProcess> {
 #[cfg(any(target_os = "macos", test))]
 fn bundle_matches_command(command: &str, bundle_path: &str) -> bool {
     command
-        .to_lowercase()
-        .contains(&format!("{}/Contents/", bundle_path.trim_end_matches('/')).to_lowercase())
+        .to_ascii_lowercase()
+        .starts_with(&format!("{}/Contents/", bundle_path.trim_end_matches('/')).to_ascii_lowercase())
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn bundle_from_command(command: &str) -> Option<String> {
-    let haystack = command.to_lowercase();
-    let index = haystack.find(".app/contents")? + ".app".len();
-    let start = haystack[..index].find('/')?;
-    Some(command[start..index].to_owned())
+    if !command.starts_with('/') {return None;}
+    // ASCII folding preserves UTF-8 byte offsets when extracting the bundle.
+    let haystack = command.to_ascii_lowercase();
+    let index = haystack.find(".app/contents/")? + ".app".len();
+    Some(command[..index].to_owned())
 }
 
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -570,6 +578,8 @@ mod tests {
             Some("/Applications/Foo.app".to_owned())
         );
         assert_eq!(bundle_from_command("/usr/bin/plain"), None);
+        assert_eq!(bundle_from_command("/Applications/İ.app/Contents/MacOS/İ"),Some("/Applications/İ.app".into()));
+        assert!(!bundle_matches_command("/usr/bin/cat /Applications/Foo.app/Contents/MacOS/Foo","/Applications/Foo.app"));
     }
 
     #[test]
@@ -663,17 +673,12 @@ mod platform {
         let mut running = false;
         let mut launch_path = None;
         let mut pids = Vec::new();
-        let Ok(rows) = Command::new("ps")
-            .args(["axww", "-o", "pid=,command="])
-            .output()
-            .map(|output| parse_ps_rows(&String::from_utf8_lossy(&output.stdout)))
-        else {
-            return Err("Could not list running processes with ps.".into());
-        };
+        let raw=crate::package_managers::query::run(Path::new("/bin/ps"),&["axww".into(),"-o".into(),"pid=,command=".into()],Instant::now()+Duration::from_secs(10),false,None)?;
+        let rows=parse_ps_rows(&raw);
         for (pid, command) in rows {
             let mut matched = bundles
                 .iter()
-                .find(|bundle| bundle_matches_command(&command, bundle))
+                .find(|bundle| if allow_name_fallback{bundle_matches_command(&command,bundle)}else{command.starts_with(&format!("{}/Contents/",bundle.trim_end_matches('/')))})
                 .cloned();
             if matched.is_none() && allow_name_fallback {
                 matched = bundle_from_command(&command).filter(|bundle| {
@@ -823,8 +828,11 @@ mod platform {
         Ok(windows_rows_from_output(&output))
     }
 
-    pub(super) fn running(process_name: &str) -> Result<RunningAppState, String> {
-        let rows = running_rows(process_name)?;
+    pub(super) fn running(process_name: &str,identifier:Option<&str>) -> Result<RunningAppState, String> {
+        let rows = match identifier{
+            Some(id)=>exact_processes(&exact_native_launch_path(id)?,false)?,
+            None=>running_rows(process_name)?,
+        };
         let launch_path = rows
             .iter()
             .find_map(|(_, path)| (!path.is_empty()).then(|| path.clone()));
@@ -911,7 +919,10 @@ mod platform {
         let mut pids = Vec::new();
         let entries = std::fs::read_dir("/proc")
             .map_err(|error| format!("Could not read /proc to find running apps: {error}"))?;
-        for entry in entries.flatten() {
+        let deadline=Instant::now()+Duration::from_secs(5);
+        for (index,entry) in entries.enumerate() {
+            if index>=65536||Instant::now()>=deadline{return Err("Process inventory exceeded its budget.".into());}
+            let entry=entry.map_err(|_|"Process inventory incomplete.")?;
             let file_name = entry.file_name();
             let Ok(pid) = file_name.to_string_lossy().parse::<u32>() else {
                 continue;
@@ -919,9 +930,14 @@ mod platform {
             if pid == own_pid || pid <= 1 {
                 continue;
             }
-            let argv0 = std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
-                .ok()
-                .and_then(|cmdline| cmdline.split('\0').next().map(|command| command.to_owned()));
+            let argv0 = (||{
+                use std::io::Read;
+                let file=std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+                let mut raw=Vec::new();
+                file.take(4097).read_to_end(&mut raw).ok()?;
+                let end=raw.iter().position(|v|*v==0)?;
+                String::from_utf8(raw[..end].to_vec()).ok()
+            })();
             let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
             let mut candidates: Vec<String> = argv0
                 .as_deref()
@@ -963,6 +979,7 @@ mod platform {
         // No basename-only signals or PID-reuse races on supported kernels.
         let mut handles=Vec::new();
         let deadline=Instant::now()+QUIT_TIMEOUT;
+        let canonical=crate::direct_linux::canonical_installed_id(identifier,deadline)?;
         if state.pids.len()>128{return Err("Too many matching processes; close the application manually.".into());}
         for pid in &state.pids{
             if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget; close the application manually.".into());}
@@ -972,7 +989,7 @@ mod platform {
             let root=format!("/proc/{pid}");
             if fs::metadata(&root).map_err(|_|"Process changed.")?.uid()!=unsafe{libc::geteuid()}{return Err("Matching process belongs to another user.".into());}
             let path=fs::read_link(format!("{root}/exe")).map_err(|_|"Process executable unavailable.")?;
-            if !path.is_absolute()||crate::direct_linux::identify_path_until(&path,deadline)?!=identifier{return Err("Matching process ownership is not exact; close the application manually.".into());}
+            if !path.is_absolute()||crate::direct_linux::identify_path_until(&path,deadline)?!=canonical{return Err("Matching process ownership is not exact; close the application manually.".into());}
             handles.push(fd);
         }
         if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget; close the application manually.".into());}
@@ -982,8 +999,21 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn running(process_name: &str) -> Result<RunningAppState, String> {
+    pub(super) fn running(process_name: &str,identifier:Option<&str>) -> Result<RunningAppState, String> {
         let state = detect(process_name)?;
+        if let Some(id)=identifier.filter(|_|state.running){
+            use std::{fs,os::unix::fs::MetadataExt};
+            let deadline=Instant::now()+QUIT_TIMEOUT;
+            let canonical=crate::direct_linux::canonical_installed_id(id,deadline)?;
+            if state.pids.len()>128{return Err("Matching process inventory is ambiguous.".into());}
+            for pid in &state.pids{
+                if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget.".into());}
+                let root=format!("/proc/{pid}");
+                if fs::metadata(&root).map_err(|_|"Process changed.")?.uid()!=unsafe{libc::geteuid()}{return Err("Matching process belongs to another user.".into());}
+                let path=fs::read_link(format!("{root}/exe")).map_err(|_|"Process executable unavailable.")?;
+                if crate::direct_linux::identify_path_until(&path,deadline)?!=canonical{return Err("Matching process does not belong to the tracked package.".into());}
+            }
+        }
         Ok(RunningAppState {
             running: state.running,
             launch_path: state.launch_path,

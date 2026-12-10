@@ -27,6 +27,7 @@ export type DownloadDependencies = {
   invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   openPath: (path: string, sha256: string, source?:TrackedSource) => Promise<void>;
   verifyArtifact?: (source:TrackedSource,path:string,digest:string,historical:boolean)=>Promise<void>;
+  confirmManualClose?: (source:TrackedSource,reason:string)=>Promise<boolean>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
   saveResumeSession?: (source: TrackedSource, session: ResumeSession) => void|Promise<void>;
@@ -94,6 +95,14 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       targetVersion: source.normalizedVersion ?? source.version,
       savedAt: (dependencies.now ?? (() => Date.now()))(),
     };
+    const manualClose=async(reason:string):Promise<{ok:true;session:null}|{ok:false;message:string}>=>{
+      while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
+      if(getState(source.id).status==="cancelling")return {ok:false,message:t("download.cancelled")};
+      if(!dependencies.confirmManualClose)return {ok:false,message:reason};
+      setState(source.id,{status:"installing"});
+      const confirmed=await dependencies.confirmManualClose(source,reason);
+      return confirmed?{ok:true,session:null}:{ok:false,message:t("download.cancelled")};
+    };
     try {
       const state = await dependencies.invoke<{
         running: boolean;
@@ -121,10 +130,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         appIdentifier: source.appIdentifier,
       });
       if (!exited) {
-        return {
-          ok: false,
-          message: `Could not update ${appName}: it is still running after a graceful close request. Close ${appName} manually and try again.`,
-        };
+        return await manualClose(`Could not update ${appName}: it is still running after a graceful close request.`);
       }
       return {
         ok: true,
@@ -132,10 +138,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        ok: false,
-        message: `Could not check whether ${appName} is running: ${message}`,
-      };
+      return await manualClose(`Could not check whether ${appName} is running: ${message}`);
     }
   }
 

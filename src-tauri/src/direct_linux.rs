@@ -77,6 +77,9 @@ pub(crate) fn suggest_by_name(name:&str)->Result<Option<String>,String>{
     if !package_name(&id){return Ok(None);}
     Ok(observe(&id,false,Instant::now()+Duration::from_secs(30))?.map(|v|v.id))
 }
+pub(crate) fn canonical_installed_id(id:&str,deadline:Instant)->Result<String,String>{
+    observe(id,false,deadline)?.map(|v|v.id).ok_or("Native package is not installed.".into())
+}
 pub(crate) fn version(id:&str,debian_only:bool)->Result<Option<String>,String>{
     Ok(observe(id,debian_only,Instant::now()+Duration::from_secs(30))?.map(|v|v.version))
 }

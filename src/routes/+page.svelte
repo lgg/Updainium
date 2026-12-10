@@ -238,6 +238,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     invoke,
     openPath: openInstaller,
     verifyArtifact:verifyDownloadArtifact,
+    confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
     onProgress: (progress) => {
       downloadProgress = {
         downloadId: progress.downloadId,
@@ -2031,6 +2032,7 @@ const downloadStatusLabel = $derived(
         invoke,
         openPath: openInstaller,
         verifyArtifact:verifyDownloadArtifact,
+        confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
         installedVersions,
         saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
         deleteResumeSession,

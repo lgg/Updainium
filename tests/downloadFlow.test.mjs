@@ -309,3 +309,12 @@ test("download-only portable fallback never launches or installs the downloaded 
  assert.equal(result.ok,true);assert.deepEqual(commands,["download_release_asset_resilient"]);
  assert.equal(result.source.downloadPath,"/tmp/app.zip");
 });
+
+test("unavailable process evidence requires an explicit manual-close confirmation and never schedules a restart",async()=>{
+ for(const accept of [false,true]){
+  const events=[];
+  const manager=createDownloadManager({invoke:async(command)=>{events.push(command);if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};if(command==="get_running_app_state")throw Error("Native path ambiguous");assert.fail(command);},verifyArtifact:async()=>events.push("verified"),confirmManualClose:async(s,reason)=>{assert.equal(s.id,source.id);assert.match(reason,/Native path ambiguous/);events.push("manual review");return accept;},saveResumeSession:()=>assert.fail("manual close cannot authorize relaunch"),openPath:async()=>events.push("opened")});
+  const result=await manager.downloadAndOpen({...source,appIdentifier:"example.app"});
+  assert.equal(result.ok,accept);assert.deepEqual(events,["download_release_asset_resilient","verified","get_running_app_state","manual review",...(accept?["opened"]:[])]);
+ }
+});

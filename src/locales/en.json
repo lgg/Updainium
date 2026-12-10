@@ -795,6 +795,9 @@
     "invalidCatalogExport": "The local app catalog is invalid. Export a copy before replacing it."
   },
   "download": {
+    "manualClose": "Automatic process verification or closing is unavailable: {reason}. Close {app} yourself, including its tray, before continuing. Updainium will not restart it automatically.",
+    "manualCloseTitle": "Close the app manually",
+    "manualCloseAction": "App closed — continue",
     "selfUpdateManual": "Updating Updainium itself stays manual: close Updainium before completing the installer.",
     "noAsset": "This app has no downloadable release asset.",
     "cancelled": "Download cancelled"
