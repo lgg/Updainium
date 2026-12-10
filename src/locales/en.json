@@ -719,7 +719,9 @@
       "failed": "Failed / review required",
       "skipped": "Skipped",
       "cancelled": "Cancelled"
-    }
+    },
+    "queueMajorSkipped": "Major update not approved",
+    "queueIneligible": "Not eligible for this update batch"
   },
   "installAction": {
     "uninstalling": "Uninstalling…",
@@ -1094,7 +1096,8 @@
       "cancelled": "Cancelled",
       "other": "Other error (see current error details)"
     },
-    "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again."
+    "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again.",
+    "finishBeforeNavigation": "Finish or cancel the current operation before leaving the library."
   },
   "nativeManagers": {
     "title": "Native package managers",

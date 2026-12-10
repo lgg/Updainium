@@ -19,3 +19,10 @@ test("cancel releases paused operations and prevents subsequent resume/skip from
  assert.equal(await pending,"cancel");assert.equal(gate.pause(),false);assert.equal(gate.skip("b"),false);
  gate.resume();assert.equal(await gate.wait("b"),"cancel");
 });
+
+test("a paused queue observes legacy external cancellation without a resume request",async()=>{
+ const gate=new BatchGate();gate.pause();let aborted=false;
+ const pending=gate.wait("app",()=>aborted);
+ aborted=true;
+ assert.equal(await pending,"cancel");assert.equal(gate.isCancelled,true);
+});

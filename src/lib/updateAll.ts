@@ -1,5 +1,6 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import {BatchGate} from "./batchGate.ts";
+import {snapshotCatalog} from "./catalogSnapshot.ts";
 import type { TrackedSource } from "./catalog.ts";
 import { isMajorVersionChange as compareMajorVersion, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { isIgnored } from "./updateChannels.ts";
@@ -200,12 +201,13 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   let currentId: string | null = null;
   let gate=new BatchGate();
   let lastProgress:UpdateAllProgress|undefined;
+  let runSignal:UpdateAllOptions["signal"];
 
   function isCancelledNow(): boolean {
     if (cancelled) return true;
     if (deps.isCancelled?.()) return true;
     if (deps.cancelled) return true;
-    if (deps.signal?.aborted) return true;
+    if (deps.signal?.aborted||runSignal?.aborted) return true;
     return false;
   }
 
@@ -240,7 +242,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     }
     const installedVersions =
       {...(resolvedOptions.installedVersions ?? deps.installedVersions ?? {})};
-    const allSources = [...(sourcesInput ?? [])];
+    runSignal=resolvedOptions.signal;
+    const allSources = snapshotCatalog(sourcesInput ?? []);
     if(new Set(allSources.map(source=>source.id)).size!==allSources.length)throw Error("Duplicate applications in update batch.");
 
     const eligible = getEligibleUpdates(allSources, installedVersions);
@@ -281,7 +284,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     let completed = 0;
     let failed = 0;
     let cancelledCount = 0;
-    const results: UpdateAllItemResult[] = [];
+    const results: UpdateAllItemResult[] = allSources.filter(source=>!toProcess.includes(source)).map(source=>({source,ok:false,skipped:true,major:majorUpdates.some(item=>item.id===source.id),skipReason:t(eligible.includes(source)?"updateAll.queueMajorSkipped":"updateAll.queueIneligible"),installedVersion:resolveInstalledForSource(source,installedVersions)}));
 
     for (const source of eligible) {
       if (!toProcess.includes(source)) {
@@ -304,7 +307,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     });
 
     for (const source of toProcess) {
-      const decision=isCancelledNow()?"cancel":await gate.wait(source.id);
+      const decision=isCancelledNow()?"cancel":await gate.wait(source.id,deps.isCancelled||deps.signal||runSignal?isCancelledNow:undefined);
       if (decision==="cancel"||isCancelledNow()) {
         cancelled = true;
         statuses[source.id] = "cancelled";
@@ -446,7 +449,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       failed,
       skipped,
       cancelled: cancelledCount,
-      results,
+      results:allSources.map(source=>results.find(item=>item.source.id===source.id)!).filter(Boolean),
       summary: t("updateAll.summary",{portable:results.filter(item=>item.ok&&item.source.portableDirectory).length,opened:results.filter(item=>item.ok&&!item.source.portableDirectory).length,failed,skipped,cancelled:cancelledCount}),
     };
 
@@ -465,7 +468,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     } finally {
       currentId = null;
       running = false;
-      gate.cancel();lastProgress=undefined;
+      gate.cancel();lastProgress=undefined;runSignal=undefined;
     }
   }
 

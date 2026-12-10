@@ -5,7 +5,7 @@
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
-  import { goto } from "$app/navigation";
+  import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -1278,10 +1278,16 @@ const downloadStatusLabel = $derived(
     return true;
   }
 
+  beforeNavigate(navigation=>{
+    if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!scheduledCheckRunning&&!weeklyRunning)return;
+    navigation.cancel();
+    if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
+  });
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     return () => {
       unregister();
+      activeUpdateAll?.cancel();
       if (removeConfirmResolver) {removeConfirmDecision=false;finishConfirm();}
       if (statusSaveTimer) {
         clearTimeout(statusSaveTimer);

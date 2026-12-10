@@ -79,3 +79,16 @@ test("batch review captures installed version before a later confirmation change
  const manager=createUpdateAllManager({confirmMajor:()=>{versions.app="1.5.0";return true;},stillEligible:(_source,reviewed)=>reviewed===versions.app,invoke:async()=>assert.fail("changed observation"),openPath:async()=>assert.fail()});
  const result=await manager.run([source],{installedVersions:versions});assert.equal(result.skipped,1);assert.equal(result.completed,0);
 });
+
+test("queue checks a per-run abort signal and returns every reviewed item",async()=>{
+ const signal={aborted:false};
+ const manager=createUpdateAllManager({confirmMajor:()=>{signal.aborted=true;return true;},invoke:async()=>assert.fail("aborted"),openPath:async()=>assert.fail()});
+ const result=await manager.run([source,{...source,id:"ineligible",assetUrl:""}],{installedVersions:{app:"1",ineligible:"1"},signal});
+ assert.equal(result.cancelled,1);assert.equal(result.skipped,1);assert.equal(result.results.length,2);
+ assert.deepEqual(result.results.map(item=>item.source.id),["app","ineligible"]);
+});
+test("queue review cannot mutate the original source after confirmation",async()=>{
+ const mutable={...source};
+ const manager=createUpdateAllManager({confirmMajor:()=>{mutable.assetUrl="https://other.example/app.zip";return true;},stillEligible:reviewed=>reviewed.assetUrl===mutable.assetUrl,invoke:async()=>assert.fail("stale asset"),openPath:async()=>assert.fail()});
+ const result=await manager.run([mutable],options);assert.equal(result.skipped,1);assert.equal(result.results[0].source.assetUrl,source.assetUrl);
+});

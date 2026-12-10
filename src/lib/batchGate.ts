@@ -13,8 +13,19 @@ export class BatchGate {
   resume(){this.paused=false;this.wake();}
   cancel(){this.cancelled=true;this.resume();}
   skip(id:string){if(this.cancelled||this.skipped.has(id))return false;this.skipped.add(id);this.wake();return true;}
-  async wait(id:string):Promise<"proceed"|"skip"|"cancel">{
-    while(this.paused&&!this.cancelled&&!this.skipped.has(id))await new Promise<void>(resolve=>this.waiters.add(resolve));
+  async wait(id:string,externalCancelled?:()=>boolean):Promise<"proceed"|"skip"|"cancel">{
+    while(this.paused&&!this.cancelled&&!this.skipped.has(id)){
+      if(externalCancelled?.()){this.cancel();break;}
+      await new Promise<void>(resolve=>{
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        const wake=()=>{this.waiters.delete(wake);if(timer!==undefined)clearTimeout(timer);resolve();};
+        this.waiters.add(wake);
+        // Legacy callback/boolean signals have no subscription API. Poll only
+        // while a paused queue is waiting on one of these external signals.
+        if(externalCancelled)timer=setTimeout(wake,250);
+      });
+    }
+    if(externalCancelled?.())this.cancel();
     return this.cancelled?"cancel":this.skipped.has(id)?"skip":"proceed";
   }
 }
