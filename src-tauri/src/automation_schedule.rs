@@ -14,7 +14,7 @@ pub(crate) struct Job{
     #[serde(default,skip_serializing_if="Option::is_none")]pub last_slot:Option<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub last_run:Option<Run>,
 }
-fn token(v:&str)->bool{!v.is_empty()&&v.len()<=128&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b))}
+fn token(v:&str)->bool{crate::external::valid_id(v)}
 fn timestamp(v:u64)->bool{v>0&&v<=8_640_000_000_000_000}
 pub(crate) fn jobs(raw:&Value)->Result<Vec<Job>,String>{
     if raw.is_null(){return Ok(vec![]);}
@@ -22,7 +22,7 @@ pub(crate) fn jobs(raw:&Value)->Result<Vec<Job>,String>{
     let mut ids=HashSet::new();let mut sources=HashSet::new();let mut jobs=Vec::new();
     for row in entries{
         let job:Job=serde_json::from_value(row.clone()).map_err(|_|"Invalid weekly job.")?;
-        if !token(&job.id)||!token(&job.source_id)||job.url.is_empty()||job.url.len()>2048||job.url.chars().any(char::is_control)||
+        if row.get("lastSlot").is_some_and(Value::is_null)||row.get("lastRun").is_some_and(Value::is_null)||!token(&job.id)||!token(&job.source_id)||job.url.is_empty()||job.url.len()>2048||job.url.chars().any(char::is_control)||
             job.weekday>6||job.hour>23||job.minute>59||!matches!(job.missed.as_str(),"skip"|"within-day")||!timestamp(job.created_at)||
             job.last_slot.is_some_and(|v|!timestamp(v))||job.last_run.as_ref().is_some_and(|v|!token(&v.id)||!timestamp(v.at)||!matches!(v.outcome.as_str(),"running"|"completed"|"partial"|"review-required"|"cancelled"|"interrupted"))||
             !ids.insert(job.id.clone())||!sources.insert(job.source_id.clone()){return Err("Invalid or ambiguous weekly jobs.".into());}
@@ -81,6 +81,8 @@ pub(crate) fn plan_weekly_job(raw:Value,id:String,run_id:String,now:u64,manual:b
     #[test]fn rejects_duplicate_jobs_and_malformed_journal(){
         let row=serde_json::json!({"id":"j","sourceId":"a","url":"https://github.com/a/b","enabled":true,"weekday":1,"hour":23,"minute":0,"missed":"skip","install":false,"createdAt":1});
         assert!(jobs(&serde_json::json!([row,row])).is_err());
-        let mut row=row;row["lastSlot"]=serde_json::json!(0);assert!(jobs(&serde_json::json!([row])).is_err());
+        let mut row=row;row["sourceId"]=serde_json::json!("app.example");assert!(jobs(&serde_json::json!([row])).is_ok());
+        for invalid in [serde_json::json!(0),Value::Null]{let mut bad=row.clone();bad["lastSlot"]=invalid;assert!(jobs(&serde_json::json!([bad])).is_err());}
+        row["id"]=serde_json::json!("constructor");assert!(jobs(&serde_json::json!([row])).is_err());
     }
 }

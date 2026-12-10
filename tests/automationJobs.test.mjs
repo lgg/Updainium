@@ -38,3 +38,14 @@ test("ambiguous schedule identities fail closed even with a malformed journal",(
     assert.equal(claimJob(raw,job.id,"run",monday),undefined);
   }
 });
+
+test("corrupt sibling jobs cannot be silently discarded by editing or recovery",()=>{
+  const [job]=jobs();const raw=[job,{...job,id:"bad",sourceId:"other",lastRun:null}];
+  assert.deepEqual(normalizeJobs(raw),[]);assert.throws(()=>editJob(raw,target,settings,monday,"new"));assert.throws(()=>recoverJobClaims(raw));assert.equal(claimJob(raw,job.id,"run",monday),undefined);
+});
+test("schedule identifiers follow the shared catalog contract",()=>{
+  assert.equal(editJob([],{...target,id:"app.example"},settings,monday,"job")[0].sourceId,"app.example");
+  assert.throws(()=>editJob([],{...target,id:"constructor"},settings,monday,"job"));
+  assert.throws(()=>editJob([],{...target,url:""},settings,monday,"job"));
+  assert.throws(()=>editJob([],target,settings,monday,"job\n"));
+});

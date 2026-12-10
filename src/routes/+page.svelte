@@ -331,7 +331,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   async function schedulerTick(){
     if(!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
     jobClock=Date.now();
-    const raw=getSettings().plugins.automationJobs,jobs=recoverJobClaims(raw);
+    const raw=getSettings().plugins.automationJobs;
+    let jobs:WeeklyJob[];
+    try{jobs=recoverJobClaims(raw);}catch{return;}
     if(jobs.some(job=>job.lastRun?.outcome==="interrupted")&&JSON.stringify(jobs)!==JSON.stringify(raw)){
       try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
       catch(error){showSnackbar(messageOf(error),6000,"error");return;}
@@ -1415,6 +1417,7 @@ const downloadStatusLabel = $derived(
     return source.repo.split("/").at(-1) ?? source.repo;
   }
 
+  const resumeSuppressed=new Set<string>();
   async function saveResumeSession(source: TrackedSource, session: ResumeSession): Promise<void> {
     await updateSettings(current=>{
       const saved=current.sources.find(item=>item.id===source.id);
@@ -1422,9 +1425,11 @@ const downloadStatusLabel = $derived(
       const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
       return {...current,plugins:{...current.plugins,resumeSessions:{...sessions,[source.id]:session}}};
     });
+    resumeSuppressed.delete(source.id);
   }
 
   async function revokeResumeSession(sourceId:string):Promise<void>{
+    resumeSuppressed.add(sourceId);
     await updateSettings(current=>{
       const raw=current.plugins.resumeSessions;
       if(!raw||typeof raw!=="object"||!Object.hasOwn(raw,sourceId))return current;
@@ -1440,7 +1445,7 @@ const downloadStatusLabel = $derived(
 
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
     const session = resumeSessions[source.id];
-    if (!session?.wasRunning||resumeLaunching||anyOperationInFlight()||pageDisposed)return;
+    if (!session?.wasRunning||resumeSuppressed.has(source.id)||resumeLaunching||anyOperationInFlight()||pageDisposed)return;
     if(!resumeMatches(session,source)||!lifecycleAllowed(source)){await deleteResumeSession(source.id);return;}
     if(installedCheckErrors.includes(source.id)||!installedSourceIsCurrent(source))return;
     const installedVersion = installedVersions[source.id];
@@ -1448,6 +1453,8 @@ const downloadStatusLabel = $derived(
     if (!installedVersion?.trim() || !versionsEqual(comparableInstalledVersion(source, installedVersion) ?? installedVersion, session.targetVersion)) return;
     resumeLaunching = true;
     try {
+      const observed=await invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
+      if(!observed||!versionsEqual(comparableInstalledVersion(source,observed)??observed,session.targetVersion)||pageDisposed||!installedSourceIsCurrent(source)||resumeSuppressed.has(source.id))return;
       // Consume durable consent before launching; a crash cannot replay it.
       await updateSettings(current=>{
         const saved=current.sources.find(item=>item.id===source.id);

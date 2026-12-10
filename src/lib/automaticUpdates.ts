@@ -13,7 +13,7 @@ export function automaticBinding(source:TrackedSource):Binding {
   return Object.fromEntries(fields.map(key=>[key,source[key]??null])) as Binding;
 }
 export function automaticConsent(raw:unknown,source:TrackedSource):Consent|undefined {
-  if(!lifecycleAllowed(source)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return;
+  if(!lifecycleAllowed(source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return;
   const entry=raw.apps[source.id];
   if(!record(entry)||!record(entry.binding)||typeof entry.allowUnsigned!=="boolean")return;
   const binding=automaticBinding(source);
@@ -25,7 +25,7 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
   const apps=record(previous.apps)?{...previous.apps}:{};
   delete apps[source.id];
   if(enabled){
-    if(!lifecycleAllowed(source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity)throw Error("Only managed portable applications are eligible.");
+    if(!lifecycleAllowed(source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier)throw Error("Only managed portable applications are eligible.");
     Object.defineProperty(apps,source.id,{value:{binding:automaticBinding(source),allowUnsigned},enumerable:true,writable:true,configurable:true});
   }
   return {...previous,apps};

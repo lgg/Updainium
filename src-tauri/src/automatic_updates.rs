@@ -7,6 +7,7 @@ use crate::version_semantics::{same_major_upgrade,equivalent};
 pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
 fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let refuse=||"Automatic update authorization or exact source identity is no longer valid.".to_owned();
+    if root["version"]!=1||!crate::external::valid_id(req.id){return Err(refuse());}
     let rows=root["sources"].as_array().filter(|v|v.len()<=1000).ok_or_else(refuse)?;
     let mut rows=rows.iter().filter(|row|row["id"].as_str()==Some(req.id));
     let row=rows.next().ok_or_else(refuse)?;
@@ -26,6 +27,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     }
     // A cached result alone is not consent for an unattended operation.
     let now=crate::external_store::now_ms();
+    if row["externalStatus"]["installedVersion"].as_str()!=Some(req.from)||row["externalStatus"]["installedCheckedAt"].as_u64().and_then(|at|now.checked_sub(at)).is_none_or(|age|age>300_000){return Err("Automatic update requires a fresh installed-version observation.".into());}
     let checked=row["checkedAt"].as_str().and_then(crate::version_semantics::timestamp_ms).ok_or_else(refuse)?;
     if checked>now||now-checked>30*60*1000{return Err("Automatic update requires a fresh release observation.".into());}
     let tag=row["releaseTag"].as_str().unwrap_or(req.version);

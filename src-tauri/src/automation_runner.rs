@@ -15,7 +15,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str)->Result<(),String>{
     let digest=field(&row,"sha256")?;
     let asset=field(&row,"assetName")?;
     let asset_url=field(&row,"assetUrl")?;
-    if row["externalStatus"]["updateState"]!="update-available"||row["externalStatus"]["installedCheckedAt"].as_u64().is_none_or(|at|external_store::now_ms().saturating_sub(at)>300_000){return Err("Installed version is not freshly confirmed.".into());}
+    if row["externalStatus"]["updateState"]!="update-available"||row["externalStatus"]["installedCheckedAt"].as_u64().is_none_or(|at|external_store::now_ms().checked_sub(at).is_none_or(|age|age>300_000)){return Err("Installed version is not freshly confirmed.".into());}
     let expected=crate::verified_cache_name(asset_url,asset,digest,Some(id))?;
     let expected_path=cache.join(expected);
     let request=crate::automatic_updates::Request{id,url,directory,executable:row["portableExecutable"].as_str(),from,version,digest,archive:&expected_path};
@@ -51,7 +51,8 @@ pub(crate) fn execute(config:&Path,cache:&Path,root:&mut Value)->Result<Vec<Valu
         let job=jobs[index].clone();
         root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
         let bound=root["sources"].as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(&job.source_id)&&row["url"].as_str()==Some(&job.url)));
-        let outcome=if !bound{"cancelled"}else{
+        let ignored=root["sources"].as_array().and_then(|rows|rows.iter().find(|row|row["id"].as_str()==Some(&job.source_id))).is_some_and(|row|!row["ignoredUntil"].is_null());
+        let outcome=if !bound{"cancelled"}else if ignored{"partial"}else{
             match headless_check::check_root(config,root,CheckScope::Id(job.source_id.clone())){
                 Ok((partial,_,rows))=>{
                     save(config,root)?;
