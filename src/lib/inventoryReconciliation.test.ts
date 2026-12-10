@@ -39,3 +39,14 @@ test("aggregate filters respect explicit origins without inferring an updater",(
  assert.equal(matchesOriginFilter("manual","group:games-launchers"),false);
  assert.equal(matchesOriginFilter("unknown","unknown"),true);
 });
+
+test("Riot and Battle.net observations stay distinct and read-only by default",()=>{
+ const riot:LocalEntry={...a,id:"riot",adapter:"riot",nativeId:"valorant.live"};
+ const wow:LocalEntry={...a,id:"wow",adapter:"battle-net",nativeId:"wow"};
+ const result=reconcileInventory([riot,wow],now);
+ assert.equal(result.exactGroups,2);
+ assert.equal(result.byId.get("riot")?.sharedPath,1);
+ assert.equal(result.byId.get("wow")?.needsReview,true);
+ assert.equal(matchesOriginFilter("riot","group:games-launchers"),true);
+ assert.equal(matchesOriginFilter("battle-net","group:games-launchers"),true);
+});

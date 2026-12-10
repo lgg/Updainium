@@ -42,6 +42,8 @@ fn local_directory(path:&Path)->Result<(),String>{
     if !path.is_absolute()||path.parent().is_none()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){
         return Err("Select an absolute local directory.".into());
     }
+    #[cfg(target_os="linux")]
+    crate::portable::appimage::validate_inventory_mount(path)?;
     #[cfg(windows)]
     {
         crate::storage::fixed_drive(path)?;
@@ -56,6 +58,8 @@ fn local_directory(path:&Path)->Result<(),String>{
 }
 fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
     local_directory(path.parent().ok_or("Missing manifest directory.")?)?;
+    #[cfg(target_os="linux")]
+    crate::portable::appimage::validate_inventory_mount(path)?;
     let file=crate::open_regular_file(path)?;
     let len=file.metadata().map_err(|_|"Manifest unavailable.")?.len();
     if len==0||len>MAX_MANIFEST||len>*remaining{return Err("Manifest size limit exceeded.".into());}
@@ -73,6 +77,8 @@ fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
     if !relative.components().all(|c|matches!(c,Component::Normal(_))){return Err("Unsafe application file path.".into());}
     let file=root.join(relative);
     local_directory(file.parent().ok_or("Missing application file directory.")?)?;
+    #[cfg(target_os="linux")]
+    crate::portable::appimage::validate_inventory_mount(&file)?;
     crate::check_regular_file(&file)
 }
 #[derive(Clone,Copy)]
@@ -227,7 +233,17 @@ pub async fn inspect_store_inventory(adapter:String,root:String,request_id:Strin
     if roots.len()>16||roots.iter().any(|root|!valid_text(root,4096)){return Err("Invalid manifest directory selection.".into());}
     let roots=roots.into_iter().map(PathBuf::from).collect::<Vec<_>>();
     let lease=Lease::acquire(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect_roots(&adapter,&roots,&lease.0)}).await.map_err(|_|"Launcher inventory worker failed.".to_owned())?
+    let flag=lease.0.clone();
+    let worker=tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect_roots(&adapter,&roots,&lease.0)});
+    match tokio::time::timeout(Duration::from_secs(12),worker).await{
+        Ok(result)=>result.map_err(|_|"Launcher inventory worker failed.".to_owned())?,
+        Err(_)=>{
+            // A blocked filesystem call cannot be killed safely in-process.
+            // Keep the worker's lease until it actually exits.
+            flag.store(true,Ordering::Release);
+            Err("Launcher inventory timed out; the previous worker must finish before retrying.".into())
+        }
+    }
 }
 #[tauri::command]
 pub fn cancel_store_inventory(request_id:String)->Result<bool,String>{

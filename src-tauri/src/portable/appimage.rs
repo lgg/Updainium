@@ -71,6 +71,22 @@ fn covering_mount<'a>(mounts:&'a [Mount],path:&Path)->Result<&'a Mount,String>{
     let first=candidates.first().ok_or("No covering filesystem.")?;
     if candidates.get(1).is_some_and(|m|m.point==first.point){return Err("Ambiguous stacked mount.".into());}Ok(*first)
 }
+// Read-only inventory may inspect user-selected local filesystems, but must
+// reject network, automount and unknown mounts before path traversal.
+fn check_inventory_mounts(mounts:&[Mount],path:&Path)->Result<(),String>{
+    let mut seen=HashSet::new();
+    if !path.is_absolute(){return Err("Inventory requires an absolute path.".into());}
+    for mount in mounts.iter().filter(|m|path.starts_with(&m.point)){
+        if !seen.insert(&mount.point)||!(local_kind(&mount.kind)||matches!(mount.kind.as_str(),"tmpfs"|"vfat"|"exfat"|"ntfs3")){
+            return Err("Remote, ambiguous or unsupported inventory filesystem.".into());
+        }
+    }
+    covering_mount(mounts,path)?;
+    Ok(())
+}
+pub(crate) fn validate_inventory_mount(path:&Path)->Result<(),String>{
+    check_inventory_mounts(&mount_inventory()?,path)
+}
 pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
     let root=PathBuf::from(raw);
     if !root.is_absolute()||root.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid AppImage directory.".into());}
@@ -444,4 +460,9 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
  let stacked=parse_mounts("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / / rw - xfs /dev/sda2 rw\n").unwrap();
  assert!(covering_mount(&stacked,Path::new("/home")).is_err());
  assert!(!local_kind("nfs"));
+ let mounts=parse_mounts("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 0:1 / /mnt/remote rw - nfs remote:/ rw\n3 2 8:2 / /mnt/remote/local rw - xfs /dev/sdb1 rw\n4 1 0:2 / /tmp rw - tmpfs tmpfs rw\n").unwrap();
+ assert!(check_inventory_mounts(&mounts,Path::new("/mnt/remote/local/game")).is_err());
+ assert!(check_inventory_mounts(&mounts,Path::new("/mnt/remote2/game")).is_ok());
+ assert!(check_inventory_mounts(&mounts,Path::new("/tmp/fixture")).is_ok());
+ assert!(check_inventory_mounts(&stacked,Path::new("/home")).is_err());
 }}

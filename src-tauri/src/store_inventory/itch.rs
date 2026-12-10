@@ -17,7 +17,10 @@ fn receipt(root:&Path,scan:&mut Scan<'_>)->Result<Receipt,String>{
     local_directory(root)?;
     let directory=root.join(".itch");
     local_directory(&directory)?;
-    let file=crate::open_regular_file(&directory.join("receipt.json.gz"))?;
+    let path=directory.join("receipt.json.gz");
+    #[cfg(target_os="linux")]
+    crate::portable::appimage::validate_inventory_mount(&path)?;
+    let file=crate::open_regular_file(&path)?;
     let size=file.metadata().map_err(|_|"Receipt unavailable.")?.len();
     if size==0||size>MAX_RECEIPT_BYTES||size>scan.remaining{return Err("Receipt size limit exceeded.".into());}
     scan.remaining-=size;

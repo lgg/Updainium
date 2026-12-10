@@ -31,7 +31,10 @@
       if(roots.length>16)throw Error(t("storeInventory.rootLimit"));
       request=id;
       const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id});
-      if(!disposed&&request===id)result=data;
+      if(!disposed&&request===id){
+        if(data.adapter!==selectedAdapter)throw Error("Launcher inventory response does not match the selected adapter");
+        result=data;
+      }
     }catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;busy=false;}
   }
 </script>
