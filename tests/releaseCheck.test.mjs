@@ -395,3 +395,14 @@ test("malformed published digests are never offered as unsigned downloads",async
  const valid=await checkSourceFlow(source,platform,{fetchReleaseMetadata:async()=>({tag_name:"v2",assets:[{...binary,digest:"sha256:"+"A".repeat(64),sha256:"a".repeat(64)}]})});
  assert.equal(valid.ok,true);assert.equal(valid.source.sha256,"a".repeat(64));
 });
+
+
+test("release metadata requires exact unique tag and typed publication flags",async()=>{
+ const binary={name:"app-linux-x64.AppImage",browser_download_url:"https://example.com/app.AppImage"};
+ const release={tag_name:"v2",assets:[binary]};
+ for(const payload of [{name:"Display only",assets:[binary]},{...release,tag_name:".."}, {...release,draft:"true"}, {...release,prerelease:"true"},[release,{...release}]]){
+  const result=await checkSourceFlow(source,platform,{fetchReleaseMetadata:async()=>payload});
+  assert.equal(result.ok,false);
+ }
+ assert.equal(await fetchReleaseNotesForVersion(source,"v2",{fetchReleaseMetadata:async()=>[{...release,body:"first"},{...release,body:"second"}]}),undefined);
+});

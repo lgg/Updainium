@@ -7,9 +7,10 @@ import { privateAssetUrl } from "./privateAccess.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 import { selectReleaseAsset } from "./releaseCheck.ts";
 import {safeReleaseAssets} from "./releaseAssetEvidence.ts";
-import { isReleaseBlocked, validVersionIdentity } from "./versionComparison.ts";
+import { isReleaseBlocked } from "./versionComparison.ts";
 import { normalizedReleaseVersion, validReleasePreferences } from "./releasePolicy.ts";
 import { validReviewTag } from "./releaseReview.ts";
+import {uniquePublishedReleases,validReleaseFlags} from "./releaseIdentityEvidence.ts";
 
 export type ProviderPage = { payload: unknown; hasNext: boolean | null; fetchedAt: number; cached: boolean };
 export type HistoryEntry = { release: Release; url?: string; assets: ReleaseAsset[] };
@@ -80,15 +81,8 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
   const pageSize = 20;
   const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));
   if (!Array.isArray(response.payload)) throw new Error("Provider returned an invalid release page.");
-  const seen = new Set<string>();
-  const entries: HistoryEntry[] = [];
-  for (const raw of response.payload) {
-    if (!record(raw) || raw.draft === true) continue;
-    const release = provider.normalize(raw);
-    if (release.draft || !validVersionIdentity(release.tag_name) || seen.has(release.tag_name)) continue;
-    seen.add(release.tag_name);
-    entries.push({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)});
-  }
+  const releases=uniquePublishedReleases(response.payload.filter(record).filter(validReleaseFlags).map(raw=>({raw,release:provider.normalize(raw)})),item=>item.release);
+  const entries:HistoryEntry[]=releases.filter(item=>item.raw.draft!==true).map(({release})=>({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}));
   return {entries,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
     fetchedAt:response.fetchedAt,cached:response.cached};
 }
@@ -99,14 +93,14 @@ export async function fetchHistoryTag(source:TrackedSource,platform:Platform,tag
   const {provider,reference}=resolveProvider(source.url,source.privateProvider);
   if(!provider.releaseByTagApiUrls)throw Error("This provider does not implement exact release lookup.");
   const response=await fetchPage(provider.releaseByTagApiUrls(reference,tag));
-  if(!record(response.payload)||response.payload.draft===true)throw Error("Exact published release was not returned.");
+  if(!record(response.payload)||!validReleaseFlags(response.payload)||response.payload.draft===true)throw Error("Exact published release was not returned.");
   const release=provider.normalize(response.payload);
-  if(release.draft||release.tag_name!==tag)throw Error("Exact published release was not returned.");
+  if(release.draft||!validReleaseFlags(release)||release.tag_name!==tag)throw Error("Exact published release was not returned.");
   return {entries:[{release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}],
     hasNext:false,fetchedAt:response.fetchedAt,cached:response.cached};
 }
 export function historicalSource(source: TrackedSource, release: Release, asset: ReleaseAsset, platform: Platform): TrackedSource | undefined {
-  if (!validVersionIdentity(release.tag_name) || release.draft ||
+  if (!validReviewTag(release.tag_name) || !validReleaseFlags(release) || release.draft ||
       !compatibleHistoryAssets(source,release,platform).some(candidate => candidate.name === asset.name &&
         candidate.browser_download_url === asset.browser_download_url && candidate.apiUrl === asset.apiUrl && candidate.sha256 === asset.sha256)) return undefined;
   if (!validReleasePreferences(source)) return undefined;

@@ -283,3 +283,7 @@ Native headless parity: matching rows are verified independently of inventory co
 ### Provider integrity and asset identity
 
 The shared GUI/provider and native release-selection boundaries distinguish omitted/null SHA-256 metadata from explicitly malformed or conflicting metadata. Invalid checksum evidence cannot be silently downgraded into an unsigned candidate. Candidate selection and native historical proof reject duplicate case-insensitive names, equivalent browser URLs, repeated scoped endpoints and path-like names; identity counts are calculated before discarding bad digest evidence. Added shared native/frontend selection fixtures and isolated evidence tests. Native build and integrated frontend checks remain pending.
+
+### Exact published release identity and review lifetime
+
+GUI, native headless selection, history and installed release notes require valid exact provider tags and reject ambiguous duplicate identities rather than accepting the first row. Malformed draft/prerelease flags are not silently interpreted as stable published releases. History UI binds loaded results to the source execution policy, version policy and target platform; changed configuration makes previous results non-installable and offers an explicit refresh. Native selected assets receive a GUI-side identity/evidence consistency check. Added shared parity and focused regression fixtures.

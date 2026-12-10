@@ -335,5 +335,94 @@
         }
       ]
     }
+  },
+  {
+    "name": "duplicate exact release tags cannot be selected",
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": [
+      {
+        "tag_name": "v2",
+        "published_at": "2026-10-04",
+        "assets": [
+          {
+            "name": "app-win-x64.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "v2",
+        "published_at": "2026-10-03",
+        "assets": [
+          {
+            "name": "app-win-x64.exe",
+            "browser_download_url": "https://example.com/other.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "v1",
+        "published_at": "2026-10-02",
+        "assets": [
+          {
+            "name": "app-win-x64.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ]
+      }
+    ],
+    "tag": "v1",
+    "asset": "app-win-x64.exe"
+  },
+  {
+    "name": "invalid release identity and draft flag cannot be selected",
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": [
+      {
+        "tag_name": "v3",
+        "draft": "true",
+        "published_at": "2026-10-04",
+        "assets": [
+          {
+            "name": "app-win-x64.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "..",
+        "published_at": "2026-10-03",
+        "assets": [
+          {
+            "name": "app-win-x64.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "v1",
+        "published_at": "2026-10-02",
+        "assets": [
+          {
+            "name": "app-win-x64.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ]
+      }
+    ],
+    "tag": "v1",
+    "asset": "app-win-x64.exe"
   }
 ]

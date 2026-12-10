@@ -9,6 +9,7 @@
   import { privateArgs } from "./privateAccess";
   import { fetchHistoryPage, fetchHistoryTag, historicalSource, type HistoryPage, type ProviderPage } from "./releaseHistory";
   import { t } from "./i18n";
+  import {executionBinding} from "./sourceAuthorization.ts";
 
   let { source, platform, disabled, onInstall, initialRequest }: {
     source: TrackedSource; platform: Platform; disabled: boolean;
@@ -23,6 +24,7 @@
   let exact = $state<string | undefined>(undefined);
   let tagDraft = $state("");
   let result = $state<HistoryPage | undefined>(undefined);
+  let resultIdentity=$state("");
   let error = $state("");
   let selected = $state<Record<string,string>>({});
   let generation = 0;
@@ -33,7 +35,7 @@
   const exactSupported = $derived.by(() => {
     try { return Boolean(resolveProvider(source.url,source.privateProvider).provider.releaseByTagApiUrls); } catch { return false; }
   });
-  const identity = $derived(JSON.stringify([source.id,source.url,source.privateProvider,source.portableDirectory,source.assetExtension,source.assetArchitecture,source.assetPattern,source.assetPatternMode]));
+  const identity = $derived(JSON.stringify([source.id,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.ignoredUntil,source.ignoreIndefinitely,platform.os,platform.arch]));
   onDestroy(() => { disposed = true; generation++; });
 
   async function load(requestedPage: number, tag?:string) {
@@ -42,16 +44,16 @@
     const request = ++generation;
     const original = identity;
     busy = true; error = "";
-    if(exact!==tag||tag!==undefined||requestedPage!==page){result=undefined;selected={};}
+    if(exact!==tag||tag!==undefined||requestedPage!==page||resultIdentity!==identity){result=undefined;selected={};}
     exact=tag;page=requestedPage;
     try {
       const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source)});
       const response = tag===undefined?await fetchHistoryPage(source,platform,requestedPage,fetchPage):await fetchHistoryTag(source,platform,tag,fetchPage);
       if (disposed || generation !== request || original !== identity) return;
-      result = response; page = requestedPage;
+      result = response; resultIdentity=original; page = requestedPage;
       selected = Object.fromEntries(response.entries.filter(entry => entry.assets.length)
         .map(entry => [entry.release.tag_name!,entry.assets[0].browser_download_url]));
-    } catch (e) { if (!disposed && generation === request) error = e instanceof Error ? e.message : String(e); }
+    } catch (e) { if (!disposed && generation === request && original===identity) error = e instanceof Error ? e.message : String(e); }
     finally { if (!disposed && generation === request) busy = false; }
   }
 
@@ -62,7 +64,7 @@
     else { opened = true; tagDraft=""; void load(1); }
   }
   async function install(release: Release, asset: ReleaseAsset) {
-    if (disabled || busy || installing || error) return;
+    if (disabled || busy || installing || error || resultIdentity!==identity) return;
     installing = true;
     try { if (historicalSource(source,release,asset,platform)) await onInstall(release,asset); }
     catch (e) { if (!disposed) error = e instanceof Error ? e.message : String(e); }
@@ -89,7 +91,10 @@
     {#if exact!==undefined && supported}<button type="button" disabled={busy || installing || disabled} onclick={()=>void load(1)}>{t("history.browse")}</button>{/if}
     {#if busy || installing}<p role="status">{t("repositorySearch.loading")}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p><button type="button" disabled={busy || installing || disabled} onclick={() => void load(page,exact)}>{t("cards.checkAgain")}</button>{/if}
-    {#if result}
+    {#if resultIdentity!==identity && !busy && !error}
+      <button type="button" disabled={installing || disabled} onclick={() => void load(page,exact)}>{t("cards.checkAgain")}</button>
+    {/if}
+    {#if result && resultIdentity===identity}
       {#if error}<p>{t("repositorySearch.previousResults")}</p>{/if}
       {#if !result.entries.length}<p>{t("history.noReleases")}</p>{/if}
       {#each result.entries as entry (entry.release.tag_name)}

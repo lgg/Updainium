@@ -50,7 +50,7 @@ fn asset(v:&Value,links:bool)->Option<Asset>{
     Some(Asset{name:field(v,"name")?,browser_download_url:if links{field(v,"direct_asset_url").or_else(||field(v,"url"))?}else{field(v,"browser_download_url")?},sha256,integrity_invalid,api_url:if links{None}else{field(v,"url")}})
 }
 fn normalize(v:&Value)->Option<Release>{
-    if !v.is_object()||v["draft"].as_bool()==Some(true){return None;}
+    if !v.is_object()||["draft","prerelease"].iter().any(|key|!v[*key].is_null()&&!v[*key].is_boolean())||v["draft"].as_bool()==Some(true){return None;}
     let assets=if let Some(a)=v["assets"].as_array(){a.iter().filter_map(|a|asset(a,false)).collect()}
         else if let Some(a)=v["assets"]["links"].as_array(){a.iter().filter_map(|a|asset(a,true)).collect()}else{vec![]};
     Some(Release{tag_name:field(v,"tag_name"),name:field(v,"name"),web_url:field(v,"html_url").or_else(||field(&v["_links"],"self")),
@@ -208,8 +208,14 @@ fn select_policy(payload:&Value,source:&Value,os:&str,arch:&str,templates:bool)-
     // Native ASCII filename boundaries match the shared GUI rules for this supported subset.
     if releases.len()>500||releases.iter().any(|r|r.assets.len()>1000||r.assets.iter().any(|a|!a.name.is_ascii()||a.name.len()>1024)){return Ok(None);}
     if templates&&source["versionExtractionPattern"].as_str().is_some_and(|v|!v.is_empty())&&source["versionExtractionSource"].as_str()!=Some("asset")&&releases.iter().any(|r|!r.tag().is_ascii()||r.tag().len()>1024){return Ok(None);}
+    let mut tags=HashMap::<String,usize>::new();
+    let raw:Vec<&Value>=match payload.as_array(){Some(rows)=>rows.iter().collect(),None=>vec![payload]};
+    for row in raw{
+        if ["draft","prerelease"].iter().any(|key|!row[*key].is_null()&&!row[*key].is_boolean()){continue;}
+        if let Some(tag)=row["tag_name"].as_str().filter(|tag|valid_exact_tag(tag)){*tags.entry(tag.to_owned()).or_default()+=1;}
+    }
     let channel=source["updateChannel"].as_str().unwrap_or("stable");
-    releases.retain(|r|channel_matches(r,channel));
+    releases.retain(|r|r.tag_name.as_ref().is_some_and(|tag|valid_exact_tag(tag)&&tags.get(tag)==Some(&1))&&channel_matches(r,channel));
     releases.sort_by(|a,b|{
         let rank=|r:&Release|(if channel=="pre-release"&&!preview(r){1}else{0},std::cmp::Reverse(r.published_at.as_deref().and_then(version_semantics::timestamp_ms).unwrap_or(0)));
         rank(a).cmp(&rank(b))
@@ -271,8 +277,9 @@ fn endpoints(source:&Value)->Result<(Vec<String>,Option<PrivateAccess>,Provider)
     }
     Ok((urls,access,provider))
 }
+fn valid_exact_tag(tag:&str)->bool{!tag.trim().is_empty()&&tag.len()<=1024&&!matches!(tag,"."|"..")&&!tag.chars().any(char::is_control)}
 fn historical_endpoints(source:&Value,tag:&str)->Result<(Vec<String>,Option<PrivateAccess>),String>{
-    if tag.trim().is_empty()||tag.len()>1024||matches!(tag,"."|"..")||tag.chars().any(char::is_control){return Err("Invalid exact release tag.".into());}
+    if !valid_exact_tag(tag){return Err("Invalid exact release tag.".into());}
     let (urls,access,provider)=endpoints(source)?;
     let urls=urls.into_iter().map(|raw|{
         let mut url=Url::parse(&raw).map_err(|_|"Invalid historical endpoint.")?;
@@ -301,7 +308,7 @@ impl HistoricalProof{
 }
 pub(crate) fn prove_historical_payload(source:&Value,payload:&Value,tag:&str,url:&str,name:&str,digest:Option<&str>)->Result<HistoricalProof,String>{
     let refuse=||"The exact historical asset is no longer published or does not match the reviewed release.".to_owned();
-    if !source["id"].as_str().is_some_and(external::valid_id)||!version_semantics::policy_allows(source,Some(tag),false)||(!payload["draft"].is_null()&&!payload["draft"].is_boolean()){return Err(refuse());}
+    if !valid_exact_tag(tag)||!source["id"].as_str().is_some_and(external::valid_id)||!version_semantics::policy_allows(source,Some(tag),false)||(!payload["draft"].is_null()&&!payload["draft"].is_boolean()){return Err(refuse());}
     let release=normalize(payload).ok_or_else(refuse)?;
     if release.tag_name.as_deref()!=Some(tag)||release.assets.len()>1000{return Err(refuse());}
     let access=access(source)?;

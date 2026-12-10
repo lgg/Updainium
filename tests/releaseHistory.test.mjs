@@ -95,3 +95,10 @@ test("historical release refuses invalid integrity metadata and ambiguous case-i
  assert.deepEqual(result.entries[0].assets,[]);
  assert.equal(historicalSource(source,{...release,assets:[asset,{...asset,name:asset.name.toUpperCase(),browser_download_url:"https://example.com/other.exe",integrityInvalid:true}]},asset,platform),undefined);
 });
+
+
+test("history never offers the first of conflicting exact tags or malformed publication flags",async()=>{
+ const response=await fetchHistoryPage(source,platform,1,async()=>({payload:[release,{...release},{...release,tag_name:"v4",draft:"true"},{...release,tag_name:"v1"}],hasNext:false,fetchedAt:1,cached:false}));
+ assert.deepEqual(response.entries.map(entry=>entry.release.tag_name),["v1"]);
+ await assert.rejects(fetchHistoryTag(source,platform,"v2",async()=>({payload:{...release,prerelease:"true"},hasNext:false,fetchedAt:1,cached:false})));
+});
