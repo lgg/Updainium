@@ -202,3 +202,5 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 ### Native foreground transfer cancellation
 
 - Foreground HTTP header/chunk waits and retry delays observe native cancellation without waiting for the entire network timeout. Cache/transfer hashing runs in a blocking worker with exact-length and cancellation checks; paused transfers cannot publish while paused. Oversized responses relative to declared total are refused. Added isolated Rust fixtures (not executed here).
+
+Transfer control state is now a standalone tested contract; no native controls are issued without a live attempt. The manager integration fixtures use real in-flight mock transfers rather than synthetic UI state. Regression coverage includes ordered failure/cancel, missing registration, exhausted registration budget, progress ownership and stale acknowledgements across attempts.

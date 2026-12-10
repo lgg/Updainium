@@ -1,0 +1,55 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {TransferControls,type TransferStatus,type TransferAction} from "../src/lib/transferControls.ts";
+function deferred<T>(){
+  let resolve!:(value:T)=>void,reject!:(reason:Error)=>void;
+  const promise=new Promise<T>((a,b)=>{resolve=a;reject=b;});
+  return {promise,resolve,reject};
+}
+function fixture(invoke:(action:TransferAction,id:string)=>Promise<boolean>){
+  let status:TransferStatus="downloading",error:string|undefined;
+  const controls=new TransferControls({status:()=>status,update:(_id,next,detail)=>{status=next;error=detail;},invoke,cancelled:()=>status==="cancelling",delay:async()=>{}});
+  return {controls,get status(){return status;},get error(){return error;},reset:()=>{status="downloading";error=undefined;}};
+}
+test("preflight and inactive controls never send native IPC",async()=>{
+ const f=fixture(async()=>assert.fail("unexpected native command"));
+ await f.controls.request("app","pause");assert.equal(f.status,"downloading");
+ const a=f.controls.begin("app","native-a");
+ await f.controls.request("app","pause");assert.equal(f.status,"paused");
+ await f.controls.request("app","resume");assert.equal(f.status,"downloading");
+ await f.controls.request("app","cancel");assert.equal(f.status,"cancelling");
+ await f.controls.wait("app");f.controls.finish("app",a);
+});
+
+test("failed pause is settled before queued cancel; pending controls gate mutation",async()=>{
+ const pause=deferred<boolean>(),entered=deferred<void>(),calls:string[]=[];
+ const f=fixture(async(action,id)=>{calls.push(action+":"+id);if(action==="pause"){entered.resolve();return pause.promise;}return true;});
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ const first=f.controls.request("app","pause");await entered.promise;
+ const cancel=f.controls.request("app","cancel");let ready=false;
+ const gate=f.controls.wait("app").then(()=>{ready=true;});
+ assert.equal(ready,false);pause.reject(Error("late failure"));await Promise.all([first,cancel,gate]);
+ assert.deepEqual(calls,["pause:native-a","cancel:native-a"]);assert.equal(f.status,"cancelling");assert.equal(f.error,undefined);
+});
+test("missing registration is retried and terminal progress is rejected",async()=>{
+ let count=0;const f=fixture(async()=>++count>1);const a=f.controls.begin("app","native-a");a.transferring=true;
+ assert.equal(f.controls.sourceFor("native-a"),"app");
+ await f.controls.request("app","cancel");assert.equal(count,2);assert.equal(f.status,"cancelling");
+ a.transferring=false;assert.equal(f.controls.sourceFor("native-a"),undefined);f.controls.finish("app",a);
+});
+test("an obsolete acknowledgement cannot roll back a later attempt",async()=>{
+ const pause=deferred<boolean>(),entered=deferred<void>();let calls=0;
+ const f=fixture(async()=>{calls++;entered.resolve();return pause.promise;});
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ const pending=f.controls.request("app","pause");await entered.promise;
+ f.controls.finish("app",a);f.reset();
+ const b=f.controls.begin("app","native-b");
+ await f.controls.request("app","pause");
+ pause.reject(Error("obsolete"));await pending;
+ assert.equal(f.status,"paused");assert.equal(f.error,undefined);assert.equal(calls,1);
+ f.controls.finish("app",a);b.transferring=true;assert.equal(f.controls.sourceFor("native-b"),"app");
+});
+test("registration retry budget restores reviewed state instead of claiming acceptance",async()=>{
+ let count=0;const f=fixture(async()=>{count++;return false;});const a=f.controls.begin("app","native-a");a.transferring=true;
+ await f.controls.request("app","pause");assert.equal(count,40);assert.equal(f.status,"downloading");assert.match(f.error??"",/not registered/);
+});

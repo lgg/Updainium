@@ -143,34 +143,29 @@ test("downloadAndOpenFlow asks the backend to remove the previous installer", as
   assert.equal(downloadArgs.previousPath, "/cache/app-1.2.2.msi");
 });
 
-test("DownloadManager pauses and resumes downloads", async () => {
-  const manager = createDownloadManager({
-    invoke: async (command) => {
-      if (command === "pause_download" || command === "resume_download" || command === "cancel_download") {
-        return undefined;
-      }
-      throw new Error(`unexpected ${command}`);
+test("DownloadManager pauses and resumes an active download", async () => {
+  let finish,started;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const manager=createDownloadManager({
+    invoke:async command=>{
+      if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
+      if(["pause_download","resume_download","cancel_download"].includes(command))return true;
+      assert.fail(command);
     },
-    openPath: async () => {},
+    openPath:async()=>assert.fail("cancelled installer"),
   });
-
-  manager.setState("source-1", { status: "downloading" });
-  const states = [];
-  const unsub = manager.onStatusChange((id, status) => states.push(status));
-
-  await manager.pause("source-1");
-  assert.equal(manager.getState("source-1").status, "paused");
-  assert.deepEqual(states, ["paused"]);
-
-  await manager.resume("source-1");
-  assert.equal(manager.getState("source-1").status, "downloading");
-  assert.deepEqual(states, ["paused", "downloading"]);
-
-  await manager.cancel("source-1");
-  assert.equal(manager.getState("source-1").status, "cancelling");
-  assert.deepEqual(states, ["paused", "downloading", "cancelling"]);
-
-  unsub();
+  const work=manager.downloadAndOpen(source);await ready;
+  const states=[];
+  const unsub=manager.onStatusChange((id,status)=>states.push(status));
+  await manager.pause(source.id);
+  assert.equal(manager.getState(source.id).status,"paused");
+  await manager.resume(source.id);
+  assert.equal(manager.getState(source.id).status,"downloading");
+  await manager.cancel(source.id);
+  assert.equal(manager.getState(source.id).status,"cancelling");
+  assert.deepEqual(states,["paused","downloading","cancelling"]);
+  unsub();finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+  assert.equal((await work).ok,false);
 });
 
 test("external installer cannot be opened when the published digest is not verified", async () => {
@@ -215,16 +210,24 @@ test("opening a completed download receives the exact integrity digest",async()=
 });
 
 test("failed native pause, resume and cancel restore the prior state", async()=>{
-  const manager=createDownloadManager({invoke:async()=>{throw Error("IPC unavailable");},openPath:async()=>{}});
-  manager.setState(source.id,{status:"downloading"});
+  let finish,started,allow=false;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const manager=createDownloadManager({invoke:async command=>{
+    if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
+    if(allow)return true;
+    throw Error("IPC unavailable");
+  },openPath:async()=>assert.fail("cancelled installer")});
+  const work=manager.downloadAndOpen(source);await ready;
   await manager.pause(source.id);
   assert.equal(manager.getState(source.id).status,"downloading");
   assert.equal(manager.getState(source.id).error,"IPC unavailable");
-  manager.setState(source.id,{status:"paused"});
+  allow=true;await manager.pause(source.id);allow=false;
   await manager.resume(source.id);
   assert.equal(manager.getState(source.id).status,"paused");
   await manager.cancel(source.id);
   assert.equal(manager.getState(source.id).status,"paused");
+  allow=true;await manager.cancel(source.id);finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+  assert.equal((await work).ok,false);
 });
 
 test("cancel during running-app detection does not close or install the app",async()=>{

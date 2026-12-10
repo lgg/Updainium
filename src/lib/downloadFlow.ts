@@ -5,6 +5,7 @@ import { t } from "./i18n.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
 import type { ResumeSession } from "./resumeSessions.ts";
+import {TransferControls,type TransferAttempt} from "./transferControls.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -59,8 +60,12 @@ function appNameFor(source: TrackedSource): string {
 export function createDownloadManager(dependencies: DownloadDependencies) {
   const states = new Map<string, DownloadState>();
   const submitted = new Map<string,symbol>();
-  const attempts = new Map<string,{nativeId:string;transferring:boolean}>();
-  const controls = new Map<string,Promise<void>>();
+  const controls=new TransferControls({
+    status:id=>getState(id).status,
+    update:(id,status,error)=>setState(id,{status,error}),
+    invoke:(action,nativeId)=>dependencies.invoke<boolean>(action+"_download",{downloadId:nativeId}),
+    cancelled:id=>cancellationRequested(id),
+  });
   const listeners = new Set<(downloadId: string, status: DownloadStatus) => void>();
 
   function getState(downloadId: string): DownloadState {
@@ -93,18 +98,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   function cancellationRequested(id:string):boolean{return getState(id).status==="cancelling"||dependencies.shouldCancel?.(id)===true;}
-  async function waitForControls(id:string):Promise<void>{
-    // A queued cancel/resume must be observed before any mutation can start.
-    for(;;){
-      const pending=controls.get(id);
-      if(pending){await pending;continue;}
-      if(getState(id).status!=="paused"||cancellationRequested(id))return;
-      await new Promise(resolve=>setTimeout(resolve,25));
-    }
-  }
-  function nativeProgressSource(nativeId:string):string|undefined{
-    for(const [id,attempt] of attempts)if(attempt.transferring&&attempt.nativeId===nativeId)return id;
-  }
+  const waitForControls=(id:string)=>controls.wait(id);
+  const nativeProgressSource=(nativeId:string)=>controls.sourceFor(nativeId);
 
   async function prepareUpdateSession(source: TrackedSource,historical:boolean): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
     const appName = appNameFor(source);
@@ -174,8 +169,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
       return await operationCoordinator.run(source.id,kind,async()=>{
         let attemptId:string|undefined;
-        const attempt={nativeId:crypto.randomUUID(),transferring:false};
-        attempts.set(source.id,attempt);
+        const attempt=controls.begin(source.id,crypto.randomUUID());
         let result:DownloadResult;
         try{
           result=await executeDownload(source,options,async()=>{
@@ -188,8 +182,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           result={source,ok:false,error:detail,reconciliationRequired:attemptId!==undefined};
         }finally{
           // Late native responses are scoped to this unique transfer, never a later run.
-          attempts.delete(source.id);
-          controls.delete(source.id);
+          controls.finish(source.id,attempt);
         }
         // Keep the application operation reserved until its outcome is recorded.
         try { await dependencies.onOutcome?.(source,kind,from,result,attemptId); }
@@ -200,7 +193,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string },beginMutation:()=>Promise<void>,attempt:{nativeId:string;transferring:boolean}): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string },beginMutation:()=>Promise<void>,attempt:TransferAttempt): Promise<DownloadResult> {
     if(dependencies.shouldCancel?.(source.id))return {source,ok:false,error:t("download.cancelled")};
     if(!lifecycleAllowed(source))return {source,ok:false,error:"Application updates are delegated; review its update authority first."};
     if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
@@ -448,42 +441,12 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  function control(downloadId:string,action:"pause"|"resume"|"cancel"):Promise<void>{
-    const attempt=attempts.get(downloadId);
-    const previousTail=controls.get(downloadId);
-    const current=()=>attempts.get(downloadId)===attempt;
-    const run=async()=>{
-      if(!current())return;
-      const previous=getState(downloadId).status;
-      if(action==="pause"?previous!=="downloading":action==="resume"?previous!=="paused":previous!=="downloading"&&previous!=="paused")return;
-      const next=action==="pause"?"paused":action==="resume"?"downloading":"cancelling";
-      setState(downloadId,{status:next,error:undefined});
-      try{
-        // During frontend-only preparation/verification the local gate is sufficient.
-        // During transfer, wait for the exact native registration if IPC overtook it.
-        if(!attempt){await dependencies.invoke(action+"_download",{downloadId});return;}
-        for(let retry=0;attempt.transferring&&current();retry++){
-          const accepted=await dependencies.invoke<boolean>(action+"_download",{downloadId:attempt.nativeId});
-          if(accepted!==false||!attempt.transferring||!current())return;
-          if(retry>=39)throw Error("Native download control was not registered; retry the action.");
-          await new Promise(resolve=>setTimeout(resolve,25));
-        }
-      }catch(error){
-        if(current()&&getState(downloadId).status===next)setState(downloadId,{status:previous,error:error instanceof Error?error.message:String(error)});
-      }
-    };
-    // Install the tail before running callbacks: reentrant controls also queue.
-    const task=(previousTail??Promise.resolve()).then(run);
-    const tail=task.finally(()=>{if(controls.get(downloadId)===tail)controls.delete(downloadId);});
-    controls.set(downloadId,tail);
-    return tail;
-  }
-  function pause(downloadId:string):Promise<void>{return control(downloadId,"pause");}
-  function resume(downloadId:string):Promise<void>{return control(downloadId,"resume");}
+  function pause(downloadId:string):Promise<void>{return controls.request(downloadId,"pause");}
+  function resume(downloadId:string):Promise<void>{return controls.request(downloadId,"resume");}
   async function cancel(downloadId:string):Promise<void>{
     const owner=submitted.get(downloadId);
     if(owner&&operationCoordinator.cancelQueued(downloadId,owner))return;
-    await control(downloadId,"cancel");
+    await controls.request(downloadId,"cancel");
   }
 
   return {
