@@ -267,3 +267,5 @@ Transfer IPC waits now have a fixed three-second control budget and separate bou
 ### Exact cache outcome reconciliation in GUI
 
 A failed/cancelled transfer before new file evidence preserves an existing completed cache binding. Native download results must have a valid path, exact digest and positive published verification when required before they can be stored, including cancellation races. Explicit checksum failure clears stale paths and signature evidence. A dependency-free cache merge contract updates only an unchanged reviewed baseline; a newer cache observation cannot be overwritten by a late result. Individual, background prefetch and batch operations use the contract, including completed cache evidence from cancelled batch items. The control timeout budget uses a monotonic clock. Added regression fixtures; full UI/native acceptance remains pending.
+
+The cache evidence type is shared directly by the catalog and the standalone merge/validation module, so its isolated checks use the production contract without importing provider/UI dependencies.

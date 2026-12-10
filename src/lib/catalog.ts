@@ -1,4 +1,5 @@
 import {validSourceId} from "./sourceId.ts";
+import type {CacheFields} from "./downloadCache.ts";
 import type { Architecture, AssetPatternMode } from "./assets";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
@@ -15,7 +16,7 @@ export type ExternalStatus = {
   updateState: "unknown" | "not-installed" | "up-to-date" | "update-available";
 };
 
-export type TrackedSource = {
+export type TrackedSource = CacheFields & {
   id: string;
   repo: string;
   url: string;
@@ -49,13 +50,7 @@ export type TrackedSource = {
   checkedAt: string;
   error: string;
   iconUrl?: string;
-  downloadPath?: string;
   sha256?: string;
-  downloadedSha256?: string;
-  hashVerified?: boolean;
-  verificationStatus?: "verified" | "pending" | "unverified" | "failed" | "unavailable";
-  signatureStatus?: "valid" | "invalid" | "unavailable";
-  signatureIdentity?: string;
   lastKnownInstalledVersion?: string;
   installedVersionSource?: "detected" | "manual";
   updateChannel?: UpdateChannel;

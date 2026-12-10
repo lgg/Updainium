@@ -1,5 +1,12 @@
-import type {TrackedSource} from "./catalog.ts";
-export type CacheFields=Pick<TrackedSource,"downloadPath"|"downloadedSha256"|"hashVerified"|"verificationStatus"|"signatureStatus"|"signatureIdentity">;
+/** Persisted cache evidence shared by the catalog and download outcome logic. */
+export type CacheFields={
+  downloadPath?:string;
+  downloadedSha256?:string;
+  hashVerified?:boolean;
+  verificationStatus?:"verified"|"pending"|"unverified"|"failed"|"unavailable";
+  signatureStatus?:"valid"|"invalid"|"unavailable";
+  signatureIdentity?:string;
+};
 export type DownloadedArtifact={path:string;sha256:string;verified:boolean};
 const keys=["downloadPath","downloadedSha256","hashVerified","verificationStatus","signatureStatus","signatureIdentity"] as const;
 function sameCache(left:CacheFields,right:CacheFields):boolean{return keys.every(key=>left[key]===right[key]);}
