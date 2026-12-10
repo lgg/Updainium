@@ -56,7 +56,10 @@ mod windows {
     fn lock(path:&Path)->Result<fs::File,String>{
         let lock=path.join("lock");
         if lock.exists(){regular(&lock)?;}
-        fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(lock).map_err(err)
+        let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT).open(lock).map_err(err)?;
+        let meta=file.metadata().map_err(err)?;
+        if !meta.is_file()||meta.file_attributes()&0x400!=0{return Err("Unsafe self-update lock.".into());}
+        Ok(file)
     }
     fn lock_wait(path:&Path)->Result<fs::File,String>{
         let start=Instant::now();
@@ -65,11 +68,11 @@ mod windows {
     fn wide(path:&Path)->Vec<u16>{path.as_os_str().encode_wide().chain(Some(0)).collect()}
     fn replace_file(source:&Path,destination:&Path,txn:&Path,name:&str)->Result<(),String>{
         regular(source)?;regular(destination)?;
-        let replacement=txn.join(format!("replace-{name}"));
-        if replacement.exists(){regular(&replacement)?;fs::remove_file(&replacement).map_err(err)?;}
-        let mut input=fs::File::open(source).map_err(err)?;
+        let replacement=txn.join(format!("replace-{name}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()));
+        let mut input=crate::open_regular_file(source)?;
         let mut output=fs::OpenOptions::new().write(true).create_new(true).open(&replacement).map_err(err)?;
         std::io::copy(&mut input,&mut output).map_err(err)?;output.sync_all().map_err(err)?;drop(output);
+        if crate::file_digest(&replacement)?!=crate::file_digest(source)?{return Err("Self-update replacement copy failed verification.".into());}
         let from=wide(&replacement);let to=wide(destination);
         let ok=unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)};
         if ok==0{return Err(format!("Cannot replace {name}: {}",std::io::Error::last_os_error()));}
@@ -108,19 +111,52 @@ mod windows {
         if hashes(root)?!=*expected{return Err("Self-update recovery verification failed.".into());}
         Ok(())
     }
-    fn clean_completed(txn:&Path)->Result<(),String>{
-        fn check_tree(path:&Path)->Result<(),String>{
-            for entry in fs::read_dir(path).map_err(err)?{let entry=entry.map_err(err)?;let meta=fs::symlink_metadata(entry.path()).map_err(err)?;if meta.file_attributes()&0x400!=0{return Err("Unexpected reparse point in self-update transaction.".into());}if meta.is_dir(){check_tree(&entry.path())?;}else if !meta.is_file(){return Err("Unexpected special file in self-update transaction.".into());}}
-            Ok(())
-        }
-        check_tree(txn)?;
-        // The helper may still hold its own executable open. In that case leave the
-        // complete journal and both packages intact for the next launch.
-        let helper=txn.join("helper.exe");
-        if helper.exists(){regular(&helper)?;if fs::remove_file(&helper).is_err(){return Ok(());}}
-        let retired=txn.with_file_name(format!("{TXN}-completed-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()));
+    fn retire(txn:&Path,kind:&str)->Result<std::path::PathBuf,String>{
+        checked_dir(txn)?;
+        let retired=txn.with_file_name(format!("{TXN}-{kind}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()));
+        if retired.exists(){return Err("Self-update recovery destination already exists.".into());}
         fs::rename(txn,&retired).map_err(err)?;
-        fs::remove_dir_all(retired).map_err(err)
+        Ok(retired)
+    }
+    fn clean_completed(txn:&Path,plan:&Plan)->Result<(),String>{
+        // The helper may still hold its own executable open. Do not disturb a
+        // live transaction or delete an unknown file, even inside this workspace.
+        let helper=txn.join("helper.exe");
+        if helper.exists(){
+            regular(&helper)?;
+            if crate::file_digest(&helper)?!=plan.old[2]{return Err("Unexpected helper identity; recovery data preserved.".into());}
+            if fs::remove_file(&helper).is_err(){return Ok(());}
+        }
+        let retired=retire(txn,"completed")?;
+        let known=["old","new","lock","plan.json"];
+        let entries=fs::read_dir(&retired).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+        if entries.len()!=known.len()||entries.iter().any(|entry|!known.contains(&entry.file_name().to_string_lossy().as_ref())){
+            // Unknown entries and interrupted replacement copies stay in the
+            // retired directory; there is no recursive cleanup.
+            return Ok(());
+        }
+        if exact_package(&retired.join("old"),&plan.repository).ok().as_ref()!=Some(&plan.old)||
+           exact_package(&retired.join("new"),&plan.repository).ok().as_ref()!=Some(&plan.new){return Ok(());}
+        let loaded=load_plan(&retired)?;
+        if loaded.repository!=plan.repository||loaded.parent_pid!=plan.parent_pid||loaded.old!=plan.old||loaded.new!=plan.new{return Ok(());}
+        regular(&retired.join("lock"))?;
+        for (dir,expected) in [("old",&plan.old),("new",&plan.new)]{
+            let folder=retired.join(dir);
+            for (index,name) in FILES.iter().enumerate(){
+                checked_dir(&folder)?;
+                let file=folder.join(name);regular(&file)?;
+                if crate::file_digest(&file)?!=expected[index]{return Err("Recovery file changed; retained data preserved.".into());}
+                fs::remove_file(file).map_err(err)?;
+            }
+            fs::remove_dir(folder).map_err(err)?;
+        }
+        for name in ["plan.json","lock"]{let file=retired.join(name);regular(&file)?;fs::remove_file(file).map_err(err)?;}
+        fs::remove_dir(retired).map_err(err)
+    }
+    fn catalog_lease(root:&Path)->Result<crate::external_store::CatalogLease,String>{
+        let directory=root.join("app-data");
+        if directory.exists(){checked_dir(&directory)?;}
+        crate::external_store::CatalogLease::acquire(&directory)
     }
     pub fn recover_startup()->Result<(),String>{
         let exe=std::env::current_exe().map_err(err)?;
@@ -131,16 +167,16 @@ mod windows {
         let guard=lock_wait(&txn)?;
         if !txn.join("plan.json").exists() && !txn.join("helper.exe").exists(){
             // No journal or executable helper means no replacement could have started.
-            let allowed=["lock","old","new","plan.pending"];
-            for entry in fs::read_dir(&txn).map_err(err)?{let entry=entry.map_err(err)?;if !allowed.contains(&entry.file_name().to_string_lossy().as_ref()){return Err("Unexpected unfinished self-update files.".into());}}
             marker(&root.join("updainium.portable"))?;
-            drop(guard);return clean_completed(&txn);
+            let _catalog=catalog_lease(root)?;
+            drop(guard);retire(&txn,"abandoned")?;return Ok(());
         }
         let plan=load_plan(&txn)?;
         if !process_exited(plan.parent_pid,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
+        let _catalog=catalog_lease(root)?;
         recover(root,&txn,&plan)?;
         drop(guard);
-        clean_completed(&txn)
+        clean_completed(&txn,&plan)
     }
     pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str)->Result<(),String>{
         checked_dir(root)?;
@@ -157,6 +193,8 @@ mod windows {
             if old_hash!=current{return Err("The running package changed during staging.".into());}
             crate::archive::extract_verified(archive,&new,digest).map_err(err)?;
             let new_hash=exact_package(&new,repo)?;
+            for name in ["updainium.exe","updainium-cli.exe"]{crate::signature::require_not_invalid(&new.join(name))?;}
+            if exact_package(&new,repo)?!=new_hash{return Err("Staged self-update package changed during signature inspection.".into());}
             if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
             let plan=Plan{schema:1,repository:repo.to_owned(),parent_pid:std::process::id(),old:old_hash,new:new_hash};
             let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.pending")).map_err(err)?;
@@ -169,7 +207,7 @@ mod windows {
             drop(guard);
             Ok(())
         })();
-        if result.is_err(){let _=fs::remove_dir_all(&txn);}
+        // An incomplete staging directory is preserved for startup reconciliation.
         result
     }
     pub fn helper()->Result<(),String>{
@@ -181,6 +219,7 @@ mod windows {
         let plan=load_plan(txn)?;
         if crate::file_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
         if !process_exited(plan.parent_pid,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
+        let catalog=catalog_lease(root)?;
         if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
         let result: Result<(), String> = (||{
             for name in FILES{replace_file(&txn.join("new").join(name),&root.join(name),txn,name)?;}
@@ -191,7 +230,7 @@ mod windows {
             recover(root,txn,&plan)?;
             return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
         }
-        drop(guard);
+        drop(catalog);drop(guard);
         Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
         Ok(())
     }
@@ -208,9 +247,10 @@ mod windows {
             let root=std::env::temp_dir().join(format!("updainium-replace-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
             fs::create_dir(&root).unwrap();let txn=root.join("txn");fs::create_dir(&txn).unwrap();
             let from=txn.join("new.exe");let to=root.join("old.exe");let data=root.join("app-data");
+            fs::write(txn.join("replace-old.exe"),b"unrelated").unwrap();
             fs::write(&from,b"new").unwrap();fs::write(&to,b"old").unwrap();fs::write(&data,b"user").unwrap();
             replace_file(&from,&to,&txn,"old.exe").unwrap();
-            assert_eq!(fs::read(to).unwrap(),b"new");assert_eq!(fs::read(data).unwrap(),b"user");fs::remove_dir_all(root).unwrap();
+            assert_eq!(fs::read(to).unwrap(),b"new");assert_eq!(fs::read(data).unwrap(),b"user");assert_eq!(fs::read(txn.join("replace-old.exe")).unwrap(),b"unrelated");fs::remove_dir_all(root).unwrap();
         }
     }
 }
@@ -246,10 +286,31 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             return Err("The exact stable release asset and its published SHA-256 could not be verified.".into());
         }
         let directory=std::fs::canonicalize(app.path().app_cache_dir().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        crate::check_regular_file(Path::new(&path))?;
         let archive=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
-        if !archive.starts_with(directory)||!archive.is_file(){return Err("Self-update archive must be in the local installer cache.".into());}
+        if archive.parent()!=Some(directory.as_path())||!archive.is_file(){return Err("Self-update archive must be in the local installer cache.".into());}
+        let name=archive.file_name().and_then(|v|v.to_str()).ok_or("Invalid self-update cache name.")?;
+        let id=crate::load_download_meta(&directory,name).and_then(|m|m.source_id).ok_or("Self-update cache source binding is missing.")?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let row=crate::tracked_authority::source(&config,&id)?;
         let root=std::path::PathBuf::from(info.directory);
-        tauri::async_runtime::spawn_blocking(move||windows::prepare(&root,&archive,&sha256,&source_url)).await.map_err(|e|e.to_string())??;
+        let saved_root=row["portableDirectory"].as_str().ok_or("Self-update catalog path is missing.")?;
+        if std::fs::canonicalize(saved_root).ok()!=std::fs::canonicalize(&root).ok()||row["url"].as_str()!=Some(source_url.as_str())||
+           row["releaseTag"].as_str().or_else(||row["version"].as_str())!=Some(tag.as_str())||row["assetName"].as_str()!=Some(asset_name.as_str())||
+           row["sha256"].as_str().is_none_or(|v|!v.eq_ignore_ascii_case(&sha256)){
+            return Err("Self-update catalog selection changed.".into());
+        }
+        let selected_url=row["assetUrl"].as_str().ok_or("Self-update asset URL is missing.")?;
+        if !selected_url.eq_ignore_ascii_case(&expected_url)||crate::verified_cache_name(selected_url,&asset_name,&sha256.to_ascii_lowercase(),Some(&id))?!=name{
+            return Err("Self-update cached asset does not match the reviewed release.".into());
+        }
+        let app_worker=app.clone();
+        tauri::async_runtime::spawn_blocking(move||{
+            let transfers=app_worker.state::<crate::DownloadsState>();
+            let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+            crate::tracked_authority::source(&config,&id)?;
+            windows::prepare(&root,&archive,&sha256,&source_url)
+        }).await.map_err(|e|e.to_string())??;
         app.exit(0);
         Ok(())
     }
