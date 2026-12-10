@@ -23,11 +23,11 @@ fn string_value(key:&Key,name:&str,limit:usize)->Result<Option<String>,String>{
     if value.chars().any(char::is_control){return Err("Native registry string contains control characters.".into());}
     Ok(Some(value))
 }
-fn msi_flag(key:&Key)->Result<bool,String>{
-    let name=wide("WindowsInstaller");let mut value=0u32;let mut bytes=4;let mut kind=0;
+fn registry_flag(key:&Key,field:&str)->Result<bool,String>{
+    let name=wide(field);let mut value=0u32;let mut bytes=4;let mut kind=0;
     let status=unsafe{RegQueryValueExW(key.0,name.as_ptr(),std::ptr::null(),&mut kind,(&mut value as *mut u32).cast(),&mut bytes)};
     if status==ERROR_FILE_NOT_FOUND{return Ok(false);}
-    if status!=ERROR_SUCCESS||kind!=REG_DWORD||bytes!=4||value>1{return Err("Invalid WindowsInstaller registry flag.".into());}
+    if status!=ERROR_SUCCESS||kind!=REG_DWORD||bytes!=4||value>1{return Err(format!("Invalid {field} registry flag."));}
     Ok(value==1)
 }
 fn read_entry(identifier:&str,uninstall:bool)->Result<Option<Entry>,String>{
@@ -47,7 +47,8 @@ fn read_entry(identifier:&str,uninstall:bool)->Result<Option<Entry>,String>{
         if matched.is_some(){return Err("Multiple uninstall registry entries match this identifier.".into());}
         let version=string_value(&key,"DisplayVersion",1024)?.unwrap_or_default();
         let command=if uninstall{string_value(&key,"UninstallString",32766)?}else{None};
-        let msi=uninstall&&msi_flag(&key)?;
+        if uninstall&&(registry_flag(&key,"SystemComponent")?||registry_flag(&key,"NoRemove")?||string_value(&key,"DisplayName",1024)?.is_none_or(|v|v.trim().is_empty())){return Err("Hidden or protected native uninstall entry; use the OS interface.".into());}
+        let msi=uninstall&&registry_flag(&key,"WindowsInstaller")?;
         matched=Some(Entry{version,scope,view,command,msi});
     }
     Ok(matched)
@@ -135,6 +136,17 @@ pub(crate) fn uninstall(id:&str)->Result<(),String>{
     assert!(msi_product(id,&["/x".into(),id.into()]).is_ok());
     assert!(msi_product(id,&["/x".into(),"{00000000-0000-0000-0000-000000000000}".into()]).is_err());
     assert!(msi_product(id,&[format!("/x{id}"),"/quiet".into()]).is_err());
+ }
+ #[test]fn read_only_registry_probe_and_msi_plan(){
+    let unknown=format!("UpdainiumTestMissing-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    assert_eq!(version(&unknown,None).unwrap(),None);
+    let id="{12345678-1234-1234-1234-123456789ABC}";
+    let entry=Entry{version:"1".into(),scope:"user",view:0,command:Some(format!("msiexec /I{id}")),msi:true};
+    let (path,args)=plan(id,&entry).unwrap();
+    assert!(path.file_name().unwrap().to_string_lossy().eq_ignore_ascii_case("msiexec.exe"));
+    assert_eq!(args,vec!["/x",id,"/norestart"]);
+    let entry=Entry{command:Some("cmd.exe /c anything".into()),msi:false,..entry};
+    assert!(plan(id,&entry).is_err());
  }
  #[test]fn native_arguments_are_not_shell_commands(){
     assert_eq!(split_command(r#""C:\App Files\uninstall.exe" "value & other""#).unwrap(),vec![r"C:\App Files\uninstall.exe","value & other"]);

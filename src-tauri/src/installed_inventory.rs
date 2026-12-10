@@ -204,3 +204,20 @@ pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
 #[test]fn parses_only_exact_executable_icons(){assert_eq!(icon_path(r#""C:\App Files\App.exe",0"#).as_deref(),Some(r"C:\App Files\App.exe"));assert_eq!(icon_path(r"C:\App.exe,-1").as_deref(),Some(r"C:\App.exe"));assert!(icon_path(r"%ProgramFiles%\App.exe").is_none());assert!(icon_path(r#""C:\App.exe" --run"#).is_none());}
 #[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
 }
+
+#[cfg(all(test,target_os="macos"))]
+mod native_bundle_tests{
+    use super::*;
+    #[test]fn exact_bundle_plist_evidence_on_disposable_fixture(){
+        let base=std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("updainium-bundle-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&base).unwrap();
+        struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(base.clone());let bundle=base.join("Fixture.app");std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        let info=bundle.join("Contents/Info.plist");
+        let raw=r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.updainium.fixture</string><key>CFBundleName</key><string>Fixture</string><key>CFBundleShortVersionString</key><string>1.2.3</string></dict></plist>"#;
+        std::fs::write(&info,raw).unwrap();
+        assert_eq!(bundle_evidence(&bundle).unwrap(),("com.updainium.fixture".into(),"Fixture".into(),Some("1.2.3".into())));
+        std::fs::remove_file(&info).unwrap();assert!(bundle_evidence(&bundle).is_err());
+        std::os::unix::fs::symlink(base.join("missing"),&info).unwrap();assert!(bundle_evidence(&bundle).is_err());
+    }
+}

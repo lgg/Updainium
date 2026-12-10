@@ -136,6 +136,13 @@ pub(crate) fn uninstall(id:&str)->Result<(),String>{
     assert!(rpm_observation("app",(Some(0),"app\tx86_64\t1.2\napp\taarch64\t1.2\n".into(),"".into())).is_err());
     assert_eq!(rpm_observation("app",(Some(0),"app\tx86_64\t1.2\n".into(),"".into())).unwrap().unwrap().id,"app.x86_64");
  }
+ #[test]fn native_debian_probe_is_read_only_and_distinguishes_absence(){
+    if dpkg().is_none()||!Path::new("/var/lib/dpkg/status").is_file(){return;}
+    let actual=version("dpkg",true).expect("native dpkg query must work");
+    assert!(actual.as_deref().is_some_and(|v|!v.is_empty()));
+    let unknown=format!("updainium-test-missing-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    assert_eq!(version(&unknown,true).unwrap(),None);
+ }
  #[test]fn file_owner_must_match_exact_path_and_architecture(){
     assert_eq!(debian_owner("/usr/bin/app",(Some(0),"app:amd64: /usr/bin/app\n".into(),"".into())).unwrap().as_deref(),Some("app:amd64"));
     assert!(debian_owner("/usr/bin/app",(Some(0),"app: /usr/bin/other\n".into(),"".into())).is_err());

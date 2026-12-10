@@ -1,6 +1,6 @@
 # Verification for 2.0.0 (development candidate)
 
-This document is a release gate, not evidence that checks have passed. Do not start CI until the remaining implementation work in #18 is complete.
+This document is a release gate, not evidence that checks have passed. Use one complete CI matrix on the code candidate after the approved implementation and code audit, not intermediate checks on every change. Do not merge or publish before the matrix and owner acceptance succeed.
 
 - Preserve all 1.8.0 and 1.9.0 regression and release gates: [verification 1.8.0](verification-1.8.0.md) and [verification 1.9.0](verification-1.9.0.md).
 - Check startup inventory adapters on disposable Windows, macOS and Linux fixtures. Distinguish runtime, startup modes, incomplete inventories and duplicate identities. Exercise cancel, timeouts, permission denial, stale revisions, XDG user ownership and systemd user-unit review. Test eligible current-user Windows logon tasks, task XML change between review and execution, protected task rejection, and explicit Linux user-service runtime actions without changing enablement. Never mutate real system/security services in tests.
@@ -16,3 +16,10 @@ This document is a release gate, not evidence that checks have passed. Do not st
 - Verify exact Unix import: matching AppImage and archive/bundle, changed hash, extra paths, stale source/asset or review, destination overlap/nonempty state, denied ownership, cancellation, DMG detach failure and catalog-save recovery. Verify Unix exact-name discovery respects selected local root, symlink/mount and cache exclusions, cancellation and result budgets; candidates do not grant ownership. Confirm original files remain unchanged after import.
 
 - Verify exact native registry/package/bundle identity and ambiguous/failed queries; no inferred absence on read errors. Verify shell-free Windows registered uninstall arguments, exact MSI product code and no forced restart, native Linux dependency checks and macOS Finder path argument on disposable applications. Verify active Windows alternate streams prevent a version switch. Check release pin/skip gating and stale tag/asset reviews for adoption/import, and partial/cancelled discovery progress.
+
+## Candidate scope and safety decisions
+
+- Managed import covers verified Windows ZIP adoption and verified clean-copy Unix import (Linux AppImage/ZIP/TAR.GZ and supported macOS ZIP/DMG). Arbitrary in-place Unix adoption is deliberately not offered: the original directory remains untouched, and unsupported or modified packages can remain tracking-only.
+- Optional discovery uses native inventories or explicitly selected, bounded portable roots. No broad disk scan and no automatic source guessing. Ordinary installed-application relocation remains a conditional task deferred for owner review, as described in [installer location](installer-location.md).
+- Native startup mutations are limited to the documented supported adapter capabilities; unsupported approval states, privileged or protected services and arbitrary unverified commands remain read-only. See [startup adapters](startup-adapters.md).
+- The CI matrix includes native Rust fixtures, frontend checks and platform packaging. Newly added native read-only probes use the local Debian database, Windows registry/typed MSI plan and a disposable macOS plist fixture without uninstalling any actual application. These and the full native acceptance checks must still run. The matrix is not a substitute for owner smoke testing of supported UI and platform operations.
