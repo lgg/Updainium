@@ -57,8 +57,18 @@ export function validPackageSource(value:Record<string,unknown>):boolean{
 export function identityFromRow(manager:string,row:NativePackage):PackageIdentity|undefined{
   return packageIdentity({manager,id:row.id,source:row.source,scope:row.scope,variant:row.variant});
 }
+export function conflictingPackageOwnership(row:NativePackage, identity:PackageIdentity):boolean{
+  switch(identity.manager){
+    case "scoop":return row.id.toLowerCase()===identity.id.toLowerCase()&&
+      (row.source?.toLowerCase()!==identity.source.toLowerCase()||row.scope!==identity.scope);
+    case "flatpak":return row.id===identity.id&&row.scope===identity.scope&&row.variant===identity.variant&&row.source!==identity.source;
+    case "homebrew":return row.id!==identity.id&&row.id.split("/").at(-1)===identity.id.split("/").at(-1)&&row.source===identity.source;
+    default:return false;
+  }
+}
 export function installedPackageVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
   if(result.manager!==identity.manager)throw new Error("Package result belongs to a different manager.");
+  if(result.packages.some(row=>conflictingPackageOwnership(row,identity)))throw new Error("Native package ownership is ambiguous or has changed.");
   const matched=result.packages.filter(row=>{const key=identityFromRow(result.manager,row);return key&&packageIdentityKey(key)===packageIdentityKey(identity);});
   if(matched.length>1)throw new Error("More than one installed package matches this identity.");
   if(matched.length===1)return matched[0].version||undefined;

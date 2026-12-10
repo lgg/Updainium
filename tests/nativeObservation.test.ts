@@ -1,0 +1,28 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {observeNativePackage,type NativeObservationDependencies} from "../src/lib/nativeObservation.ts";
+import type {PackageIdentity,NativeQueryResult} from "../src/lib/packageIdentity.ts";
+const identity:PackageIdentity={manager:"winget",id:"Vendor.App",source:"winget",scope:"user"};
+const complete:NativeQueryResult={manager:"winget",packages:[{id:identity.id,source:identity.source,scope:identity.scope,version:"2"}],truncated:false};
+const partial:NativeQueryResult={...complete,packages:[],truncated:true};
+const deps=(overrides:Partial<NativeObservationDependencies>={}):NativeObservationDependencies=>({query:async()=>complete,exact:async()=>{throw Error("Unexpected exact query");},active:()=>true,enabled:()=>true,...overrides});
+test("complete observations require no redundant exact query",async()=>{
+  assert.deepEqual(await observeNativePackage(identity,"installed",deps()),{version:"2",complete:true});
+});
+test("partial WinGet inventory falls back to one exact query",async()=>{
+  let calls=0;
+  assert.deepEqual(await observeNativePackage(identity,"updates",deps({query:async()=>partial,exact:async(id,updates)=>{calls++;assert.deepEqual(id,identity);assert.equal(updates,true);return complete;}})),{version:"2",complete:true});
+  assert.equal(calls,1);
+});
+test("disabled or stale observations never produce a version",async()=>{
+  let active=true;
+  assert.equal(await observeNativePackage(identity,"installed",deps({enabled:()=>false,query:async()=>{throw Error("Unexpected query");}})),undefined);
+  assert.equal(await observeNativePackage(identity,"installed",deps({query:async()=>{active=false;return partial;},active:()=>active})),undefined);
+  active=true;
+  assert.equal(await observeNativePackage(identity,"installed",deps({query:async()=>partial,exact:async()=>{active=false;throw Error("cancelled");},active:()=>active})),undefined);
+});
+test("partial non-exact inventory is informative but cannot authorize a mutation",async()=>{
+  const apt:PackageIdentity={manager:"apt",id:"curl:amd64",scope:"system",source:"apt"};
+  const result={manager:"apt",packages:[{id:apt.id,source:apt.source,scope:apt.scope,version:"1"}],truncated:true};
+  assert.deepEqual(await observeNativePackage(apt,"installed",deps({query:async()=>result})),{version:"1",complete:false});
+});

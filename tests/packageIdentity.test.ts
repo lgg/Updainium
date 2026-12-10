@@ -86,3 +86,22 @@ test("partial native inventory can inform tracking but never authorize a mutatio
 
 import {nativeVersionState,nativeVersionBlocked} from "../src/lib/packageIdentity.ts";
 test("native update status preserves opaque version identity, absence and unknown states",()=>{const source={version:"1:8.0-2",releaseCheckSucceeded:true};assert.equal(nativeVersionState(source,null),"not-installed");assert.equal(nativeVersionState(source,undefined),"unknown");assert.equal(nativeVersionState({...source,releaseCheckSucceeded:false},"1:8.0-1"),"installed");assert.equal(nativeVersionState(source,"1:8.0-2"),"up-to-date");assert.equal(nativeVersionState(source,"1:8.0-1"),"update-available");assert.equal(nativeVersionState({...source,pinnedVersion:"1:8.0-1"},"1:8.0-1"),"blocked");assert.equal(nativeVersionBlocked({...source,skippedVersion:"8.0-2"},source.version),false);assert.equal(nativeVersionBlocked({...source,skippedVersion:source.version},source.version),true);});
+
+ test("native ownership conflicts are not reported as absence",()=>{
+  const examples=[
+    {manager:"scoop",id:"git",source:"main",scope:"user"},
+    {manager:"flatpak",id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable"},
+    {manager:"homebrew",id:"homebrew/core/git",source:"formula",scope:"prefix"},
+  ];
+  const conflicting=[
+    {id:"Git",source:"main",scope:"machine",version:"1"},
+    {id:"org.example.App",source:"other",scope:"user",variant:"x86_64/stable",version:"1"},
+    {id:"other/tools/git",source:"formula",scope:"prefix",version:"1"},
+  ];
+  for(const [index,input] of examples.entries()){
+    const identity=packageIdentity(input)!;
+    assert.ok(identity);
+    assert.throws(()=>installedPackageVersion({manager:identity.manager,packages:[conflicting[index]],truncated:false},identity),/ownership/);
+    assert.equal(installedPackageVersion({manager:identity.manager,packages:[],truncated:false},identity),null);
+  }
+});

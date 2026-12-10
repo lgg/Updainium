@@ -17,12 +17,13 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
+  import {observeNativePackage} from "#lib/nativeObservation";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
-  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeExactQuery, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
   import PortableAdoption from "#lib/PortableAdoption.svelte";
@@ -720,6 +721,14 @@ const downloadStatusLabel = $derived(
       return result;
     });
   }
+  function observeNative(identity:PackageIdentity,kind:"installed"|"updates",active:()=>boolean){
+    return observeNativePackage(identity,kind,{
+      query:queryNative,
+      exact:({manager,id,scope},updates)=>invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind:"exact",id,scope,updates}}),
+      active,
+      enabled:()=>managerEnabled(getSettings().plugins.nativeManagers,identity.manager),
+    });
+  }
   let nativeActionId=$state<string|null>(null);
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
     if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id))return;
@@ -775,22 +784,14 @@ const downloadStatusLabel = $derived(
       const installed=installedVersions[id];
       if(installed===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
       if(installed===null || !nativeUpdateManagers.has(identity.manager)){
-        sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString()}:item);
+        sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:installed===null&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:""}:item);
         return;
       }
-      let result=await queryNative(identity.manager,"updates");
-      if(!installedSourceIsCurrent(source))return;
-      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
-      let version=nativeUpdateVersion(result,identity);
-      if((version===undefined||result.truncated)&&nativeExactQuery(identity.manager)&&managerEnabled(getSettings().plugins.nativeManagers,identity.manager)){
-        const exact=await invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"exact",id:identity.id,scope:identity.scope,updates:true}});
-        if(!installedSourceIsCurrent(source))return;
-        result=exact;
-        version=nativeUpdateVersion(result,identity);
-      }
-      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
+      const observation=await observeNative(identity,"updates",()=>installedSourceIsCurrent(source));
+      if(!observation)return;
+      const {version,complete}=observation;
       if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
-      nativeUpdatesComplete[id]=!result.truncated;
+      nativeUpdatesComplete[id]=complete;
       sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseTag:undefined,releaseCheckSucceeded:true,checkedAt:new Date().toISOString(),error:""}:item);
     }catch(error){
       if(installedSourceIsCurrent(source))sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
@@ -1936,7 +1937,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.appIdentifier,source.installerDirectory,source.trackingOnly]);
+    return JSON.stringify([source.url, source.portableDirectory, source.portableExecutable, source.appIdentifier,source.installerDirectory,source.trackingOnly,source.packageIdentity]);
   }
 
   function installedSourceIsCurrent(source: TrackedSource): boolean {
@@ -1971,20 +1972,12 @@ const downloadStatusLabel = $derived(
       nativeInstalledComplete[source.id]=false;
       if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
       try{
-        let result=await queryNative(source.packageIdentity.manager,"installed");
-        if(!isCurrent())return;
-        let version=installedPackageVersion(result,source.packageIdentity);
-        if((version===undefined||result.truncated)&&nativeExactQuery(source.packageIdentity.manager)&&managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)){
-          const {id,scope,manager}=source.packageIdentity;
-          const exact=await invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind:"exact",id,scope,updates:false}});
-          if(!isCurrent())return;
-          result=exact;
-          version=installedPackageVersion(result,source.packageIdentity);
-        }
-        if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
+        const observation=await observeNative(source.packageIdentity,"installed",isCurrent);
+        if(!observation)return;
+        const {version,complete}=observation;
         installedVersions[source.id]=version;
         if(version===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
-        nativeInstalledComplete[source.id]=!result.truncated;
+        nativeInstalledComplete[source.id]=complete;
         sources=sources.map(item=>item.id===source.id?{...item,lastKnownInstalledVersion:version??undefined,installedVersionSource:version?"detected":undefined,error:""}:item);
         if(version)await reconcileDetected(source,version);
       }catch(error){
