@@ -68,7 +68,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
-  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
+  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -1990,8 +1990,11 @@ const downloadStatusLabel = $derived(
       });
       if(pageDisposed||options.cancelled?.())return "cancelled";
       if(targets.some(source=>!attempted.has(source.id)||!sources.some(item=>item.id===source.id&&item.releaseCheckSucceeded===true)||installedCheckErrors.includes(source.id)))outcome="partial";
-      const previousAttempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
-      await setSetting("plugins.updateChecks.attempts",Object.fromEntries(sources.map(source=>[source.id,attempted.get(source.id)??previousAttempts?.[source.id]??0])));
+      await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
+        current.plugins.updateChecks,current.sources,"attempts",targets.flatMap(source=>{
+          const at=attempted.get(source.id);return at===undefined?[]:[{source,value:at}];
+        })
+      )}}));
       const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
       setTrayUpdateStatus(updates.length);
       const targetIds=new Set(attempted.keys());
@@ -1999,7 +2002,9 @@ const downloadStatusLabel = $derived(
       const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
       const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
       if(notified.length && await notifyUpdatesAvailable(notified.length,options.notify)) {
-        await setSetting("plugins.updateChecks.notified",Object.fromEntries(sources.map(source=>[source.id,notified.some(item=>item.id===source.id)?source.releaseTag||source.version:previous[source.id] ?? ""])));
+        await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
+          current.plugins.updateChecks,current.sources,"notified",notified.map(source=>({source,value:source.releaseTag||source.version}))
+        )}}));
       }
       const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
       for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&needsVerifiedPrefetch(source)&&!isSelfPortable(source)&&!isReleaseBlocked(source))){

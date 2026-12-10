@@ -6,6 +6,23 @@ use std::path::Path;
 fn result(code:u8,state:&str,rows:Vec<Value>)->(u8,Value){(code,json!({"apiVersion":API_VERSION,"state":state,"jobs":rows}))}
 fn save(config:&Path,root:&Value)->Result<(),String>{external_store::write_settings_atomic(config,&root.to_string())}
 fn field<'a>(row:&'a Value,key:&str)->Result<&'a str,String>{row[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||"Incomplete managed source binding.".into())}
+fn history_source(row:&Value)->Option<String>{
+    let url=crate::external::repository_url(row["url"].as_str()?).ok()?;
+    let host=url.host_str()?;
+    let authority=match url.port(){Some(port)=>format!("{host}:{port}"),None=>host.to_owned()};
+    let name=format!("{authority}{}",url.path().strip_suffix('/').unwrap_or(url.path()));
+    let name=match row["privateProvider"].as_str(){
+        Some(provider @ ("github"|"gitlab"|"gitea"))=>format!("{provider} / {name}"),
+        None if row["privateProvider"].is_null()=>name,
+        _=>return None,
+    };
+    let lower=name.to_ascii_lowercase();
+    if name.is_empty()||name.encode_utf16().count()>1024||name.chars().any(|c|c.is_control())||
+        ["http:","https:","ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","bearer ","token=","secret=","password=","token:","secret:","password:"].iter().any(|part|lower.contains(part)){
+        return None;
+    }
+    Some(name)
+}
 fn ignored(row:&Value,now:u64)->bool{
     row["ignoreIndefinitely"].as_bool()==Some(true)||row["ignoredUntil"].as_str().and_then(crate::version_semantics::timestamp_ms).is_some_and(|until|until>now)
 }
@@ -38,7 +55,8 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result
     let entries=history.as_array_mut().ok_or("Invalid operation history.")?;
     let attempt=format!("{run_id}-install");
     if entries.iter().any(|entry|entry["id"].as_str()==Some(attempt.as_str())){return Err("Duplicate installation attempt.".into());}
-    entries.push(json!({"id":attempt,"sourceId":id,"operation":"update","outcome":"reconciliation-required","at":external_store::now_ms(),"from":from,"to":version}));
+    let reference=history_source(&row).ok_or("Cannot bind automatic installation history to its repository.")?;
+    entries.push(json!({"id":attempt,"sourceId":id,"sourceRef":reference,"operation":"update","outcome":"reconciliation-required","at":external_store::now_ms(),"from":from,"to":version}));
     if entries.len()>200{entries.drain(..entries.len()-200);}
     save(config,root)?;
     let transaction=(||->Result<(),String>{
@@ -109,6 +127,13 @@ pub fn tick()->(u8,Value){
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn unattended_history_is_bound_to_the_exact_repository(){
+        assert_eq!(history_source(&json!({"url":"https://github.com/Owner/App/"})).as_deref(),Some("github.com/Owner/App"));
+        assert_eq!(history_source(&json!({"url":"https://git.example:8443/group/app","privateProvider":"gitlab"})).as_deref(),Some("gitlab / git.example:8443/group/app"));
+        for url in ["https://user:pass@git.example/a/b","https://git.example/a/b?token=secret","https://git.example/a/ghp_secret"]{
+            assert!(history_source(&json!({"url":url})).is_none());
+        }
+    }
     #[test]fn ignored_sources_respect_indefinite_and_expiring_policy(){
         let now=crate::version_semantics::timestamp_ms("2026-12-10T00:00:00Z").unwrap();
         assert!(ignored(&json!({"ignoreIndefinitely":true}),now));

@@ -6,6 +6,7 @@ import {
   scheduledSourceDue,
   isUpdateCheckDue,
   normalizeUpdateCheckInterval,
+  mergeScheduleRecords,
 } from "../src/lib/updateSchedule.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -62,4 +63,19 @@ test("per-app preference updates preserve other apps and global options",()=>{
 });
 test("unattempted and invalid timestamps are due immediately",()=>{
   for(const timestamp of [0,-1,NaN,Infinity,undefined])assert.equal(scheduledSourceDue({},{},"daily",timestamp,100),true);
+});
+
+
+test("scheduled metadata merges against current binding without reviving removed sources",()=>{
+  const a={id:"a",url:"https://github.com/a/a"},b={id:"b",url:"https://github.com/b/b"};
+  const rebound={...a,url:"https://github.com/a/new"};
+  const input={interval:"daily",attempts:{a:500,b:200,removed:100},notified:{b:"v1"}};
+  const attempts=mergeScheduleRecords(input,[rebound,b],"attempts",[
+    {source:a,value:900},{source:b,value:100},{source:{id:"removed",url:"https://github.com/r/r"},value:999}
+  ]);
+  assert.deepEqual(attempts.attempts,{a:500,b:200});
+  assert.equal(attempts.interval,"daily");assert.deepEqual(attempts.notified,{b:"v1"});
+  assert.deepEqual(mergeScheduleRecords(attempts,[rebound,b],"attempts",[{source:rebound,value:800}]).attempts,{a:800,b:200});
+  assert.deepEqual(mergeScheduleRecords(attempts,[rebound,b],"notified",[{source:a,value:"v9"},{source:b,value:"v2"}]).notified,{b:"v2"});
+  assert.equal(input.attempts.removed,100);
 });

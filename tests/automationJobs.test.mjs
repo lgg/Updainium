@@ -49,3 +49,18 @@ test("schedule identifiers follow the shared catalog contract",()=>{
   assert.throws(()=>editJob([],{...target,url:""},settings,monday,"job"));
   assert.throws(()=>editJob([],target,settings,monday,"job\n"));
 });
+
+
+test("editing or re-enabling a claimed wall-clock slot never authorizes a duplicate",()=>{
+  const claim=claimJob(jobs(),"job","run",monday);
+  const completed=finishJob(claim.jobs,"job","run","completed");
+  for(const change of [{},{install:true},{missed:"within-day"},{enabled:false}]){
+    const edited=editJob(completed,target,{...settings,...change},monday,"new");
+    const enabled=editJob(edited,target,{...settings,...change,enabled:true},monday,"new");
+    assert.equal(enabled[0].lastSlot,monday);
+    assert.equal(dueJobSlot(enabled[0],monday),undefined);
+  }
+  const moved=editJob(completed,target,{...settings,hour:22},monday,"new");
+  assert.equal(moved[0].lastSlot,undefined);
+  assert.equal(dueJobSlot(moved[0],monday),undefined);
+});

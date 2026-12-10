@@ -39,7 +39,7 @@ export function editJob(raw:unknown,source:{id:string;url:string},value:JobDraft
   if(old?.lastRun?.outcome==="running")throw Error("Job is running.");
   if(!old&&jobs.length>=MAX_JOBS)throw Error("Weekly job limit reached.");
   const same=old?.url===source.url?old:undefined;
-  const job:WeeklyJob={...value,id:same?.id??newId,sourceId:source.id,url:source.url,createdAt:now,lastRun:same?.lastRun};
+  const job:WeeklyJob={...value,id:same?.id??newId,sourceId:source.id,url:source.url,createdAt:now,lastSlot:same&&same.weekday===value.weekday&&same.hour===value.hour&&same.minute===value.minute?same.lastSlot:undefined,lastRun:same?.lastRun};
   // Editing or re-enabling a schedule starts from now; no retroactive job.
   return parseJobs([...jobs.filter(j=>j.sourceId!==source.id),job]);
 }

@@ -1,4 +1,6 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
+import {executionBinding} from "./sourceAuthorization.ts";
+import {validSourceId} from "./sourceId.ts";
 import type { TrackedSource } from "./catalog";
 
 export const updateCheckIntervals = ["disabled", "hourly", "daily", "weekly", "monthly"] as const;
@@ -56,8 +58,37 @@ export function newNotificationOffers(updates: TrackedSource[], previous: Record
 }
 
 export function needsVerifiedPrefetch(source: TrackedSource): boolean {
-  if(source.packageIdentity||!lifecycleAllowed(source))return false;
+  if(source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))return false;
   const digest=source.sha256?.toLowerCase();
   if(!digest || !/^[a-f0-9]{64}$/.test(digest) || !source.assetUrl || source.releaseCheckSucceeded!==true || source.verificationStatus==="failed" || source.hashVerified===false)return false;
   return !(source.downloadPath && source.hashVerified===true && source.downloadedSha256?.toLowerCase()===digest);
+}
+
+
+/** Merge observations into the latest catalog transaction. A removed or rebound
+ * source must not inherit the previous binding's attempt or notification. */
+export function mergeScheduleRecords(
+  input:unknown, current:readonly TrackedSource[], key:"attempts"|"notified",
+  observations:readonly {source:TrackedSource;value:number|string}[],
+):Record<string,unknown>{
+  const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+  const checks=record(input)?input:{};
+  const previous=record(checks[key])?checks[key]:{};
+  const valid=(value:unknown):value is number|string=>key==="attempts"
+    ?typeof value==="number"&&Number.isSafeInteger(value)&&value>0
+    :typeof value==="string"&&value.length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
+  const rows=new Map(current.filter(row=>validSourceId(row.id)).map(row=>[row.id,row]));
+  const next=new Map<string,number|string>();
+  for(const id of rows.keys()){
+    const value=Object.hasOwn(previous,id)?previous[id]:undefined;
+    if(valid(value))next.set(id,value);
+  }
+  for(const {source,value} of observations){
+    const row=rows.get(source.id);
+    if(!row||!valid(value)||executionBinding(row)!==executionBinding(source))continue;
+    const old=next.get(source.id);
+    if(key==="attempts"&&typeof old==="number"&&typeof value==="number"&&old>value)continue;
+    next.set(source.id,value);
+  }
+  return {...checks,[key]:Object.fromEntries(next)};
 }
