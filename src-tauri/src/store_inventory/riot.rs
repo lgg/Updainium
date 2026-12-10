@@ -27,6 +27,7 @@ pub(super) fn candidates(root:&Path,scan:&mut Scan<'_>)->Result<Vec<Result<Candi
         if scan.interrupted(){break;}
         scan.visited+=1;
         let folder=root.join(id);
+        if super::validate_file_mount(&folder).is_err(){rows.push(Err("Unsupported Riot product filesystem.".into()));continue;}
         match std::fs::symlink_metadata(&folder){
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
             Err(_)=>{rows.push(Err("Riot product directory unavailable.".into()));continue;},

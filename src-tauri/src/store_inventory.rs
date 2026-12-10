@@ -304,6 +304,39 @@ mod tests{
         fs::remove_file(game.join("game.exe")).unwrap();let result=inspect("heroic-gog",&heroic,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
     }
     #[cfg(target_os="linux")]
+    #[test]fn rejects_incomplete_launcher_products_and_checks_exact_payloads(){
+        let root=std::env::temp_dir().join(format!("updainium-launchers-products-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let cancel=AtomicBool::new(false);
+        let epic=root.join("Manifests");fs::create_dir(&epic).unwrap();let game=root.join("EpicGame");fs::create_dir(&game).unwrap();fs::write(game.join("app"),b"fixture").unwrap();
+        let base=serde_json::json!({"AppName":"Fixture","DisplayName":"Epic game","InstallLocation":game,"LaunchExecutable":"app","bIsIncompleteInstall":false,"bIsApplication":true,"bIsExecutable":true,"bNeedsValidation":false,"MainGameAppName":""});
+        let file=epic.join("first.item");
+        for (field,value) in [("MainGameAppName",serde_json::json!("Different")),("bIsApplication",serde_json::json!(false)),("bIsExecutable",serde_json::json!(false)),("bNeedsValidation",serde_json::json!(true))]{
+            let mut manifest=base.clone();manifest[field]=value;fs::write(&file,manifest.to_string()).unwrap();
+            let result=inspect("epic",&epic,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+        }
+        fs::write(&file,base.to_string()).unwrap();
+        let result=inspect("epic",&epic,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);
+        let metadata=root.join("Riot Games/Metadata");let product=metadata.join("valorant.live");fs::create_dir_all(&product).unwrap();
+        let valorant=root.join("VALORANT/live");fs::create_dir_all(valorant.join("ShooterGame/Binaries/Win64")).unwrap();
+        fs::write(valorant.join("VALORANT.exe"),b"fixture").unwrap();
+        let settings=product.join("valorant.live.product_settings.yaml");
+        fs::write(&settings,format!("install:\n  globals:\n    product_install_full_path: {}\n    unrelated: ignored\n",serde_json::to_string(&valorant).unwrap())).unwrap();
+        let result=inspect("riot",&metadata,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+        fs::write(valorant.join("ShooterGame/Binaries/Win64/VALORANT-Win64-Shipping.exe"),b"fixture").unwrap();
+        let result=inspect("riot",&metadata,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);assert_eq!(result.rows[0].product_id,"valorant.live");
+        let wow=root.join("World of Warcraft");fs::create_dir_all(wow.join("_retail_")).unwrap();
+        let info=wow.join(".build.info");
+        fs::write(&info,"Product!STRING:0|Active!DEC:1|Version!STRING:0\nwow|1|1.2.3\nwow_classic|0|4.5\n").unwrap();
+        fs::write(wow.join("_retail_/WowClassic.exe"),b"fixture").unwrap();
+        let result=inspect("battle-net",&wow,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+        fs::write(wow.join("_retail_/Wow.exe"),b"fixture").unwrap();
+        let result=inspect("battle-net",&wow,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);assert_eq!(result.rows[0].build.as_deref(),Some("1.2.3"));
+        fs::write(&info,"Product|Active|Version\nwow|1|1\nwow|1|2\n").unwrap();
+        let result=inspect("battle-net",&wow,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+    }
+    #[cfg(target_os="linux")]
     #[test]fn scans_disposable_steam_and_epic_fixtures_without_account_fields(){
         let root=std::env::temp_dir().join(format!("updainium-launchers-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
