@@ -9,7 +9,7 @@ const token=(v:unknown):v is string=>typeof v==="string"&&/^[a-zA-Z0-9_-]{1,128}
 const timestamp=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0&&v<=8640000000000000;
 const integer=(v:unknown,min:number,max:number):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=min&&v<=max;
 function object(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==="object"&&!Array.isArray(v);}
-function draft(v:unknown):v is JobDraft{
+function draft(v:unknown):v is JobDraft & Record<string,unknown>{
   return object(v)&&typeof v.enabled==="boolean"&&integer(v.weekday,0,6)&&integer(v.hour,0,23)&&integer(v.minute,0,59)&&(v.missed==="skip"||v.missed==="within-day")&&typeof v.install==="boolean";
 }
 export function normalizeJobs(raw:unknown):WeeklyJob[]{
