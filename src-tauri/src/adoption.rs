@@ -4,6 +4,20 @@ use std::sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}};
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct AdoptionPreview{directory:String,version:String,owned_count:usize,extra_count:usize,owned_sample:Vec<String>,extra_sample:Vec<String>,executables:Vec<String>,revision:String}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct PortableCandidate{directory:String,executable:String}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Discovery{candidates:Vec<PortableCandidate>,visited:usize,complete:bool,cancelled:bool,reason:Option<String>}
+fn valid_executable_name(name:&str)->bool{
+    name.len()<=255&&name.to_ascii_lowercase().ends_with(".exe")&&name.len()>4&&
+        !name.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))&&!name.ends_with(['.',' '])&&name.trim()==name
+}
+fn excluded_discovery_name(name:&str)->bool{
+    let n=name.to_ascii_lowercase();
+    n.starts_with(".updainium-")||matches!(n.as_str(),"cache"|"caches"|"temp"|"tmp"|"node_modules"|".git"|"$recycle.bin"|"system volume information"|"windows"|"programdata"|"appdata")
+}
 static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
 fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
 struct Lease{flag:Arc<AtomicBool>}
@@ -86,6 +100,43 @@ mod windows{
         for ancestor in root.ancestors(){if fs::symlink_metadata(ancestor.join(MARKER)).is_ok(){return Err("An existing managed installation owns this path.".into());}}
         for component in root.components(){if let Component::Normal(name)=component{if !safe_name(&name.to_string_lossy()){return Err("Reserved adoption directory.".into());}}}
         Ok(root)
+    }
+    pub(super) fn discover(app:&tauri::AppHandle,request_id:&str,raw:&str,name:&str,depth:usize,limit:usize,cancel:&AtomicBool)->Result<Discovery,String>{
+        use tauri::Emitter;
+        if !valid_executable_name(name)||!(1..=4).contains(&depth)||!(100..=10_000).contains(&limit){return Err("Invalid discovery filename, depth or entry budget.".into());}
+        let selected=root(raw)?;
+        if selected.components().any(|c|matches!(c,Component::Normal(v) if excluded_discovery_name(&v.to_string_lossy()))){return Err("System and cache roots are excluded from portable discovery.".into());}
+        for var in ["LOCALAPPDATA","APPDATA","TEMP","TMP"]{
+            if let Some(raw)=std::env::var_os(var){let p=relative_key(&raw.to_string_lossy());let selected=relative_key(&path_string(&selected)?);if selected==p||selected.starts_with(&(p+"\\")){return Err("Application data and temporary roots are excluded.".into());}}
+        }
+        let deadline=Instant::now()+Duration::from_secs(20);
+        let mut result=Discovery{candidates:vec![],visited:0,complete:true,cancelled:false,reason:None};
+        let mut pending=vec![(selected,0usize)];
+        'scan:while let Some((dir,level))=pending.pop(){
+            if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{result.complete=false;result.reason=Some("Discovery cancelled or timed out.".into());break;}
+            if crate::portable::checked_folder(&path_string(&dir)?).is_err(){result.complete=false;continue;}
+            if fs::symlink_metadata(dir.join(MARKER)).is_ok(){continue;}
+            let iter=match fs::read_dir(&dir){Ok(v)=>v,Err(_)=>{result.complete=false;continue;}};
+            for item in iter{
+                if cancel.load(Ordering::Acquire)||Instant::now()>=deadline||result.visited>=limit{
+                    result.complete=false;result.reason=Some("Discovery cancellation, time or entry budget reached.".into());break 'scan;
+                }
+                result.visited+=1;
+                if result.visited%128==0{let _=app.emit("portable-discovery-progress",serde_json::json!({"requestId":request_id,"visited":result.visited,"limit":limit,"candidates":result.candidates.len()}));}
+                let Ok(item)=item else{result.complete=false;continue;};let Ok(filename)=item.file_name().into_string()else{result.complete=false;continue;};
+                if excluded_discovery_name(&filename)||!safe_name(&filename){continue;}
+                let path=item.path();let Ok(m)=fs::symlink_metadata(&path)else{result.complete=false;continue;};
+                if m.file_attributes()&0x400!=0||m.file_type().is_symlink(){continue;}
+                if m.is_dir()&&level+1<depth{pending.push((path,level+1));}
+                else if m.is_file()&&filename.eq_ignore_ascii_case(name){
+                    result.candidates.push(PortableCandidate{directory:path_string(&dir)?,executable:path_string(&path)?});
+                    if result.candidates.len()>=100{result.complete=false;result.reason=Some("Candidate limit reached; narrow the selected directory.".into());break 'scan;}
+                }
+            }
+        }
+        result.cancelled=cancel.load(Ordering::Acquire);
+        result.candidates.sort_by(|a,b|a.directory.to_lowercase().cmp(&b.directory.to_lowercase()));
+        Ok(result)
     }
     struct Stage(PathBuf);
     impl Drop for Stage{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
@@ -173,6 +224,14 @@ mod windows{
     }
 }
 #[tauri::command]
+pub async fn portable_discovery(app:tauri::AppHandle,request_id:String,root:String,executable_name:String,depth:usize,limit:usize)->Result<Discovery,String>{
+    #[cfg(windows)]{
+        let lease=Lease::acquire(request_id.clone())?;
+        tauri::async_runtime::spawn_blocking(move||windows::discover(&app,&request_id,&root,&executable_name,depth,limit,&lease.flag)).await.map_err(|_|"Discovery worker failed.".to_owned())?
+    }
+    #[cfg(not(windows))]{let _=(app,request_id,root,executable_name,depth,limit);Err("Targeted Windows ZIP discovery is unavailable on this platform.".into())}
+}
+#[tauri::command]
 pub async fn portable_adoption_preview(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String)->Result<AdoptionPreview,String>{
     #[cfg(windows)]{
         let lease=Lease::acquire(request_id)?;
@@ -187,4 +246,14 @@ pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,sou
         tauri::async_runtime::spawn_blocking(move||windows::inspect(&app,&source_id,&source_url,&directory,Some((&revision,&executable)),&lease.flag)).await.map_err(|_|"Adoption worker failed.".to_owned())?
     }
     #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory,revision,executable);Err("Managed ZIP adoption is currently Windows-only.".into())}
+}
+
+#[cfg(test)]mod discovery_tests{
+    use super::*;
+    #[test]fn targeted_discovery_uses_exact_filename_and_excludes_shared_roots(){
+        assert!(valid_executable_name("Example App.EXE"));
+        for bad in ["*.exe","a/b.exe","..\\app.exe",".exe"," a.exe","x.exe\n","x.exe "] {assert!(!valid_executable_name(bad));}
+        for excluded in ["CACHE","AppData","temp",".updainium-stage","node_modules"]{assert!(excluded_discovery_name(excluded));}
+        assert!(!excluded_discovery_name("Portable Apps"));
+    }
 }

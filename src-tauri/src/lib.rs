@@ -357,6 +357,7 @@ pub fn run() {
             installation_link::inspect_existing_installation,
             installed_inventory::installed_inventory,
             installed_inventory::cancel_installed_inventory,
+            adoption::portable_discovery,
             adoption::portable_adoption_preview,
             adoption::portable_adoption_commit,
             adoption::cancel_portable_adoption,

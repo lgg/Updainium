@@ -1175,6 +1175,13 @@
     "confirm": "Perform {operation} on this exact shortcut?\n{path}"
   },
   "adoption": {
+    "discovery": "Find a portable executable in a selected folder",
+    "discoveryHint": "Optional exact-filename search in one local app root. No automatic import, no system/cache traversal. Every candidate still requires checksum-based adoption review; nested package roots may need manual selection.",
+    "executableName": "Exact executable filename",
+    "discoveryDepth": "Directory depth",
+    "discoveryBudget": "Maximum entries",
+    "discoveryRoot": "Select folder and search",
+    "discoveryResult": "{count} candidates · {visited} entries inspected",
     "title": "Adopt verified portable installation",
     "hint": "Select one existing Windows portable app folder. Every package-owned file must match the verified ZIP exactly. Extra files remain user data; nothing is overwritten.",
     "choose": "Choose existing portable application folder",
