@@ -3,7 +3,7 @@ use super::{PortableState,RollbackSnapshot,validate_retention,validate_retention
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use sha2::{Sha256,Digest};
-use std::{collections::{BTreeMap,HashSet},fs,io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt,DirBuilderExt},path::{Path,PathBuf},time::{Instant,Duration,SystemTime,UNIX_EPOCH}};
+use std::{collections::{BTreeMap,HashSet},fs,io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt,DirBuilderExt,PermissionsExt},path::{Path,PathBuf},time::{Instant,Duration,SystemTime,UNIX_EPOCH}};
 pub(crate) const MARKER:&str=".updainium-archive.json";
 const STORE:&str=".updainium-archive-packages";
 const TREE:&str="tree.json";
@@ -132,6 +132,12 @@ fn running(root:&Path)->Result<bool,String>{
         if name.parse::<u32>().is_err(){continue;}
         let path=item.path();let Ok(m)=fs::metadata(&path)else{continue;};if m.uid()!=user{continue;}
         for field in ["exe","cwd"]{match fs::read_link(path.join(field)){Ok(p) if p.starts_with(root)=>return Ok(true),Ok(_)=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),Err(_)=>unknown=true}}
+        use std::os::unix::ffi::OsStrExt;
+        let mut args=vec![];
+        match fs::File::open(path.join("cmdline")).and_then(|f|f.take(128*1024+1).read_to_end(&mut args)){
+            Ok(_) if args.len()<=128*1024=>{if args.split(|b|*b==0).any(|arg|arg.starts_with(root.as_os_str().as_bytes())&&arg.get(root.as_os_str().as_bytes().len())==Some(&b'/')){return Ok(true);}},
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),_=>unknown=true,
+        }
     }
     if unknown{Err("Cannot verify all current-user process paths.".into())}else{Ok(false)}
 }
@@ -153,6 +159,51 @@ fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,
         Ok(Package{digest:digest_value.into(),version:version.into(),format:format.into(),launch:launch.into(),tree_digest:digest(&raw),bytes})
     })();
     if result.is_err(){let _=fs::remove_dir_all(&stage);}result
+}
+fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Result<(),String>{
+    let dir=package_dir(store,&p.digest);
+    let tree=read_tree(&dir,p)?;
+    let payload=dir.join("payload");
+    let actual=inventory(&payload,deadline)?;
+    let found:BTreeMap<_,_>=actual.iter().map(|e|(&e.path,e)).collect();
+    if tree.entries.iter().any(|e|found.get(&e.path).is_some_and(|v|*v!=e)){return Err("Modified package files must be reviewed before repair; none were overwritten.".into());}
+    if tree.entries.iter().all(|e|found.contains_key(&e.path)){return Ok(());}
+    let stage=stage_dir(store,&p.digest);
+    if fs::symlink_metadata(&stage).is_ok(){verify(&stage,p,deadline,true)?;}else{
+        let prepared=prepare(store,archive,&p.digest,&p.version,&p.format,&p.launch,deadline)?;
+        if prepared.tree_digest!=p.tree_digest||prepared.bytes!=p.bytes{return Err("Release does not match the installed tree manifest.".into());}
+    }
+    for e in &tree.entries{
+        check(deadline)?;
+        if found.contains_key(&e.path){continue;}
+        let rel=relative(&e.path)?;let target=payload.join(&rel);
+        let parent=target.parent().ok_or("Missing repair parent.")?;
+        let dev=fs::metadata(&payload).map_err(|e|e.to_string())?.dev();
+        owned_dir(parent,dev)?;
+        if e.directory{
+            fs::DirBuilder::new().mode(0o700).create(&target).map_err(|_|"Repair directory appeared or could not be created; review again.")?;
+        }else{
+            let mut input=crate::open_regular_file(&stage.join("payload").join(&rel))?;
+            let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
+            let temp=parent.join(format!(".updainium-repair-{}-{nonce}",std::process::id()));
+            let result=(||->Result<(),String>{
+                let mut out=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
+                let mut sha=Sha256::new();let mut bytes=0u64;let mut buf=[0u8;65536];
+                loop{check(deadline)?;let n=input.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}bytes+=n as u64;if bytes>e.bytes{return Err("Staged repair source changed.".into());}sha.update(&buf[..n]);out.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
+                if bytes!=e.bytes||e.digest.as_deref()!=Some(format!("{:x}",sha.finalize()).as_str()){return Err("Staged repair checksum mismatch.".into());}
+                out.set_permissions(fs::Permissions::from_mode(if e.executable{0o700}else{0o600})).and_then(|_|out.sync_all()).map_err(|e|e.to_string())?;drop(out);
+                fs::hard_link(&temp,&target).map_err(|_|"Repair destination appeared; no file was overwritten.")?;
+                fs::remove_file(&temp).map_err(|e|e.to_string())?;
+                fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
+            })();
+            let _=fs::remove_file(&temp);result?;
+        }
+    }
+    verify(&dir,p,deadline,false)?;
+    verify(&stage,p,deadline,true)?;
+    let items=fs::read_dir(&stage).map_err(|e|e.to_string())?.take(3).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    if items.len()==2&&items.iter().all(|e|matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){fs::remove_dir_all(&stage).map_err(|e|e.to_string())?;}
+    Ok(())
 }
 fn promote(m:&mut Manifest,p:Package,retention:u8,budget:u16){
     m.packages.retain(|v|v.digest!=p.digest);m.retired.retain(|v|v.digest!=p.digest);m.current=Some(p.digest.clone());m.packages.insert(0,p);m.pending=None;
@@ -187,7 +238,7 @@ fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
         match fs::symlink_metadata(&dir){
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
             Ok(_) if running(&dir)==Ok(false)&&verify(&dir,&p,deadline,true).is_ok()=>{
-                let Ok(items)=fs::read_dir(&dir).and_then(|v|v.collect::<Result<Vec<_>,_>>())else{continue;};
+                let Ok(items)=fs::read_dir(&dir).and_then(|v|v.take(3).collect::<Result<Vec<_>,_>>())else{continue;};
                 if items.len()!=2||items.iter().any(|e|!matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){continue;}
                 if fs::remove_dir_all(&dir).is_err(){continue;}
             },
@@ -247,6 +298,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         if let Some(mut p)=existing{
             if p.launch!=launch||p.format!=format{return Err("Existing archive launch identity changed.".into());}
             let dir=package_dir(&store,&p.digest);
+            if input.get("repair").and_then(Value::as_bool)==Some(true){restore_missing(&store,&p,archive,deadline)?;}
             verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
             p.version=version.into();promote(&mut m,p,retention,budget);write_manifest(&root,&m)?;
         }else{
@@ -267,12 +319,12 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
 }
 pub(crate) struct StoragePackage{pub path:PathBuf,pub active:bool,pub entries:Vec<TreeEntry>}
 pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}
-pub(crate) fn storage_info(raw:&str,url:&str)->Result<StorageInfo,String>{
+pub(crate) fn storage_info(raw:&str,url:&str,deadline:Instant)->Result<StorageInfo,String>{
     let root=super::appimage::directory(raw,false)?;let m=read_manifest(&root,url)?;
     if m.pending.is_some(){return Err("Archive transaction requires recovery.".into());}
     let store=root.join(STORE);owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let mut packages=vec![];
-    for p in m.packages.iter().chain(&m.retired){let path=package_dir(&store,&p.digest);let tree=read_tree(&path,p)?;packages.push(StoragePackage{path,active:m.current.as_ref()==Some(&p.digest),entries:tree.entries});}
+    for p in m.packages.iter().chain(&m.retired){check(deadline)?;let path=package_dir(&store,&p.digest);let tree=read_tree(&path,p)?;let active=m.current.as_ref()==Some(&p.digest);packages.push(StoragePackage{path,active,entries:if active{tree.entries}else{vec![]}});}
     Ok(StorageInfo{root,store,packages})
 }
 #[cfg(test)]

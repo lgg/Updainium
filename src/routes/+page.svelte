@@ -1621,6 +1621,7 @@ const downloadStatusLabel = $derived(
       }
       const extensionInput = sourcePortable ? (platform?.os==="linux"&&[".appimage",".zip",".tar.gz"].includes(sourceExtension)?sourceExtension:platform?.os==="linux"?".appimage":".zip") : sourceExtension.trim();
       if(sourcePortable&&platform?.os==="linux"&&extensionInput!==".appimage"&&!sourcePortableExecutable.trim())throw Error(t("portable.archiveExecutableRequired"));
+      if(sourcePortable&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&platform?.os==="linux"&&((currentSource.assetExtension??".appimage")===".appimage")!==(extensionInput===".appimage"))throw Error(t("portable.archiveRootChange"));
       const extension = extensionInput
         ? extensionInput.startsWith(".")
           ? extensionInput

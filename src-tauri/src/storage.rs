@@ -120,6 +120,11 @@ pub(crate) fn uninstalled_paths(raw:&str,url:&str,source_id:&str)->Result<Vec<Pa
     }
     #[cfg(target_os="linux")]{
         let _=source_id;
+        if Path::new(raw).join(crate::portable::unix_archive::MARKER).exists(){
+            let info=crate::portable::unix_archive::storage_info(raw,url,Instant::now()+TIMEOUT)?;
+            if info.packages.iter().any(|p|p.active){return Err("Managed installation is not confirmed uninstalled.".into());}
+            let mut paths=vec![info.root];paths.extend(info.packages.into_iter().map(|p|p.path));return Ok(paths);
+        }
         let info=crate::portable::appimage::storage_info(raw,url)?;
         if info.packages.iter().any(|p|p.active){return Err("Managed installation is not confirmed uninstalled.".into());}
         let mut paths=vec![info.root];
@@ -215,6 +220,7 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     let raw=row.get("portableDirectory").and_then(Value::as_str).ok_or("No managed installation.")?;
     let url=row.get("url").and_then(Value::as_str).ok_or("No repository identity.")?;
     let lock=crate::portable::directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+    if Path::new(raw).join(crate::portable::unix_archive::MARKER).exists(){return archive_storage(raw,url,budget,verify_files,seen,output);}
     let info=crate::portable::appimage::storage_info(raw,url)?;
     let canonical=fs::canonicalize(&info.root).map_err(|e|e.to_string())?;
     if seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping managed directory excluded from totals.".into());}
@@ -238,6 +244,33 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
                 }
             }
         }else{target.complete=false;if verify_files&&p.active{match fs::symlink_metadata(&p.path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{integrity.checked+=1;integrity.missing+=1;},_=>integrity.complete=false}}}
+    }
+    output.managed=Some(active);output.rollback=Some(rollback);if verify_files{output.integrity=Some(integrity);}Ok(())
+}
+#[cfg(target_os="linux")]
+fn archive_storage(raw:&str,url:&str,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<PathBuf>,output:&mut AppStorage)->Result<(),String>{
+    use std::os::unix::fs::MetadataExt;
+    let info=crate::portable::unix_archive::storage_info(raw,url,budget.deadline)?;
+    let canonical=fs::canonicalize(&info.root).map_err(|e|e.to_string())?;
+    if seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping managed directory excluded from totals.".into());}
+    seen.push(canonical);
+    let dev=fs::metadata(&info.root).map_err(|e|e.to_string())?.dev();output.volume=Some(format!("device {dev}"));
+    let mut active=measure_excluding(&info.root,budget,Some(&info.store));let mut rollback=Size{complete:true,..Default::default()};
+    let mut integrity=Integrity{complete:true,..Default::default()};
+    for p in info.packages{
+        budget.check()?;
+        let size=measure(&p.path,budget);let target=if p.active{&mut active}else{&mut rollback};
+        target.bytes=target.bytes.saturating_add(size.bytes);target.files+=size.files;target.complete &=size.complete;
+        if p.active&&verify_files{
+            let manifest=Manifest{schema:1,source_url:url.into(),directory_key:String::new(),version:None,executable:None,files:p.entries.iter().filter_map(|e|e.digest.as_ref().map(|d|Owned{path:e.path.clone(),sha256:d.clone()})).collect()};
+            integrity=verify(&p.path.join("payload"),&manifest,budget);
+            for e in p.entries.iter().filter(|e|e.executable){
+                if budget.check().is_err(){integrity.complete=false;break;}
+                if let Ok(rel)=relative(&e.path){match safe_meta(&p.path.join("payload").join(rel)){
+                    Ok(m) if m.is_file()&&m.mode()&0o100==0=>{integrity.modified+=1;},Ok(_)=>(),Err(_)=>integrity.complete=false,
+                }}
+            }
+        }
     }
     output.managed=Some(active);output.rollback=Some(rollback);if verify_files{output.integrity=Some(integrity);}Ok(())
 }

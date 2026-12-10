@@ -58,7 +58,8 @@
     "linuxManaged": "Managed portable package",
     "packageFormat": "Package format",
     "archiveExecutableRequired": "Enter the exact executable path relative to the extracted Linux archive.",
-    "archiveHint": "Use a compatible ZIP or ordinary USTAR TAR.GZ with an explicit executable path (include any wrapper directory). Links and special files are unsupported. Modified files in retired versions remain protected; data written inside a version directory is not automatically migrated."
+    "archiveHint": "Use a compatible ZIP or ordinary USTAR TAR.GZ with an explicit executable path (include any wrapper directory). Links and special files are unsupported. Modified files in retired versions remain protected; data written inside a version directory is not automatically migrated.",
+    "archiveRootChange": "Changing between AppImage and archive management requires a separate installation folder. Existing user data and recovery packages are not overwritten."
   },
   "app": {
     "name": "Updainium",
