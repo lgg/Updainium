@@ -1,12 +1,18 @@
-use super::{directories, is_candidate};
+use super::directories;
+pub(super) use super::process::{find_executable, native_command};
+pub(crate) use super::process::{Capture, run};
+#[cfg(target_os="linux")]
+pub(crate) use super::process::run_raw;
 use super::adapters;
+mod unix_parsers;
+mod windows_parsers;
+use unix_parsers::{flatpak_package, parse_apt_resolve, parse_brew, parse_brew_resolve};
+use windows_parsers::{parse_scoop, parse_winget, scoop_structured};
 use serde::{Deserialize, Serialize};
-use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicU64, AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{path::Path, sync::atomic::AtomicBool, time::{Duration, Instant}};
 
-const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 10000;
 const TIMEOUT: Duration = Duration::from_secs(30);
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -85,97 +91,6 @@ pub(super) struct Plan {
     pub scope: Option<&'static str>,
 }
 
-pub(super) fn find_executable(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, String> {
-    dirs.iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join(name))
-        .find(|path| is_candidate(path)).ok_or_else(|| format!("Required local executable {name} was not found."))
-}
-
-pub(crate) struct Capture { path: PathBuf }
-impl Capture {
-    pub(crate) fn new() -> Result<(Self, File), String> {
-        for _ in 0..32 {
-            let path = std::env::temp_dir().join(format!("updainium-query-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
-            match opts.open(&path) {
-                Ok(file) => return Ok((Self {path},file)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => return Err("Could not create a private package query output file.".into()),
-            }
-        }
-        Err("Could not allocate a package query output file.".into())
-    }
-    pub(crate) fn len(&self) -> Result<u64,String> { fs::metadata(&self.path).map(|meta|meta.len()).map_err(|_|"Could not inspect package query output.".into()) }
-    pub(crate) fn read(&self) -> Result<String,String> {
-        let mut bytes=Vec::new();
-        File::open(&self.path).and_then(|file| file.take(MAX_OUTPUT+1).read_to_end(&mut bytes)).map_err(|_|"Could not read package query output.")?;
-        if bytes.len() as u64 > MAX_OUTPUT { return Err("Package query output exceeded its size limit.".into()); }
-        String::from_utf8(bytes).map_err(|_|"Package manager returned non-UTF-8 output.".into())
-    }
-}
-impl Drop for Capture { fn drop(&mut self) { let _=fs::remove_file(&self.path); } }
-
-pub(super) fn native_command(executable:&Path,args:&[String],structured:bool)->Result<Command,String>{
-    let mut command=if executable.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("ps1")) {
-        let root=std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows system directory is unavailable.")?;
-        let powershell=root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        if !cfg!(windows)||!is_candidate(&powershell){return Err("Windows PowerShell is unavailable.".into());}
-        let mut command=Command::new(powershell);
-        command.args(["-NoLogo","-NoProfile","-NonInteractive"]);
-        if structured{
-            command.args(["-Command",r#"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $a = @(ConvertFrom-Json $env:UPDAINIUM_SCOOP_ARGS); $global:LASTEXITCODE = 0; $rows = @(& $env:UPDAINIUM_SCOOP_SCRIPT @a); if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ConvertTo-Json -InputObject $rows -Depth 8 -Compress"#]).env("UPDAINIUM_SCOOP_SCRIPT",executable).env("UPDAINIUM_SCOOP_ARGS",serde_json::to_string(args).map_err(|_|"Could not encode Scoop arguments.")?);
-        }else{command.arg("-File").arg(executable).args(args);}
-        command
-    }else{
-        if structured{return Err("Structured Scoop queries require PowerShell.".into());}
-        let mut command=Command::new(executable);command.args(args);command
-    };
-    command.env("LC_ALL","C").env("LANG","C").env("NO_COLOR","1").env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
-    #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
-    Ok(command)
-}
-
-fn capture_command(executable: &Path, args: &[String], deadline: Instant,cancel:Option<&AtomicBool>) -> Result<(std::process::ExitStatus,Capture,Capture),String> {
-    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
-    if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
-    let (stdout, out)=Capture::new()?;
-    let (stderr, err)=Capture::new()?;
-    let structured=executable.file_name().and_then(|v|v.to_str())==Some("scoop.ps1")&&args.first().is_some_and(|v|matches!(v.as_str(),"status"|"search"));
-    let mut command=native_command(executable,args,structured)?;
-    command.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
-    let mut child=command.spawn().map_err(|_|"Could not start the local package manager.")?;
-    loop {
-        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){
-            let _=child.kill();let _=child.wait();return Err("Package query cancelled.".into());
-        }
-        let exceeded=stdout.len().and_then(|a|stderr.len().map(|b|a.saturating_add(b)>MAX_OUTPUT));
-        let status=child.try_wait();
-        match (exceeded,status) {
-            (Ok(false),Ok(Some(status))) => {
-                return Ok((status,stdout,stderr));
-            }
-            (Ok(false),Ok(None)) if Instant::now()<deadline => std::thread::sleep(Duration::from_millis(40)),
-            (output,status) => {
-                let _=child.kill();
-                let _=child.wait();
-                return Err(if matches!(output,Ok(true)) {"Package query output exceeded its size limit."} else if output.is_err()||status.is_err() {"Could not monitor package manager query."} else {"Package query timed out."}.into());
-            }
-        }
-    }
-}
-
-pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<String,String>{
-    let (status,stdout,stderr)=capture_command(executable,args,deadline,cancel)?;
-    if executable.file_name().and_then(|v|v.to_str())==Some("winget.exe")&&status.code().map(|v|v as u32)==Some(0x8A150014){return Ok("\0winget-no-applications".into());}
-    if !status.success()&&!(empty_exit_one&&status.code()==Some(1)&&stdout.len()?==0&&stderr.len()?==0){return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into())));}
-    stdout.read()
-}
-#[cfg(target_os="linux")]
-pub(crate) fn run_raw(executable:&Path,args:&[String],deadline:Instant)->Result<(Option<i32>,String,String),String>{
-    let (status,stdout,stderr)=capture_command(executable,args,deadline,None)?;
-    Ok((status.code(),stdout.read()?,stderr.read()?))
-}
 pub(super) fn verify_winget_reference(executable:&Path,manager:&str,id:&str)->Result<(),String>{
     let source=match manager{"winget"=>"winget","msstore"=>"msstore",_=>return Err("Unsupported WinGet source.".into())};
     let plan=Plan{executable:"winget.exe",args:vec!["search".into(),"--id".into(),id.into(),"--exact".into(),"--source".into(),source.into(),"--disable-interactivity".into()],output:Output::Winget,source:Some(source),scope:None};
@@ -216,7 +131,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 let sep=if matches!(plan.output,Output::Pipe) {'|'} else {'\t'};
                 let fields:Vec<_>=line.split(sep).collect();
                 match (plan.output,fields.as_slice()) {
-                    (Output::AptInstalled,[id,ver,state]) if state.starts_with("ii") => package(id,Some(ver),plan.source,plan.scope),
+                    (Output::AptInstalled,[id,ver,state]) if matches!(*state,"ii "|"hi ") => package(id,Some(ver),plan.source,plan.scope).filter(|row|row.version.is_some()),
                     (Output::Flatpak,[reference,ver,remote]) => flatpak_package(reference,ver,remote,plan.scope),
                     (Output::Tabs|Output::Pipe,[id,ver]) => package(id,Some(ver),plan.source,plan.scope),
                     (Output::RpmInventory,[id,ver]) => {let normalized=if ver.contains(':'){ver.to_string()}else{format!("0:{ver}")};package(id,Some(&normalized),plan.source,plan.scope)},
@@ -299,188 +214,6 @@ pub(super) fn valid_resolve_id(manager:&str,id:&str)->bool{
     let brew=|v:&str|!v.is_empty()&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@-".contains(&b));
     match manager{"apt"=>apt(id),"homebrew"=>matches!(id.split('/').count(),1|3)&&id.split('/').all(brew),_=>false}
 }
-fn parse_apt_resolve(text:&str,id:&str)->Result<Vec<Package>,String>{
-    let mut rows=std::collections::BTreeMap::<String,Package>::new();
-    let normalized=text.replace("\r\n","\n");
-    for paragraph in normalized.split("\n\n").filter(|p|!p.trim().is_empty()){
-        let field=|key:&str|{let mut fields=paragraph.lines().filter_map(|line|line.strip_prefix(key)).map(str::trim);let first=fields.next();if fields.next().is_some(){None}else{first}};
-        let (Some(name),Some(arch),Some(version))=(field("Package:"),field("Architecture:"),field("Version:"))else{return Err("Incomplete APT package metadata.".into());};
-        if name!=id||arch.is_empty()||!arch.as_bytes()[0].is_ascii_alphanumeric()||!arch.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'){return Err("APT did not confirm the requested package identity.".into());}
-        let full=format!("{name}:{arch}");
-        let row=package(&full,Some(version),Some("apt"),Some("system")).filter(|p|p.version.is_some()).ok_or("Invalid APT package metadata.")?;
-        if rows.get(&full).is_some_and(|old|old!=&row){return Err("APT returned conflicting versions for one architecture.".into());}
-        rows.insert(full,row);
-        if rows.len()>64{return Err("Too many package architectures.".into());}
-    }
-    if rows.is_empty(){return Err("APT could not resolve the package.".into());}
-    Ok(rows.into_values().collect())
-}
-fn parse_brew_resolve(text:&str,id:&str,source:&str)->Result<Vec<Package>,String>{
-    let json:serde_json::Value=serde_json::from_str(text).map_err(|_|"Homebrew did not return valid package metadata.")?;
-    let field=if source=="formula"{"formulae"}else{"casks"};
-    let items=json.get(field).and_then(|v|v.as_array()).ok_or("Incomplete Homebrew metadata.")?;
-    if items.len()!=1{return Err("Homebrew did not resolve exactly one package.".into());}
-    let entry=&items[0];
-    let name=entry.get(if source=="formula"{"name"}else{"token"}).and_then(|v|v.as_str()).ok_or("Missing Homebrew package name.")?;
-    let tap=entry.get("tap").and_then(|v|v.as_str()).ok_or("Missing Homebrew tap.")?;
-    let full=format!("{tap}/{name}");
-    if name.contains('/')||tap.split('/').count()!=2||!valid_resolve_id("homebrew",&full)||(id!=name&&id!=full){return Err("Homebrew did not confirm the requested package identity.".into());}
-    let version=if source=="formula"{entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())}else{entry.get("version").and_then(|v|v.as_str())};
-    Ok(vec![package(&full,version,Some(source),Some("prefix")).ok_or("Invalid Homebrew package metadata.")?])
-}
-fn flatpak_package(reference:&str,version:&str,remote:&str,scope:Option<&str>)->Option<Package>{
-    let mut parts=reference.trim().split('/');
-    let first=parts.next()?;
-    let id=if first=="app"{parts.next()?}else{first};
-    let arch=parts.next()?;
-    let branch=parts.next()?;
-    if parts.next().is_some()||!matches!(scope,Some("user"|"system"))||remote.is_empty()||
-        !id.contains('.')||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||
-        [arch,branch].iter().any(|part|part.is_empty()||!part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||part.starts_with('-')||*part=="."||*part==".."){return None;}
-    let mut row=package(id,Some(version),Some(remote),scope)?;
-    row.variant=Some(format!("{arch}/{branch}"));
-    Some(row)
-}
-fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),String>{
-    let json:serde_json::Value=serde_json::from_str(text).map_err(|_|"Homebrew did not return valid inventory JSON.")?;
-    let mut rows=Vec::new();let mut partial=false;
-    for (field,kind) in [("formulae","formula"),("casks","cask")]{
-        let packages=json.get(field).and_then(|v|v.as_array()).ok_or("Homebrew inventory is incomplete.")?;
-        for entry in packages{
-            if updates {match entry.get("outdated").and_then(|v|v.as_bool()){Some(false)=>continue,Some(true)=>{},None=>{partial=true;continue;}}if entry.get("pinned").and_then(|v|v.as_bool())==Some(true){continue;}}
-            let name=entry.get(if kind=="formula"{"name"}else{"token"}).and_then(|v|v.as_str());
-            let tap=entry.get("tap").and_then(|v|v.as_str());
-            let Some((name,tap))=name.zip(tap)else{partial=true;continue;};
-            if tap.split('/').count()!=2||name.contains('/'){partial=true;continue;}
-            let owned_version;
-            let version=if updates && kind=="formula"{
-                let Some(stable)=entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())else{partial=true;continue;};
-                let revision=entry.get("revision").and_then(|v|v.as_u64()).unwrap_or(0);
-                owned_version=if revision>0{format!("{stable}_{revision}")}else{stable.to_owned()};
-                Some(owned_version.as_str())
-            }else if updates{
-                entry.get("version").and_then(|v|v.as_str())
-            }else if kind=="formula"{
-                entry.get("installed").and_then(|v|v.as_array()).filter(|v|v.len()==1).and_then(|v|v[0].get("version")).and_then(|v|v.as_str())
-            }else{
-                entry.get("installed").and_then(|v|v.as_str().or_else(||v.as_array().filter(|a|a.len()==1).and_then(|a|a[0].as_str())))
-            };
-            if let Some(row)=package(&format!("{tap}/{name}"),version,Some(kind),Some("prefix")){if row.version.is_none(){partial=true;}rows.push(row);}else{partial=true;}
-            if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);return Ok((rows,true));}
-        }
-    }
-    Ok((rows,partial))
-}
-
-// WinGet emits fixed-width tables, not a structured inventory API. Recognize
-// known headers and reject rows with uncertain display widths rather than
-// deriving an incorrect package identity from shifted columns.
-fn winget_column_start(heading:&str,label:&str)->Option<usize>{
-    let needle=format!(" {label}");
-    heading.match_indices(needle.as_str()).find_map(|(offset,matched)|{
-        let after=offset+matched.len();
-        if after==heading.len()||heading.as_bytes().get(after)==Some(&b' '){
-            Some(heading[..offset+1].chars().count())
-        }else{None}
-    })
-}
-fn winget_width_known(ch:char)->bool{
-    (ch.is_ascii()&&!ch.is_ascii_control())||matches!(ch,'\u{0400}'..='\u{0482}'|'\u{048a}'..='\u{04ff}'|'…')
-}
-fn winget_truncated(value:&str)->bool{value.ends_with("...")||value.ends_with('…')}
-fn winget_footer(value:&str)->bool{
-    value.strip_suffix(" upgrades available.").or_else(||value.strip_suffix(" upgrade available.")).or_else(||value.strip_prefix("Доступны обновления: ").and_then(|v|v.strip_suffix('.'))).is_some_and(|v|v.parse::<usize>().is_ok())
-}
-fn parse_winget(text:&str,plan:&Plan)->Result<(Vec<Package>,bool),String>{
-    if text=="\0winget-no-applications"{return Ok((vec![],false));}
-    let lines:Vec<_>=text.lines().collect();
-    let (header,columns)=lines.iter().enumerate().find_map(|(i,line)|{
-        for columns in [["Name","Id","Version","Available","Match","Source"],["Имя","ИД","Версия","Доступно","Совпадение","Источник"]]{
-            if line.starts_with(format!("{} ",columns[0]).as_str())&&winget_column_start(line,columns[1]).is_some()&&winget_column_start(line,columns[2]).is_some(){return Some((i,columns));}
-        }
-        None
-    }).ok_or("WinGet output is not a recognized English or Russian table.")?;
-    let heading=lines[header];
-    let id_start=winget_column_start(heading,columns[1]).ok_or("Missing WinGet ID column.")?;
-    let version_start=winget_column_start(heading,columns[2]).ok_or("Missing WinGet version column.")?;
-    let available=winget_column_start(heading,columns[3]);
-    let matched=winget_column_start(heading,columns[4]);
-    let source=winget_column_start(heading,columns[5]);
-    let end=[available,matched,source].into_iter().flatten().min();
-    if id_start>=version_start||end.is_some_and(|v|v<=version_start)||
-        (matches!(plan.output,Output::WingetUpdates)&&available.is_none())||
-        available.zip(source).is_some_and(|(a,b)|a>=b){
-        return Err("WinGet table columns are incomplete or out of order.".into());
-    }
-    if !lines.get(header+1).is_some_and(|line|line.trim().len()>10&&line.trim().bytes().all(|b|b==b'-')){return Err("WinGet table separator is missing.".into());}
-    let mut rows=Vec::new();let mut partial=false;
-    for line in lines.iter().skip(header+2){
-        let trimmed=line.trim();
-        if trimmed.is_empty()||winget_footer(trimmed){continue;}
-        if !line.chars().all(winget_width_known){partial=true;continue;}
-        let chars:Vec<_>=line.chars().collect();
-        let column=|start:usize,end:Option<usize>|->Option<String>{
-            let stop=end.unwrap_or(chars.len()).min(chars.len());
-            chars.get(start..stop).map(|slice|slice.iter().collect::<String>().trim().to_owned())
-        };
-        let Some(id)=column(id_start,Some(version_start))else{partial=true;continue;};
-        if id.is_empty()||id.contains(' ')||winget_truncated(&id){partial=true;continue;}
-        if let Some(start)=source{
-            if column(start,None).as_deref()!=plan.source{partial=true;continue;}
-        }
-        let version=if matches!(plan.output,Output::WingetUpdates){
-            available.and_then(|start|column(start,source))
-        }else{column(version_start,end)};
-        let version=version.filter(|v|!v.is_empty()&&!matches!(v.as_str(),"Unknown"|"Неизвестно"|"Неизвестная"|"Неизвестный")&&!winget_truncated(v)&&v.is_ascii());
-        if version.is_none()&&plan.scope.is_some(){partial=true;}
-        if let Some(row)=package(&id,version.as_deref(),plan.source,plan.scope){rows.push(row);}else{partial=true;}
-        if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);partial=true;break;}
-    }
-    if rows.is_empty(){partial=true;}
-    Ok((rows,partial))
-}
-
-fn parse_scoop(text:&str)->Result<(Vec<Package>,bool),String>{
-    let value:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Scoop did not return valid export JSON.")?;
-    let apps=value.get("apps").and_then(|v|v.as_array()).ok_or("Scoop export has no app array.")?;
-    let mut rows=Vec::new();let mut partial=false;
-    for app in apps{
-        let Some(id)=app.get("Name").and_then(|v|v.as_str())else{partial=true;continue};
-        let Some(bucket)=app.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))else{partial=true;continue};
-        let info=app.get("Info").and_then(|v|v.as_str()).unwrap_or("");
-        let scope=if info.contains("Global install"){"machine"}else{"user"};
-        if let Some(row)=package(id,app.get("Version").and_then(|v|v.as_str()),Some(bucket),Some(scope)){if row.version.is_none(){partial=true;}rows.push(row);}else{partial=true;}
-        if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);partial=true;break;}
-    }
-    Ok((rows,partial))
-}
-
-fn scoop_structured(text:&str,baseline:Option<&[Package]>)->Result<(Vec<Package>,bool),String>{
-    let value:serde_json::Value=serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_|"Scoop did not return structured JSON.")?;
-    let entries=value.as_array().ok_or("Scoop result is not an array.")?;
-    let mut rows=Vec::new();let mut partial=false;
-    for entry in entries{
-        let Some(id)=entry.get("Name").and_then(|v|v.as_str())else{partial=true;continue;};
-        let row=if let Some(installed)=baseline{
-            let info=entry.get("Info").and_then(|v|v.as_str()).unwrap_or("");
-            if info.contains("Held package"){continue;}
-            let Some(current)=entry.get("Installed Version").and_then(|v|v.as_str())else{partial=true;continue;};
-            let Some(target)=entry.get("Latest Version").and_then(|v|v.as_str()).filter(|v|!v.is_empty())else{continue;};
-            let mut candidates=installed.iter().filter(|row|row.id==id&&row.version.as_deref()==Some(current));
-            match (candidates.next(),candidates.next()){
-                (Some(row),None)=>package(id,Some(target),row.source.as_deref(),row.scope.as_deref()),
-                _=>{partial=true;None}
-            }
-        }else{
-            let bucket=entry.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)));
-            package(id,entry.get("Version").and_then(|v|v.as_str()),bucket,None)
-        };
-        if let Some(row)=row{rows.push(row);}else{partial=true;}
-        if rows.len()>MAX_ROWS{partial=true;rows.truncate(MAX_ROWS);break;}
-    }
-    Ok((rows,partial))
-}
-
 pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {query_with_cancel(manager,request,None)}
 pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<&AtomicBool>)->Result<QueryResult,String>{
     let descriptor=adapters::contracts().get(manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
@@ -539,7 +272,7 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
                     Output::AptUpdates=>line.trim()=="Listing...",
                     Output::ChocolateyUpdates=>{let fields:Vec<_>=line.split('|').collect();matches!(fields.as_slice(),[id,current,new,pinned] if !id.is_empty()&&!current.is_empty()&&!new.is_empty()&&pinned.eq_ignore_ascii_case("true"))},
-                    Output::AptInstalled=>line.split('\t').nth(2).is_some_and(|state|!state.starts_with("ii")&&state.len()>=2),
+                    Output::AptInstalled=>{let fields:Vec<_>=line.split('\t').collect();matches!(fields.as_slice(),[_,_,state] if matches!(state.as_bytes(),[b'u'|b'i'|b'h'|b'r'|b'p', b'n'|b'c', b' ']))},
                     Output::Macports=>line.starts_with("The following ports")||line.trim()=="None of the specified ports are installed.",
                     Output::ArrowUpdates=>line.starts_with("The following installed ports")||line.trim()=="No installed ports are outdated.",
                     _=>false,
@@ -676,6 +409,17 @@ mod tests {
         let plan=Plan{executable:"flatpak",args:vec![],output:Output::Flatpak,source:None,scope:Some("user")};
         let rows=parse("app/org.example.App/x86_64/stable\t1.2\tflathub\napp/org.example.App/x86_64/beta\t2\tflathub\nbad id\t1\tflathub",&plan);
         assert_eq!(rows.len(),2);assert_eq!(rows[0].scope.as_deref(),Some("user"));assert_eq!(rows[0].variant.as_deref(),Some("x86_64/stable"));assert_eq!(rows[1].variant.as_deref(),Some("x86_64/beta"));
+    }
+    #[test] fn apt_inventory_preserves_held_packages_and_reports_uncertain_dpkg_states() {
+        let run=|output:&str|query_with_runner("apt",Path::new("apt-get"),ManagerQuery::Installed,|_,_,_|Ok(output.to_owned())).unwrap();
+        let complete=run("curl:amd64\t8.1\tii \nheld:amd64\t2\thi \nremoved:amd64\t1\trc \n");
+        assert!(!complete.truncated);
+        assert_eq!(complete.packages.iter().map(|row|row.id.as_str()).collect::<Vec<_>>(),["curl:amd64","held:amd64"]);
+        for state in ["iiR","iU ","ri ","xx ","ii"]{
+            let result=run(&format!("curl:amd64\t8.1\t{state}\n"));
+            assert!(result.truncated,"{state}");
+            assert!(result.packages.is_empty());
+        }
     }
     #[test] fn apt_ignores_non_installed_and_pacman_preserves_repo() {
         let plan=Plan{executable:"dpkg-query",args:vec![],output:Output::AptInstalled,source:None,scope:Some("system")};

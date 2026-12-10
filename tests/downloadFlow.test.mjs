@@ -208,7 +208,7 @@ test("opening a completed download receives the exact integrity digest",async()=
     assert.equal(reviewedSource.id,source.id);
     assert.equal(reviewedSource.downloadedSha256,source.sha256);
     assert.equal(reviewedSource.sha256,published);
-    assert.equal(reviewedSource.hashVerified,Boolean(published));
+    assert.equal(reviewedSource.hashVerified,published ? true : undefined);
   }
 });
 
