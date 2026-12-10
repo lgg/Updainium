@@ -141,7 +141,8 @@
     "msix-association": "MSIX / AppX package association, store ownership unknown",
     "launcher-registration": "Local launcher registry association, authority unknown",
     "gdk-association": "Microsoft GDK manifest and local payload; store and Xbox ownership unknown",
-    "minecraft-client-cache": "Vanilla Java client metadata and matching-size local JAR; launcher and ownership unknown"
+    "minecraft-client-cache": "Vanilla Java client metadata and matching-size local JAR; launcher and ownership unknown",
+    "gog-galaxy-association": "Galaxy installed product ID associated with a unique GOG distribution registration; managed copy and ownership unknown"
   },
   "originGroups": {
     "games-launchers": {

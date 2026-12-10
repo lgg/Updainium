@@ -4,6 +4,7 @@ use super::{Context,InstalledRow,MAX_ROWS,text};
 use std::path::{Path,PathBuf};
 const REGISTRY_LIMIT:usize=1024;
 mod rockstar;
+mod galaxy;
 pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
     let exe=system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
@@ -40,6 +41,11 @@ ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4
 "#;
     let raw=ctx.command(&exe,&["-NoLogo","-NoProfile","-NonInteractive","-Command",script])?;
     let (mut rows,mut complete)=parse(&raw,ctx)?;
+    match galaxy::registered_products(ctx){
+        Ok(Some(ids))=>galaxy::annotate(&mut rows,&ids),
+        Ok(None)=>{},
+        Err(_)=>complete=false,
+    }
     match rockstar::scan(ctx){Ok((extra,ok))=>{rows.extend(extra);complete&=ok;},Err(_)=>complete=false}
     if rows.len()>REGISTRY_LIMIT{rows.truncate(REGISTRY_LIMIT);complete=false;}
     Ok((rows,complete))
