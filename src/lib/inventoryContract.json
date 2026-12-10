@@ -21,7 +21,8 @@
     "amazon-games": "amazon-games",
     "lutris": "lutris",
     "rockstar": "rockstar",
-    "xbox-gdk": "unknown"
+    "xbox-gdk": "unknown",
+    "minecraft-java": "unknown"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -129,13 +130,18 @@
       "platforms": [
         "windows"
       ]
+    },
+    "minecraft-java": {
+      "label": "Minecraft Java Edition (vanilla client cache)",
+      "directory": "versions"
     }
   },
   "evidence": {
     "mac-app-store-receipt": "Mac App Store receipt present (not validated)",
     "msix-association": "MSIX / AppX package association, store ownership unknown",
     "launcher-registration": "Local launcher registry association, authority unknown",
-    "gdk-association": "Microsoft GDK manifest and local payload; store and Xbox ownership unknown"
+    "gdk-association": "Microsoft GDK manifest and local payload; store and Xbox ownership unknown",
+    "minecraft-client-cache": "Vanilla Java client metadata and matching-size local JAR; launcher and ownership unknown"
   },
   "originGroups": {
     "games-launchers": {
@@ -204,6 +210,7 @@
     "amazon-games": "amazon-games",
     "lutris": "lutris",
     "rockstar": "rockstar",
-    "xbox-gdk": "xbox-gdk"
+    "xbox-gdk": "xbox-gdk",
+    "minecraft-java": "minecraft-java"
   }
 }

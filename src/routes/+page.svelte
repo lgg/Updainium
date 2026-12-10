@@ -25,7 +25,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import TrackedClassification from "#lib/TrackedClassification.svelte";
   import {classifyTracked,lifecycleAllowed,type ClassificationPatch} from "#lib/trackedAuthority";
   import {originName,parseLocalInventory,type LocalEntry} from "#lib/localInventory";
-  import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview} from "#lib/inventoryLink";
+  import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview,nativeBindingConflict} from "#lib/inventoryLink";
   import {executionBinding} from "#lib/sourceAuthorization";
   import NativePackagePanel from "#lib/NativePackagePanel.svelte";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
@@ -2176,11 +2176,12 @@ const downloadStatusLabel = $derived(
       const actual=await invoke<ExistingInstallation>("inspect_existing_installation",{path:preview.path});
       if(actual.path!==preview.path||actual.identifier!==preview.identifier||actual.version!==preview.version)throw new Error(t("installationLink.changed"));
       if(review&&(!eligibleInventoryTarget(review,latest,platform?.os)||!verifyObservationPreview(review,actual,platform?.os)))throw new Error(t("installationLink.changed"));
-      if(actual.identifier&&sources.some(item=>item.id!==source.id&&item.appIdentifier&&(platform?.os==="windows"?item.appIdentifier.toLowerCase()===actual.identifier!.toLowerCase():item.appIdentifier===actual.identifier)))throw new Error(t("installationLink.duplicate"));
+      if(nativeBindingConflict(sources,source.id,actual.identifier,platform?.os))throw new Error(t("installationLink.duplicate"));
       const patch={appIdentifier:actual.identifier??undefined,trackingOnly:true,installerDirectory:undefined,lastKnownInstalledVersion:version,installedVersionSource:(actual.identifier?"detected":"manual") as "detected"|"manual",launchArguments:undefined,launchEnvironment:undefined};
       await updateSettings(current=>{
         const persisted=current.sources.find(item=>item.id===source.id);
         if(!persisted||installedSignature(persisted)!==installedSignature(source)||releaseSignature(persisted)!==releaseSignature(source)||persisted.assetUrl!==source.assetUrl||persisted.version!==source.version)throw new Error(t("installationLink.changed"));
+        if(nativeBindingConflict(current.sources,source.id,actual.identifier,platform?.os))throw new Error(t("installationLink.duplicate"));
         if(review&&!sameObservationReview(review,parseLocalInventory(current.plugins.localInventory).entries.find(item=>item.id===review.id)))throw new Error(t("installationLink.changed"));
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
       });

@@ -16,7 +16,7 @@
   let disposed=false;
   async function cancel(){const id=request;if(id)await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
   onDestroy(()=>{disposed=true;void cancel();});
-  const candidateFor=(source:InventoryAdapter,row:Row):InventoryCandidate=>candidate({adapter:source,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build!=null?{build:row.build}:{}),...(source==="xbox-gdk"?{evidence:"gdk-association"}:{})});
+  const candidateFor=(source:InventoryAdapter,row:Row):InventoryCandidate=>candidate({adapter:source,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build!=null?{build:row.build}:{}),...(source==="xbox-gdk"?{evidence:"gdk-association"}:source==="minecraft-java"?{evidence:"minecraft-client-cache"}:{})});
   const toCandidate=(row:Row):InventoryCandidate=>candidateFor(result!.adapter,row);
   function toggle(row:Row){const key=candidateKey(toCandidate(row)),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
   async function importSelected(){if(!onImport||!result||busy||!selected.size)return;busy=true;error="";try{await onImport(result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row))));selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}

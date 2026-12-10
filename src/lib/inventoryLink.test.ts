@@ -1,5 +1,5 @@
 import {test} from "node:test";import assert from "node:assert/strict";
-import {eligibleInventoryTarget,verifyObservationPreview,inventoryReviewUrl,linkableObservation,sameObservationReview} from "./inventoryLink.ts";
+import {eligibleInventoryTarget,verifyObservationPreview,inventoryReviewUrl,linkableObservation,sameObservationReview,nativeBindingConflict} from "./inventoryLink.ts";
 import type {LocalEntry} from "./localInventory.ts";
 import type {TrackedSource} from "./catalog.ts";
 const row:LocalEntry={id:"local-00000000-0000-4000-8000-000000000001",adapter:"windows-registry",nativeId:"Example.App",name:"App",scope:"user:Default",path:"C:/Apps/App.exe",build:"1",observedAt:Date.now()};
@@ -32,4 +32,13 @@ test("a forgotten, reclassified or refreshed observation invalidates its review"
  assert.equal(sameObservationReview(row,{...row,observedAt:row.observedAt+1}),false);
  assert.equal(sameObservationReview(row,{...row,authorityOverride:"vendor"}),false);
  assert.equal(sameObservationReview(row,{...row,path:"C:/Other/App.exe"}),false);
+});
+
+test("native binding uniqueness is checked independently of source and release identity",()=>{
+ const bound={...source,id:"other",appIdentifier:"Example.App"};
+ assert.equal(nativeBindingConflict([source,bound],source.id,"example.app","windows"),true);
+ assert.equal(nativeBindingConflict([source,bound],source.id,"example.app","macos"),false);
+ assert.equal(nativeBindingConflict([source,bound],source.id,"Example.App","macos"),true);
+ assert.equal(nativeBindingConflict([source,bound],bound.id,"Example.App","windows"),false);
+ assert.equal(nativeBindingConflict([source,bound],source.id,undefined,"windows"),false);
 });

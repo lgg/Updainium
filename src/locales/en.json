@@ -958,6 +958,7 @@
     "launcher": "Launcher",
     "choose": "Select {directory} directories",
     "rootLimit": "Select at most 16 directories per inspection",
+    "followSteamLibraries": "Also inspect local libraries listed in libraryfolders.vdf",
     "scan": "Inspect manifests",
     "scanning": "Inspecting manifests…",
     "complete": "{count} candidates across {roots} inspected directories",

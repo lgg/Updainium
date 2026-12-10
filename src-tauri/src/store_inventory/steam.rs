@@ -141,7 +141,7 @@ mod tests{
         let raw=r#""libraryfolders" { "0" { "path" "/games/Steam" "apps" { "42" "1" } } "1" "/games/Other" "contentstatsid" "ignore" }"#;
         assert_eq!(library_roots(raw).unwrap(),vec![PathBuf::from("/games/Other/steamapps"),PathBuf::from("/games/Steam/steamapps")]);
         assert!(library_roots(&raw.replace("/games/Other","../remote")).is_err());
-        assert!(library_roots(&raw.replace("\"1\"","\"0\"")).is_err());
+        assert!(library_roots(&raw.replace("\"1\" \"/games/Other\"","\"0\" \"/games/Other\"")).is_err());
         assert!(library_roots(&raw.replace("\"path\" \"/games/Steam\"","\"path\" \"/games/Steam\" \"path\" \"/other\"")).is_err());
     }
     #[test]fn parses_only_top_level_evidence(){

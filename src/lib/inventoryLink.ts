@@ -18,6 +18,11 @@ export function verifyObservationPreview(row:LocalEntry,preview:ExistingInstalla
 export function sameObservationReview(review:LocalEntry,current:LocalEntry|undefined):boolean{
   return Boolean(current&&current.id===review.id&&current.adapter===review.adapter&&current.nativeId===review.nativeId&&current.scope===review.scope&&current.name===review.name&&current.path===review.path&&current.build===review.build&&current.evidence===review.evidence&&current.observedAt===review.observedAt&&current.originOverride===review.originOverride&&current.authorityOverride===review.authorityOverride);
 }
+export function nativeBindingConflict(sources:readonly TrackedSource[],sourceId:string,identifier:string|null|undefined,platform:string|undefined):boolean{
+  if(!identifier)return false;
+  const normalize=(value:string)=>platform==="windows"?value.toLowerCase():value;
+  return sources.some(item=>item.id!==sourceId&&!!item.appIdentifier&&normalize(item.appIdentifier)===normalize(identifier));
+}
 export function inventoryReviewUrl(sourceId:string,observationId?:string):string{
   const parameters=new URLSearchParams({reviewApp:sourceId});
   if(observationId)parameters.set("reviewObservation",observationId);
