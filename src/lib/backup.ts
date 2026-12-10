@@ -57,6 +57,7 @@ export type BackupSettings = {
   backgroundEnabled: boolean;
   startOnLogin: boolean;
   portableRollbackRetention?: number;
+  portableRollbackBudgetGiB?: number;
   plugins?: Record<string, unknown>;
 };
 export type BackupConfig = {
@@ -65,6 +66,7 @@ export type BackupConfig = {
   backgroundEnabled: boolean;
   mainBackups?: Record<string, string>;
   portableRollbackRetention?: number;
+  portableRollbackBudgetGiB?: number;
   plugins?: Record<string, unknown>;
 };
 export type Backup = {
@@ -138,11 +140,12 @@ export function parseBackup(text: string): Backup {
     if(source.updateAuthority!==undefined){if(!validAuthority(source.updateAuthority))throw Error(t("backup.invalidApp"));result.updateAuthority=source.updateAuthority;}
     if(source.trackingOnly!==undefined){if(typeof source.trackingOnly!=="boolean"||native&&source.trackingOnly)throw new Error(t("backup.invalidApp"));if(source.trackingOnly)result.trackingOnly=true;}
     if (source.privateProvider !== undefined) {
-      if (!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
+      if (native||!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
     }
     // Older backups may contain a device-local native identifier. Accept
     // the legacy schema but never restore that identifier as a live binding.
+    if(!native&&["portableDirectory","installerDirectory"].some(key=>typeof source[key]==="string"&&!!(source[key] as string).trim()))result.trackingOnly=true;
     if(source.appIdentifier!==undefined){
       if(typeof source.appIdentifier!=="string")throw new Error(t("backup.invalidField",{field:"appIdentifier"}));
       if(!native&&source.appIdentifier.trim())result.trackingOnly=true;
@@ -200,6 +203,8 @@ export function parseBackup(text: string): Backup {
     return result;
   });
   const plugins = safePreferences(value.settings.plugins, [...ids]);
+  const budget=value.settings.portableRollbackBudgetGiB;
+  if(budget!==undefined&&(typeof budget!=="number"||!Number.isInteger(budget)||budget<1||budget>128))throw Error(t("backup.invalidField",{field:"portableRollbackBudgetGiB"}));
   const retention = value.settings.portableRollbackRetention;
   if (retention !== undefined && (typeof retention !== "number" || !Number.isInteger(retention) || retention < 1 || retention > 5)) {
     throw new Error(t("backup.invalidField", {field: "portableRollbackRetention"}));
@@ -208,6 +213,7 @@ export function parseBackup(text: string): Backup {
     settings: {
       backgroundEnabled: false, startOnLogin: false,
       ...(typeof retention === "number" ? { portableRollbackRetention: retention } : {}),
+      ...(typeof budget==="number"?{portableRollbackBudgetGiB:budget}:{}),
       ...(value.settings.appearance !== undefined ? {appearance:normalizeAppearance(value.settings.appearance)} : {}),
       ...(Object.keys(plugins).length ? { plugins } : {}),
     }, sources };
@@ -229,7 +235,7 @@ export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Bac
   return parseBackup(JSON.stringify({ format: "updainium-backup", version: 2,
     exportedAt: new Date().toISOString(),
     settings: { backgroundEnabled: false, startOnLogin: false,
-      portableRollbackRetention: config.portableRollbackRetention, plugins: safePreferences(config.plugins,sources.map(source=>String(source.id))),appearance:config.appearance },
+      portableRollbackRetention: config.portableRollbackRetention, portableRollbackBudgetGiB:config.portableRollbackBudgetGiB, plugins: safePreferences(config.plugins,sources.map(source=>String(source.id))),appearance:config.appearance },
     sources }));
 }
 
@@ -262,6 +268,7 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     entries.push(local);byUrl.set(key,entries);
   }
   const used = new Set(current.map(source => source.id));
+  if(used.size!==current.length)throw Error("Duplicate local application IDs; repair the catalog before restoring.");
   const result = mode === "merge" ? [...current] : [];
   for (const source of backup.sources) {
     const matches=byUrl.get(sourceKey(source.url))??[];
@@ -277,7 +284,9 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
       ["portableDirectory","portableExecutable","installerDirectory","trackingOnly","launchArguments","launchEnvironment","lastKnownInstalledVersion","installedVersionSource"]
         .filter(key => Object.hasOwn(local,key)).map(key => [key,local[key]])
     ) : local&&source.packageIdentity&&validNativeOptions(local.nativeOptions,source.packageIdentity)?{nativeOptions:local.nativeOptions}:{};
-    const privacy=local&&!source.packageIdentity&&isPrivateProvider(local.privateProvider)?{privateProvider:local.privateProvider}:{};
+    // Canonically equivalent repository URLs can still be distinct exact local
+    // manifest/credential bindings. Keep the existing route, including public access.
+    const identity=local?{url:local.url,repo:typeof local.repo==="string"&&local.repo.trim()?local.repo:source.repo,...(source.packageIdentity?{packageIdentity:local.packageIdentity??source.packageIdentity}:{privateProvider:isPrivateProvider(local.privateProvider)?local.privateProvider:undefined})}:{};
     // A replacement may change tracking preferences, not rebind an existing local installation.
     const binding=local&&!source.packageIdentity?{appIdentifier:local.appIdentifier,trackingOnly:local.trackingOnly===true?true:undefined}:{};
     // Package format and filename/architecture selection are part of the existing managed
@@ -291,23 +300,30 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
       ...(local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{}),
       ...(local&&validOrigin(local.installationOrigin)?{installationOrigin:local.installationOrigin}:{})
     };
-    result.push({ ...source, ...localOnly, ...privacy, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    result.push({ ...source, ...localOnly, ...identity, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;
 }
 
 /** Map portable library preferences to the IDs of the actual restored catalog. */
-export function restoreLibraryPreferences(backup: Backup, sources: { id: string; url: string }[], current: Record<string, unknown>, mode: "merge" | "replace",restoreSchedule=false): Record<string, unknown> {
+export function restoreLibraryPreferences(backup: Backup, sources: { id: string; url: string }[], current: Record<string, unknown>, mode: "merge" | "replace",restoreSchedule=false,applyPortable=true): Record<string, unknown> {
   const ids = sources.map(source => source.id);
   const idSet=new Set(ids);
-  const byUrl = new Map<string,string>();
-  for(const source of sources){try{byUrl.set(sourceKey(source.url),source.id);}catch{/* Unmatched legacy URL; no imported preferences target it. */}}
+  const byUrl = new Map<string,string|null>();
+  for(const source of sources){try{const key=sourceKey(source.url);byUrl.set(key,byUrl.has(key)?null:source.id);}catch{/* Unmatched legacy URL; no imported preferences target it. */}}
   const remap = new Map(backup.sources.map(source => [source.id, byUrl.get(sourceKey(source.url))]));
-  const incoming = safePreferences(backup.settings.plugins, backup.sources.map(source => source.id));
+  const incoming = applyPortable?safePreferences(backup.settings.plugins, backup.sources.map(source => source.id)):{};
   const result = { ...current };
   // Replacing a catalog must not resurrect device-local unattended consent.
   if(mode==="replace"){delete result.automaticUpdates;delete result.automationJobs;delete result.resumeSessions;}
+  // Local restrictions may survive a matched ID, but never an orphaned entry.
+  if(record(result.detachedSignatures))result.detachedSignatures=Object.fromEntries(Object.entries(result.detachedSignatures).filter(([id])=>idSet.has(id)));
+  if(record(result.updateChecks)){
+    const checks={...result.updateChecks};
+    for(const key of ["apps","attempts","notified"]){if(record(checks[key]))checks[key]=Object.fromEntries(Object.entries(checks[key]).filter(([id])=>idSet.has(id)));}
+    result.updateChecks=checks;
+  }
   for (const key of ["favorites", "pinned"]) {
     if (!Array.isArray(incoming[key])) {
       if(Array.isArray(current[key]))result[key]=current[key].filter(id=>typeof id==="string"&&idSet.has(id));
@@ -336,7 +352,7 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
   }
   for (const key of ["sort", "applicationView"]) if (Object.hasOwn(incoming,key)) result[key] = incoming[key];
   if(restoreSchedule&&record(incoming.updateChecks)){
-    const old=record(current.updateChecks)?current.updateChecks:{};
+    const old=record(result.updateChecks)?result.updateChecks:{};
     const checks={...old};
     if(Object.hasOwn(incoming.updateChecks,"interval"))checks.interval=incoming.updateChecks.interval;
     if(record(incoming.updateChecks.apps)){

@@ -7,5 +7,5 @@ export async function portableBackupContent(includeAppearance=true):Promise<stri
   if(!isSettingsFileValid())throw new Error("Local catalog is invalid.");
   const appearance=includeAppearance?normalizeAppearance({...await invoke<AppearanceFiles>("read_appearance_files"),locale:getLocale()}):undefined;
   const settings=getSettings();
-  return JSON.stringify(createBackup({sources:settings.sources,backgroundEnabled:settings.backgroundEnabled,portableRollbackRetention:settings.portableRollbackRetention,plugins:settings.plugins,appearance}),null,2);
+  return JSON.stringify(createBackup({sources:settings.sources,backgroundEnabled:settings.backgroundEnabled,portableRollbackRetention:settings.portableRollbackRetention,portableRollbackBudgetGiB:settings.portableRollbackBudgetGiB,plugins:settings.plugins,appearance}),null,2);
 }

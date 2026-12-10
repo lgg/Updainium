@@ -257,3 +257,37 @@ test("local detached signature policy never crosses backup or Gist restore bound
  assert.equal(restoreLibraryPreferences(parsed,raw.sources,{},"replace").detachedSignatures,undefined);
  assert.deepEqual(restoreLibraryPreferences(parsed,raw.sources,raw.settings.plugins,"merge").detachedSignatures,raw.settings.plugins.detachedSignatures);
 });
+
+test("rollback disk budget round trips without resetting older backups",()=>{
+ const backup=createBackup({sources:fixture().sources,backgroundEnabled:false,portableRollbackRetention:3,portableRollbackBudgetGiB:48});
+ assert.equal(backup.settings.portableRollbackBudgetGiB,48);
+ assert.deepEqual(parseBackup(JSON.stringify(backup)),backup);
+ assert.equal(parseBackup(JSON.stringify(fixture())).settings.portableRollbackBudgetGiB,undefined);
+ for(const budget of [0,129,1.5,"16",null])assert.throws(()=>parseBackup(JSON.stringify({...backup,settings:{...backup.settings,portableRollbackBudgetGiB:budget}})));
+});
+test("replace preserves exact local URL spelling and both directions of credential scope",()=>{
+ const original=fixture();
+ const publicLocal={...original.sources[0],id:"local",url:"https://github.com/OWNER/APP/",repo:"github.com/OWNER/APP",portableDirectory:"D:/Apps/Example"};
+ const privateBackup=parseBackup(JSON.stringify({...original,sources:[{...original.sources[0],privateProvider:"github"}]}));
+ const [restored]=restoreSources(privateBackup,[publicLocal],"replace");
+ assert.equal(restored.url,publicLocal.url);assert.equal(restored.repo,publicLocal.repo);
+ assert.equal(restored.privateProvider,undefined);assert.equal(restored.portableDirectory,publicLocal.portableDirectory);
+ const [privateLocal]=restoreSources(parseBackup(JSON.stringify(original)),[{...publicLocal,privateProvider:"github"}],"replace");
+ assert.equal(privateLocal.privateProvider,"github");assert.equal(privateLocal.url,publicLocal.url);
+});
+test("legacy local-only paths never import a live execution route",()=>{
+ const raw=fixture();raw.sources[0].portableDirectory="C:/App";
+ const backup=parseBackup(JSON.stringify(raw));
+ assert.equal(backup.sources[0].trackingOnly,true);
+ assert.equal(restoreSources(backup,[],"replace")[0].trackingOnly,true);
+});
+test("replace revokes local unattended consent even without applying portable preferences",()=>{
+ const backup=parseBackup(JSON.stringify({...fixture(),settings:{...fixture().settings,plugins:{favorites:["app-1"],updateChecks:{interval:"daily"}}}}));
+ const local={...fixture().sources[0],id:"local"};
+ const plugins={favorites:["removed","local"],automaticUpdates:{enabled:true},automationJobs:[{sourceId:"local"}],resumeSessions:{local:{}},detachedSignatures:{local:{fingerprint:"a"},removed:{fingerprint:"b"}},updateChecks:{interval:"disabled",apps:{local:{notify:false},removed:{notify:true}},attempts:{removed:1},notified:{removed:"v1"}}};
+ const restored=restoreLibraryPreferences(backup,[local],plugins,"replace",false,false);
+ for(const key of ["automaticUpdates","automationJobs","resumeSessions"])assert.equal(restored[key],undefined);
+ assert.deepEqual(restored.favorites,["local"]);assert.deepEqual(restored.detachedSignatures,{local:{fingerprint:"a"}});
+ assert.deepEqual(restored.updateChecks,{interval:"disabled",apps:{local:{notify:false}},attempts:{},notified:{}});
+ assert.throws(()=>restoreSources(backup,[local,{...local,url:"https://github.com/a/b"}],"replace"),/Duplicate local application IDs/);
+});

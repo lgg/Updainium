@@ -367,11 +367,12 @@ import { locale, locales, t } from "#lib/i18n";
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const apply = (current: Settings): Settings => {
       const sources = restoreSources(backup, current.sources, importMode);
-      const plugins=applyPreferences ? restoreLibraryPreferences(backup, sources, current.plugins, importMode,applySchedule) : current.plugins;
+      const plugins=restoreLibraryPreferences(backup,sources,current.plugins,importMode,applySchedule,applyPreferences);
       return {
         ...current,
         sources,
         portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
+        portableRollbackBudgetGiB:applyPreferences?backup.settings.portableRollbackBudgetGiB??current.portableRollbackBudgetGiB:current.portableRollbackBudgetGiB,
         plugins: Object.hasOwn(plugins,"gistSync")?{...plugins,gistSync:syncAfterRestore(plugins.gistSync)}:plugins,
       };
     };
