@@ -91,13 +91,18 @@ pub(super) fn detect<R:Read+Seek>(f:&mut R)->io::Result<Option<Family>>{
         if valid_setup_marker(&marker){found_inno+=1;if found_inno>1{return Ok(None)}}
     }
     // A standard NSIS stub probes the executable on 512-byte boundaries.
-    let mut found_nsis=0;
     let first=(overlay.max(512)+511)&!511;
+    let mut candidate=None;
     for at in (first..prefix.len() as u64).step_by(512){
-        let Some(end)=nsis_end(&prefix[at as usize..],at,length)else{continue};
-        if nsis_crc(f,end)?{found_nsis+=1;if found_nsis>1{return Ok(None)}}
+        let bytes=&prefix[at as usize..];
+        if u32_at(bytes,4)!=Some(0xdeadbeef)||bytes.get(8..20)!=Some(&b"NullsoftInst"[..]){continue}
+        // Never reinterpret a second header after an unsupported/malformed first one.
+        if candidate.is_some(){return Ok(None)}
+        let Some(end)=nsis_end(bytes,at,length)else{return Ok(None)};
+        candidate=Some(end);
     }
-    Ok(match (found_inno,found_nsis){(1,0)=>Some(Family::Inno),(0,1)=>Some(Family::Nsis),_=>None})
+    let found_nsis=if let Some(end)=candidate{nsis_crc(f,end)?}else{false};
+    Ok(match (found_inno,found_nsis){(1,false) if candidate.is_none()=>Some(Family::Inno),(0,true)=>Some(Family::Nsis),_=>None})
 }
 #[cfg(test)]
 mod tests{

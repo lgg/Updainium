@@ -14,7 +14,7 @@ const MARKER:&str=".updainium-portable.json";
 struct Size {bytes:u64,files:usize,complete:bool}
 #[derive(Serialize,Clone)]
 #[serde(rename_all="camelCase")]
-pub struct AppStorage{source_id:String,name:String,volume:Option<String>,managed:Option<Size>,rollback:Option<Size>,integrity:Option<Integrity>,error:Option<String>}
+pub struct AppStorage{source_id:String,name:String,volume:Option<String>,managed:Option<Size>,rollback:Option<Size>,native_measured:Option<Size>,native_estimated_bytes:Option<u64>,integrity:Option<Integrity>,error:Option<String>}
 #[derive(Serialize,Clone,Default)]
 #[serde(rename_all="camelCase")]
 struct Integrity{checked:usize,missing:usize,modified:usize,complete:bool}
@@ -289,24 +289,72 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
 }
 #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn managed(_: &Value,_:&mut Budget<'_>,_:bool,_:&mut Vec<PathBuf>,_:&mut AppStorage)->Result<(),String>{Err("Managed portable storage is unavailable on this platform.".into())}
+fn direct_identifier(row:&Value)->Option<&str>{
+    if row["packageIdentity"].is_object()||row["portableDirectory"].is_string(){return None}
+    row["appIdentifier"].as_str().filter(|id|crate::validate_identifier(id).is_ok())
+}
+fn reserve_location(path:&Path,seen:&mut Vec<PathBuf>)->Result<PathBuf,String>{
+    safe_dir(path)?;
+    let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
+    #[cfg(windows)] let canonical=PathBuf::from(canonical.to_str().ok_or("Non-Unicode path.")?.strip_prefix(r"\\?\").ok_or("Nonlocal installation path.")?.to_lowercase());
+    if canonical.parent().is_none()||seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping native installation excluded from volume totals.".into());}
+    seen.push(canonical.clone());Ok(canonical)
+}
+fn native_size(row:&Value,evidence:&[crate::installed_inventory::SizeEvidence],budget:&mut Budget<'_>,seen:&mut Vec<PathBuf>,used:&mut HashSet<String>,output:&mut AppStorage)->Result<(),String>{
+    let Some(id)=direct_identifier(row)else{return Ok(())};
+    budget.check()?;
+    // Native identifiers are compared conservatively across scopes/views.
+    let mut matched=evidence.iter().filter(|e|e.id.eq_ignore_ascii_case(id));
+    let Some(entry)=matched.next()else{return Ok(())};
+    if matched.next().is_some()||used.contains(&id.to_ascii_lowercase()){return Err("Duplicate or ambiguous native installation excluded from totals.".into());}
+    used.insert(id.to_ascii_lowercase());
+    #[cfg(windows)]{
+        output.native_estimated_bytes=entry.bytes;
+        if let (Some(_),Some(location))=(entry.bytes,entry.location.as_deref()){
+            let p=Path::new(location);
+            if let Ok(volume)=fixed_drive(p){
+                match reserve_location(p,seen){Ok(_)=>output.volume=Some(volume),Err(e)=>{output.error=Some(e);}}
+            }
+        }
+    }
+    #[cfg(target_os="macos")]{
+        use std::os::unix::fs::MetadataExt;
+        if let Some(location)=entry.location.as_deref(){
+            let p=Path::new(location);
+            if p.extension().and_then(|v|v.to_str())!=Some("app"){return Err("Native app bundle path is unavailable.".into());}
+            let canonical=reserve_location(p,seen)?;
+            output.volume=Some(format!("device {}",fs::metadata(&canonical).map_err(|e|e.to_string())?.dev()));
+            output.native_measured=Some(measure(&canonical,budget));
+        }
+    }
+    #[cfg(not(any(windows,target_os="macos")))]{let _=(entry,seen,output);}
+    Ok(())
+}
 #[tauri::command]
 pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_files:bool)->Result<StorageInventory,String>{
     let lease=Lease::acquire(request_id.clone())?;
     let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     tauri::async_runtime::spawn_blocking(move||{
-        let rows=settings(&dir)?;
+        let mut rows=settings(&dir)?;
+        // Managed roots take priority over potentially overlapping native metadata.
+        rows.sort_by_key(|r|!r["portableDirectory"].is_string());
         let mut budget=Budget{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag,entries:0,hashed:0};
-        let mut apps=Vec::new();let mut seen=Vec::new();
+        let mut native:Option<Result<Vec<crate::installed_inventory::SizeEvidence>,String>>=None;
+        let mut apps=Vec::new();let mut seen=Vec::new();let mut used=HashSet::new();
         let count=rows.len();
         for row in rows{
             if budget.check().is_err(){break;}
             let Some(id)=row.get("id").and_then(Value::as_str)else{continue;};
-            let mut item=AppStorage{source_id:id.into(),name:row.get("repo").and_then(Value::as_str).unwrap_or(id).into(),volume:None,managed:None,rollback:None,integrity:None,error:None};
+            let mut item=AppStorage{source_id:id.into(),name:row.get("repo").and_then(Value::as_str).unwrap_or(id).into(),volume:None,managed:None,rollback:None,native_measured:None,native_estimated_bytes:None,integrity:None,error:None};
             if row.get("portableDirectory").and_then(Value::as_str).is_some(){if let Err(e)=managed(&row,&mut budget,verify_files,&mut seen,&mut item){item.error=Some(e);}}
+            else if cfg!(any(windows,target_os="macos"))&&direct_identifier(&row).is_some(){
+                let evidence=native.get_or_insert_with(||crate::installed_inventory::size_inventory(&lease.flag,budget.deadline));
+                match evidence{Ok(rows)=>if let Err(e)=native_size(&row,rows,&mut budget,&mut seen,&mut used,&mut item){item.error=Some(e);},Err(e)=>item.error=Some(e.clone())}
+            }
             apps.push(item);
             let _=app.emit("storage-progress",serde_json::json!({"requestId":request_id,"completed":apps.len(),"total":count}));
         }
-        let complete=apps.len()==count&&apps.iter().all(|a|a.error.is_none()&&a.managed.as_ref().is_none_or(|s|s.complete)&&a.rollback.as_ref().is_none_or(|s|s.complete)&&a.integrity.as_ref().is_none_or(|s|s.complete));
+        let complete=apps.len()==count&&apps.iter().all(|a|a.error.is_none()&&a.managed.as_ref().is_none_or(|s|s.complete)&&a.rollback.as_ref().is_none_or(|s|s.complete)&&a.native_measured.as_ref().is_none_or(|s|s.complete)&&a.integrity.as_ref().is_none_or(|s|s.complete));
         Ok(StorageInventory{apps,cancelled:lease.flag.load(Ordering::Acquire),complete})
     }).await.map_err(|_|"Storage worker failed.".to_owned())?
 }

@@ -4,7 +4,7 @@ use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ord
 const MAX_ROWS:usize=4096;
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct InstalledRow{id:String,name:String,scope:String,source:String,version:Option<String>,path:Option<String>,can_link:bool,reason:Option<String>}
+pub struct InstalledRow{id:String,name:String,scope:String,source:String,version:Option<String>,path:Option<String>,can_link:bool,reason:Option<String>,estimated_bytes:Option<u64>,install_location:Option<String>}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Inventory{rows:Vec<InstalledRow>,complete:bool,cancelled:bool,error:Option<String>}
@@ -72,7 +72,11 @@ foreach($s in $spec){
             $version=$k.GetValue('DisplayVersion',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             $icon=$k.GetValue('DisplayIcon',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             if(!($version -is [string])){$version=$null};if(!($icon -is [string])){$icon=$null}
-            $rows.Add(@{id=$id;name=$name;scope=($s.scope);source=($s.view);version=$version;icon=$icon})
+            $size=$k.GetValue('EstimatedSize',$null)
+            $location=$k.GetValue('InstallLocation',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if(!($size -is [int]) -or $size -le 0){$size=$null}
+            if(!($location -is [string])){$location=$null}
+            $rows.Add(@{id=$id;name=$name;scope=($s.scope);source=($s.view);version=$version;icon=$icon;sizeKiB=$size;location=$location})
           }finally{$k.Dispose()}
         }catch{$partial=$true}
       }
@@ -91,7 +95,9 @@ ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4
         let (Some(id),Some(name),Some(scope),Some(source))=(field("id"),field("name"),field("scope"),field("source"))else{complete=false;continue;};
         let version=field("version").filter(|v|v.len()<=256).map(str::to_owned);
         let path=field("icon").and_then(icon_path);
-        output.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:source.into(),version,path,can_link:true,reason:None});
+        let estimated_bytes=row["sizeKiB"].as_u64().filter(|v|*v>0&&*v<=i32::MAX as u64).and_then(|v|v.checked_mul(1024));
+        let install_location=field("location").map(str::to_owned);
+        output.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:source.into(),version,path,can_link:true,reason:None,estimated_bytes,install_location});
     }Ok((output,complete))
 }
 #[cfg(target_os="macos")]
@@ -117,12 +123,21 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
             let Some(id)=field("CFBundleIdentifier")else{complete=false;continue;};
             let name=field("CFBundleDisplayName").or_else(||field("CFBundleName")).or_else(||path.file_stem().and_then(|s|s.to_str())).unwrap_or(id);
             let version=field("CFBundleShortVersionString").or_else(||field("CFBundleVersion")).filter(|v|v.len()<=256).map(str::to_owned);
-            rows.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None});
+            rows.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None,estimated_bytes:None,install_location:path.to_str().map(str::to_owned)});
         }
     }Ok((rows,complete))
 }
 #[cfg(not(any(windows,target_os="macos")))]
 fn scan(_: &Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{Err("Use the existing native package manager inventory on Linux.".into())}
+#[derive(Clone)]
+pub(crate) struct SizeEvidence{pub id:String,pub bytes:Option<u64>,pub location:Option<String>}
+pub(crate) fn size_inventory(cancel:&AtomicBool,deadline:Instant)->Result<Vec<SizeEvidence>,String>{
+    let _lease=Lease::acquire("storage-size".into())?;
+    let ctx=Context{cancel,deadline};
+    let (rows,complete)=scan(&ctx)?;
+    if !complete||cancel.load(Ordering::Acquire){return Err("Native size inventory incomplete.".into());}
+    Ok(rows.into_iter().map(|row|SizeEvidence{id:row.id,bytes:row.estimated_bytes,location:row.install_location}).collect())
+}
 #[tauri::command]
 pub async fn installed_inventory(request_id:String)->Result<Inventory,String>{
     let lease=Lease::acquire(request_id)?;
@@ -142,5 +157,5 @@ pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn parses_only_exact_executable_icons(){assert_eq!(icon_path(r#""C:\App Files\App.exe",0"#).as_deref(),Some(r"C:\App Files\App.exe"));assert_eq!(icon_path(r"C:\App.exe,-1").as_deref(),Some(r"C:\App.exe"));assert!(icon_path(r"%ProgramFiles%\App.exe").is_none());assert!(icon_path(r#""C:\App.exe" --run"#).is_none());}
-#[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
+#[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
 }
