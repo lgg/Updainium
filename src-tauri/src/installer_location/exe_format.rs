@@ -88,6 +88,12 @@ pub(super) fn validate_standalone<R:Read+Seek>(f:&mut R,arch:&str)->io::Result<(
     let compatible=matches!((arch,machine,magic),("x86",0x14c,0x10b)|("x86_64",0x14c,0x10b)|("x86_64",0x8664,0x20b)|("aarch64",0xaa64,0x20b)|("aarch64",0x14c,0x10b));
     if !compatible{return Err(invalid("Executable architecture is not supported on this Updainium build."));}
     if detect(f)?.is_some(){return Err(invalid("Recognized setup executable is not a standalone portable application."));}
+    // Unknown/corrupt installer structures must not be reinterpreted as portable.
+    // These are structural signatures, not arbitrary name or publisher heuristics.
+    if prefix.windows(INNO_MAGIC.len()).any(|w|w==INNO_MAGIC)
+        || prefix.windows(b"NullsoftInst".len()+4).any(|w|w.starts_with(&0xdeadbeefu32.to_le_bytes())&&w[4..]==b"NullsoftInst"[..]){
+        return Err(invalid("Installer structure detected; use an installer rather than a standalone managed EXE."));
+    }
     Ok(())
 }
 pub(super) fn detect<R:Read+Seek>(f:&mut R)->io::Result<Option<Family>>{

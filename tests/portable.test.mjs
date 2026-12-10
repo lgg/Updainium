@@ -37,7 +37,7 @@ test("portable downloads use the install command, not the system archive opener"
   assert.equal(result.ok, true);
   assert.equal(manager.getState(source.id).status, "completed");
   assert.deepEqual(calls.map(c => c[0]), ["download_release_asset_resilient", "portable_install"]);
-  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe" });
+  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe", assetName: source.assetName });
 });
 
 test("portable install errors fail without retrying extraction or opening archive", async () => {
@@ -143,7 +143,7 @@ test("installation cannot be cancelled or restarted during the directory swap", 
   await manager.pause(source.id);
   assert.equal(manager.getState(source.id).status, "installing");
   assert.equal((await manager.downloadAndOpen(source)).ok, false);
-  finish({ version: source.version });
+  finish({ version: source.version, executable: directory + "\\WebTorrent.exe" });
   assert.equal((await pending).ok, true);
 });
 
@@ -162,4 +162,22 @@ test("self tracking downloads a ZIP without invoking the portable installer", as
   const result = await manager.downloadAndOpen({ ...source, sha256: digest }, { downloadOnly: true });
   assert.equal(result.ok, true);
   assert.deepEqual(calls, ["download_release_asset_resilient", "C:\\Cache\\app.zip"]);
+});
+
+
+test("standalone EXE requires an explicit managed format and reviewed executable name", async () => {
+  const calls=[];
+  const manager=createDownloadManager({invoke:async(command,args)=>{
+    calls.push(command);
+    if(command==="download_release_asset_resilient")return {path:"C:/Cache/ContextMenuManager.exe",sha256:"a".repeat(64),verified:true};
+    if(command==="portable_install"){assert.equal(args.assetName,"ContextMenuManager.exe");return {version:"4.0.0.9",executable:"D:/Portable/ContextMenuManager.exe"};}
+    assert.fail(command);
+  },openPath:async()=>assert.fail("standalone must not execute installer")});
+  const app={...source,version:"4.0.0.9",assetName:"ContextMenuManager.exe",assetExtension:".exe",portableExecutable:"ContextMenuManager.exe"};
+  for(const s of [{...app,assetExtension:undefined},{...app,portableExecutable:""},{...app,assetName:"ContextMenuManager-setup.exe"}]){
+    assert.equal((await manager.downloadAndOpen(s)).ok,false);
+  }
+  assert.deepEqual(calls,[]);
+  assert.equal((await manager.downloadAndOpen(app)).ok,true);
+  assert.deepEqual(calls,["download_release_asset_resilient","portable_install"]);
 });

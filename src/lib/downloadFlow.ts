@@ -164,8 +164,12 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
     }
     if(options.repair&&(!source.portableDirectory||!source.sha256||dependencies.installedVersion?.(source)!==source.version))return {source,ok:false,error:"Repair requires a published checksum and the exact installed managed version."};
-    if (source.portableDirectory && !/\.(zip|appimage|tar\.gz|dmg)$/i.test(source.assetName)) {
-      return { source, ok: false, error: "Managed portable installation requires a supported ZIP, TAR.GZ, AppImage or DMG package." };
+    if (source.portableDirectory) {
+      const standalone=source.assetExtension?.toLowerCase()===".exe";
+      const safeStandalone=standalone&&/\.exe$/i.test(source.assetName)&&!!source.portableExecutable?.trim()&&!/(?:^|[^a-z0-9])(?:setup|installer|uninstaller|unins[0-9]*)(?:$|[^a-z0-9])/i.test(source.assetName);
+      if(standalone?!safeStandalone:!/\.(zip|appimage|tar\.gz|dmg)$/i.test(source.assetName)){
+        return {source,ok:false,error:"Managed installation requires a supported archive or an explicitly selected standalone Windows EXE."};
+      }
     }
 
     const existing = getState(source.id).status;

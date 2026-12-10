@@ -25,7 +25,7 @@ pub(crate) fn same_major_upgrade(from:&str,to:&str)->bool{
 fn parse(raw:&str)->Option<(Vec<&str>,Option<&str>)>{
     static RE:OnceLock<Regex>=OnceLock::new();
     let raw=raw.trim();if raw.len()>512{return None;}
-    let re=RE.get_or_init(||Regex::new(r"(?i)\A([v]?[0-9]{1,32}(?:\.[0-9]{1,32}){0,7})(?:-([0-9a-z]+(?:[.-][0-9a-z]+)*))?(?:\+[0-9a-z]+(?:[.-][0-9a-z]+)*)?\z").expect("fixed version pattern"));
+    let re=RE.get_or_init(||Regex::new(r"\A([vV]?[0-9]{1,32}(?:\.[0-9]{1,32}){0,7})(?:-([0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*))?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z").expect("fixed version pattern"));
     let c=re.captures(raw)?;
     Some((numeric(c.get(1)?.as_str(),false)?,c.get(2).map(|v|v.as_str())))
 }

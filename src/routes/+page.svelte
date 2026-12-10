@@ -1811,7 +1811,7 @@ const downloadStatusLabel = $derived(
       const previewSource: TrackedSource = {
         id: "preview", repo: reference.repo, url: reference.url, privateProvider:sourcePrivateProvider||undefined, version: "", assetName: "", assetUrl: "",
         checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
-        assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined, portableExecutable:sourcePortable?sourcePortableExecutable.trim()||undefined:undefined,
+        assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
         releaseTagPattern:releaseTagPattern.trim() || undefined,versionExtractionPattern:versionExtractionPattern.trim() || undefined,versionExtractionSource,
         assetArchitecture: sourceArchitecture,
       };
@@ -3751,7 +3751,7 @@ const downloadStatusLabel = $derived(
               {/if}
             <button
               class="detail-install-button"
-              class:destructive={!isReleaseBlocked(selectedSource) && !isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
+              class:destructive={!isReleaseBlocked(selectedSource) && !isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !needsManualVersionReview(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
               type="button"
               onclick={() => runPrimaryAction(selectedSource)}
               disabled={isReleaseBlocked(selectedSource) || (selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource))}
