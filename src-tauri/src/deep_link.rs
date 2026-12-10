@@ -5,6 +5,7 @@ use crate::external::{parse_uri, Action, Kind};
 
 const MAX_PENDING: usize = 128;
 const RESERVED_CONTROLS:usize=8;
+const RESERVED_CONTROL_BYTES:usize=RESERVED_CONTROLS*128;
 const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Clone)]
@@ -20,7 +21,7 @@ impl Queue {
         let control=matches!(action.kind,Kind::QueueReview|Kind::QueuePause|Kind::QueueResume|Kind::QueueCancel|Kind::QueueSkip);
         if self.entries.len()+self.controls.len()>=MAX_PENDING||
             (!control&&self.entries.len()>=MAX_PENDING-RESERVED_CONTROLS)||
-            self.bytes.saturating_add(size)>MAX_QUEUED_BYTES {
+            self.bytes.saturating_add(size)>if control{MAX_QUEUED_BYTES}else{MAX_QUEUED_BYTES-RESERVED_CONTROL_BYTES} {
 
             return Err("External command queue is full.".into());
         }

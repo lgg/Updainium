@@ -68,6 +68,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
+  import {finishHistoryAttempt} from "#lib/historyJournal";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
   import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
@@ -228,12 +229,31 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
     catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
   }
-  async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult) {
+  async function beginOperationAttempt(source:TrackedSource,kind:OperationKind,from?:string|null,to?:string|null):Promise<string>{
+    const entry=historyEntry(source,kind,"reconciliation-required",from,to);
+    await updateSettings(current=>{
+      const row=current.sources.find(item=>item.id===source.id);
+      if(!row||executionBinding(row)!==executionBinding(source))throw Error(t("operations.notCompleted"));
+      return {...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)};
+    });
+    return entry.id;
+  }
+  async function finalizeOperationAttempt(attemptId:string|undefined,source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown){
+    if(!attemptId){await recordOperation(source,kind,outcome,from,to,error);return;}
+    try{
+      const entry=historyEntry(source,kind,outcome,from,to,error);
+      await updateSettings(current=>({...current,operationHistory:finishHistoryAttempt(normalizeHistory(current.operationHistory),attemptId,entry)}));
+    }catch{showSnackbar(t("operations.historyError"),6000,"error");}
+  }
+  function beginDownloadMutation(source:TrackedSource,kind:OperationKind,from?:string|null):Promise<string>{
+    return beginOperationAttempt(source,kind,from,source.portableDirectory?source.version:source.normalizedVersion??source.version);
+  }
+  async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string) {
     const outcome:OperationOutcome=result.reconciliationRequired?"reconciliation-required":result.ok ? source.trackingOnly||kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
     if(result.ok && source.portableDirectory && kind!=="self-update" && source.normalizedVersion && source.versionExtractionPattern){
       sources=sources.map(item=>item.id===source.id?{...item,installedNormalization:{tag:source.version,version:source.normalizedVersion!,pattern:source.versionExtractionPattern!,source:source.versionExtractionSource??"tag"}}:item);
     }
-    await recordOperation(source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
+    await finalizeOperationAttempt(attemptId,source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
   }
   async function reconcileDetected(source:TrackedSource,detected:string) {
     const reference=historySource(source);
@@ -252,6 +272,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       }
   const downloadManager = createDownloadManager({
     installedVersion:installedVersionForComparison,
+    beginMutation:beginDownloadMutation,
     onOutcome:recordDownloadOutcome,
     portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
@@ -990,10 +1011,15 @@ const downloadStatusLabel = $derived(
     if(!current||!canReviewNativeAction(current)||reviewNativeAction(current,nativeObservationState(current),kind)?.key!==plan.key)return "blocked";
     const {identity,expectedInstalled:installed,target,options}=plan;
     nativeActionId=current.id;
+    let attemptId:string|undefined;
+    const plannedTarget=kind==="update"?target:kind==="install"?options?.installVersion:undefined;
     try{
       await persistSources(true);
-      const result=await operationCoordinator.run(current.id,kind,()=>invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}}));
-      await recordOperation(current,kind,result.outcome,installed,kind==="update"?target:kind==="install"?options?.installVersion??result.installedVersion:undefined,result.outcome==="completed"?undefined:result.message);
+      const result=await operationCoordinator.run(current.id,kind,async()=>{
+        attemptId=await beginOperationAttempt(current,kind,installed,plannedTarget);
+        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}});
+      });
+      await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??result.installedVersion:plannedTarget,result.outcome==="completed"?undefined:result.message);
       nativeInventoryBatch.invalidate(identity.manager);
       await checkNativeUpdates(current);
       showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
@@ -1002,8 +1028,9 @@ const downloadStatusLabel = $derived(
       nativeInstalledComplete[current.id]=false;
       nativeUpdatesComplete[current.id]=false;
       nativeInventoryBatch.invalidate(identity.manager);
-      await recordOperation(current,kind,"failed",installed,target,error);
+      await finalizeOperationAttempt(attemptId,current,kind,attemptId?"reconciliation-required":"failed",installed,plannedTarget,error);
       setSourceError(current.id,messageOf(error));
+      if(attemptId){await checkNativeUpdates(current);return "reconciliation-required";}
       return "failed";
     }finally{
       nativeActionId=null;
@@ -1841,13 +1868,20 @@ const downloadStatusLabel = $derived(
     if(anyOperationInFlight()||!current||!lifecycleAllowed(current)||!installedSourceIsCurrent(source))return;
     const from=installedVersionForComparison(source);
     const target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
+    if(!from||!target||installedCheckErrors.includes(source.id))return;
     downloading = source.id;
+    let attemptId:string|undefined;
     try {
-      const result=await operationCoordinator.run(source.id,"rollback",()=>invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }));
-      await recordOperation(source,"rollback","completed",from,result.version??target);
+      const result=await operationCoordinator.run(source.id,"rollback",async()=>{
+        attemptId=await beginOperationAttempt(source,"rollback",from,target);
+        return invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 });
+      });
       await checkInstalled(source);
+      const confirmed=result.version===target&&!!result.executable&&installedVersions[source.id]===target&&!installedCheckErrors.includes(source.id);
+      await finalizeOperationAttempt(attemptId,source,"rollback",confirmed?"completed":"reconciliation-required",from,target);
+      if(!confirmed)showSnackbar(t("operations.reconcile"),6000,"error");
       await persistSources();
-    } catch (error) { setSourceError(source.id, messageOf(error)); await recordOperation(source,"rollback","failed",from,target,error); }
+    } catch (error) { setSourceError(source.id, messageOf(error)); if(attemptId)await checkInstalled(source);await finalizeOperationAttempt(attemptId,source,"rollback",attemptId?"reconciliation-required":"failed",from,target,error); }
     finally { downloading = null; }
   }
 
@@ -2210,7 +2244,8 @@ const downloadStatusLabel = $derived(
           return !!current&&installedVersionForComparison(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
         },
         installedVersion:installedVersionForComparison,
-        onOutcome:recordDownloadOutcome,
+        beginMutation:beginDownloadMutation,
+    onOutcome:recordDownloadOutcome,
         portableRetention: () => getSettings().portableRollbackRetention ?? 1,
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
         invoke,
@@ -2698,9 +2733,13 @@ const downloadStatusLabel = $derived(
     uninstalling = source.id;
     installWatches.delete(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
+    let attemptId:string|undefined;
     try {
-      await operationCoordinator.run(source.id,"uninstall",()=>source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier }));
-      deleteResumeSession(source.id);
+      await revokeResumeSession(source.id);
+      await operationCoordinator.run(source.id,"uninstall",async()=>{
+        attemptId=await beginOperationAttempt(source,"uninstall",from);
+        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier });
+      });
       sources = sources.map((item) =>
         item.id === source.id
           ? { ...item, lastKnownInstalledVersion: undefined, installedVersionSource: undefined }
@@ -2710,11 +2749,12 @@ const downloadStatusLabel = $derived(
       installedVersions[source.id] = undefined;
       await checkInstalled(source);
       const removed=installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);
-      await recordOperation(source,"uninstall",removed?"completed":"reconciliation-required",from);
+      await finalizeOperationAttempt(attemptId,source,"uninstall",removed?"completed":"reconciliation-required",from);
       showSnackbar(removed?t("snackbar.appUninstalled",{appName}):t("operations.reconcile"),6000,removed?"info":"error");
     } catch (error) {
       setSourceError(source.id, t("errors.couldNotUninstallApp", { error: messageOf(error) }));
-      await recordOperation(source,"uninstall","failed",from,undefined,error);
+      if(attemptId)await checkInstalled(source);
+      await finalizeOperationAttempt(attemptId,source,"uninstall",attemptId?"reconciliation-required":"failed",from,undefined,error);
     } finally {
       uninstalling = null;
     }

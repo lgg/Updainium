@@ -103,9 +103,9 @@ pub(crate) fn execute(config:&Path,cache:&Path,root:&mut Value)->Result<Vec<Valu
                 Ok((partial,_,rows))=>{
                     save(config,root)?;
                     let update=rows.first().is_some_and(|row|row["updateState"]=="update-available");
-                    if job.install&&update{
+                    if partial{"partial"}else if job.install&&update{
                         if install(config,cache,root,&job.source_id,&run_id).is_ok(){"completed"}else{"review-required"}
-                    }else if partial{"partial"}else{"completed"}
+                    }else{"completed"}
                 },Err(_)=>"partial",
             }
         };

@@ -381,3 +381,18 @@ test("a throwing observation callback cannot reserve an application forever",asy
  assert.equal((await manager.downloadAndOpen(source)).ok,false);
  failed=false;assert.equal((await manager.downloadAndOpen(source)).ok,true);
 });
+
+test("managed transaction cannot start without the durable attempt journal",async()=>{
+ const events=[];
+ const item={...source,portableDirectory:"C:/App",assetName:"app.zip"};
+ const manager=createDownloadManager({beginMutation:async()=>{events.push("journal");throw Error("disk full");},invoke:async command=>{events.push(command);if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};assert.fail("no native mutation");},openPath:async()=>assert.fail()});
+ assert.equal((await manager.downloadAndOpen(item)).ok,false);
+ assert.deepEqual(events,["download_release_asset_resilient","journal"]);
+});
+test("native uncertainty finalizes the exact durable attempt",async()=>{
+ const item={...source,portableDirectory:"C:/App",assetName:"app.zip"};
+ const events=[];
+ const manager=createDownloadManager({beginMutation:async()=>{events.push("journal");return "attempt";},onOutcome:async(_source,_kind,_from,result,id)=>{events.push([id,result.reconciliationRequired]);},invoke:async command=>{events.push(command);if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};throw Error("IPC lost");},openPath:async()=>assert.fail()});
+ assert.equal((await manager.downloadAndOpen(item)).reconciliationRequired,true);
+ assert.deepEqual(events,["download_release_asset_resilient","journal","portable_install",["attempt",true]]);
+});

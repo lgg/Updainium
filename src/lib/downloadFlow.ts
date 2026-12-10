@@ -38,7 +38,8 @@ export type DownloadDependencies = {
   portableRetention?: () => number;
   portableRetentionBudget?:()=>number;
   installedVersion?: (source:TrackedSource)=>string|null|undefined;
-  onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult)=>Promise<void>|void;
+  beginMutation?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined)=>Promise<string>;
+  onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string)=>Promise<void>|void;
 };
 
 export type DownloadResult = {
@@ -156,9 +157,12 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       const from = dependencies.installedVersion?.(source);
       const kind:OperationKind = options.downloadOnly ? "self-update" : from ? "update" : "install";
       return await operationCoordinator.run(source.id,kind,async()=>{
-        const result=await executeDownload(source,options);
+        let attemptId:string|undefined;
+        const result=await executeDownload(source,options,async()=>{
+          if(dependencies.beginMutation)attemptId=await dependencies.beginMutation(source,kind,from);
+        });
         // Keep the application operation reserved until its outcome is recorded.
-        try { await dependencies.onOutcome?.(source,kind,from,result); }
+        try { await dependencies.onOutcome?.(source,kind,from,result,attemptId); }
         catch(error) { console.error("Could not record operation outcome",error instanceof Error?error.name:"Error"); }
         return result;
       });
@@ -166,7 +170,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string }): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string },beginMutation:()=>Promise<void>): Promise<DownloadResult> {
     if(dependencies.shouldCancel?.(source.id))return {source,ok:false,error:t("download.cancelled")};
     if(!lifecycleAllowed(source))return {source,ok:false,error:"Application updates are delegated; review its update authority first."};
     if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
@@ -211,6 +215,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       return {source,ok:false,error:detail};
     }
     let resumeAttempted=false;
+    let directMutationEntered=false;
     dependencies.onProgress?.({
       downloadId: source.id,
       phase: "downloading",
@@ -325,6 +330,13 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         // A progress subscriber can request cancellation synchronously. Check
         // again before entering an irreversible native operation.
         if(cancellationRequested(source.id))throw Error(t("download.cancelled"));
+        if(!options.downloadOnly&&!working.trackingOnly){
+          // A crash after this durable write cannot lose the uncertainty marker.
+          await beginMutation();
+          await dependencies.validateBeforeMutation?.(working,options.historical===true);
+          while(getState(source.id).status==="paused"&&!cancellationRequested(source.id))await new Promise(resolve=>setTimeout(resolve,200));
+          if(cancellationRequested(source.id))throw Error(t("download.cancelled"));
+        }
         if (working.portableDirectory) {
           setState(source.id, { status: "installing" });
           try {
@@ -358,6 +370,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
         } else if(!working.trackingOnly&&!options.downloadOnly) {
           setState(source.id,{status:"installing"});
+          directMutationEntered=true;
           await dependencies.openPath(downloaded.path, downloaded.sha256,working,options.historical===true);
         }
         const completedState = getState(source.id);
@@ -397,7 +410,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           ? `The installer downloaded, but it could not be opened: ${message}`
           : `Could not download the installer: ${message}`;
         setState(source.id, { status: "error", error: detail });
-        return { source: { ...working, error: detail }, ok: false, error: detail };
+        return { source: { ...working, error: detail }, ok: false, error: detail,reconciliationRequired:directMutationEntered||undefined };
       }
     }
   }
