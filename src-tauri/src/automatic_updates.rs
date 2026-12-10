@@ -2,7 +2,7 @@
 //! callers must pass this same gate before invoking the managed lifecycle.
 use serde_json::Value;
 use std::path::Path;
-const BINDING_FIELDS:[&str;13]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority"];
+const BINDING_FIELDS:[&str;15]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority","launchArguments","launchEnvironment"];
 use crate::version_semantics::{same_major_upgrade,policy_allows,policy_ignored};
 pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
 fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
@@ -16,9 +16,9 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let config=&root["plugins"]["automaticUpdates"];
     let entry=&config["apps"][req.id];
     let binding=entry["binding"].as_object().ok_or_else(refuse)?;
-    if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key])||(*key=="updateAuthority"&&!binding.contains_key(*key)&&row[*key].is_null()))||
+    if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key])||(matches!(*key,"updateAuthority"|"launchArguments"|"launchEnvironment")&&!binding.contains_key(*key)&&row[*key].is_null()))||
         row["url"].as_str()!=Some(req.url)||row["portableDirectory"].as_str()!=Some(req.directory)||row["portableExecutable"].as_str()!=req.executable||
-        row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["installerDirectory"].is_null()||!row["launchArguments"].is_null()||!row["launchEnvironment"].is_null()||!row["pinnedVersion"].is_null()||
+        row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["installerDirectory"].is_null()||!row["pinnedVersion"].is_null()||
         policy_ignored(row,crate::external_store::now_ms())||!row["versionExtractionPattern"].is_null()||
         (!row["releasePrerelease"].is_null()&&row["releasePrerelease"].as_bool()!=Some(false))||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
         row["version"].as_str()!=Some(req.version)||row["sha256"].as_str().map(|v|v.eq_ignore_ascii_case(req.digest))!=Some(true)||
@@ -54,7 +54,7 @@ pub(crate) fn authorize(config:&Path,request:&Request<'_>)->Result<bool,String>{
 }
 /// Authorize the exact transfer before network access; the install gate repeats
 /// the same consent check against the actual cached artifact.
-pub(crate) fn authorize_transfer(config:&Path,cache:&Path,id:&str,from:&str,url:&str,name:&str,digest:&str)->Result<(),String>{
+pub(crate) fn transfer_ready(config:&Path,cache:&Path,id:&str,from:&str,url:&str,name:&str,digest:&str)->Result<bool,String>{
     let row=crate::tracked_authority::source(config,id)?;
     let directory=row["portableDirectory"].as_str().ok_or("Automatic update requires a managed directory.")?;
     let repository=row["url"].as_str().ok_or("Source URL unavailable.")?;
@@ -66,7 +66,10 @@ pub(crate) fn authorize_transfer(config:&Path,cache:&Path,id:&str,from:&str,url:
     let archive=cache.join(crate::verified_cache_name(url,name,&digest,Some(id))?);
     let request=Request{id,url:repository,directory,executable:row["portableExecutable"].as_str(),from,version,digest:&digest,archive:&archive};
     authorize(config,&request)?;
-    crate::portable::automatic_ready(directory,id,repository,from)
+    crate::portable::automatic_stopped(directory,id,repository,from)
+}
+pub(crate) fn authorize_transfer(config:&Path,cache:&Path,id:&str,from:&str,url:&str,name:&str,digest:&str)->Result<(),String>{
+    if transfer_ready(config,cache,id,from,url,name,digest)?{Ok(())}else{Err("Automatic update deferred while the application is running.".into())}
 }
 pub(crate) fn require_signature(allow_unsigned:bool,report:&crate::signature::Report)->Result<(),String>{
     use crate::signature::Status;

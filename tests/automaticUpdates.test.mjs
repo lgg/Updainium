@@ -14,8 +14,18 @@ test("numeric automation does not accept trailing newline",()=>{assert.equal(sam
 
 test("ambiguous managed routes and malformed release identity never authorize automation",()=>{
  const raw=setAutomaticConsent({enabled:true},app,true);
- for(const row of [{...app,installerDirectory:"C:/other"},{...app,launchArguments:"--flag"},{...app,launchEnvironment:"A=B"},{...app,id:"constructor"}]){
+ for(const row of [{...app,installerDirectory:"C:/other"},{...app,id:"constructor"}]){
   assert.equal(automaticConsent(raw,row),undefined);assert.throws(()=>setAutomaticConsent(raw,row,true));
  }
  for(const row of [{...app,releaseTag:"other"},{...app,releasePrerelease:"false"}])assert.equal(automaticCandidate(raw,row,"1.2.3","windows"),false);
+});
+
+test("launch overrides must match explicit authorization; old empty bindings remain compatible",()=>{
+ const raw=setAutomaticConsent({enabled:true},app,true);
+ const legacy=structuredClone(raw);delete legacy.apps.app.binding.launchArguments;delete legacy.apps.app.binding.launchEnvironment;
+ assert.ok(automaticConsent(legacy,app));
+ const changed={...app,launchArguments:"--flag",launchEnvironment:"A=B"};
+ assert.equal(automaticConsent(legacy,changed),undefined);assert.equal(automaticConsent(raw,changed),undefined);
+ const reviewed=setAutomaticConsent(raw,changed,true);
+ assert.ok(automaticConsent(reviewed,changed));assert.equal(automaticConsent(reviewed,{...changed,launchArguments:"--other"}),undefined);
 });

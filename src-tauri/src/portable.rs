@@ -323,10 +323,14 @@ pub(crate) fn observed_state(directory:&str,id:&str,url:&str)->Result<PortableSt
         run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))
     }
 }
-pub(crate) fn automatic_ready(directory:&str,id:&str,url:&str,from:&str)->Result<(),String>{
+pub(crate) fn automatic_stopped(directory:&str,id:&str,url:&str,from:&str)->Result<bool,String>{
     ensure_not_current_directory(directory)?;
     let state=run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url,"checkRunning":true}))?;
-    require_stopped_version(&state,from)
+    if state.version.as_deref()!=Some(from)||state.executable.is_none(){return Err("Automatic update requires the same installed version and intact application.".into());}
+    state.running.map(|running|!running).ok_or_else(||"Automatic update requires reliable process evidence.".into())
+}
+pub(crate) fn automatic_ready(directory:&str,id:&str,url:&str,from:&str)->Result<(),String>{
+    if automatic_stopped(directory,id,url,from)?{Ok(())}else{Err("Automatic update deferred while the application is running.".into())}
 }
 fn require_stopped_version(state:&PortableState,from:&str)->Result<(),String>{
     if state.version.as_deref()!=Some(from)||state.executable.is_none()||state.running!=Some(false){

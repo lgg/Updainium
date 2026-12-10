@@ -391,6 +391,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       return {...current,plugins:{...current.plugins,updateChecks:patchAppUpdatePreference(current.plugins.updateChecks,id,patch)}};
     });}catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
+  // Only a positively observed running application earns an extra discovery retry.
+  // Unknown process/signature/consent errors stay on the ordinary check cadence.
+  const deferredAutomatic=new Map<string,{binding:string;offer:string;at:number}>();
+  function automaticOffer(source:TrackedSource){return JSON.stringify([source.version,source.releaseTag,source.assetUrl,source.assetName,source.sha256]);}
   function dueSources(): TrackedSource[] {
     const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
@@ -398,9 +402,12 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     return sources.filter(source=>{
       if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||isIgnored(source))return false;
       const pref=appPreference(source.id),last=attempts?.[source.id];
+      const deferred=deferredAutomatic.get(source.id);
+      if(deferred&&(deferred.binding!==executionBinding(source)||deferred.offer!==automaticOffer(source)))deferredAutomatic.delete(source.id);
+      const retry=deferred&&deferred.binding===executionBinding(source)&&deferred.offer===automaticOffer(source)&&now>=deferred.at&&now-deferred.at>=60*60*1000;
       return scheduledSourceDue(source,pref,global,last,now)||
         (pref.interval??global)!=="disabled"&&!hasScheduledInstall(source)&&!isSelfPortable(source)&&
-        windowRetryDue(automatic,source.id,last,now)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os,now);
+        (windowRetryDue(automatic,source.id,last,now)||retry===true)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os,now);
     });
   }
   async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
@@ -2789,11 +2796,19 @@ const downloadStatusLabel = $derived(
     downloadProgress = null;
     sources = sources.map((item) =>
       item.id === source.id
-        ? { ...item, error: "", downloadPath: undefined, downloadedSha256: undefined, hashVerified: undefined }
+        ? { ...item, error: "" }
         : item,
     );
     try {
-      if(automaticFrom){await persistSources(true);await invoke("check_automatic_constraints",{sourceId:source.id});}
+      if(automaticFrom){
+        deferredAutomatic.delete(source.id);
+        await persistSources(true);
+        const stopped=await invoke<boolean>("check_automatic_constraints",{sourceId:source.id,installedVersion:automaticFrom,assetUrl:source.assetUrl,assetName:source.assetName,sha256:source.sha256});
+        if(stopped!==true){
+          if(stopped===false)deferredAutomatic.set(source.id,{binding:executionBinding(source),offer:automaticOffer(source),at:Date.now()});
+          return false;
+        }
+      }
       const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair,automaticFrom });
       sources = sources.map((item) =>
         sameReleaseAsset(item,source)

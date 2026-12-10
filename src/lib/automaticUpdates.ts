@@ -7,7 +7,7 @@ import {validSourceId} from "./sourceId.ts";
 
 // Device-local consent is bound to the reviewed installation and selection policy.
 // Never serialize it into portable backups.
-const fields=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority"] as const;
+const fields=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority","launchArguments","launchEnvironment"] as const;
 type Binding=Record<typeof fields[number],string|null>;
 type Consent={binding:Binding;allowUnsigned:boolean};
 function record(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==="object"&&!Array.isArray(value);}
@@ -15,14 +15,14 @@ export function automaticBinding(source:TrackedSource):Binding {
   return Object.fromEntries(fields.map(key=>[key,source[key]??null])) as Binding;
 }
 function managedAutomaticRoute(source:TrackedSource):boolean{
-  return validSourceId(source.id)&&lifecycleAllowed(source)&&!!source.portableDirectory&&source.trackingOnly!==true&&!source.packageIdentity&&!source.appIdentifier&&!source.installerDirectory&&source.launchArguments==null&&source.launchEnvironment==null;
+  return validSourceId(source.id)&&lifecycleAllowed(source)&&!!source.portableDirectory&&source.trackingOnly!==true&&!source.packageIdentity&&!source.appIdentifier&&!source.installerDirectory;
 }
 export function automaticConsent(raw:unknown,source:TrackedSource):Consent|undefined {
   if(!managedAutomaticRoute(source)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return;
   const entry=raw.apps[source.id];
   if(!record(entry)||!record(entry.binding)||typeof entry.allowUnsigned!=="boolean")return;
   const binding=automaticBinding(source);
-  if(!fields.every(key=>entry.binding && ((entry.binding as Record<string,unknown>)[key]===binding[key]||(key==="updateAuthority"&&!Object.hasOwn(entry.binding as object,key)&&binding[key]===null))))return;
+  if(!fields.every(key=>entry.binding && ((entry.binding as Record<string,unknown>)[key]===binding[key]||((key==="updateAuthority"||key==="launchArguments"||key==="launchEnvironment")&&!Object.hasOwn(entry.binding as object,key)&&binding[key]===null))))return;
   return {binding,allowUnsigned:entry.allowUnsigned};
 }
 export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boolean,allowUnsigned=false):Record<string,unknown>{
@@ -31,7 +31,7 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
   const apps=record(previous.apps)?{...previous.apps}:{};
   delete apps[source.id];
   if(enabled){
-    if(!managedAutomaticRoute(source))throw Error("Only unambiguous managed portable applications without custom launch overrides are eligible.");
+    if(!managedAutomaticRoute(source))throw Error("Only unambiguous managed portable applications are eligible.");
     Object.defineProperty(apps,source.id,{value:{binding:automaticBinding(source),allowUnsigned},enumerable:true,writable:true,configurable:true});
   }
   return {...previous,apps};

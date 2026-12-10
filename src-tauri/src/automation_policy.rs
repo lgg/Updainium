@@ -99,15 +99,11 @@ pub(crate) fn authorize(raw:&Value,id:&str)->Result<(),String>{
     enforce(policy,(now.hour()*60+now.minute()) as u16,ac)
 }
 #[tauri::command]
-pub(crate) async fn check_automatic_constraints(app:tauri::AppHandle,source_id:String)->Result<(),String>{
+pub(crate) async fn check_automatic_constraints(app:tauri::AppHandle,source_id:String,installed_version:String,asset_url:String,asset_name:String,sha256:String)->Result<bool,String>{
     use tauri::Manager;
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let root:Value=serde_json::from_str(&crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?).map_err(|_|"Invalid catalog.")?;
-        let automatic=&root["plugins"]["automaticUpdates"];
-        if root["version"]!=1||automatic["enabled"]!=true{return Err("Automatic updates are disabled.".into());}
-        authorize(automatic,&source_id)
-    }).await.map_err(|e|e.to_string())?
+    let cache=crate::cache_directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move||crate::automatic_updates::transfer_ready(&config,&cache,&source_id,&installed_version,&asset_url,&asset_name,&sha256)).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]
 mod tests{
