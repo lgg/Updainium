@@ -9,15 +9,15 @@ pub(crate) mod unix_archive;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortableState {
-    version: Option<String>,
-    executable: Option<String>,
+    pub(crate) version: Option<String>,
+    pub(crate) executable: Option<String>,
     rollback: bool,
     #[serde(default)]
     snapshots: Vec<RollbackSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     is_self: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    running: Option<bool>,
+    pub(crate) running: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     process_ids: Vec<u32>,
     #[serde(default, skip_serializing_if="Option::is_none")]
@@ -317,10 +317,13 @@ pub(crate) fn installed_signature(directory:&str,id:&str,url:&str)->Result<crate
     }
     Ok(crate::signature::InstalledReport{version,scope:if cfg!(target_os="macos"){"bundle"}else{"executable"},report})
 }
+pub(crate) fn observed_state(directory:&str,id:&str,url:&str)->Result<PortableState,String>{
+    if let Some(state)=current_portable_state(directory,url)?{Ok(state)}else{
+        run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))
+    }
+}
 pub(crate) fn installed_version(directory:&str,id:&str,url:&str)->Result<Option<String>,String>{
-    let state=if let Some(state)=current_portable_state(directory,url)?{state}else{
-        run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))?
-    };
+    let state=observed_state(directory,id,url)?;
     if state.version.is_some()&&state.executable.is_none(){return Err("Managed installation requires reconciliation.".into());}
     Ok(state.version)
 }
@@ -341,9 +344,17 @@ pub async fn portable_install(
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
+        let transfers=app.state::<crate::DownloadsState>();
+        let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+        let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        install_cached(&config,&cache,directory,source_id,source_url,path,version,sha256,executable,retention,repair,retention_budget_gib,automatic_from,asset_name,asset_url,expected_sha256)
+    }).await.map_err(|e| e.to_string())?
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>)->Result<PortableState,String>{
         ensure_not_current_directory(&directory)?;
-        let transfers=app.state::<crate::DownloadsState>();let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
-        let cache = std::fs::canonicalize(app.path().app_cache_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let cache=std::fs::canonicalize(cache).map_err(|e|e.to_string())?;
         crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
         let filename=archive.file_name().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -363,8 +374,7 @@ pub async fn portable_install(
         crate::external::repository_url(&source_url)?;
         #[cfg(windows)]
         if standalone{
-            let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-            let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+            let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
             let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
             let mut rows=root["sources"].as_array().ok_or("Invalid catalog.")?.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str()));
             let row=rows.next().ok_or("Tracked source unavailable.")?;
@@ -392,9 +402,8 @@ pub async fn portable_install(
         }
         if let Some(from)=automatic_from.as_deref(){
             if repair==Some(true){return Err("Automatic repair is not authorized.".into());}
-            let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
             let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
-            let allow=crate::automatic_updates::authorize(&config,&req)?;
+            let allow=crate::automatic_updates::authorize(config,&req)?;
             let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing published checksum.")?;
             if crate::file_digest(&archive)?!=digest{return Err("Automatic package checksum mismatch.".into());}
             let signature=crate::signature::inspect(&archive);
@@ -402,15 +411,15 @@ pub async fn portable_install(
             let current=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
             if current.version.as_deref()!=Some(from)||current.executable.is_none(){return Err("Installed version changed; manual review required.".into());}
             // Re-read consent immediately before the native transaction.
-            let latest_allow=crate::automatic_updates::authorize(&config,&req)?;
+            let latest_allow=crate::automatic_updates::authorize(config,&req)?;
             crate::automatic_updates::require_signature(latest_allow,&signature)?;
         }
         run_locked(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
             "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from,"standaloneExe":standalone
         }))
-    }).await.map_err(|e| e.to_string())?
 }
+
 
 #[cfg(windows)]
 pub(crate) fn checked_folder(directory: &str) -> Result<std::path::PathBuf, String> {

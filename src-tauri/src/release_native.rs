@@ -48,7 +48,7 @@ fn normalize(v:&Value)->Option<Release>{
         published_at:field(v,"published_at").or_else(||field(v,"released_at")).or_else(||field(v,"created_at")),
         body:field(v,"body").or_else(||field(v,"description")),prerelease:v["prerelease"].as_bool(),assets})
 }
-fn access(source:&Value)->Result<Option<PrivateAccess>,String>{
+pub(crate) fn access(source:&Value)->Result<Option<PrivateAccess>,String>{
     let Some(provider)=source["privateProvider"].as_str()else{
         return if source["privateProvider"].is_null(){Ok(None)}else{Err("Invalid private provider.".into())};
     };

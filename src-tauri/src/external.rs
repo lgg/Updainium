@@ -173,7 +173,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 pub enum CheckScope { All, Id(String), Favorites }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), Check(CheckScope), Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), Check(CheckScope), AutomationTick, Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -188,6 +188,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "capabilities" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Capabilities),
         "list" | "updates" | "status" if rest.is_empty() || rest == ["--json"] =>
             Ok(Cli::Read(match verb { "list" => "list", "updates" => "updates", _ => "status" })),
+        "automation-tick" if rest.is_empty() || rest == ["--json"] => Ok(Cli::AutomationTick),
         "check" => {
             let args=rest.strip_suffix(&["--json".to_owned()]).unwrap_or(rest);
             let scope=match args {

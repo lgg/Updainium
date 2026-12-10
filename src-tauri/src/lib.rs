@@ -20,6 +20,9 @@ mod deep_link;
 pub mod external;
 pub mod external_store;
 pub mod headless_check;
+pub mod automation_runner;
+mod automation_schedule;
+mod os_scheduler;
 mod version_semantics;
 mod release_native;
 pub mod package_managers;
@@ -367,6 +370,7 @@ pub fn run() {
             signature::verify_installed_signature,
             fetch_release_metadata,
             release_native::select_builtin_release,
+            automation_schedule::plan_weekly_job,
             provider_http::fetch_provider_page,
             provider_http::search_github_repositories,
             fetch_repository_icon,
@@ -1033,16 +1037,19 @@ fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option
 
 #[tauri::command]
 async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
-    const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
-    const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
+    let directory=cache_directory(&app)?;
+    prefetch_verified(&directory,app.state::<github::ApiTokenState>().inner(),url,file_name,expected_sha256,source_id,private_access).await
+}
+async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
+    const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
+    const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
     let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
-    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(app.state::<github::ApiTokenState>().inner()).await?)}else{None};
-    let digest = normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
-    let name = verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
-    let directory = cache_directory(&app)?;
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(tokens).await?)}else{None};
+    let digest=normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
+    let name=verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
     if let Some(asset) = cached_verified_asset(&directory,&name,&digest) { return Ok(asset); }
     let mut used = 0u64;
     for entry in fs::read_dir(&directory).map_err(|e|e.to_string())? {

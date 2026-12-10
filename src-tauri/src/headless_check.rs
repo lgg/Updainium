@@ -115,7 +115,19 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
         Ok(Some(raw))=>raw,Ok(None)=>return response(0,"missing","catalog-missing"),Err(_)=>return response(4,"error","catalog-read")
     };
     let mut root:Value=match serde_json::from_str(&original){Ok(v)=>v,Err(_)=>return response(4,"error","invalid-catalog")};
-    let selected=match select(&root,&scope){Ok(v)=>v,Err(e)=>return response(4,"error",e)};
+    let (partial,changed,rows)=match check_root(directory,&mut root,scope){
+        Ok(value)=>value,Err(_)=>return response(4,"error","invalid-catalog"),
+    };
+    if changed{
+        if external_store::read_settings(directory).ok().flatten().as_deref()!=Some(original.as_str()){
+            return response(6,"busy","catalog-changed");
+        }
+        if external_store::write_settings_atomic(directory,&root.to_string()).is_err(){return response(4,"error","catalog-write");}
+    }
+    (if partial{5}else{0},json!({"apiVersion":API_VERSION,"state":if partial{"partial"}else{"ready"},"apps":rows}))
+}
+pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Result<(bool,bool,Vec<Value>),String>{
+    let selected=match select(root,&scope){Ok(v)=>v,Err(e)=>return Err(e.to_owned())};
     let sources=root["sources"].as_array_mut().expect("validated sources");
     let mut batch=package_managers::NativeCheckBatch::default();
     let cache=crate::provider_http::PageCache::default();let tokens=crate::github::ApiTokenState::default();let plugins=plugins_may_override(directory);
@@ -171,13 +183,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
         changed=true;
         rows.push(json!({"id":id,"installedVersion":installed,"latestVersion":latest,"updateState":state,"checkedAt":now}));
     }
-    if changed{
-        if external_store::read_settings(directory).ok().flatten().as_deref()!=Some(original.as_str()){
-            return response(6,"busy","catalog-changed");
-        }
-        if external_store::write_settings_atomic(directory,&root.to_string()).is_err(){return response(4,"error","catalog-write");}
-    }
-    (if partial{5}else{0},json!({"apiVersion":API_VERSION,"state":if partial{"partial"}else{"ready"},"apps":rows}))
+    Ok((partial,changed,rows))
 }
 pub fn run(scope:CheckScope)->(u8,Value){
     if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some(){return response(4,"error","read-only-override");}

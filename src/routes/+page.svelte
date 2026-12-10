@@ -1,7 +1,7 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
-  import {normalizeJobs,editJob,deleteJob,nextJobRun,dueJobSlot,claimJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
+  import {normalizeJobs,editJob,deleteJob,nextJobRun,dueJobSlot,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -291,11 +291,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     const claimHolder:{job?:WeeklyJob}={};
     let outcome:Exclude<JobOutcome,"running">="interrupted";
     try{
+      const rawJobs=JSON.parse(JSON.stringify(getSettings().plugins.automationJobs??[]));
+      const claim=await invoke<{jobs:WeeklyJob[];job:WeeklyJob|null}>("plan_weekly_job",{raw:rawJobs,id,runId,now:Date.now(),manual});
       await updateSettings(current=>{
-        const claim=claimJob(recoverJobClaims(current.plugins.automationJobs),id,runId,Date.now(),manual);
-        if(!claim)return current;
-        if(!current.sources.some(s=>s.id===claim.job.sourceId&&s.url===claim.job.url))return current;
-        claimHolder.job=claim.job;
+        if(JSON.stringify(current.plugins.automationJobs??[])!==JSON.stringify(rawJobs))throw Error("Weekly schedule changed; retry.");
+        const planned=claim.job;
+        if(!planned)return current;
+        if(!current.sources.some(s=>s.id===planned.sourceId&&s.url===planned.url))return current;
+        claimHolder.job=planned;
         return {...current,plugins:{...current.plugins,automationJobs:claim.jobs}};
       });
       const job=claimHolder.job;

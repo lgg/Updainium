@@ -1,0 +1,81 @@
+//! Closed-GUI execution. The catalog writer lease covers claim, observation,
+ //! download, native transaction and persisted result. An external tick is not consent.
+use crate::{automation_schedule as schedule,external::{API_VERSION,CheckScope},external_store,headless_check,portable,release_native};
+use serde_json::{json,Value};
+use std::path::{Path,PathBuf};
+fn result(code:u8,state:&str,rows:Vec<Value>)->(u8,Value){(code,json!({"apiVersion":API_VERSION,"state":state,"jobs":rows}))}
+fn save(config:&Path,root:&Value)->Result<(),String>{external_store::write_settings_atomic(config,&root.to_string())}
+fn field<'a>(row:&'a Value,key:&str)->Result<&'a str,String>{row[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||"Incomplete managed source binding.".into())}
+fn install(config:&Path,cache:&Path,root:&mut Value,id:&str)->Result<(),String>{
+    let row=root["sources"].as_array().and_then(|rows|rows.iter().find(|r|r["id"].as_str()==Some(id))).ok_or("Source disappeared.")?.clone();
+    let from=field(&row["externalStatus"],"installedVersion")?;
+    let version=field(&row,"version")?;
+    let directory=field(&row,"portableDirectory")?;
+    let url=field(&row,"url")?;
+    let digest=field(&row,"sha256")?;
+    let asset=field(&row,"assetName")?;
+    let asset_url=field(&row,"assetUrl")?;
+    if row["externalStatus"]["updateState"]!="update-available"||row["externalStatus"]["installedCheckedAt"].as_u64().is_none_or(|at|external_store::now_ms().saturating_sub(at)>300_000){return Err("Installed version is not freshly confirmed.".into());}
+    let expected=crate::verified_cache_name(asset_url,asset,digest,Some(id))?;
+    let expected_path=cache.join(expected);
+    let request=crate::automatic_updates::Request{id,url,directory,executable:row["portableExecutable"].as_str(),from,version,digest,archive:&expected_path};
+    crate::automatic_updates::authorize(config,&request)?;
+    portable::ensure_not_current_directory(directory)?;
+    let state=portable::observed_state(directory,id,url)?;
+    if state.version.as_deref()!=Some(from)||state.executable.is_none()||state.running==Some(true){return Err("Installed application must be stopped and intact.".into());}
+    let tokens=crate::github::ApiTokenState::default();
+    let access=release_native::access(&row)?;
+    let asset_result=tauri::async_runtime::block_on(async{tokio::time::timeout(std::time::Duration::from_secs(180),crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access)).await}).map_err(|_|"Automatic download deadline exceeded.")??;
+    let retention=root["portableRollbackRetention"].as_u64().and_then(|v|u8::try_from(v).ok());
+    let budget=root["portableRollbackBudgetGiB"].as_u64().and_then(|v|u16::try_from(v).ok());
+    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()))?;
+    if actual.version.as_deref()!=Some(version)||actual.executable.is_none(){return Err("Managed installation needs reconciliation.".into());}
+    let readback=portable::observed_state(directory,id,url)?;
+    if readback.version.as_deref()!=Some(version)||readback.executable.is_none(){return Err("Managed installation read-back failed.".into());}
+    let target=root["sources"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"].as_str()==Some(id))).ok_or("Source disappeared.")?;
+    target["downloadPath"]=json!(asset_result.path);target["downloadedSha256"]=json!(asset_result.sha256);
+    target["hashVerified"]=json!(true);target["verificationStatus"]=json!("verified");
+    target["externalStatus"]["installedVersion"]=json!(version);target["externalStatus"]["installedCheckedAt"]=json!(external_store::now_ms());target["externalStatus"]["updateState"]=json!("up-to-date");
+    Ok(())
+}
+pub(crate) fn execute(config:&Path,cache:&Path,root:&mut Value)->Result<Vec<Value>,String>{
+    let mut jobs=schedule::jobs(&root["plugins"]["automationJobs"])?;
+    schedule::recover(&mut jobs);
+    root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
+    let mut results=Vec::new();
+    // Bound a tick to one weekly claim, so simultaneous OS invocations cannot queue an unlimited batch.
+    let now=external_store::now_ms();
+    if let Some(index)=jobs.iter().position(|job|schedule::due(job,now).is_some()){
+        let run_id=format!("os-{}-{}",std::process::id(),now);
+        if !schedule::claim(&mut jobs[index],&run_id,now,false){return Ok(results);}
+        let job=jobs[index].clone();
+        root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
+        let bound=root["sources"].as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(&job.source_id)&&row["url"].as_str()==Some(&job.url)));
+        let outcome=if !bound{"cancelled"}else{
+            match headless_check::check_root(config,root,CheckScope::Id(job.source_id.clone())){
+                Ok((partial,_,rows))=>{
+                    save(config,root)?;
+                    let update=rows.first().is_some_and(|row|row["updateState"]=="update-available");
+                    if job.install&&update{
+                        if install(config,cache,root,&job.source_id).is_ok(){"completed"}else{"review-required"}
+                    }else if partial{"partial"}else{"completed"}
+                },Err(_)=>"partial",
+            }
+        };
+        if let Some(run)=jobs[index].last_run.as_mut(){run.outcome=outcome.into();}
+        root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
+        results.push(json!({"id":job.id,"sourceId":job.source_id,"outcome":outcome}));
+    }
+    Ok(results)
+}
+pub fn tick()->(u8,Value){
+    if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some(){return result(4,"read-only-override",vec![]);}
+    let Ok(config)=external_store::device_config_dir()else{return result(4,"catalog-location",vec![])};
+    let _lease=match external_store::CatalogLease::acquire(&config){Ok(v)=>v,Err(e) if e=="Catalog writer is busy."=>return result(6,"busy",vec![]),Err(_)=>return result(4,"catalog-lease",vec![])};
+    let cache=match super::os_scheduler::authorized_cache(&config){Ok(Some(v))=>v,Ok(None)=>return result(0,"disabled",vec![]),Err(_)=>return result(4,"registration-conflict",vec![])};
+    let mut root:Value=match external_store::read_settings(&config).ok().flatten().and_then(|s|serde_json::from_str(&s).ok()){
+        Some(v)=>v,None=>return result(4,"invalid-catalog",vec![]),
+    };
+    if root["version"]!=1||!root["sources"].is_array()||!root["plugins"].is_object(){return result(4,"invalid-catalog",vec![]);}
+    match execute(&config,&cache,&mut root){Ok(rows)=>result(if rows.iter().any(|v|v["outcome"]!="completed"){5}else{0},"ready",rows),Err(_)=>result(4,"execution-incomplete",vec![])}
+}

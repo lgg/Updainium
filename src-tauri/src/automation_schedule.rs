@@ -1,0 +1,86 @@
+//! Weekly wall-clock slot and persisted claim contract, shared by GUI and CLI.
+use chrono::{DateTime,Datelike,Days,Local,LocalResult,NaiveDateTime,TimeZone,Timelike};
+use serde::{Deserialize,Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct Run{pub id:String,pub at:u64,pub outcome:String}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct Job{
+    pub id:String,pub source_id:String,pub url:String,pub enabled:bool,pub weekday:u32,pub hour:u32,pub minute:u32,
+    pub missed:String,pub install:bool,pub created_at:u64,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub last_slot:Option<u64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub last_run:Option<Run>,
+}
+fn token(v:&str)->bool{!v.is_empty()&&v.len()<=128&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b))}
+fn timestamp(v:u64)->bool{v>0&&v<=8_640_000_000_000_000}
+pub(crate) fn jobs(raw:&Value)->Result<Vec<Job>,String>{
+    if raw.is_null(){return Ok(vec![]);}
+    let entries=raw.as_array().filter(|a|a.len()<=100).ok_or("Invalid weekly jobs.")?;
+    let mut ids=HashSet::new();let mut sources=HashSet::new();let mut jobs=Vec::new();
+    for row in entries{
+        let job:Job=serde_json::from_value(row.clone()).map_err(|_|"Invalid weekly job.")?;
+        if !token(&job.id)||!token(&job.source_id)||job.url.is_empty()||job.url.len()>2048||job.url.chars().any(char::is_control)||
+            job.weekday>6||job.hour>23||job.minute>59||!matches!(job.missed.as_str(),"skip"|"within-day")||!timestamp(job.created_at)||
+            job.last_slot.is_some_and(|v|!timestamp(v))||job.last_run.as_ref().is_some_and(|v|!token(&v.id)||!timestamp(v.at)||!matches!(v.outcome.as_str(),"running"|"completed"|"partial"|"review-required"|"cancelled"|"interrupted"))||
+            !ids.insert(job.id.clone())||!sources.insert(job.source_id.clone()){return Err("Invalid or ambiguous weekly jobs.".into());}
+        jobs.push(job);
+    }Ok(jobs)
+}
+fn local_time(naive:NaiveDateTime)->Option<DateTime<Local>>{
+    match Local.from_local_datetime(&naive){
+        LocalResult::Single(v)=>Some(v),
+        LocalResult::Ambiguous(a,b)=>Some(a.min(b)),
+        LocalResult::None=>{
+            // JS Date's compatible disambiguation: shift a nonexistent wall time by the gap.
+            let before=(1..=180).find_map(|m|Local.from_local_datetime(&(naive-chrono::Duration::minutes(m))).latest())?;
+            let after=(1..=180).find_map(|m|Local.from_local_datetime(&(naive+chrono::Duration::minutes(m))).earliest())?;
+            let gap=after.offset().local_minus_utc()-before.offset().local_minus_utc();
+            if gap<=0{return None;}
+            Local.from_local_datetime(&(naive+chrono::Duration::seconds(i64::from(gap)))).earliest()
+        }
+    }
+}
+pub(crate) fn due(job:&Job,now:u64)->Option<u64>{
+    if !job.enabled||job.last_run.as_ref().is_some_and(|r|r.outcome=="running"){return None;}
+    let current=Local.timestamp_millis_opt(i64::try_from(now).ok()?).single()?;
+    let delta=(current.weekday().num_days_from_sunday()+7-job.weekday)%7;
+    let date=current.date_naive().checked_sub_days(Days::new(u64::from(delta)))?;
+    let at=local_time(date.and_hms_opt(job.hour,job.minute,0)?)?;
+    let at=if at>current{local_time(date.checked_sub_days(Days::new(7))?.and_hms_opt(job.hour,job.minute,0)?)?}else{at};
+    let at=u64::try_from(at.timestamp_millis()).ok()?;
+    let grace=if job.missed=="within-day"{86_400_000}else{300_000};
+    if at<job.created_at||job.last_slot.is_some_and(|v|at<=v)||now.checked_sub(at)?>=grace{return None;}Some(at)
+}
+pub(crate) fn recover(jobs:&mut [Job]){
+    for job in jobs{if let Some(run)=job.last_run.as_mut(){if run.outcome=="running"{run.outcome="interrupted".into();}}}
+}
+pub(crate) fn claim(job:&mut Job,run_id:&str,now:u64,manual:bool)->bool{
+    if !job.enabled||!token(run_id)||!timestamp(now)||job.last_run.as_ref().is_some_and(|r|r.outcome=="running"){return false;}
+    let slot=due(job,now);
+    if !manual&&slot.is_none(){return false;}
+    job.last_slot=slot.or(job.last_slot);job.last_run=Some(Run{id:run_id.into(),at:now,outcome:"running".into()});true
+}
+#[derive(Serialize)]pub(crate) struct Plan{jobs:Vec<Job>,job:Option<Job>}
+#[tauri::command]
+pub(crate) fn plan_weekly_job(raw:Value,id:String,run_id:String,now:u64,manual:bool)->Result<Plan,String>{
+    let mut jobs=jobs(&raw)?;recover(&mut jobs);
+    let job=jobs.iter_mut().find(|job|job.id==id).and_then(|job|if claim(job,&run_id,now,manual){Some(job.clone())}else{None});
+    Ok(Plan{jobs,job})
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn one_claim_per_slot_and_recovery(){
+        let now=Local::now();let ms=now.timestamp_millis() as u64;
+        let mut job=Job{id:"j".into(),source_id:"a".into(),url:"https://github.com/a/b".into(),enabled:true,weekday:now.weekday().num_days_from_sunday(),hour:now.hour(),minute:now.minute(),missed:"skip".into(),install:false,created_at:ms-86_400_000,last_slot:None,last_run:None};
+        assert!(claim(&mut job,"r",ms,false));assert!(!claim(&mut job,"r2",ms,false));
+        recover(std::slice::from_mut(&mut job));assert_eq!(job.last_run.as_ref().unwrap().outcome,"interrupted");assert!(!claim(&mut job,"r3",ms,false));
+    }
+    #[test]fn rejects_duplicate_jobs_and_malformed_journal(){
+        let row=serde_json::json!({"id":"j","sourceId":"a","url":"https://github.com/a/b","enabled":true,"weekday":1,"hour":23,"minute":0,"missed":"skip","install":false,"createdAt":1});
+        assert!(jobs(&serde_json::json!([row,row])).is_err());
+        let mut row=row;row["lastSlot"]=serde_json::json!(0);assert!(jobs(&serde_json::json!([row])).is_err());
+    }
+}
