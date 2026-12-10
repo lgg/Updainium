@@ -65,7 +65,7 @@ fn source_at(config:&Path,id:&str,url:&str)->Result<Value,String>{
 }
 fn label(source:&Value)->String{source["repo"].as_str().unwrap_or("Application").chars().filter(|c|!c.is_control()).take(120).collect()}
 fn action(source:&Value,id:&str)->Result<String,String>{
-    let launch=source["trackingOnly"].as_bool()!=Some(true)&&source["packageIdentity"].is_null()&&(!source["portableDirectory"].is_null()||!source["appIdentifier"].is_null());
+    let launch=crate::tracked_authority::allowed(source)&&source["trackingOnly"].as_bool()!=Some(true)&&source["packageIdentity"].is_null()&&(!source["portableDirectory"].is_null()||!source["appIdentifier"].is_null());
     crate::external::Action::new(if launch{crate::external::Kind::Launch}else{crate::external::Kind::Review},Some(id.into())).map(|a|a.to_uri())
 }
 #[cfg(windows)]
@@ -319,6 +319,7 @@ pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:St
         let chosen=selected_rows(&inventory,&selection)?;
         for row in chosen{
             let binding=source(&app,&source_id,&source_url)?;
+            crate::tracked_authority::require(&binding)?;
             if binding["portableDirectory"].as_str()!=Some(directory.as_str())||binding["trackingOnly"].as_bool()==Some(true)||!binding["packageIdentity"].is_null(){return Err("Catalog changed during cleanup.".into());}
             let location=row.location.as_deref().ok_or("Missing cleanup identity.")?;
             if row.kind=="managed-retired-package"{
@@ -404,6 +405,7 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
 #[cfg(test)]mod leftover_tests{use super::*;#[test]fn cleanup_selection_rejects_protected_or_stale_rows(){let revision="a".repeat(64);let rows=vec![LeftoverRow{path:"owned".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some(revision.clone()),reason:None},LeftoverRow{path:"user data".into(),kind:"protected-data".into(),bytes:None,location:None,revision:None,reason:None}];let mut inv=LeftoverInventory{rows,complete:true,errors:vec![]};let select=|location:&str,revision:&str|LeftoverSelection{location:location.into(),revision:revision.into()};assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_ok());assert!(selected_rows(&inv,&[select("protected",&revision)]).is_err());assert!(selected_rows(&inv,&[select("desktop",&"b".repeat(64))]).is_err());assert!(selected_rows(&inv,&[select("desktop",&revision),select("desktop",&revision)]).is_err());inv.complete=false;assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());}}
 
 fn startup_binding(row:&Value)->Result<&str,String>{
+    crate::tracked_authority::require(row)?;
     if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||
        ["launchArguments","launchEnvironment"].iter().any(|key|!row[*key].is_null()&&row[*key].as_str().is_none_or(|v|!v.trim().is_empty())){
         return Err("Startup is supported only for managed portable applications without custom launch arguments or environment.".into());
@@ -521,7 +523,7 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
 #[cfg(test)]mod startup_tests{use super::*;
 #[test]fn startup_binding_never_accepts_tracking_native_or_custom_commands(){
     let valid=serde_json::json!({"portableDirectory":"/home/me/app"});assert_eq!(startup_binding(&valid).unwrap(),"/home/me/app");
-    for (key,value) in [("trackingOnly",serde_json::json!(true)),("packageIdentity",serde_json::json!({"id":"a"})),("appIdentifier",serde_json::json!("another")),("launchArguments",serde_json::json!("--flag")),("launchEnvironment",serde_json::json!("TOKEN=value")),("launchArguments",serde_json::json!([1])),("portableDirectory",serde_json::json!(""))]{
+    for (key,value) in [("updateAuthority",serde_json::json!("vendor")),("trackingOnly",serde_json::json!(true)),("packageIdentity",serde_json::json!({"id":"a"})),("appIdentifier",serde_json::json!("another")),("launchArguments",serde_json::json!("--flag")),("launchEnvironment",serde_json::json!("TOKEN=value")),("launchArguments",serde_json::json!([1])),("portableDirectory",serde_json::json!(""))]{
         let mut row=valid.clone();row[key]=value;assert!(startup_binding(&row).is_err(),"{key}");
     }
 }}

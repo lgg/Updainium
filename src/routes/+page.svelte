@@ -2192,7 +2192,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function relocatePortable(source:TrackedSource,destination:string):Promise<void>{
-    if(!source.portableDirectory||!platform||!["windows","linux","macos"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+    if(!lifecycleAllowed(source)||!source.portableDirectory||!platform||!["windows","linux","macos"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
     const directory=source.portableDirectory;
     await withCatalogMutation(async()=>{
       const result=await invoke<PortableState>("portable_relocate",{sourceId:source.id,sourceUrl:source.url,directory,destination});
@@ -2209,7 +2209,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function adoptPortable(source:TrackedSource,preview:AdoptionPreview,executable:string,requestId:string):Promise<void>{
-    if(platform?.os!=="windows"||isReleaseBlocked(source)||![".zip",".exe"].includes(verifiedImportFormat(source,"windows")??"")||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
+    if(!lifecycleAllowed(source)||platform?.os!=="windows"||isReleaseBlocked(source)||![".zip",".exe"].includes(verifiedImportFormat(source,"windows")??"")||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
     await withCatalogMutation(async()=>{
       const latest=sources.find(item=>item.id===source.id);
       if(!latest||isReleaseBlocked(latest)||releaseReviewKey(latest,"adoption")!==releaseReviewKey(source,"adoption")||preview.version!==latest.version)throw Error(t("adoption.changed"));
@@ -2228,7 +2228,7 @@ const downloadStatusLabel = $derived(
 
   async function importPortable(source:TrackedSource,preview:ImportPreview,requestId:string):Promise<void>{
     const os=platform?.os??"";
-    if(!["linux","macos"].includes(os)||isReleaseBlocked(source)||verifiedImportFormat(source,os)!==preview.assetExtension||preview.version!==source.version||!installedSourceIsCurrent(source))throw Error(t("adoption.changed"));
+    if(!lifecycleAllowed(source)||!["linux","macos"].includes(os)||isReleaseBlocked(source)||verifiedImportFormat(source,os)!==preview.assetExtension||preview.version!==source.version||!installedSourceIsCurrent(source))throw Error(t("adoption.changed"));
     await withCatalogMutation(async()=>{
       const latest=sources.find(item=>item.id===source.id);
       if(!latest||isReleaseBlocked(latest)||releaseReviewKey(latest,"import")!==releaseReviewKey(source,"import")||portablePathConflicts(preview.directory,source.id))throw Error(t("adoption.changed"));

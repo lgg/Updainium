@@ -499,7 +499,7 @@ fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String)->
     if let Some(id)=load_download_meta(&directory,name).and_then(|m|m.source_id){
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let row=tracked_authority::source(&config,&id)?;
-        if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Cached artifact is not authorized for direct installation.".into());}
+        tracked_authority::direct(&row)?;
     }else if name.starts_with("asset-"){return Err("Cached installer source binding is missing; download again.".into());}
     signature::require_not_invalid(&installer)?;
     #[cfg(unix)]
@@ -906,14 +906,9 @@ async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), St
     validate_identifier(&identifier)?;
     tauri::async_runtime::spawn_blocking(move||{
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        if let Some(raw)=external_store::read_settings(&config)?{
-            let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-            let rows=root["sources"].as_array().ok_or("Invalid catalog.")?;
-            for row in rows.iter().filter(|row|row["appIdentifier"].as_str().is_some_and(|id|if cfg!(windows){id.eq_ignore_ascii_case(&identifier)}else{id==identifier})){
-                tracked_authority::require(row)?;
-                if row["trackingOnly"].as_bool()==Some(true){return Err("Tracking-only installation cannot be uninstalled through Updainium.".into());}
-            }
-        }
+        let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+        let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        tracked_authority::direct_identifier(&root,&identifier)?;
         uninstall_app_inner(&identifier)
     }).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
 }
@@ -1207,6 +1202,10 @@ async fn download_release_asset_resilient(
     previous_path: Option<String>,
     private_access: Option<private_provider::PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
+    if let Some(id)=source_id.as_deref(){
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        tracked_authority::source(&config,id)?;
+    }
     let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;

@@ -161,6 +161,7 @@ mod windows{
         for row in rows{
             if row["id"].as_str()==Some(id){
                 if found.is_some()||row["url"].as_str()!=Some(url)||row["trackingOnly"].as_bool()!=Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||!row["appIdentifier"].is_null(){return Err("Adoption requires an unregistered tracking-only source.".into());}
+                crate::tracked_authority::require(row)?;
                 found=Some(row.clone());
             }
             if let Some(path)=row["portableDirectory"].as_str(){
@@ -397,6 +398,7 @@ mod unix_import{
         for row in data["sources"].as_array().ok_or("Invalid catalog.")?{
             if row["id"].as_str()==Some(id){
                 if found.is_some()||row["url"].as_str()!=Some(url)||row["trackingOnly"].as_bool()!=Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||!row["appIdentifier"].is_null(){return Err("Import requires an unregistered tracking-only source.".into());}
+                crate::tracked_authority::require(row)?;
                 found=Some(row.clone());
             }
             if let Some(path)=row["portableDirectory"].as_str(){

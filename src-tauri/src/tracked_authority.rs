@@ -16,12 +16,28 @@ pub(crate) fn source(config:&Path,id:&str)->Result<Value,String>{
     if !crate::external::valid_id(id){return Err("Invalid tracked source identity.".into());}
     let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
     let root:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    if root["version"]!=1{return Err("Unsupported catalog schema.".into());}
     let rows=root["sources"].as_array().filter(|v|v.len()<=1000).ok_or("Invalid catalog.")?;
     let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(id));
     let row=matched.next().ok_or("Tracked source unavailable.")?;
     if matched.next().is_some(){return Err("Ambiguous tracked source.".into());}
     require(row)?;
     Ok(row.clone())
+}
+pub(crate) fn direct(row:&Value)->Result<(),String>{
+    require(row)?;
+    if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null(){
+        return Err("The tracked source is not authorized for direct installer operations.".into());
+    }
+    Ok(())
+}
+pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
+    if root["version"]!=1{return Err("Unsupported catalog schema.".into());}
+    let rows=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?;
+    let mut matched=rows.iter().filter(|row|row["appIdentifier"].as_str().is_some_and(|id|if cfg!(windows){id.eq_ignore_ascii_case(identifier)}else{id==identifier}));
+    let row=matched.next().ok_or("No tracked native installation binding.")?;
+    if matched.next().is_some(){return Err("Ambiguous native installation binding.".into());}
+    direct(row)
 }
 pub(crate) fn managed(config:&Path,id:&str,url:&str,directory:&str)->Result<(),String>{
     let row=source(config,id)?;
@@ -32,6 +48,17 @@ pub(crate) fn managed(config:&Path,id:&str,url:&str,directory:&str)->Result<(),S
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]fn direct_route_requires_one_current_catalog_binding(){
+        let row=json!({"id":"app","appIdentifier":"Example.App"});
+        let root=|rows:Vec<Value>|json!({"version":1,"sources":rows});
+        assert!(direct_identifier(&root(vec![row.clone()]),"Example.App").is_ok());
+        assert!(direct_identifier(&root(vec![]),"Example.App").is_err());
+        assert!(direct_identifier(&root(vec![row.clone(),row.clone()]),"Example.App").is_err());
+        for (key,value) in [("trackingOnly",json!(true)),("portableDirectory",json!("C:/App")),("packageIdentity",json!({"id":"Example.App"})),("updateAuthority",json!("vendor"))]{
+            let mut denied=row.clone();denied[key]=value;
+            assert!(direct_identifier(&root(vec![denied]),"Example.App").is_err(),"{key}");
+        }
+    }
     #[test]fn authority_never_creates_a_route(){
         assert!(allowed(&json!({})));
         for value in ["vendor","manual","os","store","launcher","unknown","manager","updainium","unexpected"]{assert!(!allowed(&json!({"updateAuthority":value})));}

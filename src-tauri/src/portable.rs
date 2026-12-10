@@ -534,6 +534,8 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
             let matches:Vec<_>=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str())).collect();
             if matches.len()!=1||matches[0]["url"].as_str()!=Some(source_url.as_str())||matches[0]["portableDirectory"].as_str()!=Some(directory.as_str()){return Err("Saved installation identity changed.".into());}
+            crate::tracked_authority::require(matches[0])?;
+            if matches[0]["trackingOnly"].as_bool()==Some(true)||!matches[0]["packageIdentity"].is_null(){return Err("Managed installation binding changed.".into());}
             if rows.iter().filter(|row|row["id"].as_str()!=Some(source_id.as_str())).filter_map(|row|row["portableDirectory"].as_str()).any(|p|overlaps(&key(Path::new(p)),&b)){return Err("Destination overlaps another tracked installation.".into());}
             let src_lock=directory_lock(&directory)?;let dst_lock=directory_lock(&destination)?;
             let _src=src_lock.try_lock().map_err(|_|"Source is busy.")?;let _dst=dst_lock.try_lock().map_err(|_|"Destination is busy.")?;
@@ -566,6 +568,8 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
             let matches:Vec<_>=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str())).collect();
             if matches.len()!=1||matches[0]["url"].as_str()!=Some(source_url.as_str())||matches[0]["portableDirectory"].as_str()!=Some(directory.as_str()){return Err("Saved installation identity changed.".into());}
+            crate::tracked_authority::require(matches[0])?;
+            if matches[0]["trackingOnly"].as_bool()==Some(true)||!matches[0]["packageIdentity"].is_null(){return Err("Managed installation binding changed.".into());}
             if rows.iter().filter(|row|row["id"].as_str()!=Some(source_id.as_str())).filter_map(|row|row["portableDirectory"].as_str()).any(|p|overlaps(Path::new(p),&target)){return Err("Destination overlaps another tracked installation.".into());}
             let src_lock=directory_lock(&directory)?;let dst_lock=directory_lock(&destination)?;
             let _src=src_lock.try_lock().map_err(|_|"Source is busy.")?;let _dst=dst_lock.try_lock().map_err(|_|"Destination is busy.")?;
@@ -654,6 +658,7 @@ fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,
         for row in rows{
             if row["id"].as_str()==Some(id.as_str()){
                 if found||row["url"].as_str()!=Some(url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Current catalog binding changed.".into());}
+                if revision.is_some(){crate::tracked_authority::require(row)?;}
                 found=true;
             }else if let Some(path)=row["portableDirectory"].as_str(){
                 if overlaps(Path::new(path),&source)||overlaps(Path::new(path),&dest){return Err("Relocation paths overlap another tracked installation.".into());}
@@ -784,6 +789,9 @@ pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,author
 #[tauri::command]
 pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
         if current_portable_state(&directory, &source_url)?.is_some() {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {

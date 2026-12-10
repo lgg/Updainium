@@ -8,7 +8,7 @@ export function releaseReviewKey(source:ReleaseBinding,target:string):string{
  return JSON.stringify([managedReviewKey(source,target),source.version,source.releaseTag??null,source.privateProvider??null,source.pinnedVersion??null,source.skippedVersions??[],source.skippedVersion??null,source.assetName,source.assetUrl,source.downloadPath??null,source.sha256??null,source.hashVerified===true,source.releaseCheckSucceeded===true]);
 }
 export function verifiedImportFormat(source:ReleaseBinding,platform:string):string|null{
- if(!source.trackingOnly||source.packageIdentity||source.portableDirectory||source.appIdentifier||!source.downloadPath||!source.hashVerified||!source.releaseCheckSucceeded||!source.version||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))return null;
+ if(source.updateAuthority!==undefined||!source.trackingOnly||source.packageIdentity||source.portableDirectory||source.appIdentifier||!source.downloadPath||!source.hashVerified||!source.releaseCheckSucceeded||!source.version||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))return null;
  const identity=source.releaseTag||source.version;
  if((source.pinnedVersion&&source.pinnedVersion!==identity)||source.skippedVersions?.includes(identity)||source.skippedVersion===identity)return null;
  const name=source.assetName.toLowerCase();
