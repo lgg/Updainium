@@ -1,14 +1,19 @@
 import { candidate, type InventoryCandidate } from "./localInventory.ts";
-import { installedPackageVersion, packageIdentityKey, uniqueInventoryIdentities, type NativeQueryResult } from "./packageIdentity.ts";
+import { identityFromRow, packageIdentityKey, uniqueInventoryIdentities, type NativeQueryResult } from "./packageIdentity.ts";
 import type { TrackedSource } from "./catalog.ts";
 
 /** Exact manager association, not evidence that the manager originally installed the app. */
 export function packageObservations(result:NativeQueryResult):InventoryCandidate[]{
   if(result.truncated)return [];
+  const versions=new Map<string,string>();
+  for(const row of result.packages){
+    const identity=identityFromRow(result.manager,row);
+    if(identity&&row.version)versions.set(packageIdentityKey(identity),row.version);
+  }
   return uniqueInventoryIdentities(result).flatMap(identity=>{
-    const version=installedPackageVersion(result,identity);
+    const key=packageIdentityKey(identity),version=versions.get(key);
     if(!version)return [];
-    return [candidate({adapter:"native-package",nativeId:packageIdentityKey(identity),scope:identity.scope,name:identity.id,build:version})];
+    return [candidate({adapter:"native-package",nativeId:key,scope:identity.scope,name:identity.id,build:version})];
   });
 }
 

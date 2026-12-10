@@ -1,8 +1,9 @@
 import type {TrackedSource} from "./catalog.ts";
+import {executionBinding} from "./sourceAuthorization.ts";
 import {packageIdentity,packageUrl,packageIdentityKey,identityFromRow,installedPackageVersion,nativeMigrationBinding,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
 
 export function migrationSourceSignature(source:TrackedSource):string{
-  return JSON.stringify([source.id,source.repo,source.url,source.privateProvider,source.appIdentifier,source.portableDirectory,source.portableExecutable,source.packageIdentity,source.nativeOptions,source.launchArguments,source.launchEnvironment,source.assetExtension,source.assetArchitecture,source.assetPattern,source.assetPatternMode,source.updateChannel,source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource,source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
+  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
 }
 export function migrationTargetVersion(source:TrackedSource,target:PackageIdentity,inventory:NativeQueryResult):string{
   const id=packageIdentity(target);

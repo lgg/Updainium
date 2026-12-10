@@ -792,9 +792,9 @@ const downloadStatusLabel = $derived(
     const preview=await observe();
     if(!await requestConfirm(t("nativeManagers.migrationConfirm",{from:preview.from,to:preview.to,version:preview.installed}),{actionLabel:t("nativeManagers.migrationTitle")}))return;
     if(pageDisposed||anyOperationInFlight()||checking.includes(source.id)||!installedSourceIsCurrent(source))throw new Error(t("nativeManagers.migrationBlocked"));
-    const verified=await observe();
-    if(verified.installed!==preview.installed||verified.to!==preview.to||!installedSourceIsCurrent(source)||anyOperationInFlight())throw new Error(t("nativeManagers.migrationBlocked"));
     await withCatalogMutation(async()=>{
+      const verified=await observe();
+      if(verified.installed!==preview.installed||verified.to!==preview.to||!installedSourceIsCurrent(source))throw new Error(t("nativeManagers.migrationBlocked"));
       await updateSettings(current=>{
       const original=current.sources.find(item=>item.id===source.id);
       if(!original||migrationSourceSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity)))throw new Error(t("nativeManagers.migrationBlocked"));

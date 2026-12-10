@@ -74,3 +74,7 @@ The local inventory uses a shared versioned adapter/classification contract in `
 ### Package manager reconciliation
 
 The inventory workspace reuses the opt-in manager discovery and installed query, without invoking any package action. Only complete, unambiguous package identities with an observed version can be imported as historical observations (100 per selection). The identity key includes manager, source, scope and variant using the existing manager-specific canonicalization. The UI displays an exact tracked-package association or a conflict; it never merges records, matches by name, or assumes the package manager originally installed the app. Missing or partial results do not prove removal. This is not a switch of update authority.
+
+### Source-bound authorization invalidation
+
+Every GUI settings transaction compares the prior and proposed executable/source configuration, independently of release and installed status. A changed, removed or newly introduced identity loses stale automatic-update consent and weekly job bindings; retry/notification observations for that ID are cleared. User organization, favorites, history and check preferences remain independent. Switching back to a former route does not resurrect its authorization. A native migration rechecks exact installation evidence inside the catalog mutation gate, after confirmation, and validates the original binding at commit time. No files or package ownership are changed by the tracking switch.

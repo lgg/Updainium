@@ -21,3 +21,5 @@ test("Debian migration rejects ambiguous unqualified architectures",()=>{
 test("migration confirmation becomes stale when a local execution or version policy changes",()=>{
   for(const changed of [{launchEnvironment:"OTHER=1"},{privateProvider:"github" as const},{pinnedVersion:"1"},{assetPattern:"other"}])assert.notEqual(migrationSourceSignature({...source,...changed}),migrationSourceSignature(source));
 });
+
+test("migration review binds tracking-only state and installer path",()=>{assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,trackingOnly:true}));assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,installerDirectory:"C:/Other"}));});

@@ -1068,7 +1068,7 @@
     "migrationBlocked": "Source switch is blocked: the catalog, manager, installed identity or version is not confirmed.",
     "migrationTitle": "Switch tracking to an installed native package",
     "migrationHint": "A tracking switch requires a unique exact Windows uninstall registry/WinGet identity or Debian/APT package identity and matching installed versions. Other managers, uncertain names, multiple scopes and incomplete inventories are blocked. No files or user data are changed.",
-    "migrationConfirm": "Switch tracking from {from} to {to}, installed version {version}? Both detected installation identities must match uniquely. No software is installed, removed or moved; existing direct-download settings and version rules will be cleared. Library identity and history are retained. Cancel if a reinstall or data migration is needed.",
+    "migrationConfirm": "Switch tracking from {from} to {to}, installed version {version}? Both detected installation identities must match uniquely. No software is installed, removed or moved; existing direct-download settings, version rules, unattended consent and weekly jobs will be cleared. Library identity and history are retained. Cancel if a reinstall or data migration is needed.",
     "migrationDone": "Tracking switched to the confirmed installed native package.",
     "pin": "Pin installed version in Updainium",
     "unpin": "Remove version pin",

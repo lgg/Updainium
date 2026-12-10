@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n.ts";
 import type {PortableAppearance} from "./appearanceModel.ts";
+import {revokeChangedBindings} from "./sourceAuthorization.ts";
 
 import { createDefaultSettings, parseSettings, record, type Settings } from "./settingsModel.ts";
 export { createDefaultSettings, type Settings } from "./settingsModel.ts";
@@ -125,7 +126,9 @@ export async function updateSettings(updater: (current: Settings) => Settings, a
   await loadSettings();
   return enqueueSettingsWrite(async () => {
     if (!settingsFileValid) throw new Error(t("external.invalidCatalog"));
-    const next = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(settings)) as Settings))));
+    const previous = JSON.parse(JSON.stringify(settings)) as Settings;
+    const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
+    const next = revokeChangedBindings(previous,proposed);
     await invoke("write_settings_atomic", { content: JSON.stringify(next, null, 2),appearance });
     settings = next;
   });
