@@ -22,6 +22,6 @@ test("observer rejection and mutation cannot abort a batch or overwrite a record
     if(id==="b"){result.ok=false;return {sourceId:id,ok:true,skipped:true};}
     return {sourceId:id,ok:true};
   },async p=>{p.completed=999;throw Error("UI disconnected");});
-  assert.deepEqual([summary.completed,summary.failed,summary.skipped],[2,1,0]);
+  assert.deepEqual([summary.completed,summary.failed,summary.skipped],[2,0,1]);
   assert.equal(summary.results[0].ok,true);
 });

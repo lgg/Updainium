@@ -243,3 +243,17 @@ test("portable backup classifications never recreate a device-local execution bi
  assert.equal(legacy.sources[0].appIdentifier,undefined);assert.equal(legacy.sources[0].trackingOnly,true);
  const [restored]=restoreSources(legacy,[],"merge");assert.equal(restored.appIdentifier,undefined);assert.equal(restored.trackingOnly,true);
 });
+
+
+test("local detached signature policy never crosses backup or Gist restore boundaries",()=>{
+ const raw=fixture();
+ const rule={fingerprint:"a".repeat(40),signaturePath:"/home/alice/private.sig",keyringPath:"/home/alice/publisher.gpg"};
+ raw.settings.plugins={detachedSignatures:{"app-1":rule}};
+ const parsed=parseBackup(JSON.stringify(raw));
+ assert.equal(parsed.settings.plugins?.detachedSignatures,undefined);
+ const exported=createBackup({sources:raw.sources,plugins:raw.settings.plugins});
+ assert.equal(exported.settings.plugins?.detachedSignatures,undefined);
+ assert.equal(JSON.stringify(exported).includes("/home/alice"),false);
+ assert.equal(restoreLibraryPreferences(parsed,raw.sources,{},"replace").detachedSignatures,undefined);
+ assert.deepEqual(restoreLibraryPreferences(parsed,raw.sources,raw.settings.plugins,"merge").detachedSignatures,raw.settings.plugins.detachedSignatures);
+});

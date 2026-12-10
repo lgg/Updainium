@@ -6,9 +6,9 @@ SHA-256 integrity and publisher trust are separate. The details view can explici
 | --- | --- | --- |
 | Windows | Authenticode for supported executable/installer formats using the native PowerShell security cmdlet and local certificate policy | Unknown errors or untrusted certificates are not proof of validity; archives do not establish executable signer trust |
 | macOS | codesign verification and separate Gatekeeper assessment for supported code objects and DMG files; pkgutil package signature plus Gatekeeper install assessment for flat PKG | Signed archives are not inferred from inner contents; managed .app verification remains independent; unknown or localized package evidence is not treated as trusted |
-| Linux | RPM native signature and digest checks against the existing local RPM key database | No automatic key import; no inferred signer trust for DEB, detached signatures, archives or AppImage |
+| Linux | RPM native signature and digest checks against the existing local RPM key database; explicitly pinned detached OpenPGP binary signature for a selected asset | No automatic key import; no inferred signer trust for DEB, archives or AppImage without explicit detached evidence |
 
-Verification uses bounded subprocesses and read-only native tools. The report is not an unattended-update authorization. Installed-app review is implemented for exact supported installations below; detached signature trust configuration and native acceptance remain open. No platform build has been verified by this code change.
+Verification uses bounded subprocesses and read-only native tools. The report is not an unattended-update authorization. Installed-app review is implemented for exact supported installations below; native acceptance remains open. No platform build has been verified by this code change.
 
 Installed signature review is explicit and read-only. It resolves a unique tracked catalog ID and its managed executable or exact native Windows registered executable/macOS application bundle. It reports the inspected version and scope, not the integrity of an entire Windows installation. Linux installed executable and package-database publisher signatures are unsupported; signed downloaded RPM artifacts remain independently verifiable. Reports are observations, not ongoing monitoring or authorization.
 

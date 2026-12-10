@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createDetachedRule,detachedRule,detachedRuleMatches,withDetachedRule} from "../src/lib/detachedSignaturePolicy.ts";
-const source={id:"app",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v1",assetUrl:"https://example.com/a",assetName:"a",releaseCheckSucceeded:true};
+const source={id:"app",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v1",assetUrl:"https://example.com/a",assetName:"a",checkedAt:"",error:"",releaseCheckSucceeded:true};
 const pin="a".repeat(40);
 test("detached trust binds exact source, release and selected local files",()=>{
  const rule=createDetachedRule(source,pin,"/tmp/a.sig","/tmp/key.gpg");

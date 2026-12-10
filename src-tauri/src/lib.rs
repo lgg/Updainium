@@ -489,7 +489,7 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
         if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached installer belongs to a different release asset.".into());}
         require_cached_asset_binding(&directory,&name,&source_id,&url,&file_name,expected.as_deref(),&digest)?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        let row=tracked_authority::source(&config,&source_id)?;
+        let row=tracked_authority::catalog_source(&config,&source_id)?;
         if row["url"].as_str()!=Some(source_url.as_str()){return Err("Signature source binding changed.".into());}
         let (evidence,_)=signature::inspect_release(&config,&source_id,&source_url,&reviewed_version,&url,&file_name,&installer)?;
         if file_digest(&installer)?!=digest{return Err("Package changed during signature verification.".into());}

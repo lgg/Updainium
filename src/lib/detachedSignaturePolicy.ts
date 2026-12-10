@@ -9,7 +9,7 @@ export function detachedRule(plugins:Record<string,unknown>,id:string):unknown{
 }
 export function detachedRuleMatches(value:unknown,source:TrackedSource):value is DetachedSignatureRule{
  return record(value)&&value.sourceUrl===source.url&&value.version===source.version&&value.assetUrl===source.assetUrl&&value.assetName===source.assetName&&
-  typeof value.fingerprint==="string"&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.fingerprint)&&path(value.signaturePath)&&path(value.keyringPath)&&value.signaturePath!==value.keyringPath;
+  typeof value.fingerprint==="string"&&[40,64].includes(value.fingerprint.length)&&/^[a-f0-9]+$/i.test(value.fingerprint)&&path(value.signaturePath)&&path(value.keyringPath)&&value.signaturePath!==value.keyringPath;
 }
 export function createDetachedRule(source:TrackedSource,fingerprint:string,signaturePath:string,keyringPath:string):DetachedSignatureRule{
  const rule={sourceUrl:source.url,version:source.version,assetUrl:source.assetUrl,assetName:source.assetName,fingerprint:fingerprint.trim().toUpperCase(),signaturePath,keyringPath};

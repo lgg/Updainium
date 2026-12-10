@@ -167,7 +167,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   function revealQueue(){showLibrary("",true);queueExpanded=true;void tick().then(()=>queueRoot?.scrollIntoView({block:"start"}));}
   let verifying = $state<string | null>(null);
   type SignatureReport={status:"trusted"|"untrusted"|"trust-unknown"|"unsigned"|"unsupported"|"unavailable"|"invalid";method:string;signer?:string|null;detail:string};
-  let signatureReports=$state<Record<string,{source:TrackedSource;path:string;digest:string;report:SignatureReport}>>({});
+  let signatureReports=$state<Record<string,{source:TrackedSource;path:string;digest:string;report:SignatureReport;policy:string}>>({});
+  const signaturePolicy=(source:TrackedSource)=>JSON.stringify(detachedRule(getSettings().plugins,source.id))??"";
   type InstalledSignatureReport={version:string;scope:"bundle"|"executable"|"registered-executable";report:SignatureReport};
   let installedSignatureReports=$state<Record<string,{binding:string;observed:string|null;result:InstalledSignatureReport}>>({});
   let checkingInstalledSignature=$state<string|null>(null);
@@ -205,7 +206,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   function currentSignature(source:TrackedSource):SignatureReport|undefined{
     const evidence=signatureReports[source.id];
-    return evidence&&sameReleaseAsset(evidence.source,source)&&evidence.path===source.downloadPath&&evidence.digest===source.downloadedSha256?evidence.report:undefined;
+    return evidence&&sameReleaseAsset(evidence.source,source)&&evidence.path===source.downloadPath&&evidence.digest===source.downloadedSha256&&evidence.policy===signaturePolicy(source)?evidence.report:undefined;
   }
   let uninstalling = $state<string | null>(null);
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
@@ -293,10 +294,12 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
   async function verifyDownloadArtifact(source:TrackedSource,path:string,digest:string,historical:boolean):Promise<void>{
+      const policy=signaturePolicy(source);
       const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:digest});
+      if(policy!==signaturePolicy(source))throw Error(t("operations.notCompleted"));
       const current=sources.find(item=>item.id===source.id);
       if(!current||pageDisposed||installedSignature(current)!==installedSignature(source)||releaseSignature(current)!==releaseSignature(source)||(!historical&&!sameReleaseAsset(current,source)))throw new Error("Release or installation changed during verification. Review it again.");
-      if(!historical)signatureReports[source.id]={source:{...source},path,digest,report};
+      if(!historical)signatureReports[source.id]={source:{...source},path,digest,report,policy};
       if(report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted")throw new Error(report.detail);
       }
   const downloadManager = createDownloadManager({
@@ -2759,10 +2762,13 @@ const downloadStatusLabel = $derived(
       if(source.sha256&&!verified){
         showSnackbar(t("snackbar.checksumVerificationFailed"),6000,"error");return;
       }
+      const policy=signaturePolicy(source);
       const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:actual});
+      if(policy!==signaturePolicy(source))throw Error(t("operations.notCompleted"));
       if(!sources.some(item=>sameReleaseAsset(item,source)&&item.downloadPath===path&&item.downloadedSha256===actual))return;
-      signatureReports[source.id]={source:{...source},path,digest:actual,report};
-      showSnackbar(report.status==="invalid"?t("signature.invalid"):verified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,report.status==="invalid"?"error":"info");
+      signatureReports[source.id]={source:{...source},path,digest:actual,report,policy};
+      const blocked=report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted";
+      showSnackbar(blocked?report.detail:verified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,blocked?"error":"info");
     } catch (error) {
       if(sources.some(item=>sameReleaseAsset(item,source)))setSourceError(source.id,t("errors.couldNotVerifyApp",{error:messageOf(error)}));
     } finally { verifying=null; }

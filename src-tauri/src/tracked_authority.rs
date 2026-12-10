@@ -13,7 +13,8 @@ pub(crate) fn allowed(row:&Value)->bool{
 pub(crate) fn require(row:&Value)->Result<(),String>{
     if allowed(row){Ok(())}else{Err("Updates are delegated or the assigned authority conflicts with the configured route. Review classification first.".into())}
 }
-pub(crate) fn source(config:&Path,id:&str)->Result<Value,String>{
+/// Read-only identity resolution; mutation routes must additionally require authority.
+pub(crate) fn catalog_source(config:&Path,id:&str)->Result<Value,String>{
     if !crate::external::valid_id(id){return Err("Invalid tracked source identity.".into());}
     let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
     let root:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
@@ -22,8 +23,12 @@ pub(crate) fn source(config:&Path,id:&str)->Result<Value,String>{
     let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(id));
     let row=matched.next().ok_or("Tracked source unavailable.")?;
     if matched.next().is_some(){return Err("Ambiguous tracked source.".into());}
-    require(row)?;
     Ok(row.clone())
+}
+pub(crate) fn source(config:&Path,id:&str)->Result<Value,String>{
+    let row=catalog_source(config,id)?;
+    require(&row)?;
+    Ok(row)
 }
 pub(crate) fn native(row:&Value)->Result<(),String>{
     require(row)?;

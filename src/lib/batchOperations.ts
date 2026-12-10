@@ -12,7 +12,7 @@ export async function runBatchOperation(ids: Iterable<string>, operation: (id: s
     try {
       result = await operation(id);
       if (result.sourceId !== id) throw new Error("Batch result belongs to a different source.");
-      if(typeof result.ok!=="boolean"||result.skipped&&result.ok)throw Error("Invalid batch operation result.");
+      if(typeof result.ok!=="boolean"||result.skipped!==undefined&&typeof result.skipped!=="boolean")throw Error("Invalid batch operation result.");
       result={...result};
     } catch (error) {
       result = {sourceId:id, ok:false, error:error instanceof Error ? error.message : String(error)};
