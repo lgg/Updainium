@@ -22,6 +22,10 @@ The Windows distribution includes the native console companion **updainium-cli.e
 .\updainium-cli.exe open-folder --id <catalog-id>
 .\updainium-cli.exe release-history --id <catalog-id>
 .\updainium-cli.exe release-review --id <catalog-id> --tag "v1.2.3"
+.\updainium-cli.exe pin --id <catalog-id> --version "v1.2.3"
+.\updainium-cli.exe unpin --id <catalog-id>
+.\updainium-cli.exe skip --id <catalog-id> --version "v2.0.0"
+.\updainium-cli.exe unskip --id <catalog-id> --version "v2.0.0"
 .\updainium-cli.exe open
 .\updainium-cli.exe library
 .\updainium-cli.exe add https://github.com/webtorrent/webtorrent-desktop
@@ -158,3 +162,7 @@ Tracked-app JSON adds optional `installationOrigin`, `updateAuthority` and `life
 ### Exact release review
 
 `release-history --id ID` opens the tracked source's paginated history. `release-review --id ID --tag TAG` opens the exact published tag using the provider's by-tag endpoint (no full history scan). Tags are opaque case-sensitive identities, including valid slash and Unicode tags. The GUI verifies the exact returned tag, rejects drafts, displays only compatible validated assets and requires the ordinary historical-install confirmation. The command carries neither a download URL nor an installation authorization. Unsupported providers, native packages, delegated sources and unknown IDs cannot initiate an install through this command. CLI success means dispatch, not successful lookup or installation.
+
+### Version policy requests
+
+`pin`, `unpin`, `skip`, and `unskip` require GUI confirmation and revalidate the tracked source and existing policy before saving. Version strings are exact, opaque identities (a provider tag or native package version). No downloads or installations are authorized by these commands. The canonical link is `updainium://action/version-policy?json=...` with a percent-encoded JSON object such as `{"id":"CATALOG_ID","operation":"skip","version":"v2.0.0"}`; omit version for unpin. Legacy single-version skip matching is preserved until the exact legacy value is removed. Existing catalog membership and other preferences are preserved.

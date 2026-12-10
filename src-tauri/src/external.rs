@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview, InstallTracked, Uninstall, Repair }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview, InstallTracked, Uninstall, Repair, VersionPolicy }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +23,7 @@ fn kind(name: &str) -> Option<Kind> {
         "refresh" => Kind::Refresh, "review" => Kind::Review,
         "launch" => Kind::Launch, "remove" => Kind::Remove, "update"=>Kind::Update, "rollback"=>Kind::Rollback, "open-folder"=>Kind::OpenFolder,
         "release-history"=>Kind::ReleaseHistory, "release-review"=>Kind::ReleaseReview,
-        "install-tracked"=>Kind::InstallTracked, "uninstall"=>Kind::Uninstall, "repair"=>Kind::Repair,
+        "install-tracked"=>Kind::InstallTracked, "uninstall"=>Kind::Uninstall, "repair"=>Kind::Repair, "version-policy"=>Kind::VersionPolicy,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
         "native-install"=>Kind::NativeInstall,"native-update"=>Kind::NativeUpdate,"native-uninstall"=>Kind::NativeUninstall,"native-track"=>Kind::NativeTrack,
         _ => return None,
@@ -80,6 +80,18 @@ fn release_review(payload:&str)->Result<ReleaseReview,String>{
     if !valid_id(&value.id)||!valid_review_tag(&value.tag){return Err("Invalid release review identity.".into());}
     Ok(value)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionPolicyRequest { id:String,operation:String,version:Option<String> }
+fn version_policy(payload:&str)->Result<VersionPolicyRequest,String>{
+    let value:VersionPolicyRequest=serde_json::from_str(payload).map_err(|_|"Invalid version policy request.")?;
+    if !valid_id(&value.id)||!match value.operation.as_str(){
+        "unpin"=>value.version.is_none(),
+        "pin"|"skip"|"unskip"=>value.version.as_deref().is_some_and(valid_review_tag),
+        _=>false
+    }{return Err("Invalid version policy request.".into());}
+    Ok(value)
+}
 impl Action {
     pub fn new(kind: Kind, payload: Option<String>) -> Result<Self, String> {
         let p = payload.as_deref();
@@ -100,6 +112,7 @@ impl Action {
                 if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
             }
             Kind::ReleaseReview=>{release_review(p.ok_or("Missing release review.")?)?;}
+            Kind::VersionPolicy=>{version_policy(p.ok_or("Missing version policy request.")?)?;}
             Kind::NativeTrack => {
                 let payload=p.ok_or("Missing package identity JSON.")?;
                 let value:serde_json::Value=serde_json::from_str(payload).map_err(|_|"Invalid package identity JSON.")?;
@@ -124,7 +137,7 @@ impl Action {
             Kind::Search => ("search", Some("q")), Kind::Refresh => ("refresh", Some("id")),
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
             Kind::Remove => ("remove", Some("id")), Kind::Update=>("update",Some("id")), Kind::Rollback=>("rollback",Some("id")), Kind::OpenFolder=>("open-folder",Some("id")), Kind::App => ("app", Some("json")),
-            Kind::Apps => ("apps", Some("json")), Kind::ReleaseHistory=>("release-history",Some("id")), Kind::ReleaseReview=>("release-review",Some("json")),
+            Kind::Apps => ("apps", Some("json")), Kind::ReleaseHistory=>("release-history",Some("id")), Kind::ReleaseReview=>("release-review",Some("json")), Kind::VersionPolicy=>("version-policy",Some("json")),
             Kind::InstallTracked=>("install-tracked",Some("id")),Kind::Uninstall=>("uninstall",Some("id")),Kind::Repair=>("repair",Some("id")),
             Kind::NativeInstall=>("native-install",Some("id")),Kind::NativeUpdate=>("native-update",Some("id")),Kind::NativeUninstall=>("native-uninstall",Some("id")),Kind::NativeTrack=>("native-track",Some("json")),
         };
@@ -162,7 +175,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     let key = match kind {
         Kind::Add => Some("url"), Kind::Search => Some("q"),
         Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::InstallTracked | Kind::Uninstall | Kind::Repair | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
-        Kind::NativeTrack|Kind::ReleaseReview=>Some("json"),
+        Kind::NativeTrack|Kind::ReleaseReview|Kind::VersionPolicy=>Some("json"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
     };
     let mut args = BTreeMap::new();
@@ -240,6 +253,14 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
             [id_flag,id,tag_flag,tag] if id_flag=="--id"&&tag_flag=="--tag"=>Ok(Cli::Interactive(Action::new(Kind::ReleaseReview,Some(serde_json::json!({"id":id,"tag":tag}).to_string()))?)),
             _=>Err("Use release-review --id ID --tag TAG.".into()),
         },
+        "pin"|"skip"|"unskip"|"unpin" => {
+            let payload=match rest{
+                [flag,id] if flag=="--id"&&verb=="unpin"=>serde_json::json!({"id":id,"operation":verb}),
+                [flag,id,version_flag,version] if flag=="--id"&&version_flag=="--version"&&verb!="unpin"=>serde_json::json!({"id":id,"operation":verb,"version":version}),
+                _=>return Err("Use pin|skip|unskip --id ID --version VERSION, or unpin --id ID.".into())
+            };
+            Ok(Cli::Interactive(Action::new(Kind::VersionPolicy,Some(payload.to_string()))?))
+        },
         "native-track" if rest.len()==1=>Ok(Cli::Interactive(Action::new(Kind::NativeTrack,Some(rest[0].clone()))?)),
         "refresh" | "review" | "launch" | "remove" | "update" | "rollback" | "open-folder" | "release-history" | "install-tracked" | "uninstall" | "repair" | "native-install" | "native-update" | "native-uninstall" => {
             let k = kind(verb).unwrap();
@@ -299,6 +320,21 @@ mod tests {
             assert!(Action::new(Kind::ReleaseReview,Some(payload.into())).is_err());
         }
         assert!(parse_cli(&["release-review","--id","app"].map(str::to_owned)).is_err());
+    }
+    #[test]
+    fn version_policy_is_exact_and_confirmed_in_gui(){
+        for operation in ["pin","skip","unskip","unpin"]{
+            let mut args=vec![operation.to_owned(),"--id".into(),"app-1".into()];
+            if operation!="unpin"{args.extend(["--version".into(),"2:1.0-1".into()]);}
+            let Cli::Interactive(action)=parse_cli(&args).unwrap()else{panic!("expected interactive action");};
+            assert_eq!(action.kind,Kind::VersionPolicy);
+            assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
+            let request=version_policy(action.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(request.operation,operation);
+        }
+        for payload in [r#"{"id":"app","operation":"skip"}"#,r#"{"id":"app","operation":"unpin","version":"1"}"#,r#"{"id":"app","operation":"install","version":"1"}"#,r#"{"id":"../x","operation":"unpin"}"#,r#"{"id":"app","operation":"pin","version":"1","extra":true}"#]{
+            assert!(Action::new(Kind::VersionPolicy,Some(payload.into())).is_err());
+        }
     }
     #[test]
     fn cli_contract() {

@@ -62,7 +62,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
-  import { registerExternalHandler, notifyExternalReady, externalImportUrls, externalReleaseReview, type ExternalAction } from "#lib/externalActions";
+  import { registerExternalHandler, notifyExternalReady, externalImportUrls, externalReleaseReview,externalVersionPolicy,applyExactVersionPolicy,versionPolicySignature, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
@@ -1106,6 +1106,23 @@ const downloadStatusLabel = $derived(
           if (source) selectedSourceId = source.id;
           else if (!sources.some(hasUpdate)) showSnackbar(t("external.noConfirmedUpdates"), 5000);
           break;
+        case "version-policy":{
+          const request=externalVersionPolicy(action.payload);
+          const target=sources.find(item=>item.id===request.id);
+          if(!target||operationInFlight(target)||checking.includes(target.id)||checkingInstalledIds.includes(target.id))throw Error(t("external.rejected"));
+          const binding=executionBinding(target),policy=versionPolicySignature(target);
+          showLibrary();selectedSourceId=target.id;
+          const prompt=t("external.policyConfirm",{name:appNameFor(target),operation:t("external.policy."+request.operation),version:request.version??target.pinnedVersion??"—"});
+          if(!await requestConfirm(prompt))break;
+          await withCatalogMutation(async()=>{
+            await updateSettings(current=>{
+              const latest=current.sources.find(item=>item.id===request.id);
+              if(!latest||executionBinding(latest)!==binding||versionPolicySignature(latest)!==policy)throw Error(t("operations.notCompleted"));
+              return {...current,sources:current.sources.map(item=>item.id===request.id?applyExactVersionPolicy(item,request):item)};
+            });
+          });
+          break;
+        }
         case "release-history":
         case "release-review": {
           const requested=action.kind==="release-review"?externalReleaseReview(action.payload):{id:action.payload??"",tag:undefined};

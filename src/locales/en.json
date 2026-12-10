@@ -12,6 +12,8 @@
     "folderConfirm": "Open the managed installation folder of {name}?",
     "updateConfirm": "Update {name} to the reviewed version {version}?",
     "installConfirm": "Install {name} at the reviewed version {version}?",
+    "policyConfirm": "{operation} for {name}: {version}? This changes version selection, not the installed files.",
+    "policy": {"pin":"Pin version","unpin":"Remove version pin","skip":"Skip version","unskip":"Restore skipped version"},
     "launch": "Launch",
     "noNewApps": "All imported applications are already tracked.",
     "importConfirm": "Add {count} repositories to the library? Nothing will be installed.",
