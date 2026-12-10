@@ -10,22 +10,34 @@ try {
   const run=(...args)=>execFileSync(exe,args,{env,encoding:"utf8",timeout:10000}).trim();
   assert.equal(run("--version"),JSON.parse(readFileSync("package.json","utf8")).version);
   const capabilities=JSON.parse(run("capabilities","--json"));assert.equal(capabilities.apiVersion,1);
-  assert.ok(capabilities.readOnly.includes("managers"));
+  assert.ok(capabilities.readOnly.includes("managers"));assert.ok(capabilities.readOnly.includes("history"));
   const catalog=JSON.parse(run("list","--json"));assert.equal(catalog.state,"missing");assert.deepEqual(catalog.apps,[]);
   const managers=JSON.parse(run("managers","--json"));assert.equal(managers.managerContractVersion,1);assert.ok(Array.isArray(managers.managers));assert.ok(managers.managers.every(row=>row.enabled===false));
   const manager=managers.managers.find(row=>row.platformSupported);
   assert.ok(manager,"Expected a native manager for this platform");
   const denied=spawnSync(exe,["manager-installed",manager.id],{env,encoding:"utf8",timeout:10000});
-  assert.equal(denied.status,4);assert.match(denied.stderr,/disabled/i);assert.equal(denied.stdout.trim(),"");
+  assert.equal(denied.status,4);assert.match(denied.stderr,/read-only/i);assert.equal(denied.stdout.trim(),"");
   assert.ok(!existsSync(join(dir,"settings.json")),"Read-only queries created a catalog");
+  assert.equal(JSON.parse(run("history","--json")).state,"missing");
   const now=Date.now();
   writeFileSync(join(dir,"settings.json"),JSON.stringify({version:1,sources:[{
     id:"test-id",repo:"github.com/example/app",url:"https://github.com/example/app",version:"v2",assetUrl:"https://example.com/secret-token",launchEnvironment:"TOKEN=secret-token",
     externalStatus:{installedVersion:"v1",latestVersion:"v2",releaseCheckedAt:now,installedCheckedAt:now,releaseSucceeded:true,updateState:"update-available"}
-  }]}));
+  }],operationHistory:[{id:"event-1",sourceId:"test-id",operation:"update",outcome:"reconciliation-required",at:now,sourceRef:"private.example/secret-token",from:"v1",to:"v2",errorCode:"conflict"}]}));
   const updates=JSON.parse(run("updates","--json"));assert.equal(updates.updateCount,1);assert.equal(updates.apps[0].id,"test-id");
   assert.ok(!JSON.stringify(updates).includes("secret-token"));
   assert.deepEqual(JSON.parse(run("status","--json")).apps,[]);
+  const history=JSON.parse(run("history","--id","test-id","--json"));
+  assert.equal(history.history[0].outcome,"reconciliation-required");
+  assert.ok(!JSON.stringify(history).includes("secret-token"));
+  assert.deepEqual(JSON.parse(run("history","--id","other","--json")).history,[]);
+  const alias=join(dir,process.platform==="win32"?"cli-alias.exe":"cli-alias");
+  if(process.platform!=="win32"){
+    const {symlinkSync}=await import("node:fs");
+    symlinkSync(exe,alias);
+    const recursive=spawnSync(exe,["open"],{env:{...env,UPDAINIUM_GUI:alias},encoding:"utf8",timeout:10000});
+    assert.equal(recursive.status,3,"CLI must not dispatch itself through an alias");
+  }
   if(process.platform!=="win32"){
     const stub=join(dir,"gui-stub"),capture=join(dir,"capture");
     writeFileSync(stub,'#!/bin/sh\nprintf "%s" "$1" > "$UPDAINIUM_TEST_CAPTURE.tmp"\nmv "$UPDAINIUM_TEST_CAPTURE.tmp" "$UPDAINIUM_TEST_CAPTURE"\n');

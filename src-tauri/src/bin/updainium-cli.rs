@@ -1,12 +1,27 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
 use updainium_lib::{external::{self,Cli}, external_store, package_managers};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  history [--id ID] [--json]\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
+fn distinct_gui(path: &Path, current: &Path) -> bool {
+    if !path.is_absolute() || !path.is_file() { return false; }
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        // A symlink or hard link to this CLI must not recursively dispatch itself.
+        let (Ok(candidate),Ok(ours))=(path.metadata(),current.metadata()) else {return false;};
+        use std::os::unix::fs::PermissionsExt;
+        candidate.permissions().mode() & 0o111 != 0 && (candidate.dev(),candidate.ino()) != (ours.dev(),ours.ino())
+    }
+    #[cfg(windows)] {
+        let (Ok(candidate),Ok(ours))=(path.canonicalize(),current.canonicalize()) else {return false;};
+        !candidate.to_string_lossy().eq_ignore_ascii_case(&ours.to_string_lossy())
+    }
+    #[cfg(not(any(unix,windows)))] { path != current }
+}
 fn gui_path(current: &Path) -> Result<PathBuf,String> {
     if let Some(override_path) = std::env::var_os("UPDAINIUM_GUI") {
         let path = PathBuf::from(override_path);
-        if path.is_absolute() && path.is_file() && path != current { return Ok(path); }
+        if distinct_gui(&path,current) { return Ok(path); }
         return Err("UPDAINIUM_GUI must point to an existing absolute GUI executable.".into());
     }
     let parent = current.parent().ok_or("Cannot locate CLI directory.")?;
@@ -14,7 +29,7 @@ fn gui_path(current: &Path) -> Result<PathBuf,String> {
     let names = ["updainium.exe","Updainium.exe"];
     #[cfg(not(windows))]
     let names = ["updainium","Updainium"];
-    names.iter().map(|name|parent.join(name)).find(|path|path.is_file())
+    names.iter().map(|name|parent.join(name)).find(|path|distinct_gui(path,current))
         .ok_or_else(|| "Updainium GUI not found beside CLI. Set UPDAINIUM_GUI to its executable.".into())
 }
 fn dispatch(action: external::Action) -> Result<(),String> {
@@ -98,6 +113,10 @@ fn protocol_command(register: bool) -> Result<serde_json::Value,String> {
 }
 
 fn manager_query(manager:&str,request:package_managers::ManagerQuery)->Result<(),String>{
+    // An override is a read-only catalog snapshot, never device-local execution consent.
+    if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some() {
+        return Err("UPDAINIUM_CONFIG_DIR is read-only; native live queries require the actual device catalog.".into());
+    }
     let directory=external_store::config_dir()?;
     package_managers::require_enabled(&directory,manager)?;
     let result=package_managers::query(manager,request)?;
@@ -117,7 +136,7 @@ fn main() -> ExitCode {
         Cli::Help => println!("{HELP}"),
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
-            "scheme":"updainium","readOnly":["list","updates","status","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings","native-track","native-install","native-update","native-uninstall"],
+            "scheme":"updainium","readOnly":["list","updates","status","history","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings","native-track","native-install","native-update","native-uninstall"],
             "portable":cfg!(any(windows,target_os="linux")),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
@@ -137,6 +156,15 @@ fn main() -> ExitCode {
         Cli::ManagerUpdates(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Updates) {eprintln!("{error}");return ExitCode::from(4);},
         Cli::ManagerResolve(manager,source,id) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Resolve{id,source}) {eprintln!("{error}");return ExitCode::from(4);},
         Cli::ManagerSearch(manager,query) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Search{query}) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::History(id) => {
+            match external_store::config_dir().and_then(|dir|external_store::history(&dir,id.as_deref())) {
+                Ok(data) => println!("{data}"),
+                Err(err) => {
+                    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"state":"error","limit":200,"history":[]}));
+                    eprintln!("{err}"); return ExitCode::from(4);
+                }
+            }
+        }
         Cli::Read(verb) => {
             match external_store::config_dir().and_then(|dir|external_store::query(&dir,verb,external_store::now_ms())) {
                 Ok(data) => println!("{data}"),

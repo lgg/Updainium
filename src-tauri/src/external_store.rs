@@ -166,7 +166,7 @@ fn public_package_identity(value:&Value)->Option<Value>{
 pub fn enabled_managers(directory:&Path)->Result<Vec<String>,String>{
     let Some(bytes)=read_settings_bytes(directory)? else{return Ok(vec![]);};
     let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Library data is corrupt.")?;
-    if !root.is_object()||(!root["version"].is_null()&&root["version"]!=1){return Err("Unsupported library schema.".into());}
+    if !root.is_object()||(!root["version"].is_null()&&root["version"]!=1)||!root["sources"].is_array(){return Err("Unsupported library schema.".into());}
     Ok(enabled_manager_values(&root))
 }
 fn enabled_manager_values(root:&Value)->Vec<String>{
@@ -190,8 +190,9 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
         && state["latestVersion"].as_str() == latest.as_deref();
     let installed_fresh = recent(installed_at, now);
     let native_identity=public_package_identity(&source["packageIdentity"]);
+    let invalid_native = native_identity.is_none() && (!source["packageIdentity"].is_null() || source["url"].as_str().is_some_and(|url|url.starts_with("pkg:")));
     let confirmed_absence=native_identity.is_some()&&installed_fresh&&installed.is_none()&&state["updateState"]=="not-installed";
-    let stale = !installed_fresh || (!release_fresh&&!confirmed_absence);
+    let stale = invalid_native || !installed_fresh || (!release_fresh&&!confirmed_absence);
     let update_state = if stale { "unknown" } else {
         match state["updateState"].as_str() {
             Some("update-available") if installed.is_some() && latest.is_some() => "update-available",
@@ -216,6 +217,10 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     let root: Value = serde_json::from_slice(&bytes).map_err(|_| "Library data is corrupt.")?;
     if !root.is_object() || (!root["version"].is_null() && root["version"] != 1) { return Err("Unsupported library schema.".into()); }
     let sources = root["sources"].as_array().ok_or("Library sources are missing.")?;
+    let mut ids = std::collections::HashSet::new();
+    if sources.iter().filter_map(|row| row["id"].as_str()).any(|id| !ids.insert(id)) {
+        return Err("Library contains ambiguous duplicate application IDs.".into());
+    }
     let mut entries: Vec<_> = sources.iter().filter_map(|s| project(s, now)).collect();
     let enabled=enabled_manager_values(&root);
     for entry in &mut entries{
@@ -235,6 +240,44 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
         _ => return Err("Unknown read-only query.".into()),
     }
     Ok(json!({"apiVersion":API_VERSION,"state":data_state,"total":total,"unknown":unknown,"updateCount":update_count,"apps":entries}))
+}
+
+/// Bounded, read-only projection of the existing GUI operation history.
+pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
+    if id.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
+    let Some(bytes) = read_settings_bytes(directory)? else {
+        return Ok(json!({"apiVersion":API_VERSION,"state":"missing","limit":200,"history":[]}));
+    };
+    let root: Value = serde_json::from_slice(&bytes).map_err(|_| "Library data is corrupt.")?;
+    if !root.is_object() || (!root["version"].is_null() && root["version"] != 1) || !root["sources"].is_array() {
+        return Err("Unsupported library schema.".into());
+    }
+    let empty = Vec::new();
+    let rows = if root["operationHistory"].is_null() { &empty } else {
+        root["operationHistory"].as_array().ok_or("Invalid operation history.")?
+    };
+    let mut partial = false;
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows.iter().rev().take(200) {
+        let (Some(entry_id), Some(source_id), Some(operation), Some(outcome), Some(at)) = (
+            row["id"].as_str().filter(|v| valid_id(v)),
+            row["sourceId"].as_str().filter(|v| valid_id(v)),
+            row["operation"].as_str(), row["outcome"].as_str(), row["at"].as_u64()
+        ) else { partial = true; continue; };
+        if !matches!(operation,"install"|"update"|"rollback"|"uninstall"|"predownload"|"self-update")
+            || !matches!(outcome,"completed"|"installer-opened"|"verified"|"failed"|"cancelled"|"downloaded"|"reconciliation-required")
+            || !seen.insert(entry_id) { partial = true; continue; }
+        if id.is_some_and(|id| id != source_id) { continue; }
+        // Never expose sourceRef, raw errors, paths, or arbitrary version text.
+        let version = |key: &str| row[key].as_str().filter(|v| {
+            !v.is_empty() && v.len() <= 128 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+~:-".contains(&b))
+                && !["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().any(|prefix|v.to_ascii_lowercase().contains(prefix))
+        });
+        let error = row["errorCode"].as_str().filter(|v| matches!(*v,"checksum"|"network"|"rate-limit"|"permission"|"conflict"|"running"|"unsupported"|"cancelled"|"other"));
+        result.push(json!({"id":entry_id,"sourceId":source_id,"operation":operation,"outcome":outcome,"at":at,"from":version("from"),"to":version("to"),"errorCode":error}));
+    }
+    Ok(json!({"apiVersion":API_VERSION,"state":if partial {"partial"} else {"ready"},"limit":200,"history":result}))
 }
 
 #[cfg(test)]
@@ -297,6 +340,34 @@ mod tests {
         assert_eq!(fs::read(dir.join(name)).unwrap(), original);
         assert!(read_settings(&dir).unwrap().unwrap().contains("\"sources\":[]"));
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn history_projection_is_bounded_and_does_not_expose_local_metadata() {
+        let dir = std::env::temp_dir().join(format!("updainium-history-test-{}-{}",std::process::id(),now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(history(&dir,None).unwrap()["state"],"missing");
+        let value = json!({"version":1,"sources":[],"operationHistory":[
+            {"id":"old","sourceId":"a","operation":"install","outcome":"completed","at":1,"sourceRef":"private.example/a/b","from":"https://secret","to":"v2","error":"private-path"},
+            {"id":"bad","sourceId":"a","operation":"update","outcome":"made-up","at":2},
+            {"id":"new","sourceId":"b","operation":"update","outcome":"reconciliation-required","at":3,"errorCode":"conflict"}
+        ]});
+        write_settings_atomic(&dir,&value.to_string()).unwrap();
+        let data=history(&dir,None).unwrap();
+        assert_eq!(data["state"],"partial");
+        assert_eq!(data["history"][0]["id"],"new");
+        assert_eq!(data["history"][1]["to"],"v2");
+        assert!(data["history"][1]["from"].is_null());
+        let serialized=data.to_string();
+        assert!(!serialized.contains("private")&&!serialized.contains("secret"));
+        assert_eq!(history(&dir,Some("a")).unwrap()["history"].as_array().unwrap().len(),1);
+        write_settings_atomic(&dir,&json!({"version":1,"sources":[{"id":"a"},{"id":"a"}]}).to_string()).unwrap();
+        assert!(query(&dir,"list",100).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn malformed_native_identity_is_not_a_confirmed_update() {
+        let source=json!({"id":"a","repo":"winget/app","url":"pkg:invalid","version":"v2","packageIdentity":{"manager":"unknown"},"externalStatus":{"installedVersion":"v1","latestVersion":"v2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        assert_eq!(project(&source,11).unwrap().update_state,"unknown");
     }
     #[test]
     fn query_missing_corrupt_and_concurrent_atomic_writes() {

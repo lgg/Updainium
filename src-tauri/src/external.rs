@@ -170,7 +170,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -185,6 +185,14 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "capabilities" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Capabilities),
         "list" | "updates" | "status" if rest.is_empty() || rest == ["--json"] =>
             Ok(Cli::Read(match verb { "list" => "list", "updates" => "updates", _ => "status" })),
+        "history" => {
+            let args = rest.strip_suffix(&["--json".to_owned()]).unwrap_or(rest);
+            match args {
+                [] => Ok(Cli::History(None)),
+                [flag, id] if flag == "--id" && valid_id(id) => Ok(Cli::History(Some(id.clone()))),
+                _ => Err("Use history [--id ID] [--json].".into()),
+            }
+        }
         "managers" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Managers),
         "manager-version" if rest.len()==1 && valid_id(&rest[0]) => Ok(Cli::ManagerVersion(rest[0].clone())),
         "manager-installed" if rest.len()==1 && valid_id(&rest[0]) => Ok(Cli::ManagerInstalled(rest[0].clone())),
@@ -245,6 +253,10 @@ mod tests {
         let parse = |s: &[&str]| parse_cli(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert_eq!(parse(&["list","--json"]).unwrap(), Cli::Read("list"));
         assert_eq!(parse(&["managers","--json"]).unwrap(), Cli::Managers);
+        assert_eq!(parse(&["history","--json"]).unwrap(), Cli::History(None));
+        assert_eq!(parse(&["history","--id","app-1","--json"]).unwrap(), Cli::History(Some("app-1".into())));
+        assert!(parse(&["history","--id","../other"]).is_err());
+        assert!(parse(&["history","--json","--json"]).is_err());
         assert!(parse(&["managers","--install"]).is_err());
         assert_eq!(parse(&["review","--all"]).unwrap(), Cli::Interactive(Action::new(Kind::Review,None).unwrap()));
         assert!(parse(&["launch"]).is_err());
