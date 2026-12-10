@@ -12,12 +12,12 @@ fn version(value:&str)->bool{
 }
 fn safe_opaque_tag(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&value.is_ascii()&&!value.chars().any(char::is_control)&&
-    !value.starts_with('/')&&!value.starts_with('.')&&!value.contains(['\\','?',':','@','=','%'])&&
+    value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b" .+~_-/".contains(&b))&&!value.split('/').any(|p|p.is_empty()||matches!(p,"."|".."))&&
     !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","bearer ","token","secret","password"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
 }
-fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool)->(bool,Option<String>){
+fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool,allow_opaque:bool)->(bool,Option<String>){
     match installed{
-        Ok(value) if within_deadline&&value.as_deref().is_none_or(|v|version(v)||safe_opaque_tag(v))=>(true,value),
+        Ok(value) if within_deadline&&value.as_deref().is_none_or(|v|version(v)||allow_opaque&&safe_opaque_tag(v))=>(true,value),
         _=>(false,None),
     }
 }
@@ -113,7 +113,8 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let latest=row["version"].as_str().unwrap_or("");
     let tag=row["releaseTag"].as_str().unwrap_or(latest);
     let blocked=!version_semantics::policy_allows(row,Some(tag),false);
-    let (installed_confirmed,safe_installed)=confirmed_installed(installed,Instant::now()<deadline);
+    let allow_opaque=row["versionExtractionPattern"].as_str().is_some_and(version_semantics::template_supported)&&(row["portableDirectory"].is_string()||row["installedVersionSource"]=="manual");
+    let (installed_confirmed,safe_installed)=confirmed_installed(installed,Instant::now()<deadline,allow_opaque);
     let state=if !installed_confirmed||blocked{"unknown"}else if let Some(i)=safe_installed.as_deref(){
         let current=version_semantics::normalized_installed(row,i);
         let target=row["normalizedVersion"].as_str().unwrap_or(latest);
@@ -219,12 +220,15 @@ mod tests{
         assert!(!version("ghp_secret"));
     }
     #[test]fn installed_projection_requires_timely_safe_evidence(){
-        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),true),(true,Some("1.2.3".into())));
-        assert_eq!(confirmed_installed(Ok(None),true),(true,None));
-        assert_eq!(confirmed_installed(Ok(None),false),(false,None));
-        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),false),(false,None));
-        assert_eq!(confirmed_installed(Ok(Some("ghp_secret".into())),true),(false,None));
-        assert_eq!(confirmed_installed(Err("native unavailable".into()),true),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),true,false),(true,Some("1.2.3".into())));
+        assert_eq!(confirmed_installed(Ok(None),true,false),(true,None));
+        assert_eq!(confirmed_installed(Ok(None),false,false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),false,false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("ghp_secret".into())),true,false),(false,None));
+        assert_eq!(confirmed_installed(Err("native unavailable".into()),true,false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("release/v1.2".into())),true,true),(true,Some("release/v1.2".into())));
+        assert_eq!(confirmed_installed(Ok(Some("release/v1.2".into())),true,false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("release/../private".into())),true,true),(false,None));
     }
     #[test]fn native_update_evidence_is_not_guessed_or_compared_as_semver(){
         let row=json!({});

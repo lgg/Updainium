@@ -75,3 +75,25 @@ test("due selection prioritizes expiring slots and is deterministic",()=>{
   assert.equal(nextDueJob([long,short],monday+300000)?.id,"long");
   assert.equal(nextDueJob([{...short,enabled:false}],monday),undefined);
 });
+
+test("a timezone change cannot reclaim the same local calendar slot",()=>{
+ const previous=process.env.TZ;
+ try{
+  process.env.TZ="Europe/Amsterdam";
+  const first=new Date(2026,11,7,23,0,0).getTime();
+  const raw=editJob([],target,settings,first-86400000,"job");
+  const claimed=claimJob(raw,"job","run",first);
+  assert.equal(claimed.job.lastSlotDay,"2026-12-07");
+  const completed=finishJob(claimed.jobs,"job","run","completed");
+  process.env.TZ="America/New_York";
+  const later=new Date(2026,11,7,23,0,0).getTime();
+  assert.ok(later>first);
+  assert.equal(dueJobSlot(completed[0],later),undefined);
+  assert.equal(claimJob(completed,"job","again",later),undefined);
+  assert.equal(new Date(nextJobRun(completed[0],later-60000)).getDate(),14);
+  assert.equal(dueJobSlot(completed[0],new Date(2026,11,14,23,0,0).getTime()),new Date(2026,11,14,23,0,0).getTime());
+  assert.equal(normalizeJobs([{...completed[0],lastSlotDay:"2026-02-30"}]).length,0);
+  assert.equal(normalizeJobs([{...completed[0],lastSlot:undefined}]).length,0);
+  assert.equal(normalizeJobs([{...completed[0],lastSlotDay:"2026-12-08"}]).length,0);
+ }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
+});

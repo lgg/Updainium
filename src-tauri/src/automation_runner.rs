@@ -124,6 +124,8 @@ pub fn tick()->(u8,Value){
         Some(v)=>v,None=>return result(4,"invalid-catalog",vec![]),
     };
     if root["version"]!=1||!root["sources"].is_array()||!root["plugins"].is_object(){return result(4,"invalid-catalog",vec![]);}
+    let jobs=match schedule::jobs(&root["plugins"]["automationJobs"]){Ok(v)=>v,Err(_)=>return result(4,"invalid-jobs",vec![])};
+    if schedule::next_due_index(&jobs,external_store::now_ms()).is_some()&&super::os_scheduler::require_registration(&config).is_err(){return result(4,"registration-conflict",vec![]);}
     match execute(&config,&cache,&mut root){Ok(rows)=>result(if rows.iter().any(|v|v["outcome"]!="completed"){5}else{0},"ready",rows),Err(_)=>result(4,"execution-incomplete",vec![])}
 }
 

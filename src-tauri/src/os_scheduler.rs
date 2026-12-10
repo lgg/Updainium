@@ -10,8 +10,17 @@ pub(crate) const FILE:&str="os-scheduler.json";
 pub(crate) fn load(config:&Path)->Result<Option<Binding>,String>{
     let path=config.join(FILE);
     match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(_)=>return Err("Cannot inspect scheduler binding.".into()),Ok(m) if !m.is_file()||m.len()>16*1024=>return Err("Invalid scheduler binding.".into()),_=>{}}
-    crate::check_regular_file(&path)?;
-    let raw=fs::read_to_string(path).map_err(|_|"Cannot read scheduler binding.")?;
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        for dir in [config,&path]{
+            let meta=fs::symlink_metadata(dir).map_err(|_|"Scheduler consent ownership unavailable.")?;
+            if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o022!=0||meta.file_type().is_symlink()||dir==path.as_path()&&meta.nlink()!=1{return Err("Scheduler consent is not safely user-owned.".into());}
+        }
+    }
+    use std::io::Read;
+    let mut raw=String::new();
+    crate::open_regular_file(&path)?.take(16*1024+1).read_to_string(&mut raw).map_err(|_|"Cannot read scheduler binding.")?;
+    if raw.len()>16*1024{return Err("Scheduler binding exceeds its limit.".into());}
     let binding:Binding=serde_json::from_str(&raw).map_err(|_|"Invalid scheduler binding.")?;
     if binding.schema!=1||!binding.cache.is_absolute()||!binding.executable.is_absolute()||!binding.config.is_absolute(){return Err("Invalid scheduler binding.".into());}
     Ok(Some(binding))
@@ -19,15 +28,22 @@ pub(crate) fn load(config:&Path)->Result<Option<Binding>,String>{
 pub(crate) fn authorized_cache(config:&Path)->Result<Option<PathBuf>,String>{
     let Some(binding)=load(config)?else{return Ok(None)};
     if !binding.enabled{return Ok(None);}
-    if !matches!(binding.backend.as_str(),"task-scheduler"|"launchd"|"systemd-user"){return Err("Unknown scheduler backend.".into());}
+    if binding.backend!=backend()||backend()=="unsupported"{return Err("Scheduler backend does not match this platform.".into());}
     let current=std::env::current_exe().and_then(fs::canonicalize).map_err(|_|"Cannot verify scheduler executable.")?;
     if current!=binding.executable||fs::canonicalize(config).ok().as_ref()!=Some(&binding.config)||fs::canonicalize(&binding.cache).ok().as_ref()!=Some(&binding.cache){return Err("Scheduler registration binding changed.".into());}
+    crate::cache_permissions::validate_directory(&binding.cache)?;
+    #[cfg(unix)]crate::cache_permissions::tighten_private_directory(&binding.cache)?;
     Ok(Some(binding.cache))
 }
 
 #[derive(Serialize,Debug)]
 #[serde(rename_all="camelCase")]
 pub(crate) struct Status{backend:String,state:String,enabled:bool,available:bool,detail:String}
+pub(crate) fn require_registration(config:&Path)->Result<(),String>{
+    let binding=load(config)?.filter(|b|b.enabled&&b.backend==backend()).ok_or("OS scheduling is no longer authorized.")?;
+    if native::inspect(&binding)?!=Registration::Registered{return Err("Native scheduler registration is missing, inactive or changed.".into());}
+    Ok(())
+}
 fn backend()->&'static str{
     if cfg!(windows){"task-scheduler"}else if cfg!(target_os="macos"){"launchd"}else if cfg!(target_os="linux"){"systemd-user"}else{"unsupported"}
 }
