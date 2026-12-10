@@ -92,3 +92,16 @@ test("queue review cannot mutate the original source after confirmation",async()
  const manager=createUpdateAllManager({confirmMajor:()=>{mutable.assetUrl="https://other.example/app.zip";return true;},stillEligible:reviewed=>reviewed.assetUrl===mutable.assetUrl,invoke:async()=>assert.fail("stale asset"),openPath:async()=>assert.fail()});
  const result=await manager.run([mutable],options);assert.equal(result.skipped,1);assert.equal(result.results[0].source.assetUrl,source.assetUrl);
 });
+
+test("synchronous cancellation from the first active progress prevents transfer",async()=>{
+ let manager;let requested=false;
+ manager=createUpdateAllManager({confirmMajor:()=>true,onProgress:p=>{if(p.currentId&&!requested){requested=true;manager.cancel();}},invoke:async()=>assert.fail("cancelled transfer"),openPath:async()=>assert.fail("cancelled installer")});
+ const result=await manager.run([source],options);
+ assert.equal(result.cancelled,1);assert.equal(result.completed,0);assert.equal(result.failed,0);
+});
+test("abort during transfer prevents subsequent mutation even without a native cancel request",async()=>{
+ const signal={aborted:false};
+ const manager=createUpdateAllManager({confirmMajor:()=>true,invoke:async command=>{assert.equal(command,"download_release_asset_resilient");signal.aborted=true;return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};},openPath:async()=>assert.fail("aborted installer")});
+ const result=await manager.run([source],{...options,signal});
+ assert.equal(result.cancelled,1);assert.equal(result.failed,0);
+});

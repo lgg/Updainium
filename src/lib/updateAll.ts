@@ -194,6 +194,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   const {onProgress:_progress,onStatusChange:_status,now,...downloadDeps}=deps;
   const downloadManager = createDownloadManager({
     ...downloadDeps,
+    shouldCancel:()=>isCancelledNow(),
     ...(now?{now:()=>{const value=now();return typeof value==="number"&&Number.isFinite(value)?value:Date.now();}}:{}),
   } as DownloadDependencies);
   let cancelled = false;
@@ -473,10 +474,11 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   }
 
   function publishControl(){if(lastProgress)emitProgress(lastProgress);}
-  function pause():boolean{if(!running||!lastProgress||!gate.pause())return false;publishControl();return true;}
+  function pause():boolean{if(!running||!lastProgress||gate.isPaused||!gate.pause())return false;publishControl();return true;}
   function resume():boolean{if(!running||!gate.isPaused)return false;gate.resume();publishControl();return true;}
   function skipPending(id:string):boolean{if(!running||lastProgress?.statuses?.[id]!=="pending"||currentId===id||!gate.skip(id))return false;publishControl();return true;}
   function cancel(): void {
+    if(cancelled)return;
     cancelled = true;
     gate.cancel();publishControl();
     if (currentId) {

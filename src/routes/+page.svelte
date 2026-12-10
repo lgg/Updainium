@@ -2184,7 +2184,7 @@ const downloadStatusLabel = $derived(
     return lifecycleAllowed(source)&&!pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&(!source.appIdentifier||installedVersions[source.id]!==undefined);
   }
   async function updateAllApps(): Promise<void> {
-    if (batchBusy || scheduledCheckRunning || updateAllInProgress || anyOperationInFlight()) return;
+    if (batchBusy || scheduledCheckRunning || weeklyRunning || updateAllInProgress || anyOperationInFlight() || removeConfirmResolver) return;
     updateAllInProgress = true;
     downloading = "__update_all__";
     updateAllProgress = null;
@@ -2208,7 +2208,7 @@ const downloadStatusLabel = $derived(
         saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
         deleteResumeSession:revokeResumeSession,
         confirmMajor: async majors => {
-          const list = majors.map((item) => t("dialogs.majorUpdateItem", { appName: item.appName, from: item.from, to: item.to })).join("\\n");
+          const list = majors.map((item) => t("dialogs.majorUpdateItem", { appName: item.appName, from: item.from, to: item.to })).join("\n");
           return requestConfirm(t("dialogs.majorUpdatesConfirm", { list }), {
             title: t("dialogs.majorUpdatesTitle"),
             actionLabel: t("dialogs.majorUpdatesAction"),

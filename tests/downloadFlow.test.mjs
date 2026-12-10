@@ -374,3 +374,10 @@ test("historical and automatic transfers carry distinct native review context",a
  assert.equal((await make().downloadAndOpen(item,{automaticFrom:"1.2.2"})).ok,true);
  assert.equal(calls[0][1].automaticFrom,"1.2.2");assert.equal(calls[0][1].reviewedVersion,item.version);
 });
+
+test("a throwing observation callback cannot reserve an application forever",async()=>{
+ let failed=true;
+ const manager=createDownloadManager({installedVersion:()=>{if(failed)throw Error("observation failed");return "1";},invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+ assert.equal((await manager.downloadAndOpen(source)).ok,false);
+ failed=false;assert.equal((await manager.downloadAndOpen(source)).ok,true);
+});
