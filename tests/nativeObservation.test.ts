@@ -26,3 +26,15 @@ test("partial non-exact inventory is informative but cannot authorize a mutation
   const result={manager:"apt",packages:[{id:apt.id,source:apt.source,scope:apt.scope,version:"1"}],truncated:true};
   assert.deepEqual(await observeNativePackage(apt,"installed",deps({query:async()=>result})),{version:"1",complete:false});
 });
+
+
+test("malformed native versions cannot become fresh mutation evidence",async()=>{
+ const invalid={...complete,packages:[{...complete.packages[0],version:"2\n3"}]};
+ let calls=0;
+ assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>invalid,exact:async()=>{calls++;return complete;}})),{version:"2",complete:true});
+ assert.equal(calls,1);
+ assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>invalid,exact:async()=>invalid})),{version:undefined,complete:false});
+ const apt:PackageIdentity={manager:"apt",id:"curl:amd64",scope:"system",source:"apt"};
+ const malformed:NativeQueryResult={manager:"apt",packages:[{id:apt.id,source:apt.source,scope:apt.scope,version:"invalid version"}],truncated:false};
+ assert.deepEqual(await observeNativePackage(apt,"updates",deps({query:async()=>malformed})),{version:undefined,complete:false});
+});

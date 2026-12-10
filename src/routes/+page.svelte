@@ -269,11 +269,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     const reference=historySource(source);
     if(!reference||!installedSourceIsCurrent(source))return;
     const before=normalizeHistory(getSettings().operationHistory);
-    if(reconcileHistory(before,source.id,detected,reference)===before)return;
+    if(reconcileHistory(before,source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory))===before)return;
     try{await updateSettings(current=>{
       const row=current.sources.find(item=>item.id===source.id);
       if(!row||executionBinding(row)!==executionBinding(source)||!installedSourceIsCurrent(source))return current;
-      return {...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference)};
+      return {...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory))};
     });}
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
@@ -3401,7 +3401,7 @@ const downloadStatusLabel = $derived(
           <section class="detail-card" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>
             <div class="detail-section-label">{t("operations.localOnly")}</div>
-            {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===detailSource.id).reverse().slice(0,20) as entry (entry.id)}
+            {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===detailSource.id).reverse().slice(0,20) as entry}
               <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
             {:else}<p>{t("operations.empty")}</p>{/each}
           </section>

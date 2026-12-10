@@ -269,3 +269,9 @@ Transfer IPC waits now have a fixed three-second control budget and separate bou
 A failed/cancelled transfer before new file evidence preserves an existing completed cache binding. Native download results must have a valid path, exact digest and positive published verification when required before they can be stored, including cancellation races. Explicit checksum failure clears stale paths and signature evidence. A dependency-free cache merge contract updates only an unchanged reviewed baseline; a newer cache observation cannot be overwritten by a late result. Individual, background prefetch and batch operations use the contract, including completed cache evidence from cancelled batch items. The control timeout budget uses a monotonic clock. Added regression fixtures; full UI/native acceptance remains pending.
 
 The cache evidence type is shared directly by the catalog and the standalone merge/validation module, so its isolated checks use the production contract without importing provider/UI dependencies.
+
+### Native observation, history identity and cache evidence audit
+
+- Native package observation now treats malformed version metadata as incomplete; an exact-query backend can recover once, otherwise no invalid installed/update version is published. Valid partial evidence remains non-authorizing.
+- Native and managed history reconciliation uses exact version identity (including build suffixes), while ordinary installer readback retains normalized version comparison. Long supported version identities survive history persistence; invalid dates are rejected and duplicate history IDs cannot authorize reconciliation or crash the unkeyed history display.
+- Explicit malformed published digests fail cache validation instead of being silently reclassified as unsigned. Regression fixtures added. Full integrated frontend/native verification remains pending.

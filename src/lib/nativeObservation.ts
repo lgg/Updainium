@@ -1,4 +1,4 @@
-import {installedPackageVersion,nativeExactQuery,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
+import {installedPackageVersion,nativeExactQuery,nativeVersionValid,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
 
 export type NativeObservation={version:string|null|undefined;complete:boolean};
 export type NativeObservationDependencies={
@@ -15,12 +15,15 @@ export async function observeNativePackage(identity:PackageIdentity,kind:"instal
     let result=await deps.query(identity.manager,kind);
     if(!active())return;
     let version=installedPackageVersion(result,identity);
-    if((version===undefined||result.truncated)&&nativeExactQuery(identity.manager)){
+    const known=()=>version===null||nativeVersionValid(version);
+    if((!known()||result.truncated)&&nativeExactQuery(identity.manager)){
       result=await deps.exact(identity,kind==="updates");
       if(!active())return;
       version=installedPackageVersion(result,identity);
     }
-    return {version,complete:!result.truncated&&version!==undefined};
+    // A row with an unusable version is not a complete installed/update observation.
+    // Preserve valid partial evidence, but do not publish malformed versions or infer absence.
+    return {version:known()?version:undefined,complete:!result.truncated&&known()};
   }catch(error){
     if(active())throw error;
   }

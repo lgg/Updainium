@@ -39,15 +39,18 @@ export function historyError(error:unknown):string{
 export function normalizeHistory(input:unknown):HistoryEntry[]{
   if(!Array.isArray(input))return [];
   return input.slice(-historyLimit).flatMap(raw=>{
-    if(!raw||typeof raw!=="object"||typeof raw.id!=="string"||!safeLabel(raw.id)||!safeLabel(raw.sourceId)||!kinds.includes(raw.operation)||!outcomes.includes(raw.outcome)||typeof raw.at!=="number"||!Number.isFinite(raw.at)||raw.at<0)return [];
-    return [{id:raw.id,sourceId:raw.sourceId,sourceRef:safeLabel(raw.sourceRef,1024),operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from),to:safeLabel(raw.to),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
+    if(!raw||typeof raw!=="object"||typeof raw.id!=="string"||!safeLabel(raw.id)||!safeLabel(raw.sourceId)||!kinds.includes(raw.operation)||!outcomes.includes(raw.outcome)||typeof raw.at!=="number"||!Number.isSafeInteger(raw.at)||raw.at<0||raw.at>8640000000000000)return [];
+    return [{id:raw.id,sourceId:raw.sourceId,sourceRef:safeLabel(raw.sourceRef,1024),operation:raw.operation,outcome:raw.outcome,at:raw.at,from:safeLabel(raw.from,1024),to:safeLabel(raw.to,1024),errorCode:codes.includes(raw.errorCode)?raw.errorCode:undefined} as HistoryEntry];
   });
 }
 export function historyEntry(source:TrackedSource,operation:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown):HistoryEntry{
-  return {id:crypto.randomUUID(),sourceId:safeLabel(source.id)??"unknown",sourceRef:historySource(source),operation,outcome,at:Date.now(),from:safeLabel(from),to:safeLabel(to),errorCode:error===undefined?undefined:historyError(error)};
+  return {id:crypto.randomUUID(),sourceId:safeLabel(source.id)??"unknown",sourceRef:historySource(source),operation,outcome,at:Date.now(),from:safeLabel(from,1024),to:safeLabel(to,1024),errorCode:error===undefined?undefined:historyError(error)};
 }
-export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected:string,sourceRef?:string):HistoryEntry[]{
+/** Native package versions and managed release identities are exact; ordinary
+ * installers may report an equivalent normalized display version. */
+export function reconcileHistory(entries:HistoryEntry[],sourceId:string,detected:string,sourceRef?:string,exactVersion=false):HistoryEntry[]{
   const last=[...entries].reverse().find(item=>item.sourceId===sourceId&&item.operation!=="predownload");
-  if(!last||!sourceRef||sourceRef!==last.sourceRef||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!versionsEqual(last.to,detected)|| (last.from && versionsEqual(last.from,detected)))return entries;
+  const equal=(left:string,right:string)=>exactVersion?left===right:versionsEqual(left,right);
+  if(!last||entries.filter(entry=>entry.id===last.id).length!==1||!sourceRef||sourceRef!==last.sourceRef||!(last.outcome==="installer-opened" || (last.operation==="self-update"&&last.outcome==="downloaded"))||!last.to||!equal(last.to,detected)|| (last.from && equal(last.from,detected)))return entries;
   return [...entries,{...last,id:crypto.randomUUID(),at:Date.now(),outcome:"verified" as const}].slice(-historyLimit);
 }

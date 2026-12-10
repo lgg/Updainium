@@ -25,7 +25,9 @@ export function failedCache(computed?:unknown):CacheFields{
 export function downloadedCache(source:CacheFields&{sha256?:string},value:unknown):{ok:boolean;fields:CacheFields}{
   const artifact=value&&typeof value==="object"?value as Partial<DownloadedArtifact>:{};
   const expected=source.sha256?.replace(/^sha256:/i,"").toLowerCase();
-  if(typeof artifact.path!=="string"||!artifact.path.trim()||artifact.path.length>4096||/[\u0000-\u001f]/.test(artifact.path)||
+  // An explicitly supplied but malformed checksum is not an unsigned release.
+  const invalidExpected=source.sha256!==undefined&&!digest(expected);
+  if(invalidExpected||typeof artifact.path!=="string"||!artifact.path.trim()||artifact.path.length>4096||/[\u0000-\u001f]/.test(artifact.path)||
      !digest(artifact.sha256)||typeof artifact.verified!=="boolean"||
      expected&&(!artifact.verified||artifact.sha256.toLowerCase()!==expected)){
     return {ok:false,fields:failedCache(artifact.sha256)};

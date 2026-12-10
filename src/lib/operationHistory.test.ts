@@ -23,3 +23,25 @@ test("legacy unbound history cannot verify a new observation without a source",(
   const history=[entry];
   assert.equal(reconcileHistory(history,"app","2",undefined),history);
 });
+
+
+test("native and managed reconciliation uses exact versions, including build identifiers",()=>{
+ const source={id:"app",repo:"a/b"} as TrackedSource;
+ const entry=historyEntry(source,"update","installer-opened","1.0+build1","1.0+build2");
+ const entries=[entry];
+ assert.equal(reconcileHistory(entries,"app","1.0+build3",entry.sourceRef,true),entries);
+ assert.equal(reconcileHistory(entries,"app","1.0+build1",entry.sourceRef,true),entries);
+ assert.equal(reconcileHistory(entries,"app","1.0+build2",entry.sourceRef,true).at(-1)?.outcome,"verified");
+ const ordinary=historyEntry(source,"update","installer-opened","1.0","2.0");
+ assert.equal(reconcileHistory([ordinary],"app","v2.0.0",ordinary.sourceRef).at(-1)?.outcome,"verified");
+ const ambiguous=[entry,{...entry}];
+ assert.equal(reconcileHistory(ambiguous,"app","1.0+build2",entry.sourceRef,true),ambiguous);
+});
+test("history retains supported long identities and rejects invalid timestamps",()=>{
+ const source={id:"app",repo:"a/b"} as TrackedSource;
+ const from="release-"+"a".repeat(300),to="release-"+"b".repeat(300);
+ const entry=historyEntry(source,"update","installer-opened",from,to);
+ assert.equal(normalizeHistory([entry])[0].to,to);
+ assert.equal(normalizeHistory([entry])[0].from,from);
+ assert.equal(normalizeHistory([{...entry,at:8640000000000001},{...entry,at:1.5}]).length,0);
+});
