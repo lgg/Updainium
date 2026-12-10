@@ -464,6 +464,7 @@ function Move-Managed([string]$root,[string]$backup,$old){
     $moveClock=[Diagnostics.Stopwatch]::StartNew()
     $dest=[IO.Path]::GetFullPath([string]$inputData.destination).TrimEnd('\')
     $destParent=[IO.Path]::GetDirectoryName($dest)
+    foreach($part in $dest.Substring(3).Split('\')){Check-Name $part;if($part -like '.updainium-*'){Fail 'Reserved relocation destination.'}}
     if($dest -ieq $root -or $dest.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -or $root.StartsWith($dest+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Relocation paths overlap.'}
     Check-Ancestors $destParent
     if(!(Check-Item $destParent)){Fail 'Destination parent must exist.'}
@@ -477,7 +478,7 @@ function Move-Managed([string]$root,[string]$backup,$old){
         $plan=@(@{from=$root;target=$dest})
         if(Check-Item $backup){$plan+=@{from=$backup;target=(Join-Path $destParent ('.updainium-previous-'+$destKey))}}
         foreach($snapshot in @(Snapshot-List)){$plan+=@{from=$snapshot.path;target=(Join-Path $destParent ('.updainium-snapshot-'+$destKey+'-'+$snapshot.id))}}
-        foreach($entry in @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name.StartsWith(('.updainium-preserved-'+$key+'-'),[StringComparison]::OrdinalIgnoreCase)})){
+        foreach($entry in @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name.StartsWith(('.updainium-preserved-'+$key+'-'),[StringComparison]::OrdinalIgnoreCase)} | Sort-Object Name)){
             $suffix=$entry.Name.Substring(('.updainium-preserved-'+$key+'-').Length)
             if($suffix -notmatch '^[0-9]{19}-[a-f0-9]{32}$'){Fail 'Unrecognized recovery directory.'}
             $plan+=@{from=$entry.FullName;target=(Join-Path $destParent ('.updainium-preserved-'+$destKey+'-'+$suffix))}
@@ -524,6 +525,10 @@ function Move-Managed([string]$root,[string]$backup,$old){
             $part=Join-Path $stage ('tree-'+$item.index)
             if(Check-Item $part){[IO.Directory]::Move($part,$item.target)}
             Move-Verify $item.target $item
+        }
+        Assert-Stopped $root
+        foreach($item in $planned){
+            if((Move-Json @(Move-Inventory $item.from|Sort-Object path)) -cne (Move-Json $item.entries)){Fail 'Original changed after copy; catalog switch refused.'}
         }
         return @{version=[string]$old.version;executable=(Join-Path $dest (Relative-Path $old.executable));rollback=[bool]($plan.Count -gt 1)}
     }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}

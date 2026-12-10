@@ -45,7 +45,7 @@ fn system_override(text:&str)->Result<String,String>{
     if f.contains_key(OVERRIDE_KEY)||f.get("Hidden").is_some_and(|v|v=="true"){return Err("System entry cannot be overridden safely.".into());}
     let mut result=rewrite(text,false)?;
     // Insert the marker in the actual desktop group, not another action group.
-    let index=result.find("[Desktop Entry]").ok_or("Missing desktop group.")?+"[Desktop Entry]".len();
+    let index=result.match_indices("[Desktop Entry]").find_map(|(i,group)|{let end=i+group.len();if (i==0||result[..i].ends_with('\n'))&&(result[end..].starts_with("\r\n")||result[end..].starts_with('\n')){Some(end)}else{None}}).ok_or("Missing exact desktop group.")?;
     let newline=if result.contains("\r\n"){"\r\n"}else{"\n"};
     if !result[index..].starts_with(newline){return Err("Unsupported desktop group formatting.".into());}
     result.insert_str(index+newline.len(),&format!("{OVERRIDE_KEY}={}{newline}",digest(text)));

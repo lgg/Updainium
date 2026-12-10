@@ -24,14 +24,14 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '') {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination } | ConvertTo-Json -Compress
     $env:UPDAINIUM_PORTABLE_SCRIPT = $script
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -189,6 +189,24 @@ try {
     $preserved = @(Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { $_.Name.StartsWith('.updainium-preserved-' + $snapManifest.directoryKey + '-') })
     Assert ($preserved.Count -ge 1 -and $state.cleanupPending -ge 1) 'Retention discarded unique previous-version user data'
     Assert (@($preserved | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'unique-user-data.txt') }).Count -eq 1) 'Unique user data was not retained'
+    # Relocation retains all originals, copies unique data and supports verified retry.
+    $moveDest = Join-Path $root 'Relocated'
+    $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest
+    Assert ($moveState.version -eq 'v3' -and (Test-Path -LiteralPath (Join-Path $moveDest 'App.exe'))) 'Relocation did not create verified live tree'
+    Assert ((Get-Content -LiteralPath (Join-Path $moveDest 'user.txt')) -eq 'preserve') 'Relocation lost user data'
+    Assert (Test-Path -LiteralPath (Join-Path $snapDir 'App.exe')) 'Relocation deleted source'
+    $newState = Run-Operation status '' '' $moveDest
+    Assert ($newState.version -eq 'v3' -and $newState.rollback -and $newState.cleanupPending -ge 1) 'Relocated rollback or protected copies not recognized'
+    $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest
+    Assert ($moveState.version -eq 'v3') 'Verified relocation retry failed'
+    Set-Content -LiteralPath (Join-Path $snapDir 'user.txt') -Value 'changed after copy'
+    Run-Operation relocate '' '' $snapDir $true '' 'App.exe' 'Relocation plan changed' 1 '' $moveDest
+    Assert ((Get-Content -LiteralPath (Join-Path $moveDest 'user.txt')) -eq 'preserve') 'Changed-source retry overwrote destination'
+    $collision = Join-Path $root 'Collision'
+    [IO.Directory]::CreateDirectory($collision) | Out-Null
+    Set-Content -LiteralPath (Join-Path $collision 'unrelated.txt') -Value 'do not touch'
+    Run-Operation relocate '' '' $snapDir $true '' 'App.exe' 'Destination or recovery path already exists' 1 '' $collision
+    Assert ((Get-Content -LiteralPath (Join-Path $collision 'unrelated.txt')) -eq 'do not touch') 'Relocation overwrote unrelated destination'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force

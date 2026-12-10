@@ -327,14 +327,25 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             let source=checked_folder(&directory)?;
             let target=Path::new(&destination);
             let parent=target.parent().ok_or("Select an app-specific destination.")?;
-            checked_folder(parent.to_str().ok_or("Invalid parent path.")?)?;
+            if parent.parent().is_some(){checked_folder(parent.to_str().ok_or("Invalid parent path.")?)?;}else if !fs::symlink_metadata(parent).map_err(|e|e.to_string())?.is_dir(){return Err("Destination drive is unavailable.".into());}
             crate::storage::fixed_drive(&source)?;crate::storage::fixed_drive(target)?;
             if target.file_name().is_none()||target.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid destination.".into());}
             for p in target.components().filter_map(|c|if let Component::Normal(v)=c{Some(v.to_string_lossy())}else{None}){
                 if p.to_ascii_lowercase().starts_with(".updainium-")||p.ends_with(['.',' '])||p.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c)){return Err("Unsafe destination component.".into());}
             }
             let key=|s:&Path|s.to_string_lossy().replace('/',"\\").trim_end_matches('\\').to_lowercase();
+            let canonical_dos=|path:&Path|->Result<String,String>{
+                let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
+                let text=canonical.to_str().and_then(|s|s.strip_prefix(r"\\?\")).ok_or("Canonical local path unavailable.")?;
+                Ok(key(Path::new(text)))
+            };
             let a=key(&source);let b=key(target);
+            if canonical_dos(&source)?!=a||canonical_dos(parent)?!=key(parent){return Err("Use canonical installation paths rather than aliases.".into());}
+            match fs::symlink_metadata(target){
+                Ok(_)=>{checked_folder(&destination)?;if canonical_dos(target)?!=b{return Err("Destination path is an alias.".into());}},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+                Err(e)=>return Err(e.to_string()),
+            }
             let overlaps=|a:&str,b:&str|a==b||a.starts_with(&(b.to_owned()+"\\"))||b.starts_with(&(a.to_owned()+"\\"));
             if overlaps(&a,&b){return Err("Relocation paths overlap.".into());}
             for v in ["SystemRoot","ProgramFiles","ProgramFiles(x86)","ProgramData","USERPROFILE","APPDATA","LOCALAPPDATA"]{
