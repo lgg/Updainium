@@ -228,15 +228,34 @@ function Test-TreeRedundant([string]$candidate, [string]$live) {
     try {
         $m = Read-Manifest $candidate
         if (!$m -or !(Check-Item $live)) { return $false }
+        Initialize-ReclaimMetadata
+        $null=Reclaim-Metadata $candidate $true
         $owned = @{}
-        foreach ($file in $m.files) { $owned[(Relative-Path ([string]$file.path))] = [string]$file.sha256 }
+        $ownedDirs=@{}
+        foreach ($file in $m.files) {
+            $rel=Relative-Path ([string]$file.path)
+            $owned[$rel] = [string]$file.sha256
+            $d=[IO.Path]::GetDirectoryName($rel)
+            while($d){$ownedDirs[$d]=$true;$d=[IO.Path]::GetDirectoryName($d)}
+        }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $count = 0
         $bytes = 0L
-        foreach ($file in @(Safe-Tree $candidate)) {
+        foreach ($file in @(Safe-Entries $candidate)) {
             $count++
             if ($count -gt 100000 -or $clock.Elapsed.TotalSeconds -gt 30) { return $false }
             $relative = Rel $candidate $file.FullName
+            $null=Reclaim-Metadata $file.FullName ([bool]$file.PSIsContainer)
+            if ($file.PSIsContainer) {
+                if(!$ownedDirs.ContainsKey($relative)){
+                    $target=Join-Path $live $relative
+                    Check-Ancestors $target
+                    $targetItem=Check-Item $target
+                    if(!$targetItem -or !$targetItem.PSIsContainer){return $false}
+                    Reclaim-CompareMetadata $file.FullName $target $true
+                }
+                continue
+            }
             if ($relative -ieq $marker) { continue }
             $null = Relative-Path $relative
             $bytes += [long]$file.Length
@@ -247,6 +266,7 @@ function Test-TreeRedundant([string]$candidate, [string]$live) {
             Check-Ancestors ([IO.Path]::GetDirectoryName($target))
             $item = Check-Item $target
             if (!$item -or $item.PSIsContainer -or $item.Length -ne $file.Length) { return $false }
+            Reclaim-CompareMetadata $file.FullName $target $false
             $bytes += [long]$item.Length
             if ($bytes -gt 8GB -or (Hash $target) -ine $digest) { return $false }
         }
@@ -482,6 +502,29 @@ function Move-Stage([string]$folder,$item){
     }
     Move-Verify $folder $item
 }
+function Move-Plan([string]$root,[string]$backup,[string]$dest,[string]$destKey){
+    $destParent=[IO.Path]::GetDirectoryName($dest)
+        $plan=@(@{from=$root;target=$dest})
+        if(Check-Item $backup){$plan+=@{from=$backup;target=(Join-Path $destParent ('.updainium-previous-'+$destKey))}}
+        foreach($snapshot in @(Snapshot-List)){$plan+=@{from=$snapshot.path;target=(Join-Path $destParent ('.updainium-snapshot-'+$destKey+'-'+$snapshot.id))}}
+        foreach($entry in @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name.StartsWith(('.updainium-preserved-'+$key+'-'),[StringComparison]::OrdinalIgnoreCase)} | Sort-Object Name)){
+            $suffix=$entry.Name.Substring(('.updainium-preserved-'+$key+'-').Length)
+            if($suffix -notmatch '^[0-9]{19}-[a-f0-9]{32}$'){Fail 'Unrecognized recovery directory.'}
+            $plan+=@{from=$entry.FullName;target=(Join-Path $destParent ('.updainium-preserved-'+$destKey+'-'+$suffix))}
+        }
+        if($plan.Count -gt 32){Fail 'Too many recovery copies.'}
+        $planned=@();$total=0L;$count=0
+        for($i=0;$i -lt $plan.Count;$i++){
+            $item=$plan[$i];$manifest=Read-Manifest $item.from
+            if(!$manifest){Fail 'Relocation ownership is not confirmed.'}
+            $entries=@(Move-Inventory $item.from|Sort-Object path)
+            $count+=$entries.Count;foreach($e in $entries){$total+=[long]$e.bytes}
+            if($count -gt 100000 -or $total -gt 16GB){Fail 'Combined relocation budget exceeded.'}
+            $manifest|Add-Member -NotePropertyName directoryKey -NotePropertyValue $destKey -Force
+            $planned+= [PSCustomObject]@{from=$item.from;target=$item.target;entries=$entries;manifest=(Move-Json $manifest);index=$i}
+        }
+    return $planned
+}
 function Move-Managed([string]$root,[string]$backup,$old){
     if(!$old -or !$old.version){Fail 'No installed portable version to relocate.'}
     $moveClock=[Diagnostics.Stopwatch]::StartNew()
@@ -498,26 +541,9 @@ function Move-Managed([string]$root,[string]$backup,$old){
         try{$destLocked=$destMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$destLocked=$true}
         if(!$destLocked){Fail 'Destination is busy.'}
         Assert-Stopped $root
-        $plan=@(@{from=$root;target=$dest})
-        if(Check-Item $backup){$plan+=@{from=$backup;target=(Join-Path $destParent ('.updainium-previous-'+$destKey))}}
-        foreach($snapshot in @(Snapshot-List)){$plan+=@{from=$snapshot.path;target=(Join-Path $destParent ('.updainium-snapshot-'+$destKey+'-'+$snapshot.id))}}
-        foreach($entry in @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name.StartsWith(('.updainium-preserved-'+$key+'-'),[StringComparison]::OrdinalIgnoreCase)} | Sort-Object Name)){
-            $suffix=$entry.Name.Substring(('.updainium-preserved-'+$key+'-').Length)
-            if($suffix -notmatch '^[0-9]{19}-[a-f0-9]{32}$'){Fail 'Unrecognized recovery directory.'}
-            $plan+=@{from=$entry.FullName;target=(Join-Path $destParent ('.updainium-preserved-'+$destKey+'-'+$suffix))}
-        }
-        if($plan.Count -gt 32){Fail 'Too many recovery copies.'}
+        $planned=@(Move-Plan $root $backup $dest $destKey)
+        $total=0L;foreach($item in $planned){foreach($e in $item.entries){$total+=[long]$e.bytes}}
         $stage=Join-Path $destParent ('.updainium-move-'+$destKey)
-        $planned=@();$total=0L;$count=0
-        for($i=0;$i -lt $plan.Count;$i++){
-            $item=$plan[$i];$manifest=Read-Manifest $item.from
-            if(!$manifest){Fail 'Relocation ownership is not confirmed.'}
-            $entries=@(Move-Inventory $item.from|Sort-Object path)
-            $count+=$entries.Count;foreach($e in $entries){$total+=[long]$e.bytes}
-            if($count -gt 100000 -or $total -gt 16GB){Fail 'Combined relocation budget exceeded.'}
-            $manifest|Add-Member -NotePropertyName directoryKey -NotePropertyValue $destKey -Force
-            $planned+= [PSCustomObject]@{from=$item.from;target=$item.target;entries=$entries;manifest=(Move-Json $manifest);index=$i}
-        }
         $revision=Move-TextHash (Move-Json $planned)
         $journal=Join-Path $stage 'plan.json'
         if(!(Check-Item $stage)){
@@ -553,8 +579,75 @@ function Move-Managed([string]$root,[string]$backup,$old){
         foreach($item in $planned){
             if((Move-Json @(Move-Inventory $item.from|Sort-Object path)) -cne (Move-Json $item.entries)){Fail 'Original changed after copy; catalog switch refused.'}
         }
-        return @{version=[string]$old.version;executable=(Join-Path $dest (Relative-Path $old.executable));rollback=[bool]($plan.Count -gt 1)}
+        return @{version=[string]$old.version;executable=(Join-Path $dest (Relative-Path $old.executable));rollback=[bool]($planned.Count -gt 1)}
     }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}
+}
+function Initialize-ReclaimMetadata {
+    if ('UpdainiumNativeMetadata' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class UpdainiumNativeMetadata {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct StreamInfo {
+        public long Size;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=296)] public string Name;
+    }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr FindFirstStreamW(string path, int level, out StreamInfo data, uint flags);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern bool FindNextStreamW(IntPtr handle, out StreamInfo data);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool FindClose(IntPtr handle);
+    public static uint Verify(string path, bool directory) {
+        using (var file=CreateFileW(path,0,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) {
+            Info i;
+            if(file.IsInvalid || !GetFileInformationByHandle(file,out i))
+                throw new System.IO.IOException("Native file identity unavailable.");
+            if((i.Attributes & ~0xB0u)!=0 || ((i.Attributes & 0x10u)!=0)!=directory || (!directory && i.Links!=1))
+                throw new System.IO.IOException("Special attributes, links or reparse points are protected.");
+            StreamInfo data;
+            IntPtr h=FindFirstStreamW(path,0,out data,0);
+            if(h==new IntPtr(-1)) {
+                if(directory && Marshal.GetLastWin32Error()==38) return i.Attributes;
+                throw new System.IO.IOException("Native stream inventory unavailable.");
+            }
+            try {
+                int count=0;
+                do {
+                    if(++count>1 || data.Name!="::$DATA")
+                        throw new System.IO.IOException("Alternate data streams are protected.");
+                } while(FindNextStreamW(h,out data));
+                if(Marshal.GetLastWin32Error()!=38 || (!directory && count!=1))
+                    throw new System.IO.IOException("Native stream inventory incomplete.");
+                return i.Attributes;
+            } finally { FindClose(h); }
+        }
+    }
+}
+'@ -Language CSharp
+}
+function Reclaim-Metadata([string]$path,[bool]$directory) {
+    $attrs=[UpdainiumNativeMetadata]::Verify($path,$directory)
+    $acl=Get-Acl -LiteralPath $path
+    $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if(!$owner -or $owner.Value -cne $sid.Value -or $acl.AreAccessRulesProtected -or @($acl.Access|Where-Object {!$_.IsInherited}).Count){Fail 'Explicit, shared or protected ownership metadata requires manual recovery.'}
+    return ([string]$attrs+'|'+$acl.Sddl)
+}
+function Reclaim-CompareMetadata([string]$source,[string]$target,[bool]$directory) {
+    if((Reclaim-Metadata $source $directory) -cne (Reclaim-Metadata $target $directory)){Fail 'Source and destination metadata differ; original remains protected.'}
 }
 function Verify-StartupPackage([string]$root,$manifest) {
     if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { return $false }

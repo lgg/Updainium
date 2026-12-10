@@ -203,6 +203,16 @@ try {
     $preserved = @(Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { $_.Name.StartsWith('.updainium-preserved-' + $snapManifest.directoryKey + '-') })
     Assert ($preserved.Count -ge 1 -and $state.cleanupPending -ge 1) 'Retention discarded unique previous-version user data'
     Assert (@($preserved | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'unique-user-data.txt') }).Count -eq 1) 'Unique user data was not retained'
+    # Alternate streams are not represented by the package hash and must be retained.
+    $metadataDir=Join-Path $root 'MetadataRetention'
+    $null=Run-Operation install $v1 'v1' $metadataDir
+    $null=Run-Operation install $v2 'v2' $metadataDir
+    $metadataManifest=Get-Content -LiteralPath (Join-Path $metadataDir '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $metadataPrevious=Join-Path $root ('.updainium-previous-'+$metadataManifest.directoryKey)
+    Set-Content -LiteralPath (Join-Path $metadataPrevious 'App.exe') -Stream 'user-metadata' -Value 'preserve stream'
+    $null=Run-Operation install $v3 'v3' $metadataDir
+    $metadataHeld=@(Get-ChildItem -LiteralPath $root -Directory -Force|Where-Object {$_.Name.StartsWith('.updainium-preserved-'+$metadataManifest.directoryKey+'-')})
+    Assert (@($metadataHeld|Where-Object {Get-Item -LiteralPath (Join-Path $_.FullName 'App.exe') -Stream 'user-metadata' -ErrorAction SilentlyContinue}).Count -eq 1) 'Retirement deleted an alternate data stream'
     # Relocation retains all originals, copies unique data and supports verified retry.
     $moveDest = Join-Path $root 'Relocated'
     $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest
