@@ -190,7 +190,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   async function openInstaller(path:string,sha256:string,source?:TrackedSource,historical=false):Promise<void>{
     if(!source||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
     await validateDownloadMutation(source,historical);
-    const binding={sourceId:source.id,sourceUrl:source.url,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null};
+    const binding={sourceId:source.id,sourceUrl:source.url,version:source.version,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null,historical};
     if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
       const location=source.installerDirectory;
       const confirmedAbsent=Boolean(source.appIdentifier)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);

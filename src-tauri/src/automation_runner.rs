@@ -28,7 +28,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str)->Result<(),String>{
     let asset_result=tauri::async_runtime::block_on(async{tokio::time::timeout(std::time::Duration::from_secs(180),crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access)).await}).map_err(|_|"Automatic download deadline exceeded.")??;
     let retention=root["portableRollbackRetention"].as_u64().and_then(|v|u8::try_from(v).ok());
     let budget=root["portableRollbackBudgetGiB"].as_u64().and_then(|v|u16::try_from(v).ok());
-    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()))?;
+    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),false)?;
     if actual.version.as_deref()!=Some(version)||actual.executable.is_none(){return Err("Managed installation needs reconciliation.".into());}
     let readback=portable::observed_state(directory,id,url)?;
     if readback.version.as_deref()!=Some(version)||readback.executable.is_none(){return Err("Managed installation read-back failed.".into());}

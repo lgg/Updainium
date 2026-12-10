@@ -323,6 +323,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
                 assetName:working.assetName,
                 assetUrl:working.assetUrl,
                 expectedSha256:working.sha256??null,
+                historical:options.historical===true,
               directory: working.portableDirectory,
               sourceId: working.id,
               sourceUrl: working.url,

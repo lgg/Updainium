@@ -340,7 +340,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>, historical:Option<bool>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -348,11 +348,11 @@ pub async fn portable_install(
         let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
         let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        install_cached(&config,&cache,directory,source_id,source_url,path,version,sha256,executable,retention,repair,retention_budget_gib,automatic_from,asset_name,asset_url,expected_sha256)
+        install_cached(&config,&cache,directory,source_id,source_url,path,version,sha256,executable,retention,repair,retention_budget_gib,automatic_from,asset_name,asset_url,expected_sha256,historical.unwrap_or(false))
     }).await.map_err(|e| e.to_string())?
 }
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>)->Result<PortableState,String>{
+pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>,historical:bool)->Result<PortableState,String>{
         ensure_not_current_directory(&directory)?;
         crate::tracked_authority::managed(config,&source_id,&source_url,&directory)?;
         let cache=std::fs::canonicalize(cache).map_err(|e|e.to_string())?;
@@ -373,41 +373,38 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         let lock=directory_lock(&directory)?;
         let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
         crate::external::repository_url(&source_url)?;
+        if historical&&(automatic_from.is_some()||repair==Some(true)){return Err("Historical installation requires an explicit manual operation.".into());}
+        let row=crate::tracked_authority::source(config,&source_id)?;
+        if row["url"].as_str()!=Some(source_url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||
+            row["portableExecutable"].as_str()!=executable.as_deref()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){
+            return Err("Managed installation binding changed.".into());
+        }
+        let original=asset_name.as_deref().ok_or("Missing reviewed managed asset name.")?;
+        let reviewed_url=asset_url.as_deref().ok_or("Missing reviewed managed asset endpoint.")?;
+        let published=crate::normalize_expected_sha256(expected_sha256)?;
+        let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing managed checksum.")?;
+        let cached_name=archive.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached asset name.")?;
+        let lower=original.to_ascii_lowercase();
+        let extension=row["assetExtension"].as_str().filter(|v|!v.is_empty()).unwrap_or(if cfg!(target_os="linux"){".appimage"}else{".zip"});
+        if !lower.ends_with(&extension.to_ascii_lowercase())||standalone!=(extension.eq_ignore_ascii_case(".exe")){
+            return Err("Managed asset format changed.".into());
+        }
+        crate::require_reviewed_release(&row,&version,reviewed_url,original,published.as_deref(),historical)?;
+        crate::require_cached_asset_binding(&cache,cached_name,&source_id,reviewed_url,original,published.as_deref(),&digest)?;
+        // Keep the verified file handle alive through the worker's independent checksum check.
+        let (_, _verified_handle)=crate::verify_cached_installer(&cache,&archive,&digest)?;
+        let signature=crate::signature::inspect(&archive);
+        if signature.status==crate::signature::Status::Invalid{return Err("Managed asset signature is invalid.".into());}
         #[cfg(windows)]
         if standalone{
-            let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
-            let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-            let mut rows=root["sources"].as_array().ok_or("Invalid catalog.")?.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str()));
-            let row=rows.next().ok_or("Tracked source unavailable.")?;
             let name=executable.as_deref().ok_or("A stable executable filename is required.")?;
-            if rows.next().is_some()||row["url"].as_str()!=Some(source_url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["assetExtension"].as_str()!=Some(".exe")||row["portableExecutable"].as_str()!=Some(name)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null(){return Err("Standalone EXE requires an explicit current managed catalog binding.".into());}
-            let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing executable checksum.")?;
-            if crate::file_digest(&archive)?!=digest{return Err("Standalone EXE checksum mismatch.".into());}
-            let original=asset_name.as_deref().ok_or("Missing reviewed standalone asset name.")?;
-            let reviewed_url=asset_url.as_deref().ok_or("Missing reviewed standalone download endpoint.")?;
-            let parsed=reqwest::Url::parse(reviewed_url).map_err(|_|"Invalid reviewed standalone download endpoint.")?;
-            if parsed.scheme()!="https"||!parsed.username().is_empty()||parsed.password().is_some()||parsed.fragment().is_some(){return Err("Invalid reviewed standalone download endpoint.".into());}
-            let published=crate::normalize_expected_sha256(expected_sha256.clone())?;
-            if published.as_ref().is_some_and(|v|v!=&digest){return Err("Published standalone checksum changed.".into());}
-            if row["version"].as_str()==Some(version.as_str()){
-                if row["assetName"].as_str()!=Some(original)||row["assetUrl"].as_str()!=Some(reviewed_url)||crate::normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?!=published{
-                    return Err("Reviewed standalone asset changed.".into());
-                }
-            }
-            let expected_name=crate::verified_cache_name(reviewed_url,original,published.as_deref().unwrap_or("unverified"),Some(source_id.as_str()))?;
-            if archive.file_name().and_then(|v|v.to_str())!=Some(expected_name.as_str()){return Err("Standalone cache path does not match the reviewed release.".into());}
             crate::installer_location::validate_standalone_exe(&archive,original)?;
             crate::installer_location::validate_standalone_exe(&archive,name)?;
-            if crate::signature::inspect(&archive).status==crate::signature::Status::Invalid{return Err("Standalone executable signature is invalid.".into());}
-            if crate::file_digest(&archive)?!=digest{return Err("Standalone executable changed during verification.".into());}
         }
         if let Some(from)=automatic_from.as_deref(){
             if repair==Some(true){return Err("Automatic repair is not authorized.".into());}
             let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
             let allow=crate::automatic_updates::authorize(config,&req)?;
-            let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing published checksum.")?;
-            if crate::file_digest(&archive)?!=digest{return Err("Automatic package checksum mismatch.".into());}
-            let signature=crate::signature::inspect(&archive);
             crate::automatic_updates::require_signature(allow,&signature)?;
             let current=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
             if current.version.as_deref()!=Some(from)||current.executable.is_none(){return Err("Installed version changed; manual review required.".into());}
@@ -415,6 +412,12 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
             let latest_allow=crate::automatic_updates::authorize(config,&req)?;
             crate::automatic_updates::require_signature(latest_allow,&signature)?;
         }
+        let latest=crate::tracked_authority::source(config,&source_id)?;
+        for field in ["url","portableDirectory","portableExecutable","assetExtension","assetArchitecture","assetPattern","assetPatternMode","privateProvider","updateAuthority","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","appIdentifier","packageIdentity","trackingOnly"]{
+            if latest[field]!=row[field]{return Err("Managed installation configuration changed.".into());}
+        }
+        crate::require_reviewed_release(&latest,&version,reviewed_url,original,published.as_deref(),historical)?;
+        if crate::file_digest(&archive)?!=digest{return Err("Managed asset changed during verification.".into());}
         run_locked(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
             "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from,"standaloneExe":standalone

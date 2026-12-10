@@ -485,31 +485,58 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
 }
 
 #[tauri::command]
-async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String, source_id:String,source_url:String,asset_url:String,file_name:String,expected_sha256:Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256,source_id,source_url,asset_url,file_name,expected_sha256))
+async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String, source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical.unwrap_or(false)))
         .await.map_err(|_|"Installer launch worker failed.".to_owned())?
 }
 
-fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str)->Result<(),String>{
+// Every install route uses the same reviewed release and cache identity contract.
+fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:bool)->Result<(),String>{
+    let tag=version;
+    if version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control)||
+        row["pinnedVersion"].as_str().is_some_and(|pin|pin!=tag)||
+        row["skippedVersion"].as_str().is_some_and(|skip|version_semantics::equivalent(skip,tag))||
+        row["skippedVersions"].as_array().is_some_and(|values|values.iter().any(|v|v.as_str()==Some(tag))){
+        return Err("The reviewed release is blocked by the current version policy.".into());
+    }
+    parse_https_url(asset_url,"The reviewed asset requires HTTPS.")?;
+    if !historical || row["version"].as_str()==Some(version){
+        if row["releaseCheckSucceeded"].as_bool()==Some(false)||row["version"].as_str()!=Some(version)||
+            row["assetUrl"].as_str()!=Some(asset_url)||row["assetName"].as_str()!=Some(file_name)||
+            normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?.as_deref()!=expected||
+            row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false){
+            return Err("Reviewed release asset changed or failed verification.".into());
+        }
+    }
+    Ok(())
+}
+fn require_cached_asset_binding(cache:&Path,name:&str,source_id:&str,asset_url:&str,file_name:&str,expected:Option<&str>,actual_sha256:&str)->Result<(),String>{
+    let actual=normalize_expected_sha256(Some(actual_sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+    if expected.is_some_and(|digest|digest!=actual.as_str()){return Err("Published SHA-256 verification failed.".into());}
+    let key=verified_cache_name(asset_url,file_name,expected.unwrap_or("unverified"),Some(source_id))?;
+    if key!=name||load_download_meta(cache,name).and_then(|m|m.source_id).as_deref()!=Some(source_id){
+        return Err("Cached installer belongs to a different or unbound release asset. Download it again.".into());
+    }
+    Ok(())
+}
+fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str,historical:bool)->Result<(),String>{
     let row=tracked_authority::source(config,source_id)?;
     tracked_authority::direct(&row)?;
     if row["url"].as_str()!=Some(source_url){return Err("Reviewed repository binding changed.".into());}
     let expected=normalize_expected_sha256(expected_sha256)?;
-    let actual=normalize_expected_sha256(Some(actual_sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
-    if expected.as_ref().is_some_and(|digest|digest!=&actual){return Err("Published SHA-256 verification failed.".into());}
-    let key=verified_cache_name(asset_url,file_name,expected.as_deref().unwrap_or("unverified"),Some(source_id))?;
-    if key!=name||load_download_meta(cache,name).and_then(|m|m.source_id).as_deref()!=Some(source_id){return Err("Cached installer belongs to a different or unbound release asset. Download it again.".into());}
-    Ok(())
+    require_reviewed_release(&row,version,asset_url,file_name,expected.as_deref(),historical)?;
+    require_cached_asset_binding(cache,name,source_id,asset_url,file_name,expected.as_deref(),actual_sha256)
 }
-fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,asset_url:String,file_name:String,expected_sha256:Option<String>)->Result<(),String>{
+fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:bool)->Result<(),String>{
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
     let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
     let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached installer name.")?;
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&asset_url,&file_name,expected_sha256,&sha256)?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,historical)?;
     signature::require_not_invalid(&installer)?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,historical)?;
     #[cfg(unix)]
     if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
     #[cfg(target_os = "linux")]
@@ -1944,6 +1971,28 @@ mod tests {
         assert_eq!(meta.source_id, None);
     }
 
+    #[test]
+    fn current_and_historical_assets_require_current_version_policy_and_exact_cache_binding(){
+        let digest="a".repeat(64);
+        let row=serde_json::json!({"version":"2","assetUrl":"https://example.com/app.zip","assetName":"app.zip","sha256":digest,"releaseCheckSucceeded":true});
+        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",Some(&digest),false).is_ok());
+        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,false).is_err());
+        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,true).is_ok());
+        assert!(require_reviewed_release(&row,"2","https://example.com/other.zip","app.zip",Some(&digest),false).is_err());
+        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",None,false).is_err());
+        for patch in [serde_json::json!({"pinnedVersion":"3"}),serde_json::json!({"skippedVersions":["1"]}),serde_json::json!({"skippedVersion":"v1.0"})]{
+            let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(require_reviewed_release(&denied,"1","https://example.com/old.zip","old.zip",None,true).is_err());
+        }
+        let directory=temporary_cache_directory("binding");
+        let name=verified_cache_name("https://example.com/app.zip","app.zip",&digest,Some("source-1")).unwrap();
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
+        write_download_meta(&directory,&name,"source-1");
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_ok());
+        assert!(require_cached_asset_binding(&directory,&name,"source-2","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&"b".repeat(64)).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn removes_the_previous_installer_of_the_same_source() {
         let directory = temporary_cache_directory("cache-source");
