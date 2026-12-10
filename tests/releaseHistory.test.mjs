@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchHistoryPage, historicalSource, parseRepositorySearch, searchEnabled, searchMode } from "../src/lib/releaseHistory.ts";
+import { fetchHistoryPage, fetchHistoryTag, historicalSource, parseRepositorySearch, searchEnabled, searchMode } from "../src/lib/releaseHistory.ts";
 const platform={os:"windows",arch:"x86_64"};
 const source={id:"app",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v3",assetName:"b-win-x64.exe",assetUrl:"https://github.com/a/b/releases/download/v3/b.exe",checkedAt:"",error:""};
 const asset={name:"b-win-x64.exe",browser_download_url:"https://github.com/a/b/releases/download/v2/b.exe"};
@@ -70,4 +70,20 @@ test("private history also rejects duplicate browser URLs with different API ide
   const first={...asset,apiUrl:"https://api.github.com/repos/a/b/releases/assets/1"};
   const second={...first,name:"other-win-x64.exe",apiUrl:"https://api.github.com/repos/a/b/releases/assets/2"};
   assert.equal(historicalSource(privateSource,{...release,assets:[first,second]},first,platform),undefined);
+});
+
+test("exact release lookup fetches one tag and refuses substituted or ambiguous payloads",async()=>{
+  let calls=0;
+  const exact={...release,tag_name:"release/v2+test"};
+  const result=await fetchHistoryTag(source,platform,exact.tag_name,async urls=>{
+    calls++;assert.deepEqual(urls,["https://api.github.com/repos/a/b/releases/tags/release%2Fv2%2Btest"]);
+    return {payload:exact,hasNext:true,fetchedAt:42,cached:false};
+  });
+  assert.equal(calls,1);assert.equal(result.entries[0].release.tag_name,exact.tag_name);assert.equal(result.hasNext,false);
+  for(const payload of [release,[exact],{...exact,draft:true}]){
+    await assert.rejects(fetchHistoryTag(source,platform,exact.tag_name,async()=>({payload,hasNext:false,fetchedAt:1,cached:false})));
+  }
+  for(const tag of ["","..",".","v2\n","x".repeat(1025)]){
+    await assert.rejects(fetchHistoryTag(source,platform,tag,async()=>{assert.fail("invalid tag must not fetch");}));
+  }
 });

@@ -864,6 +864,9 @@
   },
   "history": {
     "heading": "Release history",
+    "exactTag": "Exact release tag",
+    "findExact": "Find release",
+    "browse": "Browse release history",
     "unsupported": "This provider does not support paginated release history.",
     "hint": "Only the requested page is loaded. Select a compatible asset to install a specific release.",
     "noReleases": "No published tagged releases on this page.",

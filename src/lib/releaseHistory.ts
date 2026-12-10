@@ -90,6 +90,23 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
   return {entries,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
     fetchedAt:response.fetchedAt,cached:response.cached};
 }
+/** Exact lookup uses a single provider endpoint, never a full history scan. */
+export function validReviewTag(tag:unknown):tag is string{
+  if(typeof tag!=="string"||!tag.trim()||tag==="."||tag===".."||/[\x00-\x1f\x7f-\x9f]/.test(tag)||new TextEncoder().encode(tag).length>1024)return false;
+  try{encodeURIComponent(tag);return true;}catch{return false;}
+}
+export async function fetchHistoryTag(source:TrackedSource,platform:Platform,tag:string,
+  fetchPage:(urls:string[])=>Promise<ProviderPage>):Promise<HistoryPage>{
+  if(!validReviewTag(tag))throw Error("Invalid exact release tag.");
+  const {provider,reference}=resolveProvider(source.url,source.privateProvider);
+  if(!provider.releaseByTagApiUrls)throw Error("This provider does not implement exact release lookup.");
+  const response=await fetchPage(provider.releaseByTagApiUrls(reference,tag));
+  if(!record(response.payload)||response.payload.draft===true)throw Error("Exact published release was not returned.");
+  const release=provider.normalize(response.payload);
+  if(release.draft||release.tag_name!==tag)throw Error("Exact published release was not returned.");
+  return {entries:[{release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}],
+    hasNext:false,fetchedAt:response.fetchedAt,cached:response.cached};
+}
 export function historicalSource(source: TrackedSource, release: Release, asset: ReleaseAsset, platform: Platform): TrackedSource | undefined {
   if (!validVersionIdentity(release.tag_name) || release.draft ||
       !compatibleHistoryAssets(source,release,platform).some(candidate => candidate.name === asset.name &&
