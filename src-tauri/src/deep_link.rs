@@ -1,9 +1,10 @@
 use std::{collections::VecDeque, sync::Mutex};
 use serde::Serialize;
 use tauri::{Emitter, Manager, Runtime};
-use crate::external::{parse_uri, Action};
+use crate::external::{parse_uri, Action, Kind};
 
 const MAX_PENDING: usize = 128;
+const RESERVED_CONTROLS:usize=8;
 const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Clone)]
@@ -11,25 +12,32 @@ const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 pub struct PendingAction { pub delivery_id: u64, pub action: Action }
 
 #[derive(Default)]
-struct Queue { entries: VecDeque<PendingAction>, next: u64, bytes: usize }
+struct Queue { entries: VecDeque<PendingAction>, controls:VecDeque<PendingAction>, next: u64, bytes: usize }
 
 impl Queue {
     fn push(&mut self, action: Action) -> Result<(), String> {
         let size = action.payload.as_ref().map_or(0, String::len);
-        if self.entries.len() >= MAX_PENDING || self.bytes.saturating_add(size) > MAX_QUEUED_BYTES {
+        let control=matches!(action.kind,Kind::QueueReview|Kind::QueuePause|Kind::QueueResume|Kind::QueueCancel|Kind::QueueSkip);
+        if self.entries.len()+self.controls.len()>=MAX_PENDING||
+            (!control&&self.entries.len()>=MAX_PENDING-RESERVED_CONTROLS)||
+            self.bytes.saturating_add(size)>MAX_QUEUED_BYTES {
+
             return Err("External command queue is full.".into());
         }
         self.next = self.next.checked_add(1).ok_or("External command sequence exhausted.")?;
         self.bytes += size;
-        self.entries.push_back(PendingAction { delivery_id: self.next, action });
+        let entry=PendingAction { delivery_id: self.next, action };
+        if control{self.controls.push_back(entry);}else{self.entries.push_back(entry);}
         Ok(())
     }
-    fn peek(&self) -> Option<PendingAction> { self.entries.front().cloned() }
+    fn peek(&self) -> Option<PendingAction> { self.controls.front().or_else(||self.entries.front()).cloned() }
     fn ack(&mut self, id: u64) -> bool {
-        if self.entries.front().is_none_or(|entry| entry.delivery_id != id) { return false; }
-        if let Some(entry) = self.entries.pop_front() {
-            self.bytes -= entry.action.payload.as_ref().map_or(0, String::len);
-        }
+        // A control can arrive after an ordinary request was dispatched.
+        // Ack only the head of its own lane, without reordering either lane.
+        let entry=if self.controls.front().is_some_and(|entry|entry.delivery_id==id){self.controls.pop_front()}
+            else if self.entries.front().is_some_and(|entry|entry.delivery_id==id){self.entries.pop_front()}
+            else{return false;};
+        if let Some(entry)=entry{self.bytes-=entry.action.payload.as_ref().map_or(0,String::len);}
         true
     }
 }
@@ -68,7 +76,6 @@ pub fn handle_urls<R: Runtime>(app: &tauri::AppHandle<R>, urls: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::external::Kind;
     #[test]
     fn queue_peek_ack_is_ordered_and_repeated_commands_are_distinct() {
         let mut q = Queue::default();
@@ -85,12 +92,30 @@ mod tests {
         assert!(q.peek().is_none());
     }
     #[test]
+    fn controls_bypass_blocked_normal_requests_but_preserve_lane_order(){
+        let mut q=Queue::default();
+        q.push(Action::new(Kind::Open,None).unwrap()).unwrap();
+        let in_flight=q.peek().unwrap().delivery_id;
+        q.push(Action::new(Kind::Add,None).unwrap()).unwrap();
+        q.push(Action::new(Kind::QueueResume,None).unwrap()).unwrap();
+        q.push(Action::new(Kind::QueueCancel,None).unwrap()).unwrap();
+        assert_eq!(q.peek().unwrap().action.kind,Kind::QueueResume);
+        assert!(!q.ack(in_flight+3));
+        assert!(q.ack(in_flight)); // ordinary operation already in flight
+        assert_eq!(q.peek().unwrap().delivery_id,in_flight+2);
+        assert!(q.ack(in_flight+2));
+        assert_eq!(q.peek().unwrap().action.kind,Kind::QueueCancel);
+        assert!(q.ack(in_flight+3));
+        assert_eq!(q.peek().unwrap().action.kind,Kind::Add);
+    }
+    #[test]
     fn queue_bounded_and_recovers_capacity() {
         let mut q = Queue::default();
-        for _ in 0..MAX_PENDING { q.push(Action::new(Kind::Open,None).unwrap()).unwrap(); }
+        for _ in 0..MAX_PENDING-RESERVED_CONTROLS { q.push(Action::new(Kind::Open,None).unwrap()).unwrap(); }
         assert!(q.push(Action::new(Kind::Open,None).unwrap()).is_err());
-        let id = q.peek().unwrap().delivery_id;
-        assert!(q.ack(id));
-        assert!(q.push(Action::new(Kind::Open,None).unwrap()).is_ok());
+        for _ in 0..RESERVED_CONTROLS{q.push(Action::new(Kind::QueueResume,None).unwrap()).unwrap();}
+        assert!(q.push(Action::new(Kind::QueueResume,None).unwrap()).is_err());
+        let id=q.peek().unwrap().delivery_id;assert!(q.ack(id));
+        assert!(q.push(Action::new(Kind::QueueResume,None).unwrap()).is_ok());
     }
 }

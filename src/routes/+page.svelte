@@ -361,13 +361,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let prefetching = $state(false);
   function automaticPreference(source:TrackedSource){return automaticConsent(getSettings().plugins.automaticUpdates,source);}
   async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
-    if(anyOperationInFlight()||scheduledCheckRunning||!installedSourceIsCurrent(source))return;
+    if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
+    const binding=executionBinding(source);
     if(enabled&&!await requestConfirm(t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm"),{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
-    if(anyOperationInFlight()||scheduledCheckRunning||!installedSourceIsCurrent(source))return;
+    if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
     try{
       await updateSettings(current=>{
         const item=current.sources.find(item=>item.id===source.id);
-        if(!item||installedSignature(item)!==installedSignature(source)||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
+        if(!item||executionBinding(item)!==binding||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
         return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,allowUnsigned)}};
       });
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
@@ -442,7 +443,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let showActionsSheet = $state(false);
   let batchBusy=$state(false);
   async function runSelectedBatch(action:()=>Promise<void>):Promise<void>{
-    if(batchBusy||anyOperationInFlight()||scheduledCheckRunning)return;
+    if(batchBusy||weeklyRunning||anyOperationInFlight()||scheduledCheckRunning)return;
     batchBusy=true;
     try{await action();}
     catch(error){showSnackbar(messageOf(error),6000,"error");}
@@ -1117,7 +1118,7 @@ const downloadStatusLabel = $derived(
       else cancelUpdateAll();
       return true;
     }
-    if (adding || batchBusy || scheduledCheckRunning || anyOperationInFlight() || launchingApp) return false;
+    if (adding || batchBusy || weeklyRunning || scheduledCheckRunning || anyOperationInFlight() || launchingApp) return false;
     if (action.kind === "open") return true;
     if (!isSettingsFileValid()) {
       showSnackbar(t("external.invalidCatalog"), 6000, "error");
@@ -1343,7 +1344,7 @@ const downloadStatusLabel = $derived(
   });
 
   $effect(() => {
-    if (ready && !removeConfirmOpen && (updateAllInProgress&&updateAllProgress || !adding && !batchBusy && !scheduledCheckRunning && !anyOperationInFlight() && !launchingApp)) notifyExternalReady();
+    if (ready && !removeConfirmOpen && (updateAllInProgress&&updateAllProgress || !adding && !batchBusy && !weeklyRunning && !scheduledCheckRunning && !anyOperationInFlight() && !launchingApp)) notifyExternalReady();
   });
 
   onMount(() => {
@@ -1537,7 +1538,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
-    if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
+    if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
     catalogMutationInProgress=true;
     try{await persistSources(true);const result=await mutate();
       // Structural commits are authoritative. Rehydrate the visible catalog

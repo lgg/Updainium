@@ -23,49 +23,7 @@ export function dispatchToLibrary(action: ExternalAction): Promise<boolean> {
   return handler?.(action) ?? Promise.resolve(false);
 }
 
-export function createExternalConsumer(deps: {
-  peek: () => Promise<PendingAction | null>;
-  ack: (id: number) => Promise<void>;
-  dispatch: Handler;
-  onError: (error: unknown) => void;
-}) {
-  let running: Promise<void> | undefined;
-  let requested = false;
-  let stopped = false;
-  let handledId: number | undefined;
-  async function drain(): Promise<void> {
-    try {
-      while (requested && !stopped) {
-        requested = false;
-        while (!stopped) {
-          const pending = await deps.peek();
-          if (!pending || stopped) break;
-          if (handledId !== pending.deliveryId) {
-            if (!(await deps.dispatch(pending.action))) break;
-            handledId = pending.deliveryId;
-          }
-          await deps.ack(pending.deliveryId);
-          handledId = undefined;
-        }
-      }
-    } catch (error) {
-      requested = false;
-      deps.onError(error);
-    }
-  }
-  function wake(): Promise<void> {
-    if (stopped) return Promise.resolve();
-    requested = true;
-    if (!running) {
-      running = Promise.resolve().then(drain).finally(() => {
-        running = undefined;
-        if (requested && !stopped) void wake();
-      });
-    }
-    return running;
-  }
-  return { wake, stop: () => { stopped = true; } };
-}
+export {createExternalConsumer} from "./externalConsumer.ts";
 
 export function externalImportUrls(action: ExternalAction): string[] {
   if (action.kind !== "app" && action.kind !== "apps") throw Error("Not an import action.");
