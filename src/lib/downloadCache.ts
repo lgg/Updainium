@@ -24,7 +24,7 @@ export function failedCache(computed?:unknown):CacheFields{
 }
 export function downloadedCache(source:CacheFields&{sha256?:string},value:unknown):{ok:boolean;fields:CacheFields}{
   const artifact=value&&typeof value==="object"?value as Partial<DownloadedArtifact>:{};
-  const expected=source.sha256?.replace(/^sha256:/i,"").toLowerCase();
+  const expected=typeof source.sha256==="string"?source.sha256.replace(/^sha256:/i,"").toLowerCase():undefined;
   // An explicitly supplied but malformed checksum is not an unsigned release.
   const invalidExpected=source.sha256!==undefined&&!digest(expected);
   if(invalidExpected||typeof artifact.path!=="string"||!artifact.path.trim()||artifact.path.length>4096||/[\u0000-\u001f]/.test(artifact.path)||
@@ -35,4 +35,22 @@ export function downloadedCache(source:CacheFields&{sha256?:string},value:unknow
   const normalized=artifact.sha256.toLowerCase();
   const same=source.downloadPath===artifact.path&&source.downloadedSha256?.toLowerCase()===normalized;
   return {ok:true,fields:{downloadPath:artifact.path,downloadedSha256:normalized,hashVerified:expected?true:undefined,verificationStatus:expected?"verified":"unavailable",signatureStatus:same?source.signatureStatus:"unavailable",signatureIdentity:same?source.signatureIdentity:undefined}};
+}
+
+/** A local hash is evidence about the reviewed cache, not a new download.
+ * Unsigned cached bytes that changed must be downloaded again. */
+export function recheckedCache(source:CacheFields&{sha256?:string},computed:unknown):{ok:boolean;fields:CacheFields}{
+  if(!digest(computed)||source.downloadedSha256!==undefined&&
+     (!digest(source.downloadedSha256)||source.downloadedSha256.toLowerCase()!==computed.toLowerCase())){
+    return {ok:false,fields:failedCache(computed)};
+  }
+  return downloadedCache(source,{path:source.downloadPath,sha256:computed,verified:true});
+}
+/** An unavailable check must not keep presenting previously verified evidence. */
+export function uncheckedCache(source:CacheFields):CacheFields{
+  return {...cacheFields(source),hashVerified:undefined,verificationStatus:"pending",signatureStatus:"unavailable",signatureIdentity:undefined};
+}
+export function downloadVerificationFailure(message:string):CacheFields|undefined{
+  const match=message.match(/failed SHA-256 verification\. Expected [a-f0-9]{64}, got ([a-f0-9]{64})\./i);
+  return match?failedCache(match[1]):undefined;
 }

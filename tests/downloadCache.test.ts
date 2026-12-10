@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {downloadedCache,failedCache,mergeDownloadCache,type CacheFields} from "../src/lib/downloadCache.ts";
+import {downloadedCache,failedCache,mergeDownloadCache,recheckedCache,uncheckedCache,downloadVerificationFailure,type CacheFields} from "../src/lib/downloadCache.ts";
 const digest="a".repeat(64);
 const prior:CacheFields={downloadPath:"/cache/old",downloadedSha256:digest,hashVerified:true,verificationStatus:"verified",signatureStatus:"valid",signatureIdentity:"publisher"};
 test("unchanged or failed-before-transfer result preserves existing evidence",()=>{
@@ -40,4 +40,23 @@ test("an explicitly malformed published checksum cannot be downgraded to unavail
 
 test("a trailing line break is not part of a valid artifact digest",()=>{
  assert.equal(downloadedCache(prior,{path:"/cache/new",sha256:digest+"\n",verified:true}).ok,false);
+});
+
+test("rechecking unsigned cache never accepts changed bytes as fresh evidence",()=>{
+ const valid=recheckedCache(prior,digest.toUpperCase());
+ assert.equal(valid.ok,true);assert.equal(valid.fields.verificationStatus,"unavailable");
+ for(const computed of ["b".repeat(64),"invalid",null]){
+  const result=recheckedCache(prior,computed);
+  assert.equal(result.ok,false);assert.equal(result.fields.downloadPath,undefined);
+  assert.equal(result.fields.signatureIdentity,undefined);
+ }
+ assert.equal(recheckedCache({...prior,sha256:digest},"b".repeat(64)).ok,false);
+});
+test("failed local checks clear stale verification without erasing retry path",()=>{
+ const pending=uncheckedCache(prior);
+ assert.equal(pending.downloadPath,prior.downloadPath);assert.equal(pending.hashVerified,undefined);
+ assert.equal(pending.verificationStatus,"pending");assert.equal(pending.signatureIdentity,undefined);
+ assert.equal(mergeDownloadCache({...prior,downloadPath:"/cache/new"},prior,pending).downloadPath,"/cache/new");
+ assert.equal(downloadVerificationFailure("network timeout"),undefined);
+ assert.equal(downloadVerificationFailure("Download failed SHA-256 verification. Expected "+digest+", got "+"b".repeat(64)+".")?.downloadedSha256,"b".repeat(64));
 });

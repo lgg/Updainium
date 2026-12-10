@@ -69,7 +69,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { createDownloadManager, type DownloadResult, type DownloadStatus } from "#lib/downloadFlow";
-  import {mergeDownloadCache,downloadedCache} from "#lib/downloadCache";
+  import {mergeDownloadCache,downloadedCache,recheckedCache,uncheckedCache,downloadVerificationFailure,cacheFields,type CacheFields} from "#lib/downloadCache";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
@@ -2740,37 +2740,53 @@ const downloadStatusLabel = $derived(
     if (weeklyRunning||scheduledCheckRunning||!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight() || verifying) return;
     verifying = source.id;
     delete signatureReports[source.id];
-    sources = sources.map(item=>sameReleaseAsset(item,source)?{...item,error:""}:item);
+    const binding=executionBinding(source),policy=signaturePolicy(source);
+    let reviewed=cacheFields(source);
+    const matches=(item:TrackedSource)=>!pageDisposed&&sameReleaseAsset(item,source)&&executionBinding(item)===binding&&item.releaseCheckSucceeded!==false;
+    const cacheMatches=(item:TrackedSource,fields:CacheFields)=>JSON.stringify(cacheFields(item))===JSON.stringify(cacheFields(fields));
+    const current=()=>sources.find(item=>matches(item)&&cacheMatches(item,reviewed));
+    const publish=async(fields:CacheFields)=>{
+      if(!current())return false;
+      sources=sources.map(item=>matches(item)?mergeDownloadCache(item,reviewed,fields):item);
+      reviewed=cacheFields(fields);
+      await persistSources(true);
+      return Boolean(current());
+    };
+    sources = sources.map(item=>matches(item)?{...item,error:""}:item);
+    let checkingCache=false;
     try {
       await persistSources(true);
-      if(!sources.some(item=>sameReleaseAsset(item,source)&&item.releaseCheckSucceeded!==false))throw Error(t("operations.notCompleted"));
-      let path=source.downloadPath,actual:string;
-      if(path){
-        actual=await invoke<string>("hash_cached_release_asset",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null});
+      if(!current())throw Error(t("operations.notCompleted"));
+      let evidence:ReturnType<typeof downloadedCache>;
+      if(source.downloadPath){
+        checkingCache=true;
+        const actual=await invoke<string>("hash_cached_release_asset",{path:source.downloadPath,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null});
+        evidence=recheckedCache(source,actual);
       }else{
-        const downloaded=await invoke<{path:string;sha256:string;verified:boolean}>("download_release_asset",{
+        const downloaded=await invoke<unknown>("download_release_asset",{
           url:source.assetUrl,...privateArgs(source),fileName:source.assetName,expectedSha256:source.sha256??null,downloadId:source.id,sourceId:source.id,previousPath:null
         });
-        path=downloaded.path;actual=downloaded.sha256;
-        if(source.sha256&&!downloaded.verified)throw new Error(t("operations.cachedInstallerInvalid"));
+        evidence=downloadedCache(source,downloaded);
       }
-      if(!/^[a-f0-9]{64}$/i.test(actual))throw new Error(t("operations.cachedInstallerInvalid"));
-      const verified=Boolean(source.sha256)&&actual.toLowerCase()===source.sha256?.replace(/^sha256:/i,"").toLowerCase();
-      if(!sources.some(item=>sameReleaseAsset(item,source)))return;
-      sources=sources.map(item=>sameReleaseAsset(item,source)?{...item,downloadPath:path,downloadedSha256:actual,hashVerified:source.sha256?verified:undefined,verificationStatus:verified?"verified":source.sha256?"failed":"unavailable"}:item);
-      await persistSources();
-      if(source.sha256&&!verified){
+      checkingCache=false;
+      if(!await publish(evidence.fields))return;
+      if(!evidence.ok){
         showSnackbar(t("snackbar.checksumVerificationFailed"),6000,"error");return;
       }
-      const policy=signaturePolicy(source);
+      const path=evidence.fields.downloadPath,actual=evidence.fields.downloadedSha256;
+      if(!path||!actual||policy!==signaturePolicy(source))throw Error(t("operations.notCompleted"));
       const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:actual});
-      if(policy!==signaturePolicy(source))throw Error(t("operations.notCompleted"));
-      if(!sources.some(item=>sameReleaseAsset(item,source)&&item.downloadPath===path&&item.downloadedSha256===actual))return;
+      if(!current()||policy!==signaturePolicy(source))return;
       signatureReports[source.id]={source:{...source},path,digest:actual,report,policy};
       const blocked=report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted";
-      showSnackbar(blocked?report.detail:verified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,blocked?"error":"info");
+      showSnackbar(blocked?report.detail:evidence.fields.hashVerified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,blocked?"error":"info");
     } catch (error) {
-      if(sources.some(item=>sameReleaseAsset(item,source)))setSourceError(source.id,t("errors.couldNotVerifyApp",{error:messageOf(error)}));
+      const failure=downloadVerificationFailure(messageOf(error));
+      if(current()&&(checkingCache||failure)){
+        try{await publish(failure??uncheckedCache(reviewed));}
+        catch(saveError){showSnackbar(messageOf(saveError),6000,"error");}
+      }
+      if(current())setSourceError(source.id,t("errors.couldNotVerifyApp",{error:messageOf(error)}));
     } finally { verifying=null; }
   }
 

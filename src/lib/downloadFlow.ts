@@ -7,7 +7,7 @@ import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
 import type { ResumeSession } from "./resumeSessions.ts";
 import {TransferControls,type TransferAttempt,type TransferStatus,type NativeTransferState} from "./transferControls.ts";
-import {downloadedCache,failedCache} from "./downloadCache.ts";
+import {downloadedCache,downloadVerificationFailure} from "./downloadCache.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -413,11 +413,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           return { source: { ...working, error: t("download.cancelled") }, ok: false, error: t("download.cancelled") };
         }
 
-        const verificationFailure = message.match(
-          /failed SHA-256 verification\. Expected [a-f0-9]{64}, got ([a-f0-9]{64})\./i,
-        );
+        const verificationFailure=downloadVerificationFailure(message);
         if (verificationFailure) {
-          working={...working,...failedCache(verificationFailure[1])};
+          working={...working,...verificationFailure};
           setState(source.id, { status: "error", error: message });
           return {
             source: { ...working, error: message },

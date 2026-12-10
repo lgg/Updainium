@@ -462,7 +462,13 @@ async fn hash_cached_release_asset(app:tauri::AppHandle,path:String,url:String,f
         if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){
             return Err("Cached installer belongs to a different release asset. Download it again.".into());
         }
-        file_digest(&installer)
+        let actual=file_digest(&installer)?;
+        // Return a published mismatch for explicit failed evidence in the UI.
+        // A matching hash still requires the source-bound cache metadata.
+        if expected.as_ref().is_none_or(|value|value==&actual){
+            require_cached_asset_binding(&directory,&name,&source_id,&url,&file_name,expected.as_deref(),&actual)?;
+        }
+        Ok(actual)
     }).await.map_err(|_|"Could not verify the cached installer.".to_owned())?
 }
 
