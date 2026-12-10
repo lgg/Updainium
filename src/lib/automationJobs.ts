@@ -57,12 +57,24 @@ function slot(job:WeeklyJob,now:number,next:boolean):number{
 export function nextJobRun(job:WeeklyJob,now:number):number|undefined{
   return job.enabled?slot(job,now,true):undefined;
 }
+const jobGraceMs=(job:WeeklyJob)=>job.missed==="within-day"?24*60*60*1000:5*60*1000;
 export function dueJobSlot(job:WeeklyJob,now:number):number|undefined{
   if(!job.enabled||job.lastRun?.outcome==="running")return;
   const at=slot(job,now,false);
   if(at<job.createdAt||job.lastSlot!==undefined&&at<=job.lastSlot)return;
-  const grace=job.missed==="within-day"?24*60*60*1000:5*60*1000;
-  if(now-at>=0&&now-at<grace)return at;
+  if(now-at>=0&&now-at<jobGraceMs(job))return at;
+}
+/** Process the nearest deadline first, with stable tie-breaking. Keep the
+ * one-claim-per-tick resource bound without preferring day-long catch-ups. */
+export function nextDueJob(jobs:readonly WeeklyJob[],now:number):WeeklyJob|undefined{
+  let best:{job:WeeklyJob;slot:number;deadline:number}|undefined;
+  for(const job of jobs){
+    const slot=dueJobSlot(job,now);
+    if(slot===undefined)continue;
+    const deadline=slot+jobGraceMs(job);
+    if(!best||deadline<best.deadline||deadline===best.deadline&&(slot<best.slot||slot===best.slot&&job.id<best.job.id))best={job,slot,deadline};
+  }
+  return best?.job;
 }
 export function claimJob(raw:unknown,id:string,runId:string,now:number,manual=false):{jobs:WeeklyJob[];job:WeeklyJob}|undefined{
   const jobs=normalizeJobs(raw),job=jobs.find(j=>j.id===id);

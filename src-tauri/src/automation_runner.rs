@@ -84,12 +84,16 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result
 }
 pub(crate) fn execute(config:&Path,cache:&Path,root:&mut Value)->Result<Vec<Value>,String>{
     let mut jobs=schedule::jobs(&root["plugins"]["automationJobs"])?;
-    schedule::recover(&mut jobs);
-    root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
+    // A minute tick with no due or interrupted job is read-only. Only actual
+    // recovery and claims need durable settings writes.
+    if jobs.iter().any(|job|job.last_run.as_ref().is_some_and(|run|run.outcome=="running")){
+        schedule::recover(&mut jobs);
+        root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
+    }
     let mut results=Vec::new();
     // Bound a tick to one weekly claim, so simultaneous OS invocations cannot queue an unlimited batch.
     let now=external_store::now_ms();
-    if let Some(index)=jobs.iter().position(|job|schedule::due(job,now).is_some()){
+    if let Some(index)=schedule::next_due_index(&jobs,now){
         let run_id=format!("os-{}-{}",std::process::id(),now);
         if !schedule::claim(&mut jobs[index],&run_id,now,false){return Ok(results);}
         let job=jobs[index].clone();

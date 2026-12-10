@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";
-import {editJob,claimJob,finishJob,dueJobSlot,nextJobRun,recoverJobClaims,acquireJobExecution,normalizeJobs} from "../src/lib/automationJobs.ts";
+import {editJob,claimJob,finishJob,dueJobSlot,nextJobRun,nextDueJob,recoverJobClaims,acquireJobExecution,normalizeJobs} from "../src/lib/automationJobs.ts";
 const monday=new Date(2026,11,7,23,0,0).getTime(),target={id:"app",url:"https://github.com/a/b"};
 const settings={enabled:true,weekday:1,hour:23,minute:0,missed:"skip",install:false};
 const jobs=()=>editJob([],target,settings,monday-86400000,"job");
@@ -63,4 +63,15 @@ test("editing or re-enabling a claimed wall-clock slot never authorizes a duplic
   const moved=editJob(completed,target,{...settings,hour:22},monday,"new");
   assert.equal(moved[0].lastSlot,undefined);
   assert.equal(dueJobSlot(moved[0],monday),undefined);
+});
+
+test("due selection prioritizes expiring slots and is deterministic",()=>{
+  const base=jobs()[0],long={...base,id:"long",sourceId:"long-app",missed:"within-day"};
+  const short={...base,id:"short",sourceId:"short-app"};
+  const tie={...short,id:"aaa",sourceId:"aaa-app"};
+  assert.equal(nextDueJob([long,short],monday)?.id,"short");
+  assert.equal(nextDueJob([short,long],monday)?.id,"short");
+  assert.equal(nextDueJob([short,tie,long],monday)?.id,"aaa");
+  assert.equal(nextDueJob([long,short],monday+300000)?.id,"long");
+  assert.equal(nextDueJob([{...short,enabled:false}],monday),undefined);
 });

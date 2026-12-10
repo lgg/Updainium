@@ -1,7 +1,7 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
-  import {normalizeJobs,editJob,deleteJob,nextJobRun,dueJobSlot,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
+  import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -338,7 +338,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
       catch(error){showSnackbar(messageOf(error),6000,"error");return;}
     }
-    const due=jobs.find(job=>dueJobSlot(job,jobClock)!==undefined&&sources.some(source=>source.id===job.sourceId&&source.url===job.url));
+    const due=nextDueJob(jobs.filter(job=>sources.some(source=>source.id===job.sourceId&&source.url===job.url)),jobClock);
     if(due)await runWeeklyJob(due.id);
     else if(dueSources().length)await runUpdateCheck({notify:false});
   }

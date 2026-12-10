@@ -43,6 +43,7 @@ fn local_time(naive:NaiveDateTime)->Option<DateTime<Local>>{
         }
     }
 }
+fn grace_ms(job:&Job)->u64{if job.missed=="within-day"{86_400_000}else{300_000}}
 pub(crate) fn due(job:&Job,now:u64)->Option<u64>{
     if !job.enabled||job.last_run.as_ref().is_some_and(|r|r.outcome=="running"){return None;}
     let current=Local.timestamp_millis_opt(i64::try_from(now).ok()?).single()?;
@@ -51,8 +52,13 @@ pub(crate) fn due(job:&Job,now:u64)->Option<u64>{
     let at=local_time(date.and_hms_opt(job.hour,job.minute,0)?)?;
     let at=if at>current{local_time(date.checked_sub_days(Days::new(7))?.and_hms_opt(job.hour,job.minute,0)?)?}else{at};
     let at=u64::try_from(at.timestamp_millis()).ok()?;
-    let grace=if job.missed=="within-day"{86_400_000}else{300_000};
-    if at<job.created_at||job.last_slot.is_some_and(|v|at<=v)||now.checked_sub(at)?>=grace{return None;}Some(at)
+    if at<job.created_at||job.last_slot.is_some_and(|v|at<=v)||now.checked_sub(at)?>=grace_ms(job){return None;}Some(at)
+}
+pub(crate) fn next_due_index(jobs:&[Job],now:u64)->Option<usize>{
+    jobs.iter().enumerate().filter_map(|(index,job)|{
+        let slot=due(job,now)?;
+        Some((index,slot.saturating_add(grace_ms(job)),slot,job.id.as_str()))
+    }).min_by(|a,b|(a.1,a.2,a.3).cmp(&(b.1,b.2,b.3))).map(|row|row.0)
 }
 pub(crate) fn recover(jobs:&mut [Job]){
     for job in jobs{if let Some(run)=job.last_run.as_mut(){if run.outcome=="running"{run.outcome="interrupted".into();}}}
@@ -77,6 +83,17 @@ pub(crate) fn plan_weekly_job(raw:Value,id:String,run_id:String,now:u64,manual:b
         let mut job=Job{id:"j".into(),source_id:"a".into(),url:"https://github.com/a/b".into(),enabled:true,weekday:now.weekday().num_days_from_sunday(),hour:now.hour(),minute:now.minute(),missed:"skip".into(),install:false,created_at:ms-86_400_000,last_slot:None,last_run:None};
         assert!(claim(&mut job,"r",ms,false));assert!(!claim(&mut job,"r2",ms,false));
         recover(std::slice::from_mut(&mut job));assert_eq!(job.last_run.as_ref().unwrap().outcome,"interrupted");assert!(!claim(&mut job,"r3",ms,false));
+    }
+    #[test]fn deadline_selection_is_stable_and_prefers_expiring_slots(){
+        let now=Local::now();
+        let ms=now.timestamp_millis() as u64;
+        let short=Job{id:"short".into(),source_id:"s".into(),url:"https://github.com/a/b".into(),enabled:true,weekday:now.weekday().num_days_from_sunday(),hour:now.hour(),minute:now.minute(),missed:"skip".into(),install:false,created_at:ms-86_400_000,last_slot:None,last_run:None};
+        let long=Job{id:"long".into(),source_id:"l".into(),missed:"within-day".into(),..short.clone()};
+        let tie=Job{id:"aaa".into(),source_id:"a".into(),..short.clone()};
+        assert_eq!(next_due_index(&[long.clone(),short.clone()],ms),Some(1));
+        assert_eq!(next_due_index(&[short.clone(),long.clone()],ms),Some(0));
+        assert_eq!(next_due_index(&[short.clone(),tie,long.clone()],ms),Some(1));
+        assert_eq!(next_due_index(&[long,short],ms+300_000),Some(0));
     }
     #[test]fn rejects_duplicate_jobs_and_malformed_journal(){
         let row=serde_json::json!({"id":"j","sourceId":"a","url":"https://github.com/a/b","enabled":true,"weekday":1,"hour":23,"minute":0,"missed":"skip","install":false,"createdAt":1});
