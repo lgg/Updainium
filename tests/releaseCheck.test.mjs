@@ -376,3 +376,11 @@ test("ContextMenuManager standalone executable requires explicit managed selecti
  const setup={...asset,name:"ContextMenuManager-setup.exe",browser_download_url:asset.browser_download_url.replace("ContextMenuManager.exe","ContextMenuManager-setup.exe")};
  assert.equal(selectReleaseAsset({...source,assetExtension:".exe",portableExecutable:"ContextMenuManager.exe"},[setup],windows),undefined);
 });
+
+test("shared built-in selection fixtures match GUI fallback",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const {selectCompatibleRelease}=await import("../src/lib/releaseCheck.ts");
+ const {normalizeRelease}=await import("../src/lib/providers/shared.ts");
+ const fixtures=JSON.parse(readFileSync(new URL("./fixtures/builtin-release-selection.json",import.meta.url),"utf8"));
+ for(const c of fixtures){const selected=selectCompatibleRelease(c.payload,c.source.updateChannel??"stable",normalizeRelease,c.source,c.platform);assert.equal(selected.release.tag_name,c.tag,c.name);assert.equal(selected.asset?.name??null,c.asset,c.name);}
+});

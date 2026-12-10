@@ -35,6 +35,11 @@ fn plugins_may_override(directory:&Path)->bool{
         Err(e)=>e.kind()!=std::io::ErrorKind::NotFound,
     }
 }
+fn direct_identity(row:&Value)->Option<String>{
+    let url=crate::external::repository_url(row["url"].as_str()?).ok()?;
+    let key=url.as_str().trim_end_matches('/').to_owned();
+    Some(if url.host_str()==Some("github.com"){key.to_ascii_lowercase()}else{key})
+}
 fn failed_direct(row:&mut Value,id:&str,reason:&str)->Value{
     row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
     row["releaseCheckSucceeded"]=json!(false);
@@ -50,10 +55,11 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let observation=match observed{
         Ok(Ok(value))=>value,_=>return (true,failed_direct(row,id,"direct-release-incomplete")),
     };
-    let installed=if let Some(directory)=row["portableDirectory"].as_str(){
+    let release_now=external_store::now_ms();
+    let installed=if Instant::now()>=deadline{Err("Check deadline exceeded.".into())}else if let Some(directory)=row["portableDirectory"].as_str(){
         match row["url"].as_str(){Some(url)=>crate::portable::installed_version(directory,id,url),None=>Err("Missing repository identity.".into())}
     }else if row["installedVersionSource"].as_str()==Some("manual"){
-        Ok(row["lastKnownInstalledVersion"].as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned))
+        row["lastKnownInstalledVersion"].as_str().filter(|s|!s.trim().is_empty()).map(|s|Some(s.trim().to_owned())).ok_or_else(||"Manual installed version is missing.".to_owned())
     }else if let Some(identifier)=row["appIdentifier"].as_str(){
         crate::get_installed_app_version_inner(identifier.to_owned(),None)
     }else{Err("Installed version is not known.".into())};
@@ -66,6 +72,8 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
         row["verificationStatus"]=json!(if observation.sha256.is_some(){"pending"}else{"unavailable"});
         row["signatureStatus"]=json!("unavailable");
     }
+    row["verificationStatus"]=json!(if same&&row["hashVerified"].as_bool()==Some(true){"verified"}else if same&&row["hashVerified"].as_bool()==Some(false){"failed"}else if observation.sha256.is_some(){"pending"}else{"unavailable"});
+    if row["signatureStatus"].is_null(){row["signatureStatus"]=json!("unavailable");}
     row["version"]=json!(observation.version);
     row["releaseTag"]=json!(observation.tag);
     row["releaseDate"]=json!(observation.date);
@@ -75,6 +83,7 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     row["assetName"]=json!(observation.name);
     row["assetUrl"]=json!(observation.url);
     row["sha256"]=json!(observation.sha256);
+    for field in ["releaseTag","releaseDate","releasePageUrl","releaseNotes","releasePrerelease","sha256"]{if row[field].is_null(){row.as_object_mut().expect("validated source").remove(field);}}
     row.as_object_mut().expect("validated source").remove("normalizedVersion");
     row["releaseCheckSucceeded"]=json!(true);
     row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
@@ -90,10 +99,10 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let state=if !installed_ok||blocked{"unknown"}else if let Some(i)=installed.as_deref(){
         match version_semantics::compare(latest,i){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
     }else{"not-installed"};
-    let safe_latest=Some(latest).filter(|s|version(s));
-    let safe_installed=installed.as_deref().filter(|s|version(s));
+    let safe_latest=Some(latest).filter(|s|version(s)).map(str::to_owned);
+    let safe_installed=installed.as_deref().filter(|s|version(s)).map(str::to_owned);
     let status=if safe_latest.is_none()||installed.is_some()&&safe_installed.is_none(){"unknown"}else{state};
-    row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":now,"installedCheckedAt":if installed_ok{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
+    row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_ok{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
     (status=="unknown",json!({"id":id,"installedVersion":safe_installed,"latestVersion":safe_latest,"updateState":status,"checkedAt":now}))
 }
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
@@ -118,6 +127,10 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
         let id=sources[index]["id"].as_str().unwrap_or_default().to_owned();
         let identity=sources[index]["packageIdentity"].clone();
         if identity.is_null(){
+            let key=direct_identity(&sources[index]);
+            if key.is_some()&&sources.iter().enumerate().any(|(i,s)|i!=index&&s["packageIdentity"].is_null()&&direct_identity(s)==key){
+                partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"duplicate-direct-identity"));continue;
+            }
             let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,deadline,plugins);
             partial|=incomplete;changed=true;rows.push(status);continue;
         }

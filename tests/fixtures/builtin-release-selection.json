@@ -1,0 +1,225 @@
+[
+  {
+    "name": "standalone newest",
+    "source": {
+      "url": "https://github.com/owner/repo",
+      "portableDirectory": "C:/Apps/CMM",
+      "portableExecutable": "ContextMenuManager.exe",
+      "assetExtension": ".exe"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": [
+      {
+        "tag_name": "4.0.0.8",
+        "published_at": "2026-08-01",
+        "assets": [
+          {
+            "name": "ContextMenuManager.exe",
+            "browser_download_url": "https://example.com/ContextMenuManager.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "4.0.0.9",
+        "published_at": "2026-10-04",
+        "assets": [
+          {
+            "name": "ContextMenuManager.exe",
+            "browser_download_url": "https://example.com/ContextMenuManager.exe"
+          }
+        ]
+      }
+    ],
+    "tag": "4.0.0.9",
+    "asset": "ContextMenuManager.exe"
+  },
+  {
+    "name": "skip exact tag",
+    "source": {
+      "url": "https://github.com/owner/repo",
+      "portableDirectory": "C:/Apps/CMM",
+      "portableExecutable": "ContextMenuManager.exe",
+      "assetExtension": ".exe",
+      "skippedVersions": [
+        "4.0.0.9"
+      ]
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": [
+      {
+        "tag_name": "4.0.0.8",
+        "published_at": "2026-08-01",
+        "assets": [
+          {
+            "name": "ContextMenuManager.exe",
+            "browser_download_url": "https://example.com/ContextMenuManager.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "4.0.0.9",
+        "published_at": "2026-10-04",
+        "assets": [
+          {
+            "name": "ContextMenuManager.exe",
+            "browser_download_url": "https://example.com/ContextMenuManager.exe"
+          }
+        ]
+      }
+    ],
+    "tag": "4.0.0.8",
+    "asset": "ContextMenuManager.exe"
+  },
+  {
+    "name": "ambiguous",
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "2",
+      "published_at": "2026-10-04",
+      "assets": [
+        {
+          "name": "a.exe",
+          "browser_download_url": "https://example.com/a.exe"
+        },
+        {
+          "name": "b.exe",
+          "browser_download_url": "https://example.com/b.exe"
+        }
+      ]
+    },
+    "tag": "2",
+    "asset": null
+  },
+  {
+    "name": "architecture",
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "2",
+      "published_at": "2026-10-04",
+      "assets": [
+        {
+          "name": "app-win-arm64.exe",
+          "browser_download_url": "https://example.com/app-win-arm64.exe"
+        },
+        {
+          "name": "app-win-x64.exe",
+          "browser_download_url": "https://example.com/app-win-x64.exe"
+        },
+        {
+          "name": "app-linux-x64.exe",
+          "browser_download_url": "https://example.com/app-linux-x64.exe"
+        }
+      ]
+    },
+    "tag": "2",
+    "asset": "app-win-x64.exe"
+  },
+  {
+    "name": "explicit exact",
+    "source": {
+      "url": "https://github.com/owner/repo",
+      "assetPattern": "APP-LINUX-X64.DEB",
+      "assetPatternMode": "exact"
+    },
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "2",
+      "published_at": "2026-10-04",
+      "assets": [
+        {
+          "name": "app-linux-x64.deb",
+          "browser_download_url": "https://example.com/app-linux-x64.deb"
+        },
+        {
+          "name": "app-linux-x64-full.deb",
+          "browser_download_url": "https://example.com/app-linux-x64-full.deb"
+        }
+      ]
+    },
+    "tag": "2",
+    "asset": "app-linux-x64.deb"
+  },
+  {
+    "name": "preview priority",
+    "source": {
+      "url": "https://github.com/owner/repo",
+      "updateChannel": "pre-release"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": [
+      {
+        "tag_name": "2",
+        "published_at": "2026-11-20",
+        "assets": [
+          {
+            "name": "app.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ]
+      },
+      {
+        "tag_name": "2-beta.1",
+        "published_at": "2026-11-18",
+        "assets": [
+          {
+            "name": "app.exe",
+            "browser_download_url": "https://example.com/app.exe"
+          }
+        ],
+        "prerelease": true
+      }
+    ],
+    "tag": "2-beta.1",
+    "asset": "app.exe"
+  },
+  {
+    "name": "duplicate URL",
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "2",
+      "published_at": "2026-10-04",
+      "assets": [
+        {
+          "name": "app.exe",
+          "browser_download_url": "https://example.com/app.exe"
+        },
+        {
+          "name": "other.exe",
+          "browser_download_url": "https://example.com/app.exe"
+        }
+      ]
+    },
+    "tag": "2",
+    "asset": null
+  }
+]

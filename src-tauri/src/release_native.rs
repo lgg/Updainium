@@ -113,7 +113,8 @@ fn select_asset(assets:&[(&Asset,String)],source:&Value,os:&str,arch:&str)->Opti
     let extension=source["assetExtension"].as_str().filter(|s|!s.is_empty()).map(str::to_ascii_lowercase);
     let extension=if managed{Some(extension.unwrap_or_else(||formats(os,true)[0].to_owned()))}else{extension};
     let pattern=source["assetPattern"].as_str().filter(|s|!s.is_empty()).map(str::trim).map(str::to_ascii_lowercase);
-    let local:Vec<_>=assets.iter().enumerate().filter(|(_, (a,_))|{
+    let local:Vec<usize>=(0..assets.len()).filter(|&i|{
+        let a=assets[i].0;
         if !managed{return true;}
         let n=a.name.to_ascii_lowercase();
         let e=extension.as_deref().unwrap_or("");
@@ -121,26 +122,26 @@ fn select_asset(assets:&[(&Asset,String)],source:&Value,os:&str,arch:&str)->Opti
             (e!=".exe"||source["portableExecutable"].as_str().is_some_and(|s|!s.trim().is_empty())&&!any(&n,&["setup","installer","uninstaller"],Boundary::Marker)&&!installer_name(&n))
     }).collect();
     if let Some(pattern)=pattern{
-        let mut matches=local.iter().filter(|(_, (a,_))|a.name.eq_ignore_ascii_case(&pattern)&&extension.as_deref().map_or(true,|e|a.name.to_ascii_lowercase().ends_with(e))&&specificity(&a.name,selected).is_some());
-        let first=matches.next()?.0;
+        let mut matches=local.iter().copied().filter(|&i|{let a=assets[i].0;a.name.eq_ignore_ascii_case(&pattern)&&extension.as_deref().map_or(true,|e|a.name.to_ascii_lowercase().ends_with(e))&&specificity(&a.name,selected).is_some()});
+        let first=matches.next()?;
         return matches.next().is_none().then_some(first);
     }
     if managed{
-        let binary:Vec<_>=local.iter().filter(|(_, (a,_))|!any(&a.name.to_ascii_lowercase(),&["source","sources","src","debug","symbols","pdb","sdk","checksums"],Boundary::Marker)).collect();
-        let native:Vec<_>=binary.iter().filter(|(_, (a,_))|any(&a.name.to_ascii_lowercase(),os_words(os),Boundary::Marker)).collect();
+        let binary:Vec<_>=local.iter().copied().filter(|&i|!any(&assets[i].0.name.to_ascii_lowercase(),&["source","sources","src","debug","symbols","pdb","sdk","checksums"],Boundary::Marker)).collect();
+        let native:Vec<_>=binary.iter().copied().filter(|&i|any(&assets[i].0.name.to_ascii_lowercase(),os_words(os),Boundary::Marker)).collect();
         if !native.is_empty(){
-            return best(native.iter().filter_map(|(i,(a,_))|specificity(&a.name,selected).map(|s|(0,s,*i))).collect());
+            return best(native.iter().filter_map(|&i|specificity(&assets[i].0.name,selected).map(|s|(0,s,i))).collect());
         }
-        let mut compatible=binary.iter().filter(|(_, (a,_))|specificity(&a.name,selected).is_some());
-        let first=compatible.next()?.0;return compatible.next().is_none().then_some(first);
+        let mut compatible=binary.iter().copied().filter(|&i|specificity(&assets[i].0.name,selected).is_some());
+        let first=compatible.next()?;return compatible.next().is_none().then_some(first);
     }
     if let Some(extension)=extension{
-        return best(local.iter().filter_map(|(i,(a,_))|a.name.to_ascii_lowercase().ends_with(&extension).then(||specificity(&a.name,selected).map(|s|(0,s,*i))).flatten()).collect());
+        return best(local.iter().filter_map(|&i|{let a=assets[i].0;a.name.to_ascii_lowercase().ends_with(extension.as_str()).then(||specificity(&a.name,selected).map(|s|(0,s,i))).flatten()}).collect());
     }
-    let candidates:Vec<_>=local.iter().filter_map(|(i,(a,_))|{
-        let n=a.name.to_ascii_lowercase();
+    let candidates:Vec<_>=local.iter().filter_map(|&i|{
+        let n=assets[i].0.name.to_ascii_lowercase();
         if foreign(&n,os,Boundary::Word)||any(&n,&["source","sources","src","debug","symbols","pdb","sdk","checksum","checksums","sha256","sha512","signature","signatures","readme","license","changelog","notice"],Boundary::Marker){return None;}
-        specificity(&n,selected).map(|s|(*i,n,s))
+        specificity(&n,selected).map(|s|(i,n,s))
     }).collect();
     let extensions:Vec<_>=candidates.iter().filter_map(|(i,n,s)|formats(os,false).iter().position(|e|n.ends_with(*e)).map(|rank|(rank,*s,*i))).collect();
     if !extensions.is_empty(){return best(extensions);}
@@ -267,6 +268,14 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
 #[cfg(test)]mod tests{
     use super::*;
     fn app(name:&str)->Value{json!({"name":name,"browser_download_url":format!("https://example.com/{name}")})}
+    #[test]fn shared_selection_fixtures(){
+        let fixtures:Value=serde_json::from_str(include_str!("../../tests/fixtures/builtin-release-selection.json")).unwrap();
+        for c in fixtures.as_array().unwrap(){
+            let choice=select(&c["payload"],&c["source"],c["platform"]["os"].as_str().unwrap(),c["platform"]["arch"].as_str().unwrap()).unwrap().unwrap();
+            assert_eq!(choice.release.tag(),c["tag"].as_str().unwrap(),"{}",c["name"]);
+            assert_eq!(choice.asset.as_ref().map(|a|a.name.as_str()),c["asset"].as_str(),"{}",c["name"]);
+        }
+    }
     #[test]fn standalone_and_skip_policy(){
         let payload=json!([{"tag_name":"4.0.0.9","published_at":"2026-10-04T00:00:00Z","assets":[app("ContextMenuManager.exe")]},{"tag_name":"4.0.0.8","published_at":"2026-08-01T00:00:00Z","assets":[app("ContextMenuManager.exe")]}]);
         let mut source=json!({"url":"https://github.com/Jack251970/ContextMenuManager","portableDirectory":"C:/apps/cmm","portableExecutable":"ContextMenuManager.exe","assetExtension":".exe"});
