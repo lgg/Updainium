@@ -79,3 +79,11 @@ test("scheduled metadata merges against current binding without reviving removed
   assert.deepEqual(mergeScheduleRecords(attempts,[rebound,b],"notified",[{source:a,value:"v9"},{source:b,value:"v2"}]).notified,{b:"v2"});
   assert.equal(input.attempts.removed,100);
 });
+
+
+test("a clock rollback replaces a future attempt with the newly observed timestamp",()=>{
+  const source={id:"app",url:"https://github.com/a/b"};
+  const result=mergeScheduleRecords({attempts:{app:2000}},[source],"attempts",[{source,value:1000}],1000);
+  assert.deepEqual(result.attempts,{app:1000});
+  assert.equal(isUpdateCheckDue("daily",result.attempts.app,1001),false);
+});

@@ -18,7 +18,7 @@ fn history_source(row:&Value)->Option<String>{
     };
     let lower=name.to_ascii_lowercase();
     if name.is_empty()||name.encode_utf16().count()>1024||name.chars().any(|c|c.is_control())||
-        ["http:","https:","ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","bearer ","token=","secret=","password=","token:","secret:","password:"].iter().any(|part|lower.contains(part)){
+        ["http:","https:","ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","bearer ","token=","secret=","password=","token:","secret:","password:"].iter().any(|part|lower.contains(*part)){
         return None;
     }
     Some(name)
