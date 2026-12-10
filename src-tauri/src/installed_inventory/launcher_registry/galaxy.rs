@@ -77,7 +77,7 @@ impl Statement<'_>{
     }
 }
 fn equals(raw:*const c_char,value:&[u8])->bool{
-    !raw.is_null()&&unsafe{CStr::from_ptr(raw).to_bytes()==value}
+    !raw.is_null()&&unsafe{CStr::from_ptr(raw).to_bytes().eq_ignore_ascii_case(value)}
 }
 unsafe extern "C" fn authorize(_ctx:*mut c_void,action:c_int,table:*const c_char,column:*const c_char,schema:*const c_char,source:*const c_char)->c_int{
     if !source.is_null(){return 1;}
@@ -122,7 +122,7 @@ fn installed_ids(path:&Path,ctx:&Context<'_>)->Result<BTreeSet<String>,String>{
     }
     let connection=Connection{api:&api,db};
     unsafe{
-        // SQLITE_LIMIT_LENGTH / COLUMN / SQL_LENGTH.
+        // SQLITE_LIMIT_LENGTH / SQL_LENGTH / COLUMN.
         (api.limit)(db,0,32768);(api.limit)(db,1,8192);(api.limit)(db,2,128);
         (api.progress)(db,1000,Some(progress),ctx as *const Context<'_> as *mut c_void);
         if (api.authorizer)(db,Some(authorize),ptr::null_mut())!=OK{return Err("Galaxy read-only query guard unavailable.".into());}
@@ -133,7 +133,7 @@ fn installed_ids(path:&Path,ctx:&Context<'_>)->Result<BTreeSet<String>,String>{
         if !statement.next()?||statement.text(0,32)?!="table"{return Err("Unsupported Galaxy installation table.".into());}
         let sql=statement.text(1,32768)?;
         let words=sql.split_ascii_whitespace().take(2).map(str::to_ascii_uppercase).collect::<Vec<_>>();
-        if words!=["CREATE","TABLE"]||statement.next()?{return Err("Galaxy virtual/ambiguous installation tables are unsupported.".into());}
+        if words.len()!=2||words[0]!="CREATE"||words[1]!="TABLE"||statement.next()?{return Err("Galaxy virtual/ambiguous installation tables are unsupported.".into());}
     }
     let mut ids=BTreeSet::new();
     {
@@ -178,6 +178,41 @@ pub(super) fn annotate(rows:&mut [InstalledRow],ids:&BTreeSet<String>){
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn fixture(path:&Path,commands:&[&CStr]){
+        let api=Sqlite::load().expect("Windows SQLite runtime is required for native Galaxy acceptance");
+        let uri=CString::new(url::Url::from_file_path(path).unwrap().as_str()).unwrap();
+        let mut db=ptr::null_mut();
+        let code=unsafe{(api.open)(uri.as_ptr(),&mut db,0x02|0x04|0x40,ptr::null())};
+        assert_eq!(code,OK);assert!(!db.is_null());
+        let connection=Connection{api:&api,db};
+        for sql in commands{assert!(!connection.statement(sql).unwrap().next().unwrap());}
+    }
+    #[test]fn native_read_only_projection_accepts_product_id_casing_and_rejects_views(){
+        use std::{sync::atomic::AtomicBool,time::{Instant,Duration,SystemTime,UNIX_EPOCH}};
+        let root=std::env::temp_dir().join(format!("updainium-galaxy-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let flag=AtomicBool::new(false);
+        let ctx=Context{cancel:&flag,deadline:Instant::now()+Duration::from_secs(10)};
+        let database=root.join("galaxy-2.0.db");
+        fixture(&database,&[
+            c"CREATE TABLE InstalledBaseProducts(productID INTEGER, ignored TEXT)",
+            c"INSERT INTO InstalledBaseProducts VALUES(42,'not queried')",
+            c"INSERT INTO InstalledBaseProducts VALUES(42,'duplicate')",
+            c"CREATE TABLE AccountData(secret TEXT)",
+            c"INSERT INTO AccountData VALUES('not queried')",
+        ]);
+        let original=fs::read(&database).unwrap();
+        assert_eq!(installed_ids(&database,&ctx).unwrap(),BTreeSet::from(["42".into()]));
+        assert_eq!(fs::read(&database).unwrap(),original);
+        fs::write(root.join("galaxy-2.0.db-wal"),b"fixture").unwrap();
+        assert!(installed_ids(&database,&ctx).is_err());
+        fs::remove_file(root.join("galaxy-2.0.db-wal")).unwrap();
+        fs::remove_file(&database).unwrap();
+        fixture(&database,&[c"CREATE VIEW InstalledBaseProducts AS SELECT 42 AS productID"]);
+        assert!(installed_ids(&database,&ctx).is_err());
+    }
     #[test]fn only_unambiguous_registered_distribution_products_gain_galaxy_evidence(){
         let row=|id:&str,source:&str|InstalledRow{id:id.into(),name:"Fixture".into(),scope:"machine".into(),source:source.into(),version:None,path:Some("C:/Games/Fixture".into()),can_link:false,reason:None,estimated_bytes:None,install_location:None,evidence:Some("launcher-registration".into())};
         let mut rows=vec![row("42","gog-distribution"),row("43","gog-distribution"),row("43","gog-distribution"),row("42","ubisoft"),row("44","gog-distribution")];

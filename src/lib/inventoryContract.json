@@ -213,5 +213,23 @@
     "rockstar": "rockstar",
     "xbox-gdk": "xbox-gdk",
     "minecraft-java": "minecraft-java"
+  },
+  "nativeSources": {
+    "windows": {
+      "Default": "windows-registry",
+      "Registry32": "windows-registry",
+      "Registry64": "windows-registry",
+      "msix": "windows-msix",
+      "ubisoft": "ubisoft",
+      "gog-distribution": "gog-distribution",
+      "rockstar": "rockstar"
+    },
+    "macos": {
+      "bundle": "macos-bundle",
+      "system-bundle": "macos-system"
+    },
+    "linux": {
+      "desktop-entry": "linux-desktop"
+    }
   }
 }

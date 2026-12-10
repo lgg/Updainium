@@ -2,6 +2,7 @@
   import {onDestroy} from "svelte";
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
+  import {nativeInventoryAdapter} from "./nativeInventoryAdapter.ts";
   import {candidate,candidateKey,evidenceName,validEvidence,type InventoryCandidate} from "./localInventory.ts";
   let {platform,onImport}:{platform:string;onImport:(rows:InventoryCandidate[])=>Promise<void>}=$props();
   type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;installLocation?:string|null;evidence?:string|null};
@@ -19,9 +20,7 @@
       const candidates=new Map<string,InventoryCandidate|null>();
       for(const row of data.rows){
         try{
-          const adapter=platform==="linux"&&row.source==="desktop-entry"?"linux-desktop":
-            platform==="windows"?(row.source==="msix"?"windows-msix":row.source==="ubisoft"?"ubisoft":row.source==="gog-distribution"?"gog-distribution":row.source==="rockstar"?"rockstar":["Default","Registry32","Registry64"].includes(row.source)?"windows-registry":null):
-            platform==="macos"?(row.source==="system-bundle"?"macos-system":row.source==="bundle"?"macos-bundle":null):null;
+          const adapter=nativeInventoryAdapter(platform,row.source);
           if(!adapter)continue;
           const path=row.source==="msix"?row.installLocation:row.path;
           const entry=candidate({adapter,nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(path?{path}:{}),...(row.version?{build:row.version}:{}),...(validEvidence(row.evidence)?{evidence:row.evidence}:{})});
