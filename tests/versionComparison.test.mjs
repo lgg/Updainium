@@ -7,6 +7,8 @@ import {
   versionsEqual,
   isInstalledVersionCurrent,
   getReleaseChannel,
+  compareVersions,
+  hasTrackedVersionUpdate,
 } from "../src/lib/versionComparison.ts";
 
 test("extractVersionNumbers handles dotted and spaced versions", () => {
@@ -70,4 +72,22 @@ test("tracked channels permit opt-in pre-releases and ignore build metadata", as
   assert.equal(hasTrackedVersionUpdate({version:"v1.3.0-beta.1", updateChannel:"pre-release"}, "v1.2.3"), true);
   assert.equal(hasTrackedVersionUpdate({version:"v1.3.0-beta.1", updateChannel:"stable"}, "v1.2.3"), false);
   assert.equal(hasTrackedVersionUpdate({version:"v1.3.0", releaseCheckSucceeded:false}, "v1.2.3"), false);
+});
+
+test("prerelease progression follows alpha, beta, rc and stable ordering",()=>{
+  const versions=["v1.0.0-alpha.1","v1.0.0-alpha.2","v1.0.0-beta.1","v1.0.0-rc.1","v1.0.0"];
+  for(let i=1;i<versions.length;i++){
+    assert.equal(compareVersions(versions[i-1],versions[i]),-1);
+    assert.equal(compareVersions(versions[i],versions[i-1]),1);
+    assert.equal(hasTrackedVersionUpdate({version:versions[i],updateChannel:"pre-release"},versions[i-1]),true);
+  }
+  assert.equal(compareVersions("1.0.0-beta.9","1.0.0-beta.10"),-1);
+  assert.equal(compareVersions("1.0.0-beta.1","1.0.0-beta.z"),-1);
+});
+test("large numeric prerelease identifiers are not rounded into equality",()=>{
+  const left="1.0.0-beta.9007199254740992",right="1.0.0-beta.9007199254740993";
+  assert.equal(compareVersions(left,right),-1);
+  assert.equal(compareVersions(right,left),1);
+  assert.equal(versionsEqual(left,right),false);
+  assert.equal(hasTrackedVersionUpdate({version:right,updateChannel:"beta"},left),true);
 });

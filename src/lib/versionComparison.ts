@@ -82,16 +82,17 @@ function comparePrereleaseIdentifiers(left: string, right: string): number {
     const leftNumeric = /^\d+$/.test(leftPart);
     const rightNumeric = /^\d+$/.test(rightPart);
     if (leftNumeric && rightNumeric) {
-      const difference = Number(leftPart) - Number(rightPart);
-      if (difference !== 0) return difference < 0 ? -1 : 1;
+      const leftNumber = leftPart.replace(/^0+(?=\d)/, "");
+      const rightNumber = rightPart.replace(/^0+(?=\d)/, "");
+      if (leftNumber.length !== rightNumber.length) return leftNumber.length < rightNumber.length ? -1 : 1;
+      if (leftNumber !== rightNumber) return leftNumber < rightNumber ? -1 : 1;
       continue;
     }
     if (leftNumeric !== rightNumeric) {
       return leftNumeric ? -1 : 1;
     }
-    const leftRank = channelRank(normalizeChannel(leftPart));
-    const rightRank = channelRank(normalizeChannel(rightPart));
-    if (leftRank !== rightRank) return leftRank < rightRank ? -1 : 1;
+    // SemVer compares non-numeric identifiers lexically. Applying the release
+    // eligibility policy to identifier fragments would incorrectly rank alpha above beta.
     if (leftPart !== rightPart) return leftPart < rightPart ? -1 : 1;
   }
   if (leftParts.length !== rightParts.length) {
