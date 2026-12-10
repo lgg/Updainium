@@ -372,7 +372,7 @@ pub fn cancel_storage_inventory(request_id:String)->Result<bool,String>{
 }
 #[derive(Serialize,Deserialize,Clone)]
 #[serde(rename_all="camelCase")]
-pub struct CacheCandidate{file_name:String,bytes:u64,revision:String}
+pub struct CacheCandidate{file_name:String,bytes:u64,revision:String,#[serde(default)]interrupted_prefetch:bool}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete:bool}
@@ -381,6 +381,15 @@ pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete
 pub struct CleanupResult{removed:usize,freed_bytes:u64,failed:usize}
 pub(crate) fn owned_cache_name(name:&str)->bool{
     name.strip_prefix("asset-").and_then(|v|v.split_once('-')).is_some_and(|(key,tail)|key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit())&&!tail.is_empty()&&tail.len()<=160&&!tail.contains(['/', '\\'])&&!tail.chars().any(char::is_control)&&!crate::is_installer_sidecar(Path::new(name)))
+}
+// Foreground partials carry resumable validators. A hidden background
+// temporary never does and may be explicitly reclaimed after an interrupted
+// process. Never interpret an arbitrary hidden file as one of our transfers.
+fn prefetch_partial_name(name:&str)->Option<&str>{
+    name.strip_prefix('.')?.strip_suffix(".download").filter(|base|owned_cache_name(base))
+}
+fn stale_prefetch(meta:&fs::Metadata,now:std::time::SystemTime)->bool{
+    meta.modified().ok().and_then(|at|now.duration_since(at).ok()).is_some_and(|age|age>=Duration::from_secs(24*60*60))
 }
 fn revision(meta:&fs::Metadata)->Option<String>{
     let time=meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
@@ -408,11 +417,17 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         if index>=MAX_ENTRIES||Instant::now()>=deadline{result.complete=false;break;}
         let Ok(entry)=entry else{result.complete=false;continue;};
         let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
-        if !owned_cache_name(&name){continue;}
+        let interrupted=prefetch_partial_name(&name);
+        let foreground_partial=name.strip_suffix(".download").filter(|base|owned_cache_name(base));
+        if !owned_cache_name(&name)&&interrupted.is_none()&&foreground_partial.is_none(){continue;}
         let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};if !meta.is_file(){continue;}
-        if protected.contains(&name.to_lowercase())||!completed_sidecar(cache,&name,meta.len()){result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;}
+        let blocked=protected.contains(&name.to_lowercase())||if let Some(base)=interrupted{
+            protected.contains(&base.to_lowercase())||!stale_prefetch(&meta,std::time::SystemTime::now())
+        }else if foreground_partial.is_some(){true}else{!completed_sidecar(cache,&name,meta.len())};
+        if blocked{result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;}
         let Some(rev)=revision(&meta)else{result.complete=false;continue;};
-        result.entries.push(CacheCandidate{file_name:name,bytes:meta.len(),revision:rev});
+        let interrupted_prefetch=interrupted.is_some();
+        result.entries.push(CacheCandidate{file_name:name,bytes:meta.len(),revision:rev,interrupted_prefetch});
     }
     result.entries.sort_by(|a,b|b.bytes.cmp(&a.bytes).then(a.file_name.cmp(&b.file_name)));
     Ok(result)
@@ -438,15 +453,22 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
         let current:BTreeMap<_,_>=preview.entries.into_iter().map(|e|(e.file_name.clone(),e)).collect();
         let mut seen=HashSet::new();
         for e in &entries{
-            if !seen.insert(&e.file_name)||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision){return Err("Cache changed or selection is protected; nothing deleted.".into());}
+            if !seen.insert(&e.file_name)||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision&&v.interrupted_prefetch==e.interrupted_prefetch){return Err("Cache changed or selection is protected; nothing deleted.".into());}
         }
         let mut result=CleanupResult{removed:0,freed_bytes:0,failed:0};
         for e in entries{
             let path=cache.join(&e.file_name);
-            if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()==Some(e.revision.as_str())&&completed_sidecar(&cache,&e.file_name,e.bytes)&&fs::remove_file(path).is_ok(){
+            let current_rows=settings(&dir)?;
+            let protected=current_rows.iter().filter_map(|row|row["downloadPath"].as_str()).filter_map(|p|Path::new(p).file_name()?.to_str()).any(|name|name.eq_ignore_ascii_case(&e.file_name)||prefetch_partial_name(&e.file_name).is_some_and(|base|name.eq_ignore_ascii_case(base)));
+            let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&revision(&m).as_deref()==Some(e.revision.as_str())&&if e.interrupted_prefetch{
+                prefetch_partial_name(&e.file_name).is_some()&&stale_prefetch(&m,std::time::SystemTime::now())
+            }else{owned_cache_name(&e.file_name)&&completed_sidecar(&cache,&e.file_name,e.bytes)});
+            if !protected&&valid&&fs::remove_file(path).is_ok(){
                 result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);
-                let sidecar=cache.join(format!("{}.meta",e.file_name));
-                if safe_meta(&sidecar).is_ok_and(|m|m.is_file()){let _=fs::remove_file(sidecar);}
+                if !e.interrupted_prefetch{
+                    let sidecar=cache.join(format!("{}.meta",e.file_name));
+                    if safe_meta(&sidecar).is_ok_and(|m|m.is_file()){let _=fs::remove_file(sidecar);}
+                }
             }else{result.failed+=1;}
         }
         Ok(result)
@@ -454,5 +476,20 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn paths_and_cache_names_are_narrow(){for p in ["../a","C:/a","a/../b","CON.txt","a\\NUL","a/.updainium-portable.json","a/b."]{assert!(relative(p).is_err(),"{p}");}assert!(relative("bin/app.exe").is_ok());assert!(owned_cache_name(&format!("asset-{}-app.exe","a".repeat(64))));assert!(!owned_cache_name("app.exe"));assert!(!owned_cache_name(&format!("asset-{}-app.meta","a".repeat(64))));}
+#[test]fn interrupted_prefetch_is_distinct_from_resumable_foreground_data(){
+    let base=format!("asset-{}-app.zip","a".repeat(64));
+    let hidden=format!(".{base}.download");
+    assert_eq!(prefetch_partial_name(&hidden),Some(base.as_str()));
+    assert_eq!(prefetch_partial_name(&format!("{base}.download")),None);
+    for name in [".unknown.download",".asset-bad-app.zip.download",".asset-aaaa-x.meta.download"]{assert_eq!(prefetch_partial_name(name),None);}
+    let dir=std::env::temp_dir().join(format!("updainium-storage-prefetch-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(&hidden),b"partial").unwrap();
+    let meta=fs::metadata(dir.join(&hidden)).unwrap();
+    let modified=meta.modified().unwrap();
+    assert!(!stale_prefetch(&meta,modified+Duration::from_secs(23*60*60)));
+    assert!(stale_prefetch(&meta,modified+Duration::from_secs(24*60*60)));
+    fs::remove_dir_all(dir).unwrap();
+}
 #[test]fn cancellation_is_checked_before_traversal(){let flag=AtomicBool::new(true);let mut b=Budget{deadline:Instant::now()+TIMEOUT,cancel:&flag,entries:0,hashed:0};assert!(b.entry().is_err());assert!(!measure(Path::new("not-used"),&mut b).complete);}
 }

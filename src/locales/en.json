@@ -1266,7 +1266,8 @@
     "protected": "Protected known installers: {size}",
     "cleanup": "Remove selected installers",
     "confirm": "Remove {count} unreferenced cached installers ({size})? Active and recovery-related files are excluded.",
-    "cleaned": "Removed: {count} · Reclaimed: {size} · Failed: {failed}"
+    "cleaned": "Removed: {count} · Reclaimed: {size} · Failed: {failed}",
+    "interruptedPrefetch": "Interrupted background download"
   },
   "installerLocation": {
     "title": "Preferred initial installer location",
