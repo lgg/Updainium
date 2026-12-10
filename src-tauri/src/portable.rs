@@ -354,6 +354,7 @@ pub async fn portable_install(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>)->Result<PortableState,String>{
         ensure_not_current_directory(&directory)?;
+        crate::tracked_authority::managed(config,&source_id,&source_url,&directory)?;
         let cache=std::fs::canonicalize(cache).map_err(|e|e.to_string())?;
         crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
@@ -724,9 +725,12 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
 }
 
 #[tauri::command]
-pub async fn portable_rollback(directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
+pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
+        use tauri::Manager;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
         run(serde_json::json!({
             "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "snapshotId": snapshot_id, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?
         }))
@@ -734,9 +738,12 @@ pub async fn portable_rollback(directory: String, source_id: String, source_url:
 }
 
 #[tauri::command]
-pub async fn portable_uninstall(directory: String, source_id: String, source_url: String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
+pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
+        use tauri::Manager;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
         run(serde_json::json!({
             "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?
         }))

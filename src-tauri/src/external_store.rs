@@ -171,6 +171,11 @@ struct Entry {
     source_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     package_identity: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installation_origin:Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_authority:Option<String>,
+    lifecycle_allowed:bool,
     installed_version: Option<String>,
     latest_version: Option<String>,
     update_state: &'static str,
@@ -238,7 +243,11 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
             _ => "unknown",
         }
     };
+    let provenance:Value=serde_json::from_str(include_str!("../../src/lib/inventoryContract.json")).ok()?;
+    let installation_origin=source["installationOrigin"].as_str().filter(|v|provenance["origins"].get(*v).is_some()).map(str::to_owned);
+    let update_authority=source["updateAuthority"].as_str().filter(|v|provenance["authorities"].get(*v).is_some()).map(str::to_owned);
     Some(Entry {
+        installation_origin,update_authority,lifecycle_allowed:crate::tracked_authority::allowed(source),
         id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
         package_identity: native_identity,
         installed_version: installed, latest_version: latest,

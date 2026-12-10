@@ -116,6 +116,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     let mut matched=sources.iter().filter(|row|row["id"].as_str()==Some(request.source_id.as_str()));
     let row=matched.next().ok_or("Native package is no longer tracked.")?;
     if matched.next().is_some(){return Err("Catalog ID is ambiguous.".into());}
+    crate::tracked_authority::require(row)?;
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|same_identity(&identity,&other))){return Err("The same native installation is tracked more than once. Resolve the duplicate entries first.".into());}

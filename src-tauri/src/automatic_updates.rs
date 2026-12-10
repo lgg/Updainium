@@ -11,6 +11,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let mut rows=rows.iter().filter(|row|row["id"].as_str()==Some(req.id));
     let row=rows.next().ok_or_else(refuse)?;
     if rows.next().is_some(){return Err(refuse());}
+    crate::tracked_authority::require(row)?;
     let config=&root["plugins"]["automaticUpdates"];
     let entry=&config["apps"][req.id];
     let binding=entry["binding"].as_object().ok_or_else(refuse)?;

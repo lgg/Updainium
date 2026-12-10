@@ -3,9 +3,12 @@ export type ConfiguredRoute = {
   packageIdentity?: {manager:string;source:string};
   portableDirectory?: string;
   trackingOnly?: boolean;
+  installationOrigin?: Origin;
+  updateAuthority?: Authority;
 };
 export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number};
 import managerContract from "./nativeManagerContract.json" with {type:"json"};
+import {originChoices,authorityChoices,originName,type Origin,type Authority} from "./localInventory.ts";
 const MANAGERS = Object.keys(managerContract.managers);
 const BASE = [
   ["unclassified","systemCategories.unclassified"],
@@ -15,7 +18,7 @@ const BASE = [
   ["stores","systemCategories.stores"],
 ] as const;
 
-export function configuredGroups(source:ConfiguredRoute):string[]{
+function routeGroups(source:ConfiguredRoute):string[]{
   // An inconsistent configuration is never treated as proof of a managed route.
   const routes=Number(Boolean(source.packageIdentity))+Number(Boolean(source.portableDirectory))+Number(source.trackingOnly===true);
   if(routes!==1)return ["unclassified"];
@@ -26,14 +29,22 @@ export function configuredGroups(source:ConfiguredRoute):string[]{
   return [manager==="msstore"?"stores":"package-managers","manager:"+manager];
 }
 
+export function configuredGroups(source:ConfiguredRoute):string[]{
+  const groups=routeGroups(source);
+  if(source.installationOrigin&&originChoices.includes(source.installationOrigin))groups.push("origin:"+source.installationOrigin);
+  if(source.updateAuthority&&authorityChoices.includes(source.updateAuthority))groups.push("authority:"+source.updateAuthority);
+  return groups;
+}
 export function systemCategories(sources:readonly ConfiguredRoute[]):SystemCategory[]{
   const counts=new Map<string,number>();
   for(const source of sources)for(const id of configuredGroups(source))counts.set(id,(counts.get(id)??0)+1);
   return [
     ...BASE.map(([id,labelKey])=>({id,labelKey,count:counts.get(id)??0})),
     ...MANAGERS.map(manager=>({id:"manager:"+manager,labelKey:"systemCategories.manager",manager,count:counts.get("manager:"+manager)??0})),
+    ...originChoices.map(origin=>({id:"origin:"+origin,labelKey:"systemCategories.origin",manager:originName(origin),count:counts.get("origin:"+origin)??0})),
+    ...authorityChoices.map(authority=>({id:"authority:"+authority,labelKey:"localInventory.authorities."+authority,count:counts.get("authority:"+authority)??0})),
   ];
 }
 export function validSystemCategory(value:unknown):value is string {
-  return typeof value==="string"&&(value===""||BASE.some(([id])=>id===value)||MANAGERS.some(manager=>value==="manager:"+manager));
+  return typeof value==="string"&&(value===""||BASE.some(([id])=>id===value)||MANAGERS.some(manager=>value==="manager:"+manager)||originChoices.some(origin=>value==="origin:"+origin)||authorityChoices.some(authority=>value==="authority:"+authority));
 }

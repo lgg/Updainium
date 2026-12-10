@@ -962,7 +962,8 @@
     "packageManagers": "Package managers",
     "stores": "Stores",
     "manager": "{manager}",
-    "hint": "Groups reflect the configured route, not verified installation origin or ownership"
+    "origin": "Assigned origin: {manager}",
+    "hint": "Management groups reflect configured routes; origin and authority filters reflect explicit user assignments, not verified ownership"
   },
   "organization": {
     "title": "Library organization",

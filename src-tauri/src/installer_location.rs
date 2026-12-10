@@ -161,6 +161,7 @@ pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha25
             let mut matches=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str()));
             let source=matches.next().ok_or("Tracked source unavailable.")?;
             if matches.next().is_some()||source["trackingOnly"].as_bool()==Some(true){return Err("Tracked source identity is ambiguous or tracking-only.".into());}
+            crate::tracked_authority::require(source)?;
             if !source["packageIdentity"].is_null()||!source["portableDirectory"].is_null()||source["installerDirectory"].as_str()!=Some(location.as_str()){return Err("The requested installation location is not the saved direct-installer preference.".into());}
             let id=source["appIdentifier"].as_str().ok_or("An exact installed application identifier is required for initial install location requests.")?;
             crate::validate_identifier(id)?;

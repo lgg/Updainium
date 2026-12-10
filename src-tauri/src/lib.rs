@@ -33,6 +33,7 @@ mod portable;
 mod installer_location;
 mod installation_link;
 mod installed_inventory;
+mod tracked_authority;
 mod store_inventory;
 #[cfg(windows)]
 mod direct_windows;
@@ -494,6 +495,12 @@ fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String)->
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
     let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
+    let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached installer name.")?;
+    if let Some(id)=load_download_meta(&directory,name).and_then(|m|m.source_id){
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let row=tracked_authority::source(&config,&id)?;
+        if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Cached artifact is not authorized for direct installation.".into());}
+    }else if name.starts_with("asset-"){return Err("Cached installer source binding is missing; download again.".into());}
     signature::require_not_invalid(&installer)?;
     #[cfg(unix)]
     if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
@@ -895,9 +902,20 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn uninstall_app(identifier: String) -> Result<(), String> {
+async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
     validate_identifier(&identifier)?;
-    tauri::async_runtime::spawn_blocking(move||uninstall_app_inner(&identifier)).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        if let Some(raw)=external_store::read_settings(&config)?{
+            let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+            let rows=root["sources"].as_array().ok_or("Invalid catalog.")?;
+            for row in rows.iter().filter(|row|row["appIdentifier"].as_str().is_some_and(|id|if cfg!(windows){id.eq_ignore_ascii_case(&identifier)}else{id==identifier})){
+                tracked_authority::require(row)?;
+                if row["trackingOnly"].as_bool()==Some(true){return Err("Tracking-only installation cannot be uninstalled through Updainium.".into());}
+            }
+        }
+        uninstall_app_inner(&identifier)
+    }).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
 }
 fn uninstall_app_inner(identifier:&str)->Result<(),String>{
 
@@ -1044,6 +1062,8 @@ fn cached_verified_asset(directory: &Path, name: &str, expected: &str) -> Option
 async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    tracked_authority::source(&config,&source_id)?;
     let directory=cache_directory(&app)?;
     prefetch_verified(&directory,app.state::<github::ApiTokenState>().inner(),url,file_name,expected_sha256,source_id,private_access).await
 }
