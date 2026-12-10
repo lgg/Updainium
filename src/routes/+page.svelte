@@ -15,6 +15,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
+  import {mergeCatalogSnapshot,snapshotCatalog} from "#lib/catalogSnapshot";
   import { comparableInstalledVersion, compareVersions, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
@@ -92,6 +93,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     { value: "arm", label: t("addApp.architectureArm") },
   ];
   let sources = $state<TrackedSource[]>([]);
+  let committedSources:TrackedSource[]=[];
+  let sourceSaveQueue:Promise<void>=Promise.resolve();
   let catalogMutationInProgress = $state(false);
   let platform = $state<Platform | null>(null);
   let ready = $state(false);
@@ -746,6 +749,7 @@ const downloadStatusLabel = $derived(
     try {
       await loadSettings();
       sources = [...getSettings().sources];
+      committedSources=snapshotCatalog(getSettings().sources);
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
        const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
       const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
@@ -1373,11 +1377,15 @@ const downloadStatusLabel = $derived(
     }
     if (statusSaveTimer) { clearTimeout(statusSaveTimer); statusSaveTimer = undefined; }
     try {
-      const currentSources = sources.map((source) => ({
-        ...source,
-        externalStatus: externalStatusFor(source, installedObservedAt[source.id], installedVersions[source.id]),
-      }));
-      await updateSettings((current) => ({ ...current, sources: currentSources }));
+      const proposed=snapshotCatalog(sources.map((source)=>({
+        ...source,externalStatus:externalStatusFor(source,installedObservedAt[source.id],installedVersions[source.id]),
+      })));
+      const save=sourceSaveQueue.then(async()=>{
+        await updateSettings(current=>({...current,sources:mergeCatalogSnapshot(committedSources,proposed,current.sources)}));
+        committedSources=snapshotCatalog(getSettings().sources);
+      });
+      sourceSaveQueue=save.catch(()=>{});
+      await save;
     } catch (error) {
       if(required)throw error;
       showSnackbar(t("errors.couldNotSaveCatalog", { error: messageOf(error) }), 6000, "error");
@@ -1387,7 +1395,7 @@ const downloadStatusLabel = $derived(
   async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
     if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
     catalogMutationInProgress=true;
-    try{await persistSources(true);return await mutate();}
+    try{await persistSources(true);const result=await mutate();committedSources=snapshotCatalog(getSettings().sources);return result;}
     finally{catalogMutationInProgress=false;scheduleStatusSave();}
   }
 
@@ -3875,7 +3883,7 @@ aria-label={t("dialogs.checkForUpdates")}
           <a class="settings-button" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg></a>
           <a class="settings-button" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span></a>
           <a class="settings-button" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span></a>
-          <a class="settings-button" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")}>
+          <a class="settings-button" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning||updateAllInProgress)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
             <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
           </a>
           <Button class="primary-button add-button" variant="unelevated" type="button" onclick={() => {
