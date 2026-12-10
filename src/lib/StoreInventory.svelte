@@ -12,7 +12,7 @@
   type Row={productId:string;name:string;path:string;build?:string|null};
   type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number;rootsInspected:number};
   let adapter=$state<LauncherAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
-  let request=$state<string|null>(null);
+  let request=$state<string|null>(null),includeLibraries=$state(false);
   let disposed=false;
   async function cancel(){const id=request;if(id)await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
   onDestroy(()=>{disposed=true;void cancel();});
@@ -23,7 +23,7 @@
   const filtered=$derived(result?.rows.filter(row=>[row.name,row.productId,row.path].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))??[]);
   async function inspect(){
     if(busy||!available.some(([id])=>id===adapter))return;
-    const selectedAdapter=adapter;
+    const selectedAdapter=adapter,includeLibraryFolders=adapter==="steam"&&includeLibraries;
     const id=crypto.randomUUID();
     busy=true;error="";result=null;query="";page=1;selected=new Set();
     try{
@@ -32,7 +32,7 @@
       if(!roots.length||disposed)return;
       if(roots.length>16)throw Error(t("storeInventory.rootLimit"));
       request=id;
-      const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id});
+      const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id,includeLibraryFolders});
       if(!disposed&&request===id){
         if(data.adapter!==selectedAdapter)throw Error("Launcher inventory response does not match the selected adapter");
         if(!Array.isArray(data.rows)||!Number.isSafeInteger(data.rejected)||data.rejected<0||!Number.isSafeInteger(data.rootsInspected)||data.rootsInspected<0||typeof data.complete!=="boolean"||typeof data.cancelled!=="boolean")throw Error("Invalid launcher inventory response");
@@ -57,6 +57,7 @@
   <p>{t("storeInventory.hint")}</p>
   <div class="controls">
     <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}>{#each available as [id,descriptor]}<option value={id}>{descriptor.label}</option>{/each}</select></label>
+    {#if adapter==="steam"}<label class="selection"><input type="checkbox" bind:checked={includeLibraries} disabled={busy}/>{t("storeInventory.followSteamLibraries")}</label>{/if}
     <button type="button" disabled={busy||!available.some(([id])=>id===adapter)} onclick={inspect}>{t(request?"storeInventory.scanning":"storeInventory.scan")}</button>
     {#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}
   </div>

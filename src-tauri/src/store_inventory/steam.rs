@@ -1,5 +1,5 @@
 use super::{Candidate,local_directory,valid_text};
-use std::{collections::BTreeMap,path::{Component,Path}};
+use std::{collections::{BTreeMap,BTreeSet},path::{Component,Path,PathBuf}};
 
 pub(super) fn manifest_name(name:&str)->Option<&str>{
     let id=name.strip_prefix("appmanifest_")?.strip_suffix(".acf")?;
@@ -68,6 +68,58 @@ fn fields(raw:&str)->Result<BTreeMap<String,String>,String>{
         }
     }
 }
+// Steam libraryfolders.vdf modern and legacy format, only numeric library
+// keys and their literal path. Never import account, app-list or arbitrary keys.
+fn folder_fields(t:&[Token],index:&mut usize,depth:usize)->Result<Option<String>,String>{
+    if depth>16{return Err("Steam library nesting limit.".into());}
+    let mut path=None;
+    loop{
+        match t.get(*index){
+            Some(Token::Close)=>{*index+=1;return Ok(path);},
+            Some(Token::Text(key))=>{
+                *index+=1;
+                match t.get(*index){
+                    Some(Token::Text(value))=>{
+                        if depth==1&&key=="path"&&path.replace(value.clone()).is_some(){return Err("Duplicate Steam library path.".into());}
+                        *index+=1;
+                    },
+                    Some(Token::Open)=>{
+                        if depth==1&&key=="path"{return Err("Invalid Steam library path.".into());}
+                        *index+=1;folder_fields(t,index,depth+1)?;
+                    },
+                    _=>return Err("Invalid Steam library field.".into()),
+                }
+            },
+            _=>return Err("Invalid Steam library block.".into()),
+        }
+    }
+}
+pub(super) fn library_roots(raw:&str)->Result<Vec<PathBuf>,String>{
+    let t=tokens(raw)?;
+    if !matches!(t.first(),Some(Token::Text(v)) if v.eq_ignore_ascii_case("libraryfolders"))||t.get(1)!=Some(&Token::Open){return Err("Invalid Steam library root.".into());}
+    let mut index=2;let mut keys=BTreeSet::new();let mut paths=BTreeSet::new();
+    loop{
+        match t.get(index){
+            Some(Token::Close) if index+1==t.len()=>return Ok(paths.into_iter().collect()),
+            Some(Token::Text(key))=>{
+                let numeric=!key.is_empty()&&key.len()<=10&&key.bytes().all(|b|b.is_ascii_digit());
+                if numeric&&(!keys.insert(key.clone())||keys.len()>16){return Err("Duplicate or too many Steam libraries.".into());}
+                index+=1;
+                let path=match t.get(index){
+                    Some(Token::Text(value))=>{index+=1;Some(value.clone())},
+                    Some(Token::Open)=>{index+=1;folder_fields(&t,&mut index,1)?},
+                    _=>return Err("Invalid Steam library entry.".into()),
+                };
+                if !numeric{continue;}
+                let raw=path.ok_or("Missing Steam library path.")?;
+                let folder=PathBuf::from(&raw);
+                if !valid_text(&raw,4096)||!folder.is_absolute()||folder.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Unsafe Steam library path.".into());}
+                paths.insert(folder.join("steamapps"));
+            },
+            _=>return Err("Invalid Steam library structure.".into()),
+        }
+    }
+}
 pub(super) fn candidate(root:&Path,filename:&str,raw:&str)->Result<Candidate,String>{
     let id=manifest_name(filename).ok_or("Invalid Steam manifest name.")?;
     let fields=fields(raw)?;
@@ -84,6 +136,14 @@ pub(super) fn candidate(root:&Path,filename:&str,raw:&str)->Result<Candidate,Str
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(target_os="linux")]
+    #[test]fn parses_only_explicit_numeric_library_paths(){
+        let raw=r#""libraryfolders" { "0" { "path" "/games/Steam" "apps" { "42" "1" } } "1" "/games/Other" "contentstatsid" "ignore" }"#;
+        assert_eq!(library_roots(raw).unwrap(),vec![PathBuf::from("/games/Other/steamapps"),PathBuf::from("/games/Steam/steamapps")]);
+        assert!(library_roots(&raw.replace("/games/Other","../remote")).is_err());
+        assert!(library_roots(&raw.replace("\"1\"","\"0\"")).is_err());
+        assert!(library_roots(&raw.replace("\"path\" \"/games/Steam\"","\"path\" \"/games/Steam\" \"path\" \"/other\"")).is_err());
+    }
     #[test]fn parses_only_top_level_evidence(){
         let f=fields(r#""AppState" { "appid" "42" "name" "Game" "StateFlags" "4" "installdir" "Folder" "LastOwner" "123" "InstalledDepots" { "appid" "7" } }"#).unwrap();
         assert_eq!(f.get("appid").map(String::as_str),Some("42"));assert!(!f.contains_key("LastOwner"));

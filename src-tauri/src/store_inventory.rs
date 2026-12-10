@@ -184,14 +184,33 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candi
     }
     Ok(candidates.into_values().flatten().collect())
 }
-fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<StoreInventory,String>{
+fn inspect_roots_with_libraries(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool,include_library_folders:bool)->Result<StoreInventory,String>{
     let implementation=Adapter::parse(adapter)?;
     if roots.is_empty()||roots.len()>16{return Err("Select between one and sixteen local directories.".into());}
     let mut scan=Scan{cancel,deadline:Instant::now()+Duration::from_secs(10),remaining:MAX_TOTAL,visited:0,complete:true,rejected:0};
+    let mut pending=roots.to_vec();
+    if include_library_folders{
+        if !matches!(implementation,Adapter::Steam){return Err("Steam library discovery is only available for Steam.".into());}
+        // Expand only the original, explicitly selected roots; never follow
+        // recursive library references. Apply the same local-directory checks.
+        for root in roots{
+            if scan.interrupted(){break;}
+            if implementation.check_root(root).is_err(){scan.reject();continue;}
+            let manifest=root.join("libraryfolders.vdf");
+            match read_manifest(&manifest,&mut scan.remaining).and_then(|raw|steam::library_roots(&raw)){
+                Ok(libraries)=>for library in libraries{
+                    if pending.contains(&library){continue;}
+                    if pending.len()>=16{scan.reject();break;}
+                    pending.push(library);
+                },
+                Err(_)=>scan.reject(),
+            }
+        }
+    }
     let mut seen=std::collections::BTreeSet::new();
     let mut candidates=BTreeMap::<(String,PathBuf),Option<Candidate>>::new();
     let mut roots_inspected=0;
-    for root in roots{
+    for root in &pending{
         if scan.interrupted(){break;}
         if implementation.check_root(root).is_err(){scan.reject();continue;}
         let canonical=match fs::canonicalize(root){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
@@ -230,6 +249,10 @@ fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<Store
     Ok(StoreInventory{adapter:adapter.into(),rows,complete:scan.complete&&!cancelled,rejected:scan.rejected,cancelled,roots_inspected})
 }
 #[cfg(test)]
+fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<StoreInventory,String>{
+    inspect_roots_with_libraries(adapter,roots,cancel,false)
+}
+#[cfg(test)]
 fn inspect(adapter:&str,root:&Path,cancel:&AtomicBool)->Result<StoreInventory,String>{
     inspect_roots(adapter,&[root.to_path_buf()],cancel)
 }
@@ -246,13 +269,13 @@ impl Lease{
 }
 impl Drop for Lease{fn drop(&mut self){if let Ok(mut state)=active().lock(){*state=None;}}}
 #[tauri::command]
-pub async fn inspect_store_inventory(adapter:String,root:String,request_id:String,extra_roots:Option<Vec<String>>)->Result<StoreInventory,String>{
+pub async fn inspect_store_inventory(adapter:String,root:String,request_id:String,extra_roots:Option<Vec<String>>,include_library_folders:Option<bool>)->Result<StoreInventory,String>{
     let roots=std::iter::once(root).chain(extra_roots.unwrap_or_default()).collect::<Vec<_>>();
     if roots.len()>16||roots.iter().any(|root|!valid_text(root,4096)){return Err("Invalid manifest directory selection.".into());}
     let roots=roots.into_iter().map(PathBuf::from).collect::<Vec<_>>();
     let lease=Lease::acquire(request_id)?;
     let flag=lease.0.clone();
-    let worker=tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect_roots(&adapter,&roots,&lease.0)});
+    let worker=tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect_roots_with_libraries(&adapter,&roots,&lease.0,include_library_folders==Some(true))});
     match tokio::time::timeout(Duration::from_secs(12),worker).await{
         Ok(result)=>result.map_err(|_|"Launcher inventory worker failed.".to_owned())?,
         Err(_)=>{
@@ -294,6 +317,11 @@ mod tests{
         let result=inspect_roots("steam",&[one.clone(),two.clone(),one],&cancel).unwrap();
         assert_eq!(result.rows.len(),2);assert_eq!(result.roots_inspected,2);assert!(result.complete);
         assert_ne!(result.rows[0].path,result.rows[1].path);
+        let primary=root.join("one");let secondary=root.join("two");
+        fs::write(primary.join("steamapps/libraryfolders.vdf"),format!(r#""libraryfolders" {{ "0" {{ "path" {} }} "1" {{ "path" {} }} }}"#,serde_json::to_string(&primary).unwrap(),serde_json::to_string(&secondary).unwrap())).unwrap();
+        let selected=primary.join("steamapps");
+        assert_eq!(inspect("steam",&selected,&cancel).unwrap().rows.len(),1);
+        let result=inspect_roots_with_libraries("steam",&[selected],&cancel,true).unwrap();assert_eq!(result.rows.len(),2);assert!(result.complete);
         let game=root.join("gog-game");fs::create_dir(&game).unwrap();fs::write(game.join("game.exe"),b"fixture").unwrap();
         let info=serde_json::json!({"gameId":"42","rootGameId":"42","name":"GOG game","buildId":"9","playTasks":[{"isPrimary":true,"type":"FileTask","category":"game","path":"game.exe"}]});
         fs::write(game.join("goggame-42.info"),info.to_string()).unwrap();
