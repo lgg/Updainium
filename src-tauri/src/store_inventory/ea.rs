@@ -18,13 +18,13 @@ fn parse(raw:&str)->Result<(String,Vec<String>),String>{
                 if field.is_some(){return Err("Nested EA identity or path.".into());}
                 let name=e.name().as_ref().to_vec();
                 if stack.is_empty(){
-                    if root_seen||name!=b"DiPManifest"{return Err("Invalid EA manifest root.".into());}
+                    if root_seen||name.as_slice()!=b"DiPManifest"{return Err("Invalid EA manifest root.".into());}
                     root_seen=true;
                 }
                 stack.push(name);
                 if stack.len()>32{return Err("EA manifest depth limit.".into());}
-                if stack.len()==3&&stack[1]==b"contentIDs"&&stack[2]==b"contentID"||
-                    stack.last().is_some_and(|p|p==b"filePath"){
+                if stack.len()==3&&stack[1].as_slice()==b"contentIDs"&&stack[2].as_slice()==b"contentID"||
+                    stack.last().is_some_and(|p|p.as_slice()==b"filePath"){
                     field=Some(String::new());
                 }
             },
@@ -42,13 +42,13 @@ fn parse(raw:&str)->Result<(String,Vec<String>),String>{
                 if name.as_slice()!=e.name().as_ref(){return Err("Mismatched EA XML.".into());}
                 if let Some(value)=field.take(){
                     let value=value.trim();
-                    if name==b"contentID"{
+                    if name.as_slice()==b"contentID"{
                         if !valid_text(value,128)||!value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b':'|b'_'|b'-'|b'.'))||ids.len()>=32{return Err("Invalid EA content identity.".into());}
                         ids.insert(value.to_owned());
-                    }else if name==b"filePath"{
+                    }else if name.as_slice()==b"filePath"{
                         // Only literal install-relative payloads, never commands or external paths.
                         if let Some(relative)=value.strip_prefix("[INSTALLDIR]"){
-                            let relative=relative.strip_prefix(['\\','/']).unwrap_or(relative);
+                            let relative=relative.strip_prefix('\\').or_else(||relative.strip_prefix('/')).unwrap_or(relative);
                             if relative.to_ascii_lowercase().ends_with(".exe")&&valid_text(relative,1024){
                                 if paths.len()>=128{return Err("EA payload limit.".into());}
                                 paths.insert(relative.to_owned());
@@ -58,7 +58,8 @@ fn parse(raw:&str)->Result<(String,Vec<String>),String>{
                 }
             },
             Event::Empty(_) if field.is_some()||stack.is_empty()=>return Err("Unexpected EA empty element.".into()),
-            Event::DocType(_)|Event::GeneralRef(_)=>return Err("EA XML entities and declarations are unsupported.".into()),
+            Event::DocType(_)=>return Err("EA XML document types are unsupported.".into()),
+            Event::GeneralRef(_) if field.is_some()=>return Err("EA identity and path entities are unsupported.".into()),
             Event::CData(_) if field.is_some()=>return Err("Unsupported EA identity or path encoding.".into()),
             Event::Eof=>break,
             _=>{},

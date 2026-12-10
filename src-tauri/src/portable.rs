@@ -430,7 +430,7 @@ pub(crate) fn checked_folder(directory: &str) -> Result<std::path::PathBuf, Stri
         path.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir)) {
         return Err("Invalid portable installation folder.".into());
     }
-    for ancestor in path.ancestors() {
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| error.to_string())?;
         if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
             return Err("Portable folder contains a reparse point or non-directory.".into());

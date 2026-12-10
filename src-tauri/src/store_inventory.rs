@@ -347,6 +347,34 @@ mod tests{
         let result=inspect("battle-net",&wow,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
     }
     #[cfg(target_os="linux")]
+    #[test]fn scans_ea_and_amazon_with_exact_payloads(){
+        let root=std::env::temp_dir().join(format!("updainium-launchers-ea-amazon-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let cancel=AtomicBool::new(false);
+        let ea=root.join("EA Game");fs::create_dir_all(ea.join("__Installer")).unwrap();
+        let data=ea.join("__Installer/installerdata.xml");
+        fs::write(&data,r"<DiPManifest><contentIDs><contentID>OFB-EAST:42</contentID></contentIDs><runtime><filePath>[INSTALLDIR]\Game.exe</filePath></runtime></DiPManifest>").unwrap();
+        let result=inspect("ea",&ea,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+        fs::write(ea.join("Game.exe"),b"fixture").unwrap();
+        let result=inspect("ea",&ea,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);assert_eq!(result.rows[0].product_id,"OFB-EAST:42");
+        fs::write(&data,r"<DiPManifest><contentIDs><contentID>42</contentID></contentIDs><runtime><filePath>[INSTALLDIR]\..\outside.exe</filePath></runtime></DiPManifest>").unwrap();
+        fs::write(root.join("outside.exe"),b"fixture").unwrap();
+        assert!(inspect("ea",&ea,&cancel).unwrap().rows.is_empty());
+        let library=root.join("Library");let metadata=library.join("__InstallData__/Fixture");let game=library.join("Fixture");
+        fs::create_dir_all(&metadata).unwrap();fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("game.exe"),b"fixture").unwrap();
+        fs::write(game.join("fuel.json"),r#"{"Main":{"Command":"game.exe","Args":["private"]},"PostInstall":[{"Command":"never run"}]}"#).unwrap();
+        let product=metadata.join("product_data.json");
+        fs::write(&product,r#"{"ProductId":"abc123","InstalledVersion":"1","State":"Downloading"}"#).unwrap();
+        assert!(inspect("amazon-games",&library,&cancel).unwrap().rows.is_empty());
+        fs::write(&product,r#"{"ProductId":"abc123","InstalledVersion":"1","State":"Installed"}"#).unwrap();
+        let result=inspect("amazon-games",&library,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);
+        assert!(!serde_json::to_string(&result).unwrap().contains("private"));
+        fs::remove_file(game.join("game.exe")).unwrap();
+        assert!(inspect("amazon-games",&library,&cancel).unwrap().rows.is_empty());
+    }
+    #[cfg(target_os="linux")]
     #[test]fn scans_disposable_steam_and_epic_fixtures_without_account_fields(){
         let root=std::env::temp_dir().join(format!("updainium-launchers-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
