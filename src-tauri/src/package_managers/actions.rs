@@ -43,7 +43,7 @@ fn version_safe(value:&str)->bool{
 fn identity_eq(manager:&str,left:&str,right:&str)->bool{
     adapters::same_component(manager,left,right)
 }
-fn same_identity(left:&Identity,right:&Identity)->bool{
+pub(super) fn same_identity(left:&Identity,right:&Identity)->bool{
     left.manager==right.manager&&left.scope==right.scope&&left.variant==right.variant&&identity_eq(&left.manager,&left.id,&right.id)&&identity_eq(&left.manager,&left.source,&right.source)
 }
 fn verify_ownership(result:&QueryResult,identity:&Identity)->Result<(),String>{
@@ -60,7 +60,7 @@ fn verify_ownership(result:&QueryResult,identity:&Identity)->Result<(),String>{
     if conflict{return Err("Native package ownership is ambiguous or has changed; review its source and installation scope.".into());}
     Ok(())
 }
-fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+pub(super) fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
     if result.manager!=identity.manager{return Err("Package result belongs to another manager.".into());}
     if result.truncated{return Err("Package inventory is incomplete; the requested operation cannot be verified.".into());}
     verify_ownership(result,identity)?;

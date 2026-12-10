@@ -170,7 +170,10 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum CheckScope { All, Id(String), Favorites }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), Check(CheckScope), Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -185,6 +188,16 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "capabilities" if rest.is_empty() || rest == ["--json"] => Ok(Cli::Capabilities),
         "list" | "updates" | "status" if rest.is_empty() || rest == ["--json"] =>
             Ok(Cli::Read(match verb { "list" => "list", "updates" => "updates", _ => "status" })),
+        "check" => {
+            let args=rest.strip_suffix(&["--json".to_owned()]).unwrap_or(rest);
+            let scope=match args {
+                [flag] if flag=="--all"=>CheckScope::All,
+                [flag] if flag=="--favorites"=>CheckScope::Favorites,
+                [flag,id] if flag=="--id"&&valid_id(id)=>CheckScope::Id(id.clone()),
+                _=>return Err("Use check --all|--favorites|--id ID [--json].".into()),
+            };
+            Ok(Cli::Check(scope))
+        }
         "history" => {
             let args = rest.strip_suffix(&["--json".to_owned()]).unwrap_or(rest);
             match args {
@@ -252,6 +265,10 @@ mod tests {
     fn cli_contract() {
         let parse = |s: &[&str]| parse_cli(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert_eq!(parse(&["list","--json"]).unwrap(), Cli::Read("list"));
+        assert_eq!(parse(&["check","--favorites","--json"]).unwrap(),Cli::Check(CheckScope::Favorites));
+        assert_eq!(parse(&["check","--id","x"]).unwrap(),Cli::Check(CheckScope::Id("x".into())));
+        assert!(parse(&["check"]).is_err());
+        assert!(parse(&["check","--all","--favorites"]).is_err());
         assert_eq!(parse(&["managers","--json"]).unwrap(), Cli::Managers);
         assert_eq!(parse(&["history","--json"]).unwrap(), Cli::History(None));
         assert_eq!(parse(&["history","--id","app-1","--json"]).unwrap(), Cli::History(Some("app-1".into())));

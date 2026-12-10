@@ -19,6 +19,7 @@ mod appearance;
 mod deep_link;
 pub mod external;
 pub mod external_store;
+pub mod headless_check;
 pub mod package_managers;
 mod github;
 mod gist_git;
@@ -216,6 +217,9 @@ pub fn run() {
             let _ = webview.app_handle().set_dock_visibility(true);
         })
         .setup(|app| {
+            let dir=app.path().app_config_dir()?;
+            let lease=external_store::CatalogLease::acquire(&dir).map_err(std::io::Error::other)?;
+            app.manage(lease);
             #[cfg(target_os = "macos")]
             {
                 let menu = Menu::default(app.handle())?;

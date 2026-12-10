@@ -40,6 +40,43 @@ pub(crate) fn device_config_dir()->Result<PathBuf,String>{
     base.map(|p| p.join(IDENTIFIER)).ok_or_else(|| "Cannot locate application configuration.".into())
 }
 
+/// One writer per device catalog. The operating system releases the lease when
+/// the process exits, including crashes. Never unlink the lease file.
+pub(crate) struct CatalogLease { _file: fs::File }
+impl CatalogLease {
+    pub(crate) fn acquire(directory:&Path)->Result<Self,String>{
+        fs::create_dir_all(directory).map_err(|_|"Cannot create catalog directory.")?;
+        let path=directory.join(".catalog-writer.lock");
+        let mut options=fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
+        }
+        #[cfg(windows)] {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let file=options.open(path).map_err(|e|{
+            if matches!(e.raw_os_error(),Some(32|33)) {"Catalog writer is busy.".to_owned()}else{"Cannot open catalog writer lease.".to_owned()}
+        })?;
+        let meta=file.metadata().map_err(|_|"Cannot inspect catalog writer lease.")?;
+        if !meta.is_file(){return Err("Invalid catalog writer lease.".into());}
+        #[cfg(windows)] {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes()&0x400!=0{return Err("Invalid catalog writer lease.".into());}
+        }
+        #[cfg(unix)] {
+            use std::os::fd::AsRawFd;
+            if unsafe{libc::flock(file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0 {
+                let error=std::io::Error::last_os_error();
+                return Err(if error.kind()==std::io::ErrorKind::WouldBlock{"Catalog writer is busy."}else{"Cannot acquire catalog writer lease."}.into());
+            }
+        }
+        Ok(Self{_file:file})
+    }
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
