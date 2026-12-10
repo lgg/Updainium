@@ -102,12 +102,29 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::
 
 fn read_settings_bytes(directory: &Path) -> Result<Option<Vec<u8>>, String> {
     let path=directory.join("settings.json");
-    match fs::symlink_metadata(&path){
-        Ok(_)=>{},
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
-        Err(e)=>return Err(format!("Cannot inspect settings: {e}")),
+    // Readers hold a snapshot of the opened file, not a lease on its name.
+    // Atomic replacement may legitimately change the path while we read.
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file=crate::open_regular_file(&path).map_err(|e|format!("Cannot read settings: {e}"))?;
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1 | 2 | 4).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read settings: {e}")),
+    };
+    let meta = file.metadata().map_err(|e| format!("Cannot inspect settings: {e}"))?;
+    if !meta.is_file() { return Err("Settings must be a regular file.".into()); }
+    #[cfg(windows)] {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return Err("Linked settings are not supported.".into()); }
+    }
     let mut bytes = Vec::new();
     file.take(MAX_SETTINGS + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_SETTINGS { return Err("Settings exceed the size limit.".into()); }
@@ -143,7 +160,14 @@ pub fn recover_settings(directory: &Path, content: &str) -> Result<Option<String
 pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), String> {
     if content.len() as u64 > MAX_SETTINGS { return Err("Settings exceed the size limit.".into()); }
     let value: Value = serde_json::from_str(content).map_err(|_| "Invalid settings JSON.")?;
-    if value["version"] != 1 || !value["sources"].is_array() { return Err("Invalid settings schema.".into()); }
+    if value["version"] != 1 { return Err("Invalid settings schema.".into()); }
+    let sources = value["sources"].as_array().ok_or("Invalid settings schema.")?;
+    if sources.len() > 1000 { return Err("Library exceeds the source limit.".into()); }
+    let mut ids = std::collections::HashSet::new();
+    for row in sources {
+        let id = row["id"].as_str().filter(|id| valid_id(id)).ok_or("Invalid application ID.")?;
+        if !ids.insert(id) { return Err("Library contains ambiguous duplicate application IDs.".into()); }
+    }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let path=directory.join("settings.json");
     match fs::symlink_metadata(&path){
@@ -272,6 +296,7 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     let root: Value = serde_json::from_slice(&bytes).map_err(|_| "Library data is corrupt.")?;
     if !root.is_object() || (!root["version"].is_null() && root["version"] != 1) { return Err("Unsupported library schema.".into()); }
     let sources = root["sources"].as_array().ok_or("Library sources are missing.")?;
+    if sources.len() > 1000 { return Err("Library exceeds the source limit.".into()); }
     let mut ids = std::collections::HashSet::new();
     if sources.iter().filter_map(|row| row["id"].as_str()).any(|id| !ids.insert(id)) {
         return Err("Library contains ambiguous duplicate application IDs.".into());
@@ -490,7 +515,10 @@ mod tests {
         let serialized=data.to_string();
         assert!(!serialized.contains("private")&&!serialized.contains("secret"));
         assert_eq!(history(&dir,Some("a")).unwrap()["history"].as_array().unwrap().len(),1);
-        write_settings_atomic(&dir,&json!({"version":1,"sources":[{"id":"a"},{"id":"a"}]}).to_string()).unwrap();
+        let duplicate = json!({"version":1,"sources":[{"id":"a"},{"id":"a"}]}).to_string();
+        assert!(write_settings_atomic(&dir,&duplicate).is_err());
+        assert_eq!(history(&dir,None).unwrap(),data);
+        fs::write(dir.join("settings.json"),duplicate).unwrap();
         assert!(query(&dir,"list",100).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -498,6 +526,35 @@ mod tests {
     fn malformed_native_identity_is_not_a_confirmed_update() {
         let source=json!({"id":"a","repo":"winget/app","url":"pkg:invalid","version":"v2","packageIdentity":{"manager":"unknown"},"externalStatus":{"installedVersion":"v1","latestVersion":"v2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
         assert_eq!(project(&source,11).unwrap().update_state,"unknown");
+    }
+    #[test]
+    fn invalid_source_ids_and_oversized_catalogs_do_not_replace_settings() {
+        let dir = std::env::temp_dir().join(format!("updainium-settings-bounds-{}-{}",std::process::id(),now_ms()));
+        let initial = r#"{"version":1,"sources":[]}"#;
+        write_settings_atomic(&dir,initial).unwrap();
+        for id in ["", "constructor", "__proto__", "../a"] {
+            assert!(write_settings_atomic(&dir,&json!({"version":1,"sources":[{"id":id}]}).to_string()).is_err());
+        }
+        let oversized: Vec<_> = (0..1001).map(|i|json!({"id":format!("source-{i}")})).collect();
+        let data = json!({"version":1,"sources":oversized}).to_string();
+        assert!(write_settings_atomic(&dir,&data).is_err());
+        assert_eq!(read_settings(&dir).unwrap().as_deref(),Some(initial));
+        fs::write(dir.join("settings.json"),data).unwrap();
+        assert!(query(&dir,"list",100).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_settings_are_neither_read_nor_replaced() {
+        let dir = std::env::temp_dir().join(format!("updainium-settings-link-{}-{}",std::process::id(),now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("original.json");
+        fs::write(&target,b"original").unwrap();
+        std::os::unix::fs::symlink(&target,dir.join("settings.json")).unwrap();
+        assert!(read_settings(&dir).is_err());
+        assert!(write_settings_atomic(&dir,r#"{"version":1,"sources":[]}"#).is_err());
+        assert_eq!(fs::read(&target).unwrap(),b"original");
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn query_missing_corrupt_and_concurrent_atomic_writes() {
