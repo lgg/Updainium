@@ -8,7 +8,7 @@
   import { enabledManagerIds, managerEnabled, nativeMigrationBinding } from "./packageIdentity";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[];operations:Record<string,string[]>};
   import { identityFromRow,packageIdentityKey,packageUrlKey,uniqueInventoryIdentities,toggleInventorySelection,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
-  let {onImport,onObserve,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;onObserve?:(items:InventoryCandidate[])=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
+  let {onImport,onObserve,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;onObserve?:(items:InventoryCandidate[],observedAt:number)=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
   const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers));
   async function toggle(id:string,checked:boolean){
     if(busy)return;busy=true;error="";
@@ -17,6 +17,7 @@
   }
   type Result=NativeQueryResult;
   let result=$state<Result|null>(null);
+  let observedAt=0;
   let selectedKeys=$state<string[]>([]);
   let resultPage=$state(1);
   const pageSize=100;
@@ -28,7 +29,12 @@
     if((!onImport&&!onObserve)||busy||!selectedKeys.length||(single&&selectedKeys.length!==1))return;
     busy=true;error="";
     try{
-      if(onObserve&&result&&kind==="installed")await onObserve(packageObservations(result).filter(row=>selectedKeys.includes(row.nativeId)));
+      if(onObserve&&result&&kind==="installed"){
+        if(!observedAt||!managerEnabled(enabled,result.manager)||result.manager!==selected)throw Error("Inventory selection changed; scan again.");
+        const rows=packageObservations(result).filter(row=>selectedKeys.includes(row.nativeId));
+        if(rows.length!==selectedKeys.length)throw Error("Inventory selection changed; scan again.");
+        await onObserve(rows,observedAt);
+      }
       else if(onImport)await onImport(importable.filter(row=>selectedKeys.includes(packageIdentityKey(row))&&!existingKeys.has(packageIdentityKey(row))));
       selectedKeys=[];
     }
@@ -53,8 +59,8 @@
   async function run(next:"version"|"installed"|"updates"|"search"){
     if(busy||!manager?.capabilities.includes(next)||!managerEnabled(enabled,selected))return;
     busy=true;error="";result=null;selectedKeys=[];resultPage=1;kind=next;
-    const id=crypto.randomUUID();requestId=id;
-    try{const response=await invoke<Result>("query_package_manager",{manager:selected,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(requestId===id)result=response;}
+    const id=crypto.randomUUID(),requestedManager=selected,started=Date.now();requestId=id;observedAt=0;
+    try{const response=await invoke<Result>("query_package_manager",{manager:requestedManager,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(requestId===id){if(response.manager!==requestedManager||!managerEnabled(enabled,requestedManager))throw Error("Package inventory no longer matches the selected manager.");result=response;observedAt=started;}}
     catch(cause){if(requestId===id)error=String(cause);}finally{if(requestId===id){requestId=null;busy=false;}}
   }
 </script>

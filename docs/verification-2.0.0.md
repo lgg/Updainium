@@ -176,3 +176,8 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 - Priority queue wake signals are retained across failed acknowledgements or reads, with no unsolicited retry loop. Already-dispatched commands still deduplicate across the retry.
 - After invoking an external installer, cancellation-like and verification-like IPC errors preserve an uncertain mutation outcome rather than claiming that nothing changed. Cache verification evidence remains independent from the launch outcome.
 - Added regression coverage for concurrent priority wake/ack failure, misleading installer errors, and native installed-version projection (including explicit absence and unavailable/late/unsafe evidence). Native and full integration tests remain pending.
+
+### Inventory freshness and classification review
+
+- Native, launcher and package-manager previews preserve the scan start timestamp, not the later import-click time. Older observations cannot overwrite newer saved evidence. Cancelled native and launcher scans cannot be imported; completed partial evidence remains explicitly reviewable.
+- Classification and forget operations compare the exact reviewed observation and overrides inside the latest settings transaction. Package-manager responses and imports recheck manager identity, enablement and the entire selection. Added local inventory regression tests. Integrated Svelte and native acceptance remain unverified.

@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {parseLocalInventory,importObservations,originOf,authorityOf,classifyEntries,forgetEntries,type InventoryCandidate} from "./localInventory.ts";
+import {parseLocalInventory,importObservations,originOf,authorityOf,classifyEntries,forgetEntries,reviewedInventoryIds,type InventoryCandidate} from "./localInventory.ts";
 const now=Date.now();
 const a:InventoryCandidate={adapter:"steam",nativeId:"42",scope:"library",name:"Fixture",path:"/games/A",build:"123"};
 const ids=["local-00000000-0000-4000-8000-000000000001","local-00000000-0000-4000-8000-000000000002"];
@@ -30,3 +30,23 @@ test("observations ignore unrecognized executable or network fields",()=>{
 });
 
 test("changing only one classification preserves the other and OS evidence is independent",()=>{const state=importObservations(parseLocalInventory(undefined),[{...a,adapter:"macos-system"}],now,()=>ids[0]);assert.equal(originOf(state.entries[0]),"os");let changed=classifyEntries(state,[ids[0]],"manual","vendor");changed=classifyEntries(changed,[ids[0]],"keep","os");assert.equal(originOf(changed.entries[0]),"manual");assert.equal(authorityOf(changed.entries[0]),"os");changed=classifyEntries(changed,[ids[0]],undefined,"keep");assert.equal(originOf(changed.entries[0]),"os");assert.equal(authorityOf(changed.entries[0]),"os");});
+
+
+test("older previews cannot overwrite newer observations or refresh their timestamp",()=>{
+ const initial=importObservations(parseLocalInventory(undefined),[a],now,()=>ids[0]);
+ const newer=importObservations(initial,[{...a,build:"456"}],now+1,()=>ids[1]);
+ assert.throws(()=>importObservations(newer,[a],now,()=>ids[1]),/older/);
+ assert.equal(newer.entries[0].build,"456");
+ assert.equal(newer.entries[0].observedAt,now+1);
+ assert.throws(()=>importObservations(newer,[],now+1,()=>ids[1]));
+});
+test("classification and forget reviews reject changed evidence and classification atomically",()=>{
+ const state=importObservations(parseLocalInventory(undefined),[a],now,()=>ids[0]);
+ const review=[state.entries[0]];
+ assert.deepEqual(reviewedInventoryIds(state,review),[ids[0]]);
+ const newer=importObservations(state,[{...a,build:"456"}],now+1,()=>ids[1]);
+ const assigned=classifyEntries(state,[ids[0]],"manual","vendor");
+ for(const changed of [newer,assigned,forgetEntries(state,[ids[0]])])assert.throws(()=>reviewedInventoryIds(changed,review),/selection changed/);
+ assert.throws(()=>reviewedInventoryIds(state,[...review,...review]));
+ assert.throws(()=>reviewedInventoryIds(state,[]));
+});

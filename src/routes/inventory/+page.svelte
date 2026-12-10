@@ -11,7 +11,7 @@
   import {goto} from "$app/navigation";
   import {reconcileInventory,originGroups,originGroupLabel,matchesOriginFilter} from "#lib/inventoryReconciliation";
   import NativeInventoryPreview from "#lib/NativeInventoryPreview.svelte";
-  import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,originName,evidenceName,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
+  import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,reviewedInventoryIds,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,originName,evidenceName,type InventoryCandidate,type LocalInventory,type LocalEntry,type Origin,type Authority} from "#lib/localInventory";
   let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),reviewOnly=$state(false),page=$state(1),reviewTime=$state(Date.now());
   let linkId=$state(""),linkTarget=$state("");
   const linkRow=$derived(inventory.entries.find(row=>row.id===linkId));
@@ -37,10 +37,11 @@
       page=Math.min(page,Math.max(1,Math.ceil(filtered.length/50)));
     }finally{busy=false;}
   }
-  async function add(items:InventoryCandidate[]){await change(current=>importObservations(current,items,Date.now(),()=>"local-"+crypto.randomUUID()));}
+  async function add(items:InventoryCandidate[],observedAt:number){await change(current=>importObservations(current,items,observedAt,()=>"local-"+crypto.randomUUID()));}
   function toggle(id:string){const next=new Set(selection);if(next.has(id))next.delete(id);else if(next.size<100)next.add(id);selection=next;}
-  async function classify(reset=false){const ids=[...selection];if(!ids.length)return;try{await change(current=>classifyEntries(current,ids,reset?undefined:origin||undefined,reset?undefined:authority||undefined));selection=new Set();origin="keep";authority="keep";}catch(e){error=String(e);}}
-  async function forget(){const ids=[...selection];if(!ids.length)return;try{if(!await confirm(t("localInventory.forgetConfirm",{count:ids.length}),{title:t("localInventory.title")}))return;await change(current=>forgetEntries(current,ids));selection=new Set();}catch(e){error=String(e);}}
+  function reviewedSelection():LocalEntry[]{return inventory.entries.filter(row=>selection.has(row.id)).map(row=>({...row}));}
+  async function classify(reset=false){const reviewed=reviewedSelection();if(!reviewed.length||reviewed.length!==selection.size)return;const nextOrigin=reset?undefined:origin||undefined,nextAuthority=reset?undefined:authority||undefined;try{await change(current=>classifyEntries(current,reviewedInventoryIds(current,reviewed),nextOrigin,nextAuthority));selection=new Set();origin="keep";authority="keep";}catch(e){error=String(e);}}
+  async function forget(){const reviewed=reviewedSelection();if(!reviewed.length||reviewed.length!==selection.size)return;try{if(!await confirm(t("localInventory.forgetConfirm",{count:reviewed.length}),{title:t("localInventory.title")}))return;await change(current=>forgetEntries(current,reviewedInventoryIds(current,reviewed)));selection=new Set();}catch(e){error=String(e);}}
   const originLabel=(value:Origin)=>["unknown","manual","os","updainium"].includes(value)?t("localInventory.origins."+value):originName(value);
 </script>
 <main class="inventory-page">

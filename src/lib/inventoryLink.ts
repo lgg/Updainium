@@ -15,9 +15,7 @@ export function verifyObservationPreview(row:LocalEntry,preview:ExistingInstalla
   // Never use a saved observation as a substitute for that live inspection.
   return sameId;
 }
-export function sameObservationReview(review:LocalEntry,current:LocalEntry|undefined):boolean{
-  return Boolean(current&&current.id===review.id&&current.adapter===review.adapter&&current.nativeId===review.nativeId&&current.scope===review.scope&&current.name===review.name&&current.path===review.path&&current.build===review.build&&current.evidence===review.evidence&&current.observedAt===review.observedAt&&current.originOverride===review.originOverride&&current.authorityOverride===review.authorityOverride);
-}
+export {sameObservationReview} from "./localInventory.ts";
 export function nativeBindingConflict(sources:readonly TrackedSource[],sourceId:string,identifier:string|null|undefined,platform:string|undefined):boolean{
   if(!identifier)return false;
   const normalize=(value:string)=>platform==="windows"?value.toLowerCase():value;

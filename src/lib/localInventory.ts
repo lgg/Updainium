@@ -48,7 +48,7 @@ export function parseLocalInventory(value:unknown):LocalInventory{
   return bounded(entries);
 }
 export function importObservations(current:LocalInventory,items:readonly InventoryCandidate[],now:number,makeId:()=>string):LocalInventory{
-  if(!Number.isSafeInteger(now)||now<=0||now>Date.now()+86400000||items.length>100)throw Error("Invalid inventory import or selection limit");
+  if(!Number.isSafeInteger(now)||now<=0||now>Date.now()+86400000||items.length===0||items.length>100)throw Error("Invalid inventory import or selection limit");
   const entries=new Map(current.entries.map(row=>[candidateKey(row),row]));
   const incoming=new Set<string>(),ids=new Set(current.entries.map(row=>row.id));
   for(const raw of items){
@@ -56,7 +56,10 @@ export function importObservations(current:LocalInventory,items:readonly Invento
     if(incoming.has(key))throw Error("Duplicate observation in selection");
     incoming.add(key);
     const previous=entries.get(key);
-    if(previous){entries.set(key,{...row,id:previous.id,observedAt:now,...(previous.originOverride?{originOverride:previous.originOverride}:{}),...(previous.authorityOverride?{authorityOverride:previous.authorityOverride}:{})});continue;}
+    if(previous){
+      // A preview can stay open while a newer scan is imported elsewhere.
+      if(now<previous.observedAt)throw Error("Inventory observation is older than the saved observation; scan again.");
+      entries.set(key,{...row,id:previous.id,observedAt:now,...(previous.originOverride?{originOverride:previous.originOverride}:{}),...(previous.authorityOverride?{authorityOverride:previous.authorityOverride}:{})});continue;}
     const id=makeId();if(!validId(id)||ids.has(id))throw Error("Invalid or conflicting local ID");
     ids.add(id);entries.set(key,{...row,id,observedAt:now});
   }
@@ -67,6 +70,16 @@ export function detectedOrigin(row:InventoryCandidate):Origin{
 }
 export const originOf=(row:LocalEntry):Origin=>row.originOverride??detectedOrigin(row);
 export const authorityOf=(row:LocalEntry):Authority=>row.authorityOverride??"unknown";
+/** Compare the reviewed evidence and classification, not just a reusable local ID. */
+export function sameObservationReview(review:LocalEntry,current:LocalEntry|undefined):boolean{
+  return Boolean(current&&current.id===review.id&&current.adapter===review.adapter&&current.nativeId===review.nativeId&&current.scope===review.scope&&current.name===review.name&&current.path===review.path&&current.build===review.build&&current.evidence===review.evidence&&current.observedAt===review.observedAt&&current.originOverride===review.originOverride&&current.authorityOverride===review.authorityOverride);
+}
+export function reviewedInventoryIds(current:LocalInventory,reviewed:readonly LocalEntry[]):string[]{
+  const ids=reviewed.map(row=>row.id);
+  if(!ids.length||ids.length>100||new Set(ids).size!==ids.length||
+    reviewed.some(row=>!sameObservationReview(row,current.entries.find(entry=>entry.id===row.id))))throw Error("Inventory selection changed; review it again.");
+  return ids;
+}
 export function classifyEntries(current:LocalInventory,ids:readonly string[],origin:Origin|"keep"|undefined,authority:Authority|"keep"|undefined):LocalInventory{
   if((origin!==undefined&&origin!=="keep"&&!validOrigin(origin))||(authority!==undefined&&authority!=="keep"&&!validAuthority(authority))||ids.length>100)throw Error("Invalid classification");
   const selected=new Set(ids);
