@@ -194,3 +194,7 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 ### Transfer control ownership and ordering
 
 - Foreground native transfers use unique per-attempt IDs, mapped to catalog IDs only while the matching transfer is active. Controls serialize, retry a bounded missing-registration acknowledgement, and frontend-only phases use the local pause/cancellation gate. No queued control can overwrite a later operation or cross its native ID. Queue cancellation requires the submitting owner, including duplicate rejected submissions. Added deterministic regressions for control order, late failure and missing registration. Integrated native and UI acceptance remain pending.
+
+### Reviewed batch baseline
+
+- Batch updates recheck the original installed-version review at each existing mutation/preflight guard, including after the asynchronous guard, rather than silently accepting a changed installed version. Observer failures no longer leave the application marked busy indefinitely. Added frontend regression fixtures.

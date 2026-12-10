@@ -105,3 +105,12 @@ test("abort during transfer prevents subsequent mutation even without a native c
  const result=await manager.run([source],{...options,signal});
  assert.equal(result.cancelled,1);assert.equal(result.failed,0);
 });
+
+test("reviewed batch baseline is revalidated after transfer and before installer mutation",async()=>{
+ let current="1.0.0",transferred=0;
+ const manager=createUpdateAllManager({confirmMajor:()=>true,stillEligible:(_source,reviewed)=>reviewed===current,invoke:async command=>{
+   assert.equal(command,"download_release_asset_resilient");transferred++;current="1.1.0";return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
+ },openPath:async()=>assert.fail("review changed during transfer")});
+ const result=await manager.run([source],{installedVersions:{app:"1.0.0"}});
+ assert.equal(transferred,1);assert.equal(result.completed,0);assert.equal(result.failed,1);
+});

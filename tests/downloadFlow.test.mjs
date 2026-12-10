@@ -480,3 +480,11 @@ test("duplicate rejected submission cannot cancel the actual queued owner",async
  finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
  assert.equal((await active).ok,true);assert.equal((await real).ok,true);
 });
+
+test("unexpected progress observer failure does not strand a source as busy",async()=>{
+ let fail=true;
+ const manager=createDownloadManager({onProgress:()=>{if(fail)throw Error("observer failure");},invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+ assert.equal((await manager.downloadAndOpen(source)).ok,false);
+ assert.equal(manager.getState(source.id).status,"error");
+ fail=false;assert.equal((await manager.downloadAndOpen(source)).ok,true);
+});

@@ -192,8 +192,18 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   const deps: UpdateAllDependencies = { ...dependencies };
   // Batch progress and single-download progress are different contracts.
   const {onProgress:_progress,onStatusChange:_status,now,...downloadDeps}=deps;
+  let activeReview:{id:string;installed:string|null}|undefined;
+  const requireCurrentReview=(source:TrackedSource)=>{
+    if(!activeReview||activeReview.id!==source.id||deps.stillEligible&&!deps.stillEligible(source,activeReview.installed))throw Error("Reviewed update target changed; refresh and review again.");
+  };
   const downloadManager = createDownloadManager({
     ...downloadDeps,
+    installedVersion:source=>activeReview?.id===source.id?activeReview.installed:deps.installedVersion?.(source),
+    validateBeforeMutation:async(source,historical)=>{
+      requireCurrentReview(source);
+      await deps.validateBeforeMutation?.(source,historical);
+      requireCurrentReview(source);
+    },
     shouldCancel:()=>isCancelledNow(),
     ...(now?{now:()=>{const value=now();return typeof value==="number"&&Number.isFinite(value)?value:Date.now();}}:{}),
   } as DownloadDependencies);
@@ -346,6 +356,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       });
 
       let result: DownloadResult;
+      activeReview={id:source.id,installed:resolveInstalledForSource(source,installedVersions)};
       try {
         result = await downloadManager.downloadAndOpen(source);
       } catch (error) {
@@ -359,6 +370,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
           major: majorUpdates.some((item) => item.source.id === source.id),
           installedVersion: resolveInstalledForSource(source, installedVersions),
         });
+        activeReview=undefined;
         currentId = null;
         emitProgress({
           total: allSources.length,
@@ -373,6 +385,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
+      activeReview=undefined;
       currentId = null;
 
       if (result.ok) {
@@ -467,6 +480,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
 
     return finalResult;
     } finally {
+      activeReview=undefined;
       currentId = null;
       running = false;
       gate.cancel();lastProgress=undefined;runSignal=undefined;

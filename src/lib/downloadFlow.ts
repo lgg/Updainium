@@ -83,7 +83,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     const next: DownloadState = { ...current, ...partial };
     states.set(downloadId, next);
     if (partial.status) {
-      listeners.forEach((listener) => listener(downloadId, next.status));
+      for(const listener of listeners){try{listener(downloadId,next.status);}catch(error){console.error("Download status observer failed",error instanceof Error?error.name:"Error");}}
     }
   }
 
@@ -181,6 +181,11 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           result=await executeDownload(source,options,async()=>{
             if(dependencies.beginMutation)attemptId=await dependencies.beginMutation(source,kind,from);
           },attempt);
+        }catch(error){
+          // An unexpected observer/preflight failure must not strand the UI as busy.
+          const detail=error instanceof Error?error.message:String(error);
+          if(["downloading","paused","cancelling","installing"].includes(getState(source.id).status))setState(source.id,{status:"error",error:detail});
+          result={source,ok:false,error:detail,reconciliationRequired:attemptId!==undefined};
         }finally{
           // Late native responses are scoped to this unique transfer, never a later run.
           attempts.delete(source.id);
