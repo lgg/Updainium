@@ -74,6 +74,16 @@ impl Lease{
 }
 impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
 pub(super) fn clean(value:&str)->bool{!value.is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)}
+fn managed_reserved(adapter:&Adapter,id:&str)->bool{
+    let Some(prefix)=adapter.association_prefix else{return false;};
+    let normalized=id.to_ascii_lowercase();let prefix=prefix.to_ascii_lowercase();
+    let Some(tail)=normalized.strip_prefix(&prefix)else{return false;};
+    let token=tail.strip_suffix(".desktop").or_else(||tail.strip_suffix(".lnk")).unwrap_or(tail);
+    token.len()==24&&token.bytes().all(|b|b.is_ascii_hexdigit())
+}
+fn require_native_mutation(adapter:&Adapter,id:&str)->Result<(),String>{
+    if managed_reserved(adapter,id){return Err("Managed login entries must be changed through the tracked application shortcut controls.".into());}Ok(())
+}
 fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagnostics:bool)->Inventory{
     let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel};
     let mut adapters=Vec::new();
@@ -98,7 +108,12 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
                 }
                 complete=complete&&ctx.check().is_ok();
                 if !complete&&error.is_none(){error=Some("Startup observation exceeded its deadline or was cancelled.".into());}
-                for row in &mut entries{if !complete||a.toggle.is_none(){row.can_toggle=false;}if !complete||a.review.is_none(){row.can_review=false;}if !complete||a.runtime.is_none(){row.runtime_actions.clear();}}
+                for row in &mut entries{
+                    if !complete||a.toggle.is_none(){row.can_toggle=false;}
+                    if !complete||a.review.is_none(){row.can_review=false;}
+                    if !complete||a.runtime.is_none(){row.runtime_actions.clear();}
+                    if managed_reserved(a,&row.id){row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();row.limitation=Some("Managed login entries must be changed through the tracked application shortcut controls; native approval is separate.".into());}
+                }
                 AdapterResult{adapter:a.id.into(),entries,complete,error}
             },
             Err(error)=>AdapterResult{adapter:a.id.into(),entries:vec![],complete:false,error:Some(error)}
@@ -149,6 +164,7 @@ pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
 pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String>{
     if !clean(&id){return Err("Invalid startup identity.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
+    require_native_mutation(a,&id)?;
     let review=a.review.ok_or("This startup source does not support additional review.")?;
     let lease=Lease::acquire("review".into())?;
     reviewed_worker(lease,move|ctx|review(ctx,&id),false).await
@@ -157,6 +173,7 @@ pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String
 pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
     if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid startup identity or revision.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
+    require_native_mutation(a,&id)?;
     let toggle=a.toggle.ok_or("This startup source is read-only.")?;
     let lease=Lease::acquire("mutation".into())?;
     reviewed_worker(lease,move|ctx|{
@@ -178,6 +195,7 @@ pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enable
 pub async fn startup_runtime_action(adapter:String,id:String,revision:String,expected_runtime:String,action:String)->Result<Entry,String>{
     if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(action.as_str(),"start"|"stop"|"restart"){return Err("Invalid service action or review evidence.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported service source.")?;
+    require_native_mutation(a,&id)?;
     let run=a.runtime.ok_or("Runtime control is unavailable for this source.")?;
     let lease=Lease::acquire("runtime-action".into())?;
     reviewed_worker(lease,move|ctx|run(ctx,&id,&revision,&expected_runtime,&action),true).await
@@ -215,6 +233,14 @@ mod tests{
     use super::*;
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
         let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
+    }
+    #[test]fn managed_login_namespace_never_uses_generic_native_mutation(){
+        let a=ADAPTERS.iter().find(|a|a.id=="xdg").unwrap();
+        assert!(require_native_mutation(a,&format!("Updainium-{}.desktop","a".repeat(24))).is_err());
+        assert!(require_native_mutation(a,"ordinary.desktop").is_ok());
+        assert!(require_native_mutation(a,"Updainium-example.desktop").is_ok());
+        let a=ADAPTERS.iter().find(|a|a.id=="macos-launchagents").unwrap();
+        assert!(require_native_mutation(a,&format!("user/com.updainium.managed.{}","b".repeat(24))).is_err());
     }
     #[test]fn exact_mutation_identity_rejects_duplicates_and_mismatched_adapter(){
         let row=readonly("xdg","app.desktop","App","user","application","login","enabled","unknown","");

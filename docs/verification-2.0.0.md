@@ -208,3 +208,10 @@ Transfer control state is now a standalone tested contract; no native controls a
 ### Transfer filesystem boundary
 
 - Foreground partial writes now use a checked handle before truncation or append, reject links/reparse points, require one file link and the reviewed offset, and never recreate a missing resumed partial. New Unix partials use private permissions. Cache-root links are refused; Unix permission tightening uses the verified owner directory handle rather than chmod through a path. Added disposable link, offset and permission fixtures (native execution pending).
+
+### Startup and storage continuation
+
+- Startup inventory/review/mutation and storage inventory have bounded frontend waits while a still-running native worker retains its lease. Cancellation/timeout cannot publish writable evidence; duplicate adapter identities refuse review and requested native states require read-back. Generic startup mutation refuses generated managed-login identities; the owned shortcut transaction remains the only write path for those entries.
+- Windows SCM inventory uses query-only native APIs with bounded buffers/paging. Configured start type, delayed automatic, trigger registration, independent runtime, and known launch protection are separate; unavailable evidence is partial. Tracked-app details open the Startup view with exact catalog-ID focus, not name matching or automatic scanning.
+- Storage cache preview now shows disjoint observed file categories and referenced/reclaimable subsets, with filter, paging, and immutable confirmed selection. Automatic prior-installer cleanup requires current durable catalog non-reference and exact source-bound metadata, and is bounded. Previously referenced installers stay protected until the catalog records the replacement.
+- Deterministic contract, filesystem and native fixtures added. Full Svelte/Rust compilation and native acceptance remain required.
