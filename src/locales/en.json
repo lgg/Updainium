@@ -1128,6 +1128,7 @@
     "hint": "Local preference. A known absent app and verified MSI, Inno Setup or NSIS location capability are required. Existing installations and uncertain installers use ordinary interactive setup after confirmation.",
     "confirm": "Open {kind} setup requesting {property} = {location}? The installer may override this path. Updainium does not request silent installation or relocation.",
     "fallback": "Cannot safely apply the preferred folder {location} for this package or installed state. Open the ordinary interactive installer instead?",
+    "launchFailed": "Could not apply the requested installer location {location}: {detail}. Open the verified installer without a location request instead?",
     "interactive": "Open interactive setup",
     "invalid": "Invalid preferred installer location."
   },

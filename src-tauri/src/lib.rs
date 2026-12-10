@@ -1333,36 +1333,46 @@ fn installed_macos_version(identifier: &str) -> Result<Option<String>, String> {
 
 #[cfg(target_os = "windows")]
 fn installed_windows_version(identifier: &str, expected_scope: Option<&str>) -> Result<Option<String>, String> {
-    if expected_scope.is_some_and(|scope| !matches!(scope, "user" | "machine")) { return Err("Invalid Windows installation scope.".into()); }
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND,ERROR_PATH_NOT_FOUND,ERROR_SUCCESS},
+        System::{
+            Registry::{RegOpenKeyExW,RegQueryValueExW,RegCloseKey,HKEY,HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER,KEY_QUERY_VALUE,KEY_WOW64_32KEY,KEY_WOW64_64KEY,REG_SZ},
+            Threading::{GetCurrentProcess,IsWow64Process},
+        },
+    };
+    validate_identifier(identifier)?;
+    if expected_scope.is_some_and(|scope| !matches!(scope,"user"|"machine")){return Err("Invalid Windows installation scope.".into());}
+    struct Key(HKEY);
+    impl Drop for Key{fn drop(&mut self){unsafe{RegCloseKey(self.0);}}}
+    let mut is_wow64=0;
+    if cfg!(target_pointer_width="32")&&unsafe{IsWow64Process(GetCurrentProcess(),&mut is_wow64)}==0{return Err("Could not establish native registry views.".into());}
+    let mut roots=vec![(HKEY_LOCAL_MACHINE,KEY_WOW64_32KEY,"machine"),(HKEY_CURRENT_USER,0,"user")];
+    if cfg!(target_pointer_width="64")||is_wow64!=0{roots.push((HKEY_LOCAL_MACHINE,KEY_WOW64_64KEY,"machine"));}
+    let path:Vec<u16>=format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{identifier}").encode_utf16().chain(Some(0)).collect();
+    let value:Vec<u16>="DisplayVersion".encode_utf16().chain(Some(0)).collect();
     let mut matched=None;
-    for root in roots {
-        let key = format!(r"{root}\{identifier}");
-        let entry = Command::new("reg")
-            .args(["query", &key])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !entry.status.success() {continue;}
+    for (root,view,scope) in roots{
+        let mut key=std::ptr::null_mut();
+        let status=unsafe{RegOpenKeyExW(root,path.as_ptr(),0,KEY_QUERY_VALUE|view,&mut key)};
+        if status==ERROR_FILE_NOT_FOUND||status==ERROR_PATH_NOT_FOUND{continue;}
+        if status!=ERROR_SUCCESS{return Err(format!("Windows installation registry lookup failed ({status}). Presence is unknown."));}
+        let key=Key(key);
         if matched.is_some(){return Err("Multiple Windows uninstall registry entries match this identifier. Select an unambiguous installation.".into());}
-        let value=String::from_utf8_lossy(&entry.stdout).lines().find_map(|line|{
-            let trimmed=line.trim();
-            let rest=trimmed.strip_prefix("DisplayVersion")?;
-            if !rest.starts_with(char::is_whitespace){return None;}
-            let rest=rest.trim_start().strip_prefix("REG_SZ")?;
-            if !rest.starts_with(char::is_whitespace){return None;}
-            Some(rest.trim().to_owned())
-        }).unwrap_or_default();
-        matched=Some((value, if root.starts_with("HKCU") { "user" } else { "machine" }));
+        let mut buffer=[0u16;1024];let mut bytes=std::mem::size_of_val(&buffer) as u32;let mut kind=0;
+        let status=unsafe{RegQueryValueExW(key.0,value.as_ptr(),std::ptr::null(),&mut kind,buffer.as_mut_ptr().cast(),&mut bytes)};
+        let version=if status==ERROR_FILE_NOT_FOUND{String::new()}else{
+            if status!=ERROR_SUCCESS||kind!=REG_SZ||bytes as usize>std::mem::size_of_val(&buffer)||bytes%2!=0{return Err("Installed version metadata is unreadable or unsupported; presence is not absent.".into());}
+            let words=&buffer[..bytes as usize/2];
+            let end=words.iter().position(|v|*v==0).unwrap_or(words.len());
+            if words[end..].iter().any(|v|*v!=0){return Err("Invalid installed version metadata.".into());}
+            String::from_utf16(&words[..end]).map_err(|_|"Invalid installed version metadata.")?
+        };
+        matched=Some((version,scope));
     }
-    match matched {
-        Some((_, scope)) if expected_scope.is_some_and(|expected| expected != scope) => Err("The direct installation registry scope does not match the selected package scope.".into()),
-        Some((version, _)) => Ok(Some(version)),
-        None => Ok(None),
+    match matched{
+        Some((_,scope)) if expected_scope.is_some_and(|expected|expected!=scope)=>Err("The direct installation registry scope does not match the selected package scope.".into()),
+        Some((version,_))=>Ok(Some(version)),
+        None=>Ok(None),
     }
 }
 

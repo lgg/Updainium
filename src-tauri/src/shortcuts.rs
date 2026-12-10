@@ -347,7 +347,15 @@ fn check_startup_binding(record:&Record,row:&Value)->Result<String,String>{
 #[cfg(target_os="linux")]
 fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
-    let record_path=config_records_at(config,false)?.join(record_name(id,"startup"));
+    use std::os::unix::fs::MetadataExt;
+    let records=config_records_at(config,false)?;
+    for dir in [config,records.as_path()]{
+        let meta=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
+        if !meta.is_dir()||meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o022!=0{return Err("Startup consent directory is not safely user-owned.".into());}
+    }
+    let record_path=records.join(record_name(id,"startup"));
+    let meta=fs::symlink_metadata(&record_path).map_err(|e|e.to_string())?;
+    if !meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1||meta.mode()&0o022!=0{return Err("Startup consent record is not safely user-owned.".into());}
     let record=get_record(&record_path,id,"startup")?.ok_or("No device-local startup consent.")?;
     let folder=root("startup",false)?;
     let path=folder.join(startup_entry_name(id));

@@ -154,8 +154,15 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         if(capability.properties.length===1){
           const property=capability.properties[0];
           if(!await requestConfirm(t("installerLocation.confirm",{kind:capability.kind.toUpperCase(),property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
-          await invoke("open_installer_with_location",{path,sha256,sourceId:source.id,property,location});
-          return;
+          try{
+            await invoke("open_installer_with_location",{path,sha256,sourceId:source.id,property,location});
+            return;
+          }catch(error){
+            const detail=error instanceof Error?error.message:String(error);
+            if(!await requestConfirm(t("installerLocation.launchFailed",{detail,location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
+            await invoke("open_cached_installer",{path,sha256});
+            return;
+          }
         }
       }
       if(!await requestConfirm(t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));

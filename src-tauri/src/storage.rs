@@ -195,7 +195,7 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     output.volume=Some(fixed_drive(&root)?);
     if root.parent().is_none()||root.file_name().is_none()||root.ancestors().skip(1).any(|p|p.join(MARKER).exists()){return Err("Invalid or nested managed directory.".into());}
     safe_dir(&root)?;
-    let canonical=fs::canonicalize(&root).map_err(|e|e.to_string())?;
+    let canonical=windows_path_key(&root)?;
     if seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping managed directory excluded from totals.".into());}
     let key=format!("{:X}",Sha256::digest(root.to_string_lossy().to_uppercase().as_bytes()));
     let lock=crate::portable::directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
@@ -293,10 +293,17 @@ fn direct_identifier(row:&Value)->Option<&str>{
     if row["packageIdentity"].is_object()||row["portableDirectory"].is_string(){return None}
     row["appIdentifier"].as_str().filter(|id|crate::validate_identifier(id).is_ok())
 }
+#[cfg(windows)]
+fn windows_path_key(path:&Path)->Result<PathBuf,String>{
+    let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
+    let raw=canonical.to_str().ok_or("Non-Unicode path.")?;
+    let local=raw.strip_prefix(r"\\?\").ok_or("Nonlocal installation path.")?;
+    let key=PathBuf::from(local.to_lowercase());fixed_drive(&key)?;Ok(key)
+}
 fn reserve_location(path:&Path,seen:&mut Vec<PathBuf>)->Result<PathBuf,String>{
     safe_dir(path)?;
-    let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
-    #[cfg(windows)] let canonical=PathBuf::from(canonical.to_str().ok_or("Non-Unicode path.")?.strip_prefix(r"\\?\").ok_or("Nonlocal installation path.")?.to_lowercase());
+    #[cfg(windows)] let canonical=windows_path_key(path)?;
+    #[cfg(not(windows))] let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
     if canonical.parent().is_none()||seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping native installation excluded from volume totals.".into());}
     seen.push(canonical.clone());Ok(canonical)
 }
