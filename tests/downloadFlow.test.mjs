@@ -358,3 +358,19 @@ test("a failed managed transaction response is uncertain until re-observed",asyn
  const result=await manager.downloadAndOpen(source);
  assert.equal(result.ok,false);assert.equal(result.reconciliationRequired,true);
 });
+
+test("historical and automatic transfers carry distinct native review context",async()=>{
+ const calls=[];
+ const make=()=>createDownloadManager({invoke:async(command,args)=>{
+   calls.push([command,args]);
+   if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
+   if(command==="portable_install")return {version:"1.2.3",executable:"app.exe"};
+   assert.fail(command);
+ },openPath:async()=>{}});
+ const item={...source,portableDirectory:"C:/App",assetName:"app.zip",downloadPath:"/tmp/previous.zip"};
+ assert.equal((await make().downloadAndOpen(item,{historical:true})).ok,true);
+ assert.equal(calls[0][1].historical,true);assert.equal(calls[0][1].reviewedVersion,item.version);assert.equal(calls[0][1].previousPath,null);
+ calls.length=0;
+ assert.equal((await make().downloadAndOpen(item,{automaticFrom:"1.2.2"})).ok,true);
+ assert.equal(calls[0][1].automaticFrom,"1.2.2");assert.equal(calls[0][1].reviewedVersion,item.version);
+});

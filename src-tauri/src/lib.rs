@@ -1237,7 +1237,7 @@ async fn download_release_asset(
     previous_path: Option<String>,
     private_access: Option<private_provider::PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
-    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,private_access).await
+    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,private_access,None,None,None).await
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
@@ -1345,32 +1345,19 @@ async fn download_release_asset_resilient(
     source_id: Option<String>,
     previous_path: Option<String>,
     private_access: Option<private_provider::PrivateAccess>,
+    automatic_from:Option<String>,
+    historical:Option<bool>,
+    reviewed_version:Option<String>,
 ) -> Result<DownloadedAsset, String> {
-    if let Some(id)=source_id.as_deref(){
-        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        tracked_authority::source(&config,id)?;
-    }
     let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
-    let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
-    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(scope.credential(app.state::<github::ApiTokenState>().inner()).await?)}else{None};
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
     let safe_name = verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
-
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
     let directory = cache_directory(&app)?;
-    if let Some(expected) = expected_sha256.as_deref() {
-        if let Some(asset) = cached_verified_asset(&directory,&safe_name,expected) {
-            ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
-            #[cfg(unix)]
-            if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
-            if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref()); }
-            if let Some(source_id) = source_id.as_deref() { cleanup_previous_installers_for_source(&directory,&safe_name,source_id); }
-            return Ok(asset);
-        }
-    }
-
+    // Register the controls before credentials, provider review and cache hashing.
+    // These can await network/keychain work and must not lose cancellation.
     let control = {
         let mut downloads = state.downloads.lock().await;
         let new_control = DownloadControl {
@@ -1381,11 +1368,67 @@ async fn download_release_asset_resilient(
         downloads.insert(download_id.clone(), new_control.clone());
         new_control
     };
+    let result = async {
+    let historical=historical.unwrap_or(false);
+    if historical&&automatic_from.is_some(){return Err("Historical downloads cannot authorize automatic installation.".into());}
+    let access=if let Some(id)=source_id.as_deref(){
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let row=tracked_authority::source(&config,id)?;
+        if !row["packageIdentity"].is_null(){return Err("Native packages do not use direct release downloads.".into());}
+        let access=release_native::access(&row)?;
+        match (&access,&private_access){
+            (None,None)=>(),
+            (Some(a),Some(b)) if a.provider==b.provider&&a.repository_url==b.repository_url=>(),
+            _=>return Err("Download credential scope does not match the tracked repository.".into()),
+        }
+        if historical{
+            let version=reviewed_version.as_deref().ok_or("Missing exact historical tag.")?;
+            let proof=tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner())).await.map_err(|_|"Historical release verification timed out.")??;
+            let latest=tracked_authority::source(&config,id)?;
+            require_reviewed_release(&latest,version,&url,&file_name,expected_sha256.as_deref(),Some(&proof))?;
+        }else{
+            // Verification may deliberately retry a failed checksum. It still
+            // must refer to the current release and never substitute an endpoint.
+            if row["assetUrl"].as_str()!=Some(url.as_str())||row["assetName"].as_str()!=Some(file_name.as_str())||
+                row["releaseCheckSucceeded"].as_bool()==Some(false)||
+                normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?!=expected_sha256||
+                reviewed_version.as_deref().is_some_and(|version|row["version"].as_str()!=Some(version)){
+                return Err("Download no longer matches the tracked release.".into());
+            }
+        }
+        if let Some(from)=automatic_from.as_deref(){
+            let digest=expected_sha256.as_deref().ok_or("Automatic transfer requires a published checksum.")?;
+            let (config,cache,id,from,url,name,digest)=(config.clone(),directory.clone(),id.to_owned(),from.to_owned(),url.clone(),file_name.clone(),digest.to_owned());
+            tauri::async_runtime::spawn_blocking(move||automatic_updates::authorize_transfer(&config,&cache,&id,&from,&url,&name,&digest)).await.map_err(|_|"Automatic transfer review failed.")??;
+        }
+        access
+    }else{
+        if private_access.is_some()||historical||automatic_from.is_some(){return Err("A tracked source is required for private or reviewed downloads.".into());}
+        None
+    };
+    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+    let private_scope=access.as_ref().map(private_provider::Scope::from_access).transpose()?;
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(scope.credential(app.state::<github::ApiTokenState>().inner()).await?)}else{None};
+    while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(200)).await;}
+    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+    if let Some(expected) = expected_sha256.as_deref() {
+        if let Some(asset) = cached_verified_asset(&directory,&safe_name,expected) {
+            ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
+            #[cfg(unix)]
+            if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
+            if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+            // History may be reviewed without replacing the current cached release.
+            if !historical{
+                if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref()); }
+                if let Some(source_id) = source_id.as_deref() { cleanup_previous_installers_for_source(&directory,&safe_name,source_id); }
+            }
+            return Ok(asset);
+        }
+    }
 
     let destination = directory.join(&safe_name);
     let temporary = partial_path(&directory,&safe_name);
 
-    let result = async {
     for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name)] {
         match fs::symlink_metadata(path) {
             Ok(_) => check_regular_file(path)?,
@@ -1631,21 +1674,20 @@ async fn download_release_asset_resilient(
         }
 
         if control.cancelled.load(Ordering::SeqCst) { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
-        if destination.exists() {
-            fs::remove_file(&destination).map_err(|error| error.to_string())?;
-        }
-        fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
+        external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
 
         #[cfg(unix)]
         if has_appimage_extension(&destination) {
             ensure_executable(&destination)?;
         }
 
-        if let Some(previous_path) = previous_path.as_deref() {
-            cleanup_previous_installer_path(&directory, previous_path, &safe_name,source_id.as_deref());
-        }
-        if let Some(source_id) = source_id.as_deref() {
-            cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
+        if !historical{
+            if let Some(previous_path) = previous_path.as_deref() {
+                cleanup_previous_installer_path(&directory, previous_path, &safe_name,source_id.as_deref());
+            }
+            if let Some(source_id) = source_id.as_deref() {
+                cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
+            }
         }
 
         let path = destination

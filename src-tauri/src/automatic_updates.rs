@@ -52,6 +52,22 @@ pub(crate) fn authorize(config:&Path,request:&Request<'_>)->Result<bool,String>{
     let root=serde_json::from_str::<Value>(&raw).map_err(|_|"Invalid catalog.")?;
     consent(&root,request)
 }
+/// Authorize the exact transfer before network access; the install gate repeats
+/// the same consent check against the actual cached artifact.
+pub(crate) fn authorize_transfer(config:&Path,cache:&Path,id:&str,from:&str,url:&str,name:&str,digest:&str)->Result<(),String>{
+    let row=crate::tracked_authority::source(config,id)?;
+    let directory=row["portableDirectory"].as_str().ok_or("Automatic update requires a managed directory.")?;
+    let repository=row["url"].as_str().ok_or("Source URL unavailable.")?;
+    let version=row["version"].as_str().ok_or("Release version unavailable.")?;
+    if row["assetUrl"].as_str()!=Some(url)||row["assetName"].as_str()!=Some(name){
+        return Err("Automatic transfer no longer matches the reviewed release.".into());
+    }
+    let digest=crate::normalize_expected_sha256(Some(digest.to_owned()))?.ok_or("Published checksum required.")?;
+    let archive=cache.join(crate::verified_cache_name(url,name,&digest,Some(id))?);
+    let request=Request{id,url:repository,directory,executable:row["portableExecutable"].as_str(),from,version,digest:&digest,archive:&archive};
+    authorize(config,&request)?;
+    crate::portable::automatic_ready(directory,id,repository,from)
+}
 pub(crate) fn require_signature(allow_unsigned:bool,report:&crate::signature::Report)->Result<(),String>{
     use crate::signature::Status;
     if report.status==Status::Trusted||allow_unsigned&&matches!(report.status,Status::Unsigned|Status::Unsupported){Ok(())}

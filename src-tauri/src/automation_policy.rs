@@ -106,12 +106,7 @@ pub(crate) async fn check_automatic_constraints(app:tauri::AppHandle,source_id:S
         let root:Value=serde_json::from_str(&crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?).map_err(|_|"Invalid catalog.")?;
         let automatic=&root["plugins"]["automaticUpdates"];
         if root["version"]!=1||automatic["enabled"]!=true{return Err("Automatic updates are disabled.".into());}
-        authorize(automatic,&source_id)?;
-        let row=crate::tracked_authority::source(&config,&source_id)?;
-        let directory=row["portableDirectory"].as_str().ok_or("Automatic update requires a managed directory.")?;
-        let url=row["url"].as_str().ok_or("Source URL unavailable.")?;
-        let from=row["externalStatus"]["installedVersion"].as_str().ok_or("Installed version unavailable.")?;
-        crate::portable::automatic_ready(directory,&source_id,url,from)
+        authorize(automatic,&source_id)
     }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]

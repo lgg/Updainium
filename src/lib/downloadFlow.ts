@@ -245,7 +245,10 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           downloadId: working.id,
           maxRetries: MAX_RETRIES,
           sourceId: working.id,
-          previousPath: previousDownloadPath ?? null,
+          previousPath: options.historical?null:previousDownloadPath ?? null,
+          reviewedVersion:working.version,
+          ...(options.historical?{historical:true}:{}),
+          ...(options.automaticFrom?{automaticFrom:options.automaticFrom}:{}),
         });
 
         dependencies.onProgress?.({

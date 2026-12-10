@@ -2612,6 +2612,8 @@ const downloadStatusLabel = $derived(
     delete signatureReports[source.id];
     sources = sources.map(item=>sameReleaseAsset(item,source)?{...item,error:""}:item);
     try {
+      await persistSources(true);
+      if(!sources.some(item=>sameReleaseAsset(item,source)&&item.releaseCheckSucceeded!==false))throw Error(t("operations.notCompleted"));
       let path=source.downloadPath,actual:string;
       if(path){
         actual=await invoke<string>("hash_cached_release_asset",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null});
