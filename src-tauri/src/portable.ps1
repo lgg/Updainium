@@ -274,7 +274,7 @@ function State([string]$root, [string]$backup) {
     if ($previous -and $previous.version) { $snapshots += @{ id = 'previous'; version = [string]$previous.version } }
     $snapshots += @(Snapshot-List | ForEach-Object { @{ id = $_.id; version = $_.version } })
     $preservedPrefix = '.updainium-preserved-' + $key + '-'
-    $protected = @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name.StartsWith($preservedPrefix,[StringComparison]::OrdinalIgnoreCase) }).Count
+    $protected = if (Check-Item $parent) { @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name.StartsWith($preservedPrefix,[StringComparison]::OrdinalIgnoreCase) }).Count } else { 0 }
     return @{ version = $version; executable = $executable; rollback = [bool]$snapshots.Count; snapshots = @($snapshots); cleanupPending = $protected }
 }
 function Test-PackageIntact([string]$root, $manifest) {

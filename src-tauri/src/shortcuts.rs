@@ -131,8 +131,8 @@ fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
     #[cfg(windows)]{
         let target=launcher()?;
         let data=serde_json::json!({"path":path.to_str().ok_or("Invalid shortcut path.")?,"target":target.to_str().ok_or("Invalid launcher path.")?,"uri":uri,"description":name});
-        let json=serde_json::to_string(&data).map_err(|e|e.to_string())?.replace('\'',"''");
-        let script=format!(r#"$ErrorActionPreference='Stop';$d=ConvertFrom-Json '{}';if(Test-Path -LiteralPath $d.path){{throw 'Staging file already exists'}};$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut($d.path);$s.TargetPath=$d.target;$s.Arguments=$d.uri;$s.Description=$d.description;$s.Save();$v=$w.CreateShortcut($d.path);if($v.TargetPath -ne $d.target -or $v.Arguments -cne $d.uri){{throw 'Shortcut read-back failed'}}"#,json);
+        let json=serde_json::to_vec(&data).map_err(|e|e.to_string())?.iter().map(|b|b.to_string()).collect::<Vec<_>>().join(",");
+        let script=format!(r#"$ErrorActionPreference='Stop';$d=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([byte[]]@({})));if(Test-Path -LiteralPath $d.path){{throw 'Staging file already exists'}};$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut($d.path);$s.TargetPath=$d.target;$s.Arguments=$d.uri;$s.Description=$d.description;$s.Save();$v=$w.CreateShortcut($d.path);if($v.TargetPath -ne $d.target -or $v.Arguments -cne $d.uri){{throw 'Shortcut read-back failed'}}"#,json);
         powershell(&script)?;Ok(())
     }
     #[cfg(target_os="linux")]{

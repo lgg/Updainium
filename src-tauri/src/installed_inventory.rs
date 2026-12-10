@@ -54,10 +54,10 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let script=r#"
 $ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 $rows=New-Object 'System.Collections.Generic.List[object]';$partial=$false
-$spec=@(@('CurrentUser','Default','user'),@('LocalMachine','Registry32','machine'))
-if([Environment]::Is64BitOperatingSystem){$spec+=,@('LocalMachine','Registry64','machine')}
+$spec=@(@{hive='CurrentUser';view='Default';scope='user'},@{hive='LocalMachine';view='Registry32';scope='machine'})
+if([Environment]::Is64BitOperatingSystem){$spec+=@{hive='LocalMachine';view='Registry64';scope='machine'}}
 foreach($s in $spec){
-  $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]$s[0],[Microsoft.Win32.RegistryView]$s[1])
+  $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]($s.hive),[Microsoft.Win32.RegistryView]($s.view))
   try{
     $root=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
     if(!$root){continue}
@@ -72,7 +72,7 @@ foreach($s in $spec){
             $version=$k.GetValue('DisplayVersion',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             $icon=$k.GetValue('DisplayIcon',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             if(!($version -is [string])){$version=$null};if(!($icon -is [string])){$icon=$null}
-            $rows.Add(@{id=$id;name=$name;scope=$s[2];source=$s[1];version=$version;icon=$icon})
+            $rows.Add(@{id=$id;name=$name;scope=($s.scope);source=($s.view);version=$version;icon=$icon})
           }finally{$k.Dispose()}
         }catch{$partial=$true}
       }

@@ -11,7 +11,9 @@ fn ps(ctx:&Context<'_>,adapter:&str,script:&str)->Result<(Vec<Entry>,bool),Strin
     for row in rows.iter().take(MAX_ROWS){
         let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|v|clean(v));
         let (Some(id),Some(name),Some(scope),Some(kind),Some(trigger),Some(configured),Some(runtime))=(field("id"),field("name"),field("scope"),field("kind"),field("trigger"),field("configured"),field("runtime"))else{complete=false;continue;};
-        entries.push(readonly(adapter,id,name,scope,kind,trigger,configured,runtime,"Native approval, protection or restoration cannot yet be verified; read-only."));
+        let mut entry=readonly(adapter,id,name,scope,kind,trigger,configured,runtime,"Native approval, protection or restoration requires review.");
+        if adapter=="windows-tasks"{entry.can_review=row.get("canReview").and_then(Value::as_bool)==Some(true);if let Some(revision)=field("revision").filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit())){entry.revision=Some(revision.into());entry.can_toggle=entry.can_review;entry.limitation=None;}}
+        entries.push(entry);
     }Ok((entries,complete))
 }
 pub fn folders(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-startup-folder",r#"
@@ -43,13 +45,75 @@ foreach($h in @('CurrentUser','LocalMachine')){
   }
 }
 "#)}
-pub fn tasks(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-tasks",r#"
-Get-ScheduledTask | Where-Object { @($_.Triggers | Where-Object {$_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger','MSFT_TaskBootTrigger')}).Count -gt 0 } | Select-Object -First 4096 | ForEach-Object {
-  $triggers=@($_.Triggers | ForEach-Object {$_.CimClass.CimClassName});$trigger=if($triggers -contains 'MSFT_TaskBootTrigger' -and $triggers -contains 'MSFT_TaskLogonTrigger'){'boot/login'}elseif($triggers -contains 'MSFT_TaskBootTrigger'){'boot'}else{'login'}
-  $state=if($_.Settings.Enabled){'enabled'}else{'disabled'}
-  @{id=$_.TaskPath+$_.TaskName;name=$_.TaskName;scope='system';kind='application';trigger=$trigger;configured=$state;runtime=$_.State.ToString().ToLowerInvariant()}
+const TASK_FUNCTIONS:&str=r#"
+function Current-Sid([string]$identity) {
+  if(!$identity){return $false}
+  try {
+    $sid=if($identity -match '^S-\d-'){[Security.Principal.SecurityIdentifier]::new($identity)}else{([Security.Principal.NTAccount]::new($identity)).Translate([Security.Principal.SecurityIdentifier])}
+    return $sid.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  } catch { return $false }
 }
-"#)}
+function Eligible-Task($task) {
+  if(!$task -or $task.TaskPath -like '\Microsoft\*' -or $task.TaskPath -ieq '\Microsoft\'){return $false}
+  if($task.TaskName -match '[\x00-\x1f*?\[\]\\]' -or $task.TaskPath -match '[\x00-\x1f*?\[\]]'){return $false}
+  if(@($task.Triggers).Count -ne 1 -or $task.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger'){return $false}
+  if(@($task.Actions).Count -ne 1 -or $task.Actions[0].CimClass.CimClassName -ne 'MSFT_TaskExecAction'){return $false}
+  return (Current-Sid $task.Principal.UserId) -and (Current-Sid $task.Triggers[0].UserId) -and ([string]$task.Principal.LogonType -eq 'Interactive') -and ([string]$task.Principal.RunLevel -eq 'Limited') -and !$task.Settings.Hidden
+}
+function Task-Row($task,$reviewed) {
+  $triggers=@($task.Triggers | ForEach-Object {$_.CimClass.CimClassName})
+  $trigger=if($triggers -contains 'MSFT_TaskBootTrigger' -and $triggers -contains 'MSFT_TaskLogonTrigger'){'boot/login'}elseif($triggers -contains 'MSFT_TaskBootTrigger'){'boot'}else{'login'}
+  $eligible=Eligible-Task $task
+  $row=@{id=$task.TaskPath+$task.TaskName;name=$task.TaskName;scope=if($eligible){'user'}else{'system'};kind='application';trigger=$trigger;configured=if($task.Settings.Enabled){'enabled'}else{'disabled'};runtime=$task.State.ToString().ToLowerInvariant();canReview=$eligible}
+  if($reviewed -and $eligible){
+    $xml=Export-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$row.revision=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$xml))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+  }
+  return $row
+}
+function Exact-Task($d){
+  $matches=@(Get-ScheduledTask -TaskPath $d.path -TaskName $d.name | Where-Object {$_.TaskPath -ceq $d.path -and $_.TaskName -ceq $d.name})
+  if($matches.Count -ne 1 -or !(Eligible-Task $matches[0])){throw 'Task is missing, ambiguous or protected.'}
+  return $matches[0]
+}
+"#;
+pub fn tasks(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{
+    ps(ctx,"windows-tasks",&format!("{TASK_FUNCTIONS}\n{}",r#"
+Get-ScheduledTask | Where-Object { @($_.Triggers | Where-Object {$_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger','MSFT_TaskBootTrigger')}).Count -gt 0 } | Select-Object -First 4096 | ForEach-Object { Task-Row $_ $false }
+"#))
+}
+fn task_identity(id:&str)->Result<(&str,&str),String>{
+    if !clean(id)||!id.starts_with('\\')||id.contains(['*','?','[',']']){return Err("Invalid task identity.".into());}
+    let n=id.rfind('\\').ok_or("Invalid task path.")?;
+    let (path,name)=id.split_at(n+1);
+    if name.is_empty()||path.split('\\').any(|p|matches!(p,"."|".."))||path.to_ascii_lowercase().starts_with("\\microsoft\\"){return Err("Protected or invalid task identity.".into());}
+    Ok((path,name))
+}
+fn task_action(ctx:&Context<'_>,id:&str,change:Option<(&str,bool)>)->Result<Entry,String>{
+    let(path,name)=task_identity(id)?;
+    let data=serde_json::json!({"path":path,"name":name,"revision":change.map(|x|x.0),"enabled":change.map(|x|x.1)});
+    let encoded=serde_json::to_vec(&data).map_err(|e|e.to_string())?.iter().map(|b|b.to_string()).collect::<Vec<_>>().join(",");
+    let script=format!("{TASK_FUNCTIONS}\n$d=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([byte[]]@({encoded})))\n{}",r#"
+$task=Exact-Task $d
+$before=Task-Row $task $true
+if($null -ne $d.revision){
+  if($before.revision -cne $d.revision){throw 'Task changed; review again.'}
+  if([bool]$task.Settings.Enabled -ne [bool]$d.enabled){
+    if($d.enabled){Enable-ScheduledTask -InputObject $task | Out-Null}else{Disable-ScheduledTask -InputObject $task | Out-Null}
+  }
+  $task=Exact-Task $d
+  if([bool]$task.Settings.Enabled -ne [bool]$d.enabled){throw 'Task configuration could not be verified.'}
+}
+Task-Row $task $true
+"#);
+    let(rows,complete)=ps(ctx,"windows-tasks",&script)?;
+    let row=rows.into_iter().next().filter(|r|r.id==id&&r.can_toggle).ok_or("Task review did not return exact writable evidence.")?;
+    if !complete{return Err("Task evidence incomplete.".into());}Ok(row)
+}
+pub fn review_task(ctx:&Context<'_>,id:&str)->Result<Entry,String>{task_action(ctx,id,None)}
+pub fn toggle_task(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{task_action(ctx,id,Some((revision,enabled)))}
+#[cfg(test)]mod tests{use super::*;#[test]fn task_identity_rejects_wildcards_and_protected_paths(){assert_eq!(task_identity(r"\Personal\My App").unwrap(),(r"\Personal\","My App"));for id in [r"\Microsoft\Windows\Task",r"\Personal\*",r"\..\Task",r"\Personal\","Task"]{assert!(task_identity(id).is_err());}}}
 pub fn services(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-services",r#"
 Get-Service | Select-Object -First 4096 | ForEach-Object {
   $state=$_.StartType.ToString().ToLowerInvariant()
