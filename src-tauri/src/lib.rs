@@ -27,6 +27,10 @@ mod portable;
 mod installer_location;
 mod installation_link;
 mod installed_inventory;
+#[cfg(windows)]
+mod direct_windows;
+#[cfg(target_os="macos")]
+mod direct_macos;
 mod adoption;
 mod shortcuts;
 pub fn launch_managed_startup(id:&str)->Result<(),String>{shortcuts::launch_managed_startup(id)}
@@ -805,99 +809,15 @@ fn unique_identifier(mut identifiers: Vec<String>) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn identify_macos_app_identifier_from_path(path: &std::path::Path) -> Result<String, String> {
-    let app_path = path
-        .ancestors()
-        .find(|ancestor| {
-            ancestor
-                .extension()
-                .is_some_and(|extension| extension == "app")
-        })
-        .ok_or_else(|| "Select an installed .app bundle or a file inside it.".to_owned())?;
-    let info = app_path.join("Contents/Info.plist");
-    read_macos_plist_value(
-        info.to_str()
-            .ok_or_else(|| "The selected app path is not valid.".to_owned())?,
-        "CFBundleIdentifier",
-    )
-    .ok_or_else(|| "The selected app does not contain a bundle identifier.".to_owned())
+fn identify_macos_app_identifier_from_path(path:&Path)->Result<String,String>{
+    let (id,_,unique)=installed_inventory::resolve_macos_path(path)?;
+    if !unique{return Err("The selected bundle has no unique supported installed identity.".into());}
+    Ok(id)
 }
 
 #[cfg(target_os = "windows")]
-fn identify_windows_app_identifier_from_path(path: &std::path::Path) -> Result<String, String> {
-    let selected_path = normalized_windows_path(path.to_string_lossy().as_ref());
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    let mut identifiers = Vec::new();
-    for root in roots {
-        let output = Command::new("reg")
-            .args(["query", root, "/s"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let mut key = String::new();
-        let mut install_location = String::new();
-        let mut display_icon = String::new();
-        let mut matches_path = false;
-        let mut collect_entry = |key: &str, matches_path: bool| {
-            if matches_path {
-                if let Some(identifier) = key.rsplit('\\').next() {
-                    identifiers.push(identifier.to_owned());
-                }
-            }
-        };
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("HKEY_") {
-                collect_entry(&key, matches_path);
-                key = trimmed.to_owned();
-                install_location.clear();
-                display_icon.clear();
-                matches_path = false;
-                continue;
-            }
-            let fields: Vec<&str> = trimmed.split_whitespace().collect();
-            if fields.len() < 3 || !fields[1].starts_with("REG_") {
-                continue;
-            }
-            let value = fields[2..].join(" ");
-            match fields[0] {
-                "InstallLocation" => {
-                    install_location = value;
-                    let candidate = normalized_windows_path(&install_location);
-                    matches_path |= !candidate.is_empty()
-                        && (selected_path == candidate
-                            || selected_path.starts_with(&format!("{candidate}\\")));
-                }
-                "DisplayIcon" => {
-                    display_icon = value;
-                    let candidate = normalized_windows_path(&display_icon);
-                    matches_path |= selected_path == candidate;
-                }
-                _ => {}
-            }
-        }
-        collect_entry(&key, matches_path);
-        drop(collect_entry);
-    }
-    unique_identifier(identifiers)
-        .ok_or_else(|| "The selected executable did not match a unique installed app entry.".into())
-}
-
-#[cfg(target_os = "windows")]
-fn normalized_windows_path(path: &str) -> String {
-    let path = path.trim().trim_matches('"');
-    let path = path
-        .rsplit_once(',')
-        .filter(|(_, suffix)| suffix.trim().parse::<u32>().is_ok())
-        .map_or(path, |(path, _)| path);
-    path.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .to_lowercase()
+fn identify_windows_app_identifier_from_path(path:&Path)->Result<String,String>{
+    installed_inventory::resolve_windows_path(path).map(|(id,_)|id)
 }
 
 #[cfg(target_os = "linux")]
@@ -1125,7 +1045,7 @@ fn get_installed_app_version(identifier: String, expected_scope: Option<String>)
 }
 
 pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
-    if identifier.is_empty()
+    if identifier.is_empty() || identifier.len()>256 || identifier.starts_with('-') || identifier.trim()!=identifier
         || !identifier
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || " .-_{}+~:@".contains(character))
@@ -1136,113 +1056,26 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn uninstall_app(identifier: String) -> Result<(), String> {
+async fn uninstall_app(identifier: String) -> Result<(), String> {
     validate_identifier(&identifier)?;
+    tauri::async_runtime::spawn_blocking(move||uninstall_app_inner(&identifier)).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
+}
+fn uninstall_app_inner(identifier:&str)->Result<(),String>{
 
     #[cfg(target_os = "macos")]
     {
-        return uninstall_macos_app(&identifier);
+        return direct_macos::uninstall(identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return uninstall_windows_app(&identifier);
+        return direct_windows::uninstall(identifier);
     }
     #[cfg(target_os = "linux")]
     {
-        return uninstall_linux_app(&identifier);
+        return uninstall_linux_app(identifier);
     }
     #[allow(unreachable_code)]
     Err("Uninstalling apps is not supported on this operating system.".into())
-}
-
-#[cfg(target_os = "macos")]
-fn uninstall_macos_app(identifier: &str) -> Result<(), String> {
-    let query = format!("kMDItemCFBundleIdentifier == '{identifier}'");
-    let mut app_directories = vec!["/Applications".to_owned()];
-    if let Some(home) = std::env::var_os("HOME") {
-        app_directories.push(
-            std::path::PathBuf::from(home)
-                .join("Applications")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    let mut app_path: Option<String> = None;
-    for directory in app_directories {
-        let matches = Command::new("mdfind")
-            .args(["-onlyin", &directory, &query])
-            .output()
-            .map_err(|error| error.to_string())?;
-        for path in String::from_utf8_lossy(&matches.stdout).lines() {
-            if path.ends_with(".app") && std::path::Path::new(path).is_dir() {
-                app_path = Some(path.to_owned());
-                break;
-            }
-        }
-        if app_path.is_some() {
-            break;
-        }
-    }
-    let app_path = app_path.ok_or_else(|| {
-        "No installed app bundle matched this identifier, so it could not be uninstalled."
-            .to_owned()
-    })?;
-
-    let script = format!("tell application \"Finder\" to delete POSIX file \"{app_path}\"");
-    let output = Command::new("osascript")
-        .args(["-e", &script])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Could not move the app to the Trash: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn uninstall_windows_app(identifier: &str) -> Result<(), String> {
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    for root in roots {
-        let key = format!(r"{root}\{identifier}");
-        let value = Command::new("reg")
-            .args(["query", &key, "/v", "UninstallString"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !value.status.success() {
-            continue;
-        }
-        let uninstall_string = String::from_utf8_lossy(&value.stdout)
-            .lines()
-            .find(|line| line.contains("UninstallString"))
-            .and_then(|line| line.splitn(2, "REG_SZ").nth(1))
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        if uninstall_string.is_empty() {
-            continue;
-        }
-        let status = Command::new("cmd")
-            .args(["/C", &uninstall_string])
-            .creation_flags(0x08000000)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
-            return Ok(());
-        }
-        return Err(format!(
-            "The app's uninstaller exited with status {status}."
-        ));
-    }
-    Err("No installed app matched this identifier in the Windows uninstall registry.".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -1285,101 +1118,10 @@ fn uninstall_linux_app(identifier: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn installed_macos_version(identifier: &str) -> Result<Option<String>, String> {
-    let query = format!("kMDItemCFBundleIdentifier == '{identifier}'");
-    let mut app_directories = vec!["/Applications".to_owned()];
-    if let Some(home) = std::env::var_os("HOME") {
-        app_directories.push(
-            std::path::PathBuf::from(home)
-                .join("Applications")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    for directory in app_directories {
-        let matches = Command::new("mdfind")
-            .args(["-onlyin", &directory, &query])
-            .output()
-            .map_err(|error| error.to_string())?;
-        for path in String::from_utf8_lossy(&matches.stdout).lines() {
-            if !path.ends_with(".app") || !std::path::Path::new(path).is_dir() {
-                continue;
-            }
-            let info = format!("{path}/Contents/Info.plist");
-            for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
-                if let Ok(output) = Command::new("defaults").args(["read", &info, key]).output() {
-                    if output.status.success() {
-                        let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                        if !version.is_empty() {
-                            return Ok(Some(version));
-                        }
-                    }
-                }
-            }
-            return Ok(Some(String::new()));
-        }
-    }
-
-    let package = Command::new("pkgutil")
-        .args(["--pkg-info", identifier])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if package.status.success() {
-        let version = String::from_utf8_lossy(&package.stdout)
-            .lines()
-            .find_map(|line| line.strip_prefix("version:"))
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        return Ok(Some(version));
-    }
-    Ok(None)
-}
+fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direct_macos::version(identifier)}
 
 #[cfg(target_os = "windows")]
-fn installed_windows_version(identifier: &str, expected_scope: Option<&str>) -> Result<Option<String>, String> {
-    use windows_sys::Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND,ERROR_PATH_NOT_FOUND,ERROR_SUCCESS},
-        System::{
-            Registry::{RegOpenKeyExW,RegQueryValueExW,RegCloseKey,HKEY,HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER,KEY_QUERY_VALUE,KEY_WOW64_32KEY,KEY_WOW64_64KEY,REG_SZ},
-            Threading::{GetCurrentProcess,IsWow64Process},
-        },
-    };
-    validate_identifier(identifier)?;
-    if expected_scope.is_some_and(|scope| !matches!(scope,"user"|"machine")){return Err("Invalid Windows installation scope.".into());}
-    struct Key(HKEY);
-    impl Drop for Key{fn drop(&mut self){unsafe{RegCloseKey(self.0);}}}
-    let mut is_wow64=0;
-    if cfg!(target_pointer_width="32")&&unsafe{IsWow64Process(GetCurrentProcess(),&mut is_wow64)}==0{return Err("Could not establish native registry views.".into());}
-    let mut roots=vec![(HKEY_LOCAL_MACHINE,KEY_WOW64_32KEY,"machine"),(HKEY_CURRENT_USER,0,"user")];
-    if cfg!(target_pointer_width="64")||is_wow64!=0{roots.push((HKEY_LOCAL_MACHINE,KEY_WOW64_64KEY,"machine"));}
-    let path:Vec<u16>=format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{identifier}").encode_utf16().chain(Some(0)).collect();
-    let value:Vec<u16>="DisplayVersion".encode_utf16().chain(Some(0)).collect();
-    let mut matched=None;
-    for (root,view,scope) in roots{
-        let mut key=std::ptr::null_mut();
-        let status=unsafe{RegOpenKeyExW(root,path.as_ptr(),0,KEY_QUERY_VALUE|view,&mut key)};
-        if status==ERROR_FILE_NOT_FOUND||status==ERROR_PATH_NOT_FOUND{continue;}
-        if status!=ERROR_SUCCESS{return Err(format!("Windows installation registry lookup failed ({status}). Presence is unknown."));}
-        let key=Key(key);
-        if matched.is_some(){return Err("Multiple Windows uninstall registry entries match this identifier. Select an unambiguous installation.".into());}
-        let mut buffer=[0u16;1024];let mut bytes=std::mem::size_of_val(&buffer) as u32;let mut kind=0;
-        let status=unsafe{RegQueryValueExW(key.0,value.as_ptr(),std::ptr::null(),&mut kind,buffer.as_mut_ptr().cast(),&mut bytes)};
-        let version=if status==ERROR_FILE_NOT_FOUND{String::new()}else{
-            if status!=ERROR_SUCCESS||kind!=REG_SZ||bytes as usize>std::mem::size_of_val(&buffer)||bytes%2!=0{return Err("Installed version metadata is unreadable or unsupported; presence is not absent.".into());}
-            let words=&buffer[..bytes as usize/2];
-            let end=words.iter().position(|v|*v==0).unwrap_or(words.len());
-            if words[end..].iter().any(|v|*v!=0){return Err("Invalid installed version metadata.".into());}
-            String::from_utf16(&words[..end]).map_err(|_|"Invalid installed version metadata.")?
-        };
-        matched=Some((version,scope));
-    }
-    match matched{
-        Some((_,scope)) if expected_scope.is_some_and(|expected|expected!=scope)=>Err("The direct installation registry scope does not match the selected package scope.".into()),
-        Some((version,_))=>Ok(Some(version)),
-        None=>Ok(None),
-    }
-}
+fn installed_windows_version(identifier:&str,expected_scope:Option<&str>)->Result<Option<String>,String>{direct_windows::version(identifier,expected_scope)}
 
 #[cfg(target_os = "linux")]
 fn installed_linux_version(identifier: &str, debian_only: bool) -> Result<Option<String>, String> {

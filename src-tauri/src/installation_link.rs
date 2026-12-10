@@ -16,8 +16,23 @@ fn inspect(path:&Path)->Result<ExistingInstallation,String>{
     if path.parent().is_none(){return Err("Select an app-specific path, not a filesystem root.".into());}
     let path_text=path.to_str().ok_or("Selected path is not valid Unicode.")?.to_owned();
     let mut result=ExistingInstallation{path:path_text.clone(),identifier:None,version:None,kind:if metadata.is_dir(){"directory"}else{"file"}.into(),reason:Some("No exact native ownership and version evidence. Use an explicitly entered version for tracking only.".into())};
-    // Direct native identification is available for files and macOS bundles, not arbitrary directory names.
-    if metadata.is_file()||cfg!(target_os="macos")&&path.extension().is_some_and(|ext|ext=="app"){
+    #[cfg(windows)]
+    if metadata.is_file(){
+        if let Ok((id,version))=crate::installed_inventory::resolve_windows_path(path){
+            if crate::get_installed_app_version(id.clone(),None).ok().flatten().as_deref()==Some(version.as_str()){
+                result.identifier=Some(id);result.version=Some(version);result.reason=None;
+            }
+        }
+    }
+    #[cfg(target_os="macos")]
+    if metadata.is_file()||path.extension().is_some_and(|ext|ext=="app"){
+        if let Ok((id,version,unique))=crate::installed_inventory::resolve_macos_path(path){
+            if unique&&version.is_some(){result.identifier=Some(id);result.version=version;result.reason=None;}
+            else if version.is_some(){result.version=version;result.reason=Some("The selected bundle version is known, but its native identity is not unique in the supported installation inventory. Track the observed version manually.".into());}
+        }
+    }
+    #[cfg(target_os="linux")]
+    if metadata.is_file(){
         if let Ok(id)=crate::identify_app_identifier_from_path(path_text){
             if crate::validate_identifier(&id).is_ok(){
                 if let Ok(Some(version))=crate::get_installed_app_version(id.clone(),None){

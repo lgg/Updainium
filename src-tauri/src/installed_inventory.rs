@@ -101,6 +101,29 @@ ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4
     }Ok((output,complete))
 }
 #[cfg(target_os="macos")]
+pub(crate) fn bundle_evidence(path:&Path)->Result<(String,String,Option<String>),String>{
+    use std::fs;
+    if path.extension().and_then(|v|v.to_str())!=Some("app"){return Err("Select an exact application bundle.".into());}
+    for ancestor in path.ancestors(){let m=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink(){return Err("Linked bundle paths are not eligible.".into());}}
+    let contents=path.join("Contents");
+    let m=fs::symlink_metadata(&contents).map_err(|e|e.to_string())?;
+    if !m.is_dir()||m.file_type().is_symlink(){return Err("Invalid bundle Contents directory.".into());}
+    let info=contents.join("Info.plist");
+    let file=crate::open_regular_file(&info)?;
+    if file.metadata().map_err(|e|e.to_string())?.len()>128*1024{return Err("Bundle metadata exceeds its size limit.".into());}
+    use std::io::Read;
+    let mut bytes=Vec::new();file.take(128*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>128*1024{return Err("Bundle metadata exceeds its size limit.".into());}
+    let data=plist::Value::from_reader(std::io::Cursor::new(bytes)).map_err(|_|"Invalid bundle metadata.")?;
+    let fields=data.as_dictionary().ok_or("Invalid bundle metadata.")?;
+    let field=|key:&str|fields.get(key).and_then(plist::Value::as_string).filter(|s|text(s));
+    let id=field("CFBundleIdentifier").ok_or("Bundle identity unavailable.")?;
+    crate::validate_identifier(id)?;
+    let name=field("CFBundleDisplayName").or_else(||field("CFBundleName")).or_else(||path.file_stem().and_then(|v|v.to_str())).unwrap_or(id);
+    let version=field("CFBundleShortVersionString").or_else(||field("CFBundleVersion")).filter(|v|v.len()<=256).map(str::to_owned);
+    Ok((id.into(),name.into(),version))
+}
+#[cfg(target_os="macos")]
 fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let mut roots=vec![(PathBuf::from("/Applications"),"system")];
     if let Some(home)=std::env::var_os("HOME"){roots.push((PathBuf::from(home).join("Applications"),"user"));}
@@ -114,21 +137,40 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
             let Ok(item)=item else{complete=false;continue;};let path=item.path();
             if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
             if !std::fs::symlink_metadata(&path).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){complete=false;continue;}
-            let plist=path.join("Contents/Info.plist");
-            if !std::fs::symlink_metadata(&plist).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.len()<=128*1024){complete=false;continue;}
-            let Some(name)=plist.to_str()else{complete=false;continue;};
-            let Ok(raw)=ctx.command(Path::new("/usr/bin/plutil"),&["-convert","json","-o","-",name])else{complete=false;continue;};
-            let Ok(data)=serde_json::from_str::<serde_json::Value>(&raw)else{complete=false;continue;};
-            let field=|key:&str|data.get(key).and_then(serde_json::Value::as_str).filter(|s|text(s));
-            let Some(id)=field("CFBundleIdentifier")else{complete=false;continue;};
-            let name=field("CFBundleDisplayName").or_else(||field("CFBundleName")).or_else(||path.file_stem().and_then(|s|s.to_str())).unwrap_or(id);
-            let version=field("CFBundleShortVersionString").or_else(||field("CFBundleVersion")).filter(|v|v.len()<=256).map(str::to_owned);
-            rows.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None,estimated_bytes:None,install_location:path.to_str().map(str::to_owned)});
+            let Ok((id,name,version))=bundle_evidence(&path)else{complete=false;continue;};
+            rows.push(InstalledRow{id,name,scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None,estimated_bytes:None,install_location:path.to_str().map(str::to_owned)});
         }
     }Ok((rows,complete))
 }
 #[cfg(not(any(windows,target_os="macos")))]
 fn scan(_: &Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{Err("Use the existing native package manager inventory on Linux.".into())}
+#[cfg(windows)]
+pub(crate) fn resolve_windows_path(path:&Path)->Result<(String,String),String>{
+    let flag=AtomicBool::new(false);
+    let ctx=Context{cancel:&flag,deadline:Instant::now()+Duration::from_secs(30)};
+    let (mut rows,complete)=scan(&ctx)?;
+    mark_ambiguity(&mut rows,complete);
+    let normalized=|p:&Path|->Result<String,String>{
+        let canonical=std::fs::canonicalize(p).map_err(|e|e.to_string())?;
+        let raw=canonical.to_str().and_then(|v|v.strip_prefix(r"\\?\")).ok_or("Canonical local Windows path unavailable.")?;
+        Ok(raw.to_lowercase())
+    };
+    crate::check_regular_file(path)?;
+    let selected=normalized(path)?;
+    let mut matches=rows.into_iter().filter(|row|row.path.as_deref().is_some_and(|p|normalized(Path::new(p)).ok().as_deref()==Some(selected.as_str())));
+    let row=matches.next().ok_or("The selected file has no exact native registry executable identity.")?;
+    if matches.next().is_some()||!row.can_link{return Err("Native executable or identifier is ambiguous or inventory is incomplete.".into());}
+    let version=row.version.ok_or("Native version unavailable.")?;
+    Ok((row.id,version))
+}
+#[cfg(target_os="macos")]
+pub(crate) fn resolve_macos_path(path:&Path)->Result<(String,Option<String>,bool),String>{
+    let bundle=path.ancestors().find(|p|p.extension().and_then(|v|v.to_str())==Some("app")).ok_or("Select an application bundle.")?;
+    let (id,_,version)=bundle_evidence(bundle)?;
+    let paths=crate::direct_macos::find_bundles(&id)?;
+    let unique=paths.len()==1&&std::fs::canonicalize(bundle).ok().as_ref()==paths.first();
+    Ok((id,version,unique))
+}
 #[derive(Clone)]
 pub(crate) struct SizeEvidence{pub id:String,pub bytes:Option<u64>,pub location:Option<String>}
 pub(crate) fn size_inventory(cancel:&AtomicBool,deadline:Instant)->Result<Vec<SizeEvidence>,String>{
