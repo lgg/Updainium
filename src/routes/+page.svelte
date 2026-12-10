@@ -1,6 +1,7 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
+  import {normalizeJobs,editJob,deleteJob,nextJobRun,dueJobSlot,claimJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -252,6 +253,75 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let resumeLaunching = $state(false);
   let launchingApp = $state<string | null>(null);
   let scheduledCheckRunning = $state(false);
+  let weeklyRunning=$state<string|null>(null);
+  let weeklyCancelled=false;
+  let jobTime=$state("23:00"),jobWeekday=$state(1),jobMissed=$state<"skip"|"within-day">("skip"),jobInstall=$state(false),jobEnabled=$state(true);
+  let jobEditorSource=$state("");
+  let jobClock=$state(Date.now());
+  function weeklyJob(source:TrackedSource):WeeklyJob|undefined{return normalizeJobs(getSettings().plugins.automationJobs).find(j=>j.sourceId===source.id&&j.url===source.url);}
+  function openJobEditor(source:TrackedSource){
+    const job=weeklyJob(source);
+    jobEditorSource=source.id;jobWeekday=job?.weekday??1;jobTime=[job?.hour??23,job?.minute??0].map(n=>String(n).padStart(2,"0")).join(":");
+    jobMissed=job?.missed??"skip";jobInstall=job?.install??false;jobEnabled=job?.enabled??true;
+  }
+  async function saveWeeklyJob(source:TrackedSource){
+    if(weeklyRunning||scheduledCheckRunning||anyOperationInFlight()||!/^\d{2}:\d{2}$/.test(jobTime))return;
+    const [hour,minute]=jobTime.split(":").map(Number);
+    try{
+      await updateSettings(current=>{
+        const item=current.sources.find(item=>item.id===source.id&&item.url===source.url);
+        if(!item)throw Error(t("operations.notCompleted"));
+        if(jobInstall&&!automaticConsent(current.plugins.automaticUpdates,item))throw Error(t("jobs.needsConsent"));
+        return {...current,plugins:{...current.plugins,automationJobs:editJob(current.plugins.automationJobs,item,{enabled:jobEnabled,weekday:jobWeekday,hour,minute,missed:jobMissed,install:jobInstall},Date.now(),crypto.randomUUID())}};
+      });
+      jobEditorSource="";jobClock=Date.now();
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  async function removeWeeklyJob(id:string){
+    if(weeklyRunning||scheduledCheckRunning||anyOperationInFlight())return;
+    if(!await requestConfirm(t("jobs.deleteConfirm")))return;
+    try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:deleteJob(current.plugins.automationJobs,id)}}));}
+    catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  async function runWeeklyJob(id:string,manual=false){
+    if(!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
+    const runId=crypto.randomUUID(),release=acquireJobExecution(runId);
+    if(!release)return;
+    weeklyRunning=id;weeklyCancelled=false;
+    let claimed:WeeklyJob|undefined;
+    let outcome:Exclude<JobOutcome,"running">="interrupted";
+    try{
+      await updateSettings(current=>{
+        const claim=claimJob(recoverJobClaims(current.plugins.automationJobs),id,runId,Date.now(),manual);
+        if(!claim)return current;
+        if(!current.sources.some(s=>s.id===claim.job.sourceId&&s.url===claim.job.url))return current;
+        claimed=claim.job;
+        return {...current,plugins:{...current.plugins,automationJobs:claim.jobs}};
+      });
+      if(!claimed)return;
+      const job:WeeklyJob=claimed;
+      const source=sources.find(s=>s.id===job.sourceId&&s.url===job.url);
+      if(!source||pageDisposed||weeklyCancelled){outcome="cancelled";return;}
+      outcome=await runUpdateCheck({notify:false,ids:[source.id],allowAutomatic:job.install,jobId:job.id,cancelled:()=>weeklyCancelled});
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{
+      try{if(claimed)await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:finishJob(current.plugins.automationJobs,id,runId,outcome)}}));}
+      catch(error){showSnackbar(messageOf(error),6000,"error");}
+      finally{release();weeklyRunning=null;jobClock=Date.now();}
+    }
+  }
+  async function schedulerTick(){
+    if(!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
+    jobClock=Date.now();
+    const raw=getSettings().plugins.automationJobs,jobs=recoverJobClaims(raw);
+    if(jobs.some(job=>job.lastRun?.outcome==="interrupted")&&JSON.stringify(jobs)!==JSON.stringify(raw)){
+      try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
+      catch(error){showSnackbar(messageOf(error),6000,"error");return;}
+    }
+    const due=jobs.find(job=>dueJobSlot(job,jobClock)!==undefined&&sources.some(source=>source.id===job.sourceId&&source.url===job.url));
+    if(due)await runWeeklyJob(due.id);
+    else if(dueSources().length)await runUpdateCheck({notify:false});
+  }
   let prefetching = $state(false);
   function automaticPreference(source:TrackedSource){return automaticConsent(getSettings().plugins.automaticUpdates,source);}
   async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
@@ -1092,10 +1162,7 @@ const downloadStatusLabel = $derived(
 
 
   onMount(() => {
-    const timer = setInterval(() => {
-      if (!ready) return;
-      if (dueSources().length) void runUpdateCheck({ notify: false });
-    }, 60_000);
+    const timer = setInterval(() => {void schedulerTick();}, 60_000);
     return () => clearInterval(timer);
   });
 
@@ -1765,20 +1832,23 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function runUpdateCheck(options: { notify: boolean }): Promise<void> {
-    if (batchBusy || scheduledCheckRunning || checking.length > 0 || anyOperationInFlight() || !sources.length) return;
+  async function runUpdateCheck(options: { notify: boolean;ids?:string[];allowAutomatic?:boolean;jobId?:string;cancelled?:()=>boolean }): Promise<Exclude<JobOutcome,"running">> {
+    if (batchBusy || scheduledCheckRunning || checking.length > 0 || anyOperationInFlight() || !sources.length || weeklyRunning&&options.jobId!==weeklyRunning) return "partial";
     scheduledCheckRunning = true;
     try {
-      const targets = options.notify ? sources.filter(source=>!isIgnored(source)&&(!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))) : dueSources();
-      if(!targets.length)return;
+      const selected=options.ids?new Set(options.ids):undefined;
+      const targets = selected||options.notify ? sources.filter(source=>(!selected||selected.has(source.id))&&!isIgnored(source)&&(!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))) : dueSources();
+      if(!targets.length)return "partial";
+      let outcome:Exclude<JobOutcome,"running">="completed";
       const attempted=new Map<string,number>();
       await checkInBatches(targets,async source=>{
-        if(pageDisposed||operationInFlight(source)||!installedSourceIsCurrent(source))return;
+        if(pageDisposed||options.cancelled?.()||operationInFlight(source)||!installedSourceIsCurrent(source))return;
         if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
         attempted.set(source.id,Date.now());
         await refreshSource(source);
       });
-      if(pageDisposed)return;
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      if(targets.some(source=>!attempted.has(source.id)||!sources.some(item=>item.id===source.id&&item.releaseCheckSucceeded===true)||installedCheckErrors.includes(source.id)))outcome="partial";
       const previousAttempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
       await setSetting("plugins.updateChecks.attempts",Object.fromEntries(sources.map(source=>[source.id,attempted.get(source.id)??previousAttempts?.[source.id]??0])));
       const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
@@ -1792,28 +1862,33 @@ const downloadStatusLabel = $derived(
       }
       const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
       for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&needsVerifiedPrefetch(source)&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
-        if(pageDisposed || anyOperationInFlight())break;
+        if(pageDisposed || options.cancelled?.() || anyOperationInFlight()){outcome="partial";break;}
         prefetching=true;
         try{
           const asset=await operationCoordinator.run(source.id,"predownload",()=>invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)}));
           if(!asset.verified||asset.sha256.toLowerCase()!==source.sha256?.toLowerCase())throw new Error(t("operations.cachedInstallerInvalid"));
           if(!pageDisposed) sources=sources.map(item=>sameReleaseAsset(item,source)?{...item,downloadPath:asset.path,downloadedSha256:asset.sha256,hashVerified:true,verificationStatus:"verified"}:item);
           await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
-        }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
+        }catch(error){outcome="partial";showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
       }
       await persistSources(true);
-      if(!options.notify){
+      if(!options.notify&&options.allowAutomatic!==false){
         for(const id of targetIds){
-          if(pageDisposed||anyOperationInFlight()||batchBusy)break;
+          if(pageDisposed||options.cancelled?.())return "cancelled";
+          if(anyOperationInFlight()||batchBusy){outcome="partial";break;}
           const source=sources.find(item=>item.id===id);
           const installed=source?installedVersions[id]:undefined;
-          if(!source||!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!hasUpdate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os))continue;
-          await downloadAndOpen(source,false,installed);
+          if(!source||!hasUpdate(source))continue;
+          if(!options.jobId&&weeklyJob(source)?.enabled&&weeklyJob(source)?.install)continue;
+          if(!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os)){if(options.jobId&&outcome==="completed")outcome="review-required";continue;}
+          if(!await downloadAndOpen(source,false,installed))outcome="review-required";
         }
       }
+      return pageDisposed||options.cancelled?.()?"cancelled":outcome;
     } catch (error) {
       showSnackbar(t("errors.couldNotCompleteUpdateCheck", { error: messageOf(error) }), 6000, "error");
+      return "partial";
     } finally {
       scheduledCheckRunning = false;
     }
@@ -2945,6 +3020,28 @@ const downloadStatusLabel = $derived(
               <div class="detail-extension">{t("automatic.scope")}</div>
             {/if}
             <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(detailSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(detailSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
+            <div class="detail-section-label">{t("jobs.title")}</div>
+            {#if weeklyJob(detailSource)}
+              {@const job=weeklyJob(detailSource)!}
+              <div class="detail-extension">{t("jobs.day."+job.weekday)} · {[job.hour,job.minute].map(n=>String(n).padStart(2,"0")).join(":")} · {t(job.enabled?"automation.enabled":"automation.disabled")}</div>
+              {#if nextJobRun(job,jobClock)}<div class="detail-extension">{t("jobs.next",{date:new Date(nextJobRun(job,jobClock)!).toLocaleString()})}</div>{/if}
+              {#if job.lastRun}<div class="detail-extension">{t("jobs.last",{date:new Date(job.lastRun.at).toLocaleString(),outcome:t("jobs.outcome."+job.lastRun.outcome)})}</div>{/if}
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>openJobEditor(detailSource)}>{t("actions.edit")}</button>
+              <button type="button" class="mark-current-button" disabled={!job.enabled||!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>runWeeklyJob(job.id,true)}>{t("jobs.runNow")}</button>
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>removeWeeklyJob(job.id)}>{t("actions.remove")}</button>
+              {#if weeklyRunning===job.id}<button type="button" class="mark-current-button" onclick={()=>{weeklyCancelled=true;}}>{t("jobs.cancelRemaining")}</button>{/if}
+            {:else}
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>openJobEditor(detailSource)}>{t("jobs.create")}</button>
+            {/if}
+            {#if jobEditorSource===detailSource.id}
+              <label class="filter-field"><span>{t("automation.enabled")}</span><input type="checkbox" bind:checked={jobEnabled}/></label>
+              <label class="filter-field"><span>{t("jobs.weekday")}</span><select bind:value={jobWeekday}>{#each [1,2,3,4,5,6,0] as day}<option value={day}>{t("jobs.day."+day)}</option>{/each}</select></label>
+              <label class="filter-field"><span>{t("jobs.time")}</span><input type="time" bind:value={jobTime}/></label>
+              <label class="filter-field"><span>{t("jobs.missed")}</span><select bind:value={jobMissed}><option value="skip">{t("jobs.skip")}</option><option value="within-day">{t("jobs.catchUp")}</option></select></label>
+              {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("jobs.install")}</span><input type="checkbox" bind:checked={jobInstall}/></label>{/if}
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>saveWeeklyJob(detailSource)}>{t("actions.save")}</button>
+              <button type="button" class="mark-current-button" onclick={()=>jobEditorSource=""}>{t("actions.cancel")}</button>
+            {/if}
             {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
               <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
             {/each}

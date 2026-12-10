@@ -1,0 +1,80 @@
+// Local wall-clock scheduling; a persisted slot is consumed before execution.
+// A crash leaves an interrupted claim, never an implicit retry of a mutation.
+export const jobOutcomes=["running","completed","partial","review-required","cancelled","interrupted"] as const;
+export type JobOutcome=typeof jobOutcomes[number];
+export type WeeklyJob={id:string;sourceId:string;url:string;enabled:boolean;weekday:number;hour:number;minute:number;missed:"skip"|"within-day";install:boolean;createdAt:number;lastSlot?:number;lastRun?:{id:string;at:number;outcome:JobOutcome}};
+type JobDraft=Pick<WeeklyJob,"enabled"|"weekday"|"hour"|"minute"|"missed"|"install">;
+const MAX_JOBS=100;
+const token=(v:unknown):v is string=>typeof v==="string"&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+const timestamp=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0&&v<=8640000000000000;
+const integer=(v:unknown,min:number,max:number):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=min&&v<=max;
+function object(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==="object"&&!Array.isArray(v);}
+function draft(v:unknown):v is JobDraft{
+  return object(v)&&typeof v.enabled==="boolean"&&integer(v.weekday,0,6)&&integer(v.hour,0,23)&&integer(v.minute,0,59)&&(v.missed==="skip"||v.missed==="within-day")&&typeof v.install==="boolean";
+}
+export function normalizeJobs(raw:unknown):WeeklyJob[]{
+  if(!Array.isArray(raw)||raw.length>MAX_JOBS)return [];
+  const ids=new Set<string>(),targets=new Set<string>(),jobs:WeeklyJob[]=[];
+  for(const entry of raw){
+    if(!object(entry)||!draft(entry)||!token(entry.id)||!token(entry.sourceId)||typeof entry.url!=="string"||entry.url.length>2048||!timestamp(entry.createdAt)||ids.has(entry.id)||targets.has(entry.sourceId))continue;
+    const run=entry.lastRun;
+    let lastRun:WeeklyJob["lastRun"];
+    if(object(run)&&token(run.id)&&timestamp(run.at)&&jobOutcomes.includes(run.outcome as JobOutcome))lastRun={id:run.id,at:run.at,outcome:run.outcome as JobOutcome};
+    // Invalid journal metadata must not turn a previously claimed job into an unclaimed one.
+    if(entry.lastRun!==undefined&&!lastRun||entry.lastSlot!==undefined&&!timestamp(entry.lastSlot))continue;
+    jobs.push({id:entry.id,sourceId:entry.sourceId,url:entry.url,enabled:entry.enabled,weekday:entry.weekday,hour:entry.hour,minute:entry.minute,missed:entry.missed,install:entry.install,createdAt:entry.createdAt,lastSlot:timestamp(entry.lastSlot)?entry.lastSlot:undefined,lastRun});
+    ids.add(entry.id);targets.add(entry.sourceId);
+  }
+  return jobs;
+}
+export function editJob(raw:unknown,source:{id:string;url:string},value:JobDraft,now:number,newId:string):WeeklyJob[]{
+  if(!draft(value)||!token(source.id)||!token(newId)||!timestamp(now)||typeof source.url!=="string"||source.url.length>2048)throw Error("Invalid weekly job.");
+  const jobs=normalizeJobs(raw),old=jobs.find(j=>j.sourceId===source.id);
+  if(old?.lastRun?.outcome==="running")throw Error("Job is running.");
+  if(!old&&jobs.length>=MAX_JOBS)throw Error("Weekly job limit reached.");
+  const same=old?.url===source.url;
+  const job:WeeklyJob={...value,id:same?old.id:newId,sourceId:source.id,url:source.url,createdAt:now,lastRun:same?old.lastRun:undefined};
+  // Editing or re-enabling a schedule starts from now; no retroactive job.
+  return [...jobs.filter(j=>j.sourceId!==source.id),job];
+}
+export function deleteJob(raw:unknown,id:string):WeeklyJob[]{
+  const jobs=normalizeJobs(raw);if(jobs.some(j=>j.id===id&&j.lastRun?.outcome==="running"))throw Error("Job is running.");
+  return jobs.filter(j=>j.id!==id);
+}
+function slot(job:WeeklyJob,now:number,next:boolean):number{
+  const time=new Date(now);
+  const delta=(time.getDay()-job.weekday+7)%7;
+  time.setDate(time.getDate()-delta);time.setHours(job.hour,job.minute,0,0);
+  if(next){if(time.getTime()<=now)time.setDate(time.getDate()+7);}
+  else if(time.getTime()>now)time.setDate(time.getDate()-7);
+  return time.getTime();
+}
+export function nextJobRun(job:WeeklyJob,now:number):number|undefined{
+  return job.enabled?slot(job,now,true):undefined;
+}
+export function dueJobSlot(job:WeeklyJob,now:number):number|undefined{
+  if(!job.enabled||job.lastRun?.outcome==="running")return;
+  const at=slot(job,now,false);
+  if(at<job.createdAt||job.lastSlot!==undefined&&at<=job.lastSlot)return;
+  const grace=job.missed==="within-day"?24*60*60*1000:5*60*1000;
+  if(now-at>=0&&now-at<grace)return at;
+}
+export function claimJob(raw:unknown,id:string,runId:string,now:number,manual=false):{jobs:WeeklyJob[];job:WeeklyJob}|undefined{
+  const jobs=normalizeJobs(raw),job=jobs.find(j=>j.id===id);
+  if(!job||!job.enabled||!token(runId)||!timestamp(now)||job.lastRun?.outcome==="running")return;
+  const due=dueJobSlot(job,now);
+  if(!manual&&due===undefined)return;
+  const claimed:WeeklyJob={...job,lastSlot:due??job.lastSlot,lastRun:{id:runId,at:now,outcome:"running"}};
+  return {jobs:jobs.map(j=>j.id===id?claimed:j),job:claimed};
+}
+export function finishJob(raw:unknown,id:string,runId:string,outcome:Exclude<JobOutcome,"running">):WeeklyJob[]{
+  return normalizeJobs(raw).map(j=>j.id===id&&j.lastRun?.id===runId&&j.lastRun.outcome==="running"?{...j,lastRun:{...j.lastRun,outcome}}:j);
+}
+let active:string|undefined;
+export function acquireJobExecution(runId:string):(()=>void)|undefined{
+  if(active)return;active=runId;
+  return ()=>{if(active===runId)active=undefined;};
+}
+export function recoverJobClaims(raw:unknown):WeeklyJob[]{
+  return normalizeJobs(raw).map(j=>j.lastRun?.outcome==="running"&&j.lastRun.id!==active?{...j,lastRun:{...j.lastRun,outcome:"interrupted"}}:j);
+}

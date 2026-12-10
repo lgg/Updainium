@@ -1289,5 +1289,38 @@
     "confirm": "Allow unattended same-major updates of this exact managed installation when it is stopped? Major and uncertain updates remain manual.",
     "unsignedConfirm": "Allow unattended updates without a supported publisher signature only if the published SHA-256 is verified? This does not establish publisher trust.",
     "scope": "Requires a scheduled check, an intact stopped managed installation and a published SHA-256. Major, interactive and unknown-trust updates remain manual."
+  },
+  "jobs": {
+    "title": "Weekly job (while Updainium is running)",
+    "create": "Create weekly job",
+    "runNow": "Run now",
+    "cancelRemaining": "Cancel remaining work",
+    "deleteConfirm": "Remove this weekly job?",
+    "needsConsent": "Authorize automatic updates for this installation before scheduling installation.",
+    "weekday": "Day of week",
+    "time": "Local time",
+    "missed": "Missed runs",
+    "skip": "Skip after five minutes",
+    "catchUp": "Catch up within 24 hours",
+    "install": "Apply authorized managed updates",
+    "next": "Next: {date}",
+    "last": "Last: {date} — {outcome}",
+    "day": {
+      "0": "Sunday",
+      "1": "Monday",
+      "2": "Tuesday",
+      "3": "Wednesday",
+      "4": "Thursday",
+      "5": "Friday",
+      "6": "Saturday"
+    },
+    "outcome": {
+      "running": "Running",
+      "completed": "Completed",
+      "partial": "Partial / failed",
+      "review-required": "Manual review required",
+      "cancelled": "Cancelled",
+      "interrupted": "Interrupted"
+    }
   }
 }
