@@ -752,26 +752,16 @@ fn get_platform() -> Platform {
 }
 
 #[tauri::command]
-fn identify_installed_app_identifier(app_name: String) -> Result<Option<String>, String> {
-    let normalized_name = normalized_app_name(&app_name);
-    if normalized_name.is_empty() {
-        return Err("Enter a repository name to identify the installed app.".into());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        return identify_macos_app_identifier(&app_name, &normalized_name);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return identify_windows_app_identifier(&normalized_name);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return identify_linux_app_identifier(&normalized_name);
-    }
-    #[allow(unreachable_code)]
-    Err("Installed app identification is not supported on this operating system.".into())
+async fn identify_installed_app_identifier(app_name:String)->Result<Option<String>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        if app_name.len()>256||app_name.chars().any(char::is_control)||normalized_app_name(&app_name).is_empty(){return Err("Enter a valid repository name to identify the installed app.".into());}
+        #[cfg(any(windows,target_os="macos"))]
+        {return installed_inventory::suggest_by_name(&app_name);}
+        #[cfg(target_os="linux")]
+        {return direct_linux::suggest_by_name(&app_name);}
+        #[allow(unreachable_code)]
+        Err("Installed app identification is unavailable on this platform.".into())
+    }).await.map_err(|_|"Native identification worker failed.".to_owned())?
 }
 
 #[tauri::command]
@@ -807,12 +797,6 @@ fn normalized_app_name(name: &str) -> String {
         .collect()
 }
 
-fn unique_identifier(mut identifiers: Vec<String>) -> Option<String> {
-    identifiers.sort();
-    identifiers.dedup();
-    (identifiers.len() == 1).then(|| identifiers.remove(0))
-}
-
 #[cfg(target_os = "macos")]
 fn identify_macos_app_identifier_from_path(path:&Path)->Result<String,String>{
     let (id,_,unique)=installed_inventory::resolve_macos_path(path)?;
@@ -827,161 +811,6 @@ fn identify_windows_app_identifier_from_path(path:&Path)->Result<String,String>{
 
 #[cfg(target_os = "linux")]
 fn identify_linux_app_identifier_from_path(path:&Path)->Result<String,String>{direct_linux::identify_path(path)}
-
-#[cfg(target_os = "macos")]
-fn identify_macos_app_identifier(
-    app_name: &str,
-    normalized_name: &str,
-) -> Result<Option<String>, String> {
-    let mut app_directories = vec!["/Applications".to_owned()];
-    if let Some(home) = std::env::var_os("HOME") {
-        app_directories.push(
-            std::path::PathBuf::from(home)
-                .join("Applications")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-
-    let mut identifiers = Vec::new();
-    for directory in app_directories {
-        let matches = Command::new("mdfind")
-            .args(["-onlyin", &directory, "-name", app_name])
-            .output()
-            .map_err(|error| error.to_string())?;
-        for path in String::from_utf8_lossy(&matches.stdout).lines() {
-            if !path.ends_with(".app") || !std::path::Path::new(path).is_dir() {
-                continue;
-            }
-            let info = format!("{path}/Contents/Info.plist");
-            let names = [
-                path.rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches(".app")
-                    .to_owned(),
-                read_macos_plist_value(&info, "CFBundleDisplayName").unwrap_or_default(),
-                read_macos_plist_value(&info, "CFBundleName").unwrap_or_default(),
-            ];
-            if names
-                .iter()
-                .any(|name| normalized_app_name(name) == normalized_name)
-            {
-                if let Some(identifier) = read_macos_plist_value(&info, "CFBundleIdentifier") {
-                    identifiers.push(identifier);
-                }
-            }
-        }
-    }
-
-    if let Ok(packages) = Command::new("pkgutil").arg("--pkgs").output() {
-        for identifier in String::from_utf8_lossy(&packages.stdout).lines() {
-            if normalized_app_name(identifier).ends_with(normalized_name) {
-                identifiers.push(identifier.to_owned());
-            }
-        }
-    }
-    Ok(unique_identifier(identifiers))
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_plist_value(info: &str, key: &str) -> Option<String> {
-    let output = Command::new("defaults")
-        .args(["read", info, key])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!value.is_empty()).then_some(value)
-}
-
-#[cfg(target_os = "windows")]
-fn identify_windows_app_identifier(app_name: &str) -> Result<Option<String>, String> {
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    let mut identifiers = Vec::new();
-    for root in roots {
-        let output = Command::new("reg")
-            .args(["query", root, "/s", "/v", "DisplayName"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let mut key = String::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("HKEY_") {
-                key = trimmed.to_owned();
-            } else {
-                let fields: Vec<&str> = trimmed.split_whitespace().collect();
-                if fields.len() >= 3
-                    && fields[1].starts_with("REG_")
-                    && normalized_app_name(&fields[2..].join(" ")) == app_name
-                {
-                    if let Some(identifier) = key.rsplit('\\').next() {
-                        identifiers.push(identifier.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    Ok(unique_identifier(identifiers))
-}
-
-#[cfg(target_os = "linux")]
-fn identify_linux_app_identifier(app_name: &str) -> Result<Option<String>, String> {
-    let mut package_manager_found = false;
-    let mut identifiers = Vec::new();
-
-    let dpkg = Command::new("dpkg-query")
-        .args([
-            "--show",
-            "--showformat=${binary:Package}\t${db:Status-Status}\n",
-        ])
-        .output();
-    match dpkg {
-        Ok(output) => {
-            package_manager_found = true;
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let Some((package, status)) = line.split_once('\t') else {
-                    continue;
-                };
-                let package_name = package.split(':').next().unwrap_or(package);
-                if status == "installed" && normalized_app_name(package_name) == app_name {
-                    identifiers.push(package_name.to_owned());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    let rpm = Command::new("rpm")
-        .args(["-qa", "--qf", "%{NAME}\n"])
-        .output();
-    match rpm {
-        Ok(output) => {
-            package_manager_found = true;
-            for package in String::from_utf8_lossy(&output.stdout).lines() {
-                if normalized_app_name(package) == app_name {
-                    identifiers.push(package.to_owned());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    if package_manager_found {
-        Ok(unique_identifier(identifiers))
-    } else {
-        Err("No supported package manager is available for app identification.".into())
-    }
-}
 
 #[tauri::command]
 async fn get_installed_app_version(identifier: String, expected_scope: Option<String>) -> Result<Option<String>, String> {
@@ -1827,18 +1656,6 @@ mod tests {
     fn normalizes_app_names_for_matching() {
         assert_eq!(normalized_app_name("Signal-Desktop"), "signaldesktop");
         assert_eq!(normalized_app_name("  VS Code  "), "vscode");
-    }
-
-    #[test]
-    fn returns_only_a_unique_identifier() {
-        assert_eq!(
-            unique_identifier(vec!["app.id".into(), "app.id".into()]),
-            Some("app.id".into())
-        );
-        assert_eq!(
-            unique_identifier(vec!["first".into(), "second".into()]),
-            None
-        );
     }
 
     #[test]

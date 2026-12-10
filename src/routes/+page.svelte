@@ -1470,19 +1470,19 @@ const downloadStatusLabel = $derived(
   }
 
   async function identifyAppIdentifier(): Promise<void> {
+    if (identifyingAppIdentifier) return;
+    const binding = JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable]);
+    const current = () => showAddSection && binding === JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable]);
     identifyingAppIdentifier = true;
     try {
       const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appName = repo.repositoryPath.split("/").at(-1) ?? "";
-      const identifier = await invoke<string | null>("identify_installed_app_identifier", {
-        appName,
-      });
-      if (!identifier) {
-        throw new Error(t("errors.noUniqueAppMatched"));
-      }
+      const identifier = await invoke<string | null>("identify_installed_app_identifier", { appName });
+      if (!current()) return;
+      if (!identifier) throw new Error(t("errors.noUniqueAppMatched"));
       sourceAppIdentifier = identifier;
     } catch (error) {
-      showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
+      if (current()) showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
     } finally {
       identifyingAppIdentifier = false;
     }

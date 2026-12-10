@@ -53,13 +53,13 @@ jobs:
             x86_64-pc-windows-msvc-rust-
       - name: Install frontend dependencies
         id: dependencies
-        run: npm ci
+        run: npm.cmd ci
       - name: Typecheck frontend
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: npm run check
+        run: npm.cmd run check
       - name: Test frontend
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: npm test
+        run: npm.cmd test
       - name: Test native Windows modules
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc

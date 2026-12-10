@@ -38,6 +38,29 @@ fn mark_ambiguity(rows:&mut [InstalledRow],complete:bool){
         }
     }
 }
+fn unique_named_row<'a>(rows:&'a [InstalledRow],name:&str)->Option<&'a InstalledRow>{
+    let normalized=crate::normalized_app_name(name);
+    if normalized.is_empty(){return None;}
+    let mut candidates=rows.iter().filter(|row|crate::normalized_app_name(&row.name)==normalized);
+    let row=candidates.next()?;
+    if candidates.next().is_some()||!row.can_link{return None;}
+    Some(row)
+}
+#[cfg(any(windows,target_os="macos"))]
+pub(crate) fn suggest_by_name(name:&str)->Result<Option<String>,String>{
+    let flag=AtomicBool::new(false);
+    let ctx=Context{cancel:&flag,deadline:Instant::now()+Duration::from_secs(30)};
+    let (mut rows,complete)=scan(&ctx)?;
+    if !complete{return Err("Native inventory incomplete; select the exact installation instead.".into());}
+    mark_ambiguity(&mut rows,complete);
+    let Some(row)=unique_named_row(&rows,name)else{return Ok(None);};
+    #[cfg(windows)]
+    let observed=crate::direct_windows::version(&row.id,Some(&row.scope))?;
+    #[cfg(target_os="macos")]
+    let observed=crate::direct_macos::version(&row.id)?;
+    if observed.as_ref()!=row.version.as_ref(){return Err("Native installation changed during identification.".into());}
+    Ok(Some(row.id.clone()))
+}
 fn icon_path(raw:&str)->Option<String>{
     let raw=raw.trim();let value=if let Some(rest)=raw.strip_prefix('"'){
         let (path,tail)=rest.split_once('"')?;
@@ -202,6 +225,13 @@ pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn parses_only_exact_executable_icons(){assert_eq!(icon_path(r#""C:\App Files\App.exe",0"#).as_deref(),Some(r"C:\App Files\App.exe"));assert_eq!(icon_path(r"C:\App.exe,-1").as_deref(),Some(r"C:\App.exe"));assert!(icon_path(r"%ProgramFiles%\App.exe").is_none());assert!(icon_path(r#""C:\App.exe" --run"#).is_none());}
+#[test]fn name_hints_never_collapse_duplicate_rows_or_ignore_an_ineligible_match(){
+    let row=InstalledRow{id:"Example.App".into(),name:"Example App".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None};
+    assert_eq!(unique_named_row(&[row.clone()],"example-app").map(|v|v.id.clone()),Some("Example.App".into()));
+    assert!(unique_named_row(&[row.clone(),row.clone()],"example-app").is_none());
+    assert!(unique_named_row(&[row.clone(),InstalledRow{id:"other".into(),can_link:false,..row.clone()}],"example-app").is_none());
+    assert!(unique_named_row(&[InstalledRow{can_link:false,..row.clone()}],"example-app").is_none());
+}
 #[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
 }
 
