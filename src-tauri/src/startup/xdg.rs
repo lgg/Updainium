@@ -39,16 +39,73 @@ fn user_owned(path:&Path)->bool{
     }
     #[cfg(not(target_os="linux"))]{let _=path;false}
 }
+const OVERRIDE_KEY:&str="X-Updainium-System-Override";
+fn system_override(text:&str)->Result<String,String>{
+    let f=fields(text)?;
+    if f.contains_key(OVERRIDE_KEY)||f.get("Hidden").is_some_and(|v|v=="true"){return Err("System entry cannot be overridden safely.".into());}
+    let mut result=rewrite(text,false)?;
+    // Insert the marker in the actual desktop group, not another action group.
+    let index=result.find("[Desktop Entry]").ok_or("Missing desktop group.")?+"[Desktop Entry]".len();
+    let newline=if result.contains("\r\n"){"\r\n"}else{"\n"};
+    if !result[index..].starts_with(newline){return Err("Unsupported desktop group formatting.".into());}
+    result.insert_str(index+newline.len(),&format!("{OVERRIDE_KEY}={}{newline}",digest(text)));
+    Ok(result)
+}
+fn unconditional(f:&BTreeMap<String,String>)->bool{
+    !["OnlyShowIn","NotShowIn","TryExec","X-GNOME-Autostart-enabled","AutostartCondition","X-GNOME-Autostart-Phase"].iter().any(|key|f.contains_key(*key))
+}
+fn system_original(id:&str)->Result<Option<String>,String>{
+    for (root,user) in roots(){
+        if user{continue;}
+        let path=root.join(id);
+        match fs::symlink_metadata(&path){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
+            Err(e)=>return Err(e.to_string()),Ok(_)=>return read(&path).map(Some),
+        }
+    }
+    Ok(None)
+}
+fn override_matches(id:&str,text:&str)->Result<bool,String>{
+    let Some(original)=system_original(id)?else{return Ok(false);};
+    Ok(system_override(&original).is_ok_and(|generated|generated==text))
+}
+#[cfg(target_os="linux")]
+fn writable_user_root(create:bool)->Result<PathBuf,String>{
+    use std::os::unix::fs::MetadataExt;
+    let home=home().ok_or("Home unavailable.")?;
+    let root=user_root().ok_or("User startup folder unavailable.")?;
+    let uid=fs::metadata("/proc/self").map_err(|e|e.to_string())?.uid();
+    if !safe_directory(&home)||fs::metadata(&home).map_err(|e|e.to_string())?.uid()!=uid{return Err("Unsafe home directory.".into());}
+    let relative=root.strip_prefix(&home).map_err(|_|"User startup directory must be below home.")?;
+    let mut current=home.clone();let dev=fs::metadata(&home).map_err(|e|e.to_string())?.dev();
+    for component in relative.components(){
+        if !matches!(component,std::path::Component::Normal(_)){return Err("Invalid startup directory.".into());}
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+                if !create{continue;}
+                fs::create_dir(&current).map_err(|e|e.to_string())?;
+            },Err(e)=>return Err(e.to_string()),Ok(_)=>{}
+        }
+        let m=fs::symlink_metadata(&current).map_err(|e|e.to_string())?;
+        if !m.is_dir()||m.file_type().is_symlink()||m.uid()!=uid||m.dev()!=dev||m.mode()&0o022!=0{return Err("Unsafe startup directory permissions.".into());}
+    }
+    Ok(root)
+}
+#[cfg(not(target_os="linux"))]
+fn writable_user_root(_:bool)->Result<PathBuf,String>{Err("XDG overrides require Linux.".into())}
 fn row(id:&str,text:&str,user:bool)->Result<Entry,String>{
     let f=fields(text)?;
     let hidden=f.get("Hidden").is_some_and(|v|v=="true");
-    let conditional=["OnlyShowIn","NotShowIn","TryExec","X-GNOME-Autostart-enabled","AutostartCondition","X-GNOME-Autostart-Phase"].iter().any(|key|f.contains_key(*key));
+    let conditional=!unconditional(&f);
     let name=f.get("Name").filter(|v|clean(v)).map(String::as_str).unwrap_or(id);
     let mut e=readonly("xdg",id,name,if user{"user"}else{"system"},"application","login",if hidden{"disabled"}else if conditional{"conditional"}else{"enabled"},"unknown",if user{"Session conditions or invalid executable prevent safe toggling."}else{"System entry; no system file is modified."});
     e.target=f.get("Exec").filter(|v|clean(v)&&Path::new(v).is_absolute()&&!v.chars().any(char::is_whitespace)&&!v.contains(['%','"','\\'])).cloned();
     // Existing user files only. Do not convert a system override into a different executable.
     e.can_toggle=user&&!conditional&&f.get("Exec").is_some_and(|v|!v.is_empty());
-    if e.can_toggle{e.revision=Some(digest(text));e.limitation=None;}
+    if f.contains_key(OVERRIDE_KEY){e.can_toggle=user&&hidden&&override_matches(id,text).unwrap_or(false);e.limitation=Some("The system entry changed or override was edited; use native settings.".into());}
+    else if !user&&!conditional&&!hidden&&f.get("Exec").is_some_and(|v|!v.is_empty())&&writable_user_root(false).is_ok(){e.can_toggle=true;e.limitation=Some("Disable creates a reversible user override; the system file is untouched.".into());}
+    if e.can_toggle{e.revision=Some(digest(text));if user{e.limitation=None;}}
     Ok(e)
 }
 pub fn scan(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{
@@ -62,7 +119,7 @@ pub fn scan(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{
             ctx.check()?;visited+=1;if visited>MAX_ROWS{return Ok((result,false));}
             let Ok(item)=item else{complete=false;continue;};let Some(id)=item.file_name().to_str().map(str::to_owned)else{complete=false;continue;};
             if !filename(&id)||!seen.insert(id.clone()){continue;}
-            match read(&item.path()).and_then(|s|row(&id,&s,user)){Ok(mut row)=>{if row.can_toggle&&!user_owned(&item.path()){row.can_toggle=false;row.revision=None;row.limitation=Some("The user-owned regular file and permissions are not confirmed.".into());}result.push(row)},Err(_)=>complete=false}
+            match read(&item.path()).and_then(|s|row(&id,&s,user)){Ok(mut row)=>{if user&&row.can_toggle&&!user_owned(&item.path()){row.can_toggle=false;row.revision=None;row.limitation=Some("The user-owned regular file and permissions are not confirmed.".into());}result.push(row)},Err(_)=>complete=false}
         }
     }
     Ok((result,complete))
@@ -85,8 +142,42 @@ fn rewrite(text:&str,enabled:bool)->Result<String,String>{
 }
 pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{
     if !cfg!(target_os="linux")||!filename(id){return Err("Unsupported startup entry.".into());}
-    let root=user_root().ok_or("User startup folder unavailable.")?;
-    let path=root.join(id);let old=read(&path)?;
+    let root=writable_user_root(false)?;
+    let path=root.join(id);
+    if matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+        if enabled{return Err("No disabled user override exists.".into());}
+        let original=system_original(id)?.ok_or("System startup entry disappeared.")?;
+        let before=row(id,&original,false)?;
+        if !before.can_toggle||before.revision.as_deref()!=Some(revision){return Err("System startup entry changed; review again.".into());}
+        let generated=system_override(&original)?;
+        let root=writable_user_root(true)?;
+        let temp=root.join(format!(".updainium-startup-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
+        let result=(||->Result<Entry,String>{
+            let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
+            #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+            let mut file=options.open(&temp).map_err(|e|e.to_string())?;
+            file.write_all(generated.as_bytes()).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;drop(file);
+            ctx.check()?;
+            if system_original(id)?.as_deref()!=Some(original.as_str()){return Err("System startup entry changed.".into());}
+            // Exclusive link: never replace an entry created concurrently.
+            fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;
+            fs::remove_file(&temp).map_err(|e|e.to_string())?;
+            let actual=read(&path)?;
+            if actual!=generated||!user_owned(&path){return Err("Override creation requires reconciliation.".into());}
+            row(id,&actual,true)
+        })();let _=fs::remove_file(&temp);return result;
+    }
+    let old=read(&path)?;
+    if fields(&old)?.contains_key(OVERRIDE_KEY){
+        if !enabled||digest(&old)!=revision||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override or system entry changed; review again.".into());}
+        ctx.check()?;
+        if read(&path)?!=old||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override changed before restoration.".into());}
+        fs::remove_file(&path).map_err(|e|e.to_string())?;
+        let original=system_original(id)?.ok_or("System entry disappeared after restoration; refresh.")?;
+        let observed=row(id,&original,false)?;
+        if observed.configured!="enabled"{return Err("System entry restoration requires reconciliation.".into());}
+        return Ok(observed);
+    }
     if digest(&old)!=revision||!user_owned(&path)||!row(id,&old,true)?.can_toggle{return Err("Startup entry changed; refresh and review again.".into());}
     let updated=rewrite(&old,enabled)?;
     ctx.check()?;
@@ -108,6 +199,8 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn preserves_commands_and_groups(){let s="[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app --flag\n[Other]\nHidden=true\n";let d=rewrite(s,false).unwrap();assert!(d.contains("Exec=/usr/bin/app --flag\nHidden=true\n[Other]"));assert_eq!(row("app.desktop",&d,true).unwrap().configured,"disabled");assert_eq!(row("app.desktop",&rewrite(&d,true).unwrap(),true).unwrap().configured,"enabled");}
-#[test]fn conditional_and_system_entries_are_read_only(){let s="[Desktop Entry]\nType=Application\nExec=/bin/app\nOnlyShowIn=GNOME;\n";assert!(!row("a.desktop",s,true).unwrap().can_toggle);assert!(!row("a.desktop",&s.replace("OnlyShowIn=GNOME;\n",""),false).unwrap().can_toggle);assert!(!filename("../a.desktop"));}
+#[test]fn conditional_and_system_entries_are_read_only(){let s="[Desktop Entry]\nType=Application\nExec=/bin/app\nOnlyShowIn=GNOME;\n";assert!(!row("a.desktop",s,true).unwrap().can_toggle);assert!(!row("a.desktop",s,false).unwrap().can_toggle);assert!(!filename("../a.desktop"));}
 #[test]fn invalid_duplicate_fields_rejected(){assert!(fields("[Desktop Entry]\nType=Application\nHidden=true\nHidden=false\n").is_err());}
 }
+
+#[cfg(test)]mod override_tests{use super::*;#[test]fn system_override_preserves_exec_and_other_groups(){let s="[Desktop Entry]\nType=Application\nName=Example\nExec=/usr/bin/example --flag\n[Desktop Action Extra]\nExec=/bin/true\n";let o=system_override(s).unwrap();assert_eq!(fields(&o).unwrap().get(OVERRIDE_KEY),Some(&digest(s)));assert_eq!(fields(&o).unwrap().get("Hidden").map(String::as_str),Some("true"));assert!(o.contains("Exec=/usr/bin/example --flag"));assert!(o.contains("[Desktop Action Extra]\nExec=/bin/true"));assert!(system_override(&o).is_err());}}
