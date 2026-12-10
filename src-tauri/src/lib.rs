@@ -369,6 +369,7 @@ pub fn run() {
             cancel_download,
             pause_download,
             resume_download,
+            download_control_state,
             hash_file,
             hash_cached_release_asset,
             verify_cached_release_signature,
@@ -1357,10 +1358,21 @@ async fn pause_download(app: tauri::AppHandle, download_id: String) -> Result<bo
 }
 
 #[tauri::command]
+async fn download_control_state(app:tauri::AppHandle,download_id:String)->Result<&'static str,String>{
+    let state=app.state::<DownloadsState>();
+    let downloads=state.downloads.lock().await;
+    Ok(match downloads.get(&download_id){
+        Some(control) if control.cancelled.load(Ordering::SeqCst)=>"cancelled",
+        Some(control) if control.paused.load(Ordering::SeqCst)=>"paused",
+        Some(_)=>"running",None=>"missing",
+    })
+}
+#[tauri::command]
 async fn resume_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
     let state = app.state::<DownloadsState>();
     let downloads = state.downloads.lock().await;
     if let Some(control) = downloads.get(&download_id) {
+        if control.cancelled.load(Ordering::SeqCst){return Ok(false);}
         control.paused.store(false, Ordering::SeqCst);
         return Ok(true);
     }

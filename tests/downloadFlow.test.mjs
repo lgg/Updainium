@@ -210,11 +210,12 @@ test("opening a completed download receives the exact integrity digest",async()=
 });
 
 test("failed native pause, resume and cancel restore the prior state", async()=>{
-  let finish,started,allow=false;
+  let finish,started,allow=false,nativeState="running";
   const ready=new Promise(resolve=>{started=resolve;});
   const manager=createDownloadManager({invoke:async command=>{
     if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
-    if(allow)return true;
+    if(command==="download_control_state")return nativeState;
+    if(allow){nativeState=command==="pause_download"?"paused":command==="resume_download"?"running":"cancelled";return true;}
     throw Error("IPC unavailable");
   },openPath:async()=>assert.fail("cancelled installer")});
   const work=manager.downloadAndOpen(source);await ready;
@@ -442,6 +443,7 @@ test("overlapping controls execute in order and failed pause cannot undo a later
    if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
    if(command==="pause_download"){enteredPause();return new Promise((_,reject)=>{releasePause=()=>reject(Error("late pause failure"));});}
    if(command==="cancel_download")return true;
+   if(command==="download_control_state")return "running";
    assert.fail(command);
  },openPath:async()=>assert.fail("cancelled operation opened installer")});
  const work=manager.downloadAndOpen(source);
@@ -452,7 +454,7 @@ test("overlapping controls execute in order and failed pause cannot undo a later
  releasePause();
  await Promise.all([pause,cancel]);
  assert.equal(manager.getState(source.id).status,"cancelling");
- assert.equal(calls[0][1],calls[1][1]);assert.equal(calls[0][1],calls[2][1]);assert.notEqual(calls[0][1],source.id);
+ assert.deepEqual(calls.map(row=>row[0]),["download_release_asset_resilient","pause_download","download_control_state","cancel_download"]);assert.ok(calls.every(row=>row[1]===calls[0][1]));assert.notEqual(calls[0][1],source.id);
  finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
  assert.equal((await work).ok,false);
  assert.equal(manager.nativeProgressSource(calls[0][1]),undefined);
@@ -508,4 +510,18 @@ test("status dependency receives real phases and native progress belongs to the 
  assert.equal(manager.getState(source.id).received,10);
  assert.deepEqual(states.map(row=>row[1]),["downloading","installing","completed"]);
  assert.equal(manager.acceptNativeProgress({downloadId:nativeId,phase:"downloading",received:2,total:null}),undefined);
+});
+
+test("lost cancel acknowledgement never silently opens the installer after native completion",async()=>{
+ let finish,started;const ready=new Promise(resolve=>{started=resolve;});
+ const manager=createDownloadManager({invoke:async(command)=>{
+  if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
+  throw Error("IPC unavailable");
+ },openPath:async()=>assert.fail("uncertain cancellation entered installer")});
+ const work=manager.downloadAndOpen(source);await ready;
+ await manager.cancel(source.id);
+ assert.equal(manager.getState(source.id).status,"control-unknown");
+ finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+ assert.equal((await work).ok,false);
+ assert.equal(manager.getState(source.id).status,"idle");
 });

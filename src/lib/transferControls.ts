@@ -1,10 +1,12 @@
-export type TransferStatus="idle"|"downloading"|"paused"|"cancelling"|"installing"|"completed"|"error";
+export type TransferStatus="idle"|"downloading"|"paused"|"cancelling"|"control-unknown"|"installing"|"completed"|"error";
 export type TransferAction="pause"|"resume"|"cancel";
-export type TransferAttempt={nativeId:string;transferring:boolean};
+export type NativeTransferState="running"|"paused"|"cancelled"|"missing";
+export type TransferAttempt={nativeId:string;transferring:boolean;uncertain?:TransferAction};
 type Dependencies={
   status:(id:string)=>TransferStatus;
   update:(id:string,status:TransferStatus,error?:string)=>void;
   invoke:(action:TransferAction,nativeId:string)=>Promise<boolean>;
+  observe:(nativeId:string)=>Promise<NativeTransferState>;
   cancelled:(id:string)=>boolean;
   delay?:(ms:number)=>Promise<void>;
 };
@@ -35,13 +37,20 @@ export class TransferControls {
     for(const [id,attempt] of this.attempts)if(attempt.transferring&&attempt.nativeId===nativeId)return id;
   }
   current(id:string):TransferAttempt|undefined{return this.attempts.get(id);}
+  endTransfer(id:string,attempt:TransferAttempt):void{
+    attempt.transferring=false;
+    if(this.current(id)===attempt&&attempt.uncertain){
+      const intent=attempt.uncertain;attempt.uncertain=undefined;
+      this.deps.update(id,intent==="pause"?"paused":intent==="cancel"?"cancelling":"downloading");
+    }
+  }
   async wait(id:string):Promise<void>{
     // Observe queued intent before entering any irreversible operation.
     const attempt=this.attempts.get(id);
     for(;attempt&&this.attempts.get(id)===attempt;){
       const pending=this.tails.get(id);
       if(pending){await pending;continue;}
-      if(this.deps.status(id)!=="paused"||this.deps.cancelled(id))return;
+      if(!["paused","control-unknown"].includes(this.deps.status(id))||this.deps.cancelled(id))return;
       await this.delay(100);
     }
   }
@@ -55,7 +64,7 @@ export class TransferControls {
       if(pending){await pending;continue;}
       if(this.deps.cancelled(id))return false;
       const status=this.deps.status(id);
-      if(status==="paused"){await this.delay(100);continue;}
+      if(status==="paused"||status==="control-unknown"){await this.delay(100);continue;}
       if(status==="installing")return true;
       if(status!=="downloading")return false;
       this.deps.update(id,"installing");
@@ -71,18 +80,35 @@ export class TransferControls {
     const run=async()=>{
       if(!current())return;
       const previous=this.deps.status(id);
-      if(action==="pause"?previous!=="downloading":action==="resume"?previous!=="paused":previous!=="downloading"&&previous!=="paused")return;
+      if(previous!=="control-unknown"&&(action==="pause"?previous!=="downloading":action==="resume"?previous!=="paused":previous!=="downloading"&&previous!=="paused"))return;
       const next=action==="pause"?"paused":action==="resume"?"downloading":"cancelling";
+      attempt.uncertain=undefined;
       this.deps.update(id,next);
       try{
         for(let retry=0;attempt.transferring&&current();retry++){
           const accepted=await this.deps.invoke(action,attempt.nativeId);
           if(accepted!==false||!attempt.transferring||!current())return;
-          if(retry>=39)throw Error("Native download control was not registered; retry the action.");
+          if(retry>=39){
+            // A negative acknowledgement is not proof of the previous state
+            // when the previous command itself had an uncertain outcome.
+            if(previous==="control-unknown")throw Error("Native download control is still unconfirmed.");
+            this.deps.update(id,previous,"Native download control was not registered; retry the action.");
+            return;
+          }
           await this.delay(25);
         }
       }catch(error){
-        if(current()&&this.deps.status(id)===next)this.deps.update(id,previous,error instanceof Error?error.message:String(error));
+        if(!current())return;
+        const detail=error instanceof Error?error.message:String(error);
+        if(!attempt.transferring)return; // The requested intent is now local.
+        attempt.uncertain=action;
+        let observed:NativeTransferState|undefined;
+        try{observed=await this.deps.observe(attempt.nativeId);}catch{/* An uncertain acknowledgement cannot grant mutation consent. */}
+        if(!current()||!attempt.transferring)return;
+        if(observed==="running"||observed==="paused"||observed==="cancelled"){
+          attempt.uncertain=undefined;
+          this.deps.update(id,observed==="running"?"downloading":observed==="paused"?"paused":"cancelling",detail);
+        }else this.deps.update(id,"control-unknown",detail);
       }
     };
     const task=(previousTail??Promise.resolve()).then(run);

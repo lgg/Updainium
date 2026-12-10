@@ -1,14 +1,14 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {TransferControls,type TransferStatus,type TransferAction} from "../src/lib/transferControls.ts";
+import {TransferControls,type TransferStatus,type TransferAction,type NativeTransferState} from "../src/lib/transferControls.ts";
 function deferred<T>(){
   let resolve!:(value:T)=>void,reject!:(reason:Error)=>void;
   const promise=new Promise<T>((a,b)=>{resolve=a;reject=b;});
   return {promise,resolve,reject};
 }
-function fixture(invoke:(action:TransferAction,id:string)=>Promise<boolean>){
+function fixture(invoke:(action:TransferAction,id:string)=>Promise<boolean>,observe:()=>Promise<NativeTransferState>=async()=>"running"){
   let status:TransferStatus="downloading",error:string|undefined;
-  const controls=new TransferControls({status:()=>status,update:(_id,next,detail)=>{status=next;error=detail;},invoke,cancelled:()=>status==="cancelling",delay:async()=>{}});
+  const controls=new TransferControls({status:()=>status,update:(_id,next,detail)=>{status=next;error=detail;},invoke,observe,cancelled:()=>status==="cancelling",delay:async()=>{}});
   return {controls,get status(){return status;},get error(){return error;},reset:()=>{status="downloading";error=undefined;}};
 }
 test("preflight and inactive controls never send native IPC",async()=>{
@@ -80,4 +80,33 @@ test("a sealed old attempt cannot authorize a replacement",async()=>{
  f.controls.finish("app",a);f.reset();f.controls.begin("app","native-b");
  pause.resolve(true);await pending;
  assert.equal(await seal,false);assert.equal(f.status,"downloading");
+});
+
+test("lost control acknowledgement reads native state rather than inventing the previous state",async()=>{
+ let native:NativeTransferState="running";
+ const f=fixture(async(action)=>{native=action==="pause"?"paused":action==="resume"?"running":"cancelled";throw Error("response lost");},async()=>native);
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ await f.controls.request("app","pause");assert.equal(f.status,"paused");
+ await f.controls.request("app","resume");assert.equal(f.status,"downloading");
+ await f.controls.request("app","cancel");assert.equal(f.status,"cancelling");
+ assert.equal(await f.controls.seal("app"),false);
+});
+test("unknown native state never permits sealing and completion honors the last local intent",async()=>{
+ const f=fixture(async()=>{throw Error("response lost");},async()=>{throw Error("readback unavailable");});
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ await f.controls.request("app","cancel");assert.equal(f.status,"control-unknown");
+ assert.match(f.error??"",/response lost/);
+ const waiting=f.controls.seal("app");
+ f.controls.endTransfer("app",a);
+ assert.equal(f.status,"cancelling");
+ assert.equal(await waiting,false);
+});
+test("a replacement control can resolve an uncertain state",async()=>{
+ let fail=true;
+ const f=fixture(async()=>{if(fail)throw Error("response lost");return true;},async()=>"missing");
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ await f.controls.request("app","pause");assert.equal(f.status,"control-unknown");
+ fail=false;await f.controls.request("app","resume");assert.equal(f.status,"downloading");
+ f.controls.endTransfer("app",a);
+ assert.equal(await f.controls.seal("app"),true);
 });

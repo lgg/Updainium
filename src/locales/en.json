@@ -831,7 +831,8 @@
     "noAsset": "This app has no downloadable release asset.",
     "cancelled": "Download cancelled",
     "paused": "Download paused",
-    "cancelling": "Cancelling download…"
+    "cancelling": "Cancelling download…",
+    "controlUnknown": "Download control unconfirmed — retry pause, resume or cancel"
   },
   "batch": {
     "app": "app",

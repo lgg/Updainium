@@ -766,6 +766,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     return null;
   });
 const downloadStatusLabel = $derived(
+    downloadStatus==="control-unknown"?t("download.controlUnknown"):
     downloadStatus==="cancelling"?t("download.cancelling"):
     downloadStatus==="paused"?t("download.paused"):
     downloadProgress?.phase === "closing"
@@ -2962,11 +2963,11 @@ const downloadStatusLabel = $derived(
     const attempt=downloadManager.activeAttempt(source.id);
     if(!attempt)return;
     const before=downloadManager.getState(source.id).status;
-    if(action==="pause"?before!=="downloading":action==="resume"?before!=="paused":before!=="downloading"&&before!=="paused")return;
+    if(before!=="control-unknown"&&(action==="pause"?before!=="downloading":action==="resume"?before!=="paused":before!=="downloading"&&before!=="paused"))return;
     await downloadManager[action](source.id);
     if(pageDisposed||downloading!==source.id||downloadManager.activeAttempt(source.id)!==attempt)return;
     const state=downloadManager.getState(source.id);
-    if(state.error&&["downloading","paused"].includes(state.status))showSnackbar(state.error,6000,"error");
+    if(state.error&&["downloading","paused","control-unknown"].includes(state.status))showSnackbar(state.error,6000,"error");
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
@@ -4034,9 +4035,9 @@ const downloadStatusLabel = $derived(
                   {/if}
                 </div>
               {/if}
-              {#if downloading === selectedSource.id && ["downloading","paused","cancelling"].includes(downloadStatus)}
+              {#if downloading === selectedSource.id && ["downloading","paused","cancelling","control-unknown"].includes(downloadStatus)}
                 <div class="download-controls">
-                  {#if downloadStatus==="paused"}
+                  {#if downloadStatus==="paused"||downloadStatus==="control-unknown"}
                     <Button
                       class="detail-download"
                       variant="text"
@@ -4059,6 +4060,7 @@ const downloadStatusLabel = $derived(
                       {t("actions.pause")}
                     </Button>
                   {/if}
+                  {#if downloadStatus==="control-unknown"}<Button class="detail-download" variant="text" type="button" onclick={()=>requestDownloadControl(selectedSource,"pause")}>{t("actions.pause")}</Button>{/if}
                   <Button
                     class="detail-download"
                     variant="text"

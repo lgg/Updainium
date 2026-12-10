@@ -5,7 +5,7 @@ import { t } from "./i18n.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
 import { operationCoordinator, type OperationKind } from "./operationCoordinator.ts";
 import type { ResumeSession } from "./resumeSessions.ts";
-import {TransferControls,type TransferAttempt} from "./transferControls.ts";
+import {TransferControls,type TransferAttempt,type TransferStatus,type NativeTransferState} from "./transferControls.ts";
 
 export type DownloadProgress = {
   downloadId: string;
@@ -14,7 +14,7 @@ export type DownloadProgress = {
   total: number | null;
 };
 
-export type DownloadStatus = "idle" | "downloading" | "paused" | "cancelling" | "installing" | "completed" | "error";
+export type DownloadStatus = TransferStatus;
 
 export type DownloadState = {
   status: DownloadStatus;
@@ -64,6 +64,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     status:id=>getState(id).status,
     update:(id,status,error)=>setState(id,{status,error}),
     invoke:(action,nativeId)=>dependencies.invoke<boolean>(action+"_download",{downloadId:nativeId}),
+    observe:nativeId=>dependencies.invoke<NativeTransferState>("download_control_state",{downloadId:nativeId}),
     cancelled:id=>cancellationRequested(id),
   });
   const listeners = new Set<(downloadId: string, status: DownloadStatus) => void>();
@@ -103,7 +104,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   const nativeProgressSource=(nativeId:string)=>controls.sourceFor(nativeId);
   function acceptNativeProgress(progress:DownloadProgress):string|undefined{
     const id=nativeProgressSource(progress.downloadId);
-    if(!id||!["downloading","paused","cancelling"].includes(getState(id).status)||
+    if(!id||!["downloading","paused","cancelling","control-unknown"].includes(getState(id).status)||
        !["downloading","verifying","paused"].includes(progress.phase)||
        !Number.isSafeInteger(progress.received)||progress.received<0||
        progress.total!==null&&(!Number.isSafeInteger(progress.total)||progress.total<progress.received))return;
@@ -188,7 +189,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         }catch(error){
           // An unexpected observer/preflight failure must not strand the UI as busy.
           const detail=error instanceof Error?error.message:String(error);
-          if(["downloading","paused","cancelling","installing"].includes(getState(source.id).status))setState(source.id,{status:"error",error:detail});
+          if(["downloading","paused","cancelling","control-unknown","installing"].includes(getState(source.id).status))setState(source.id,{status:"error",error:detail});
           result={source,ok:false,error:detail,reconciliationRequired:attemptId!==undefined};
         }finally{
           // Late native responses are scoped to this unique transfer, never a later run.
@@ -224,7 +225,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
 
     const existing = getState(source.id).status;
-    if (["downloading", "paused", "cancelling", "installing"].includes(existing)) {
+    if (["downloading", "paused", "cancelling", "control-unknown", "installing"].includes(existing)) {
       return { source, ok: false, error: "An operation for this application is already in progress." };
     }
     setState(source.id, { status: "downloading", received: 0, total: null, retryCount: 0, error: undefined });
@@ -284,7 +285,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           reviewedVersion:working.version,
           ...(options.historical?{historical:true}:{}),
           ...(options.automaticFrom?{automaticFrom:options.automaticFrom}:{}),
-        }).finally(()=>{attempt.transferring=false;});
+        }).finally(()=>controls.endTransfer(source.id,attempt));
         await waitForControls(source.id);
 
         dependencies.onProgress?.({
