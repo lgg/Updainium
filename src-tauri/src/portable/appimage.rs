@@ -214,6 +214,25 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path).map_err(|e|e.to_string())?;
     lock.try_lock().map_err(|_|"Another AppImage operation is active.")?;
     m=read_manifest(&root,url)?;
+    if op=="relocate"{
+        if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before relocation.".into());}
+        let dest=directory(field("destination")?,false)?;
+        let mut target=m.clone();target.directory=path_text(&dest)?.into();
+        let raw=serde_json::to_vec(&target).map_err(|e|e.to_string())?;
+        let packages=m.packages.iter().chain(&m.retired).collect::<Vec<_>>();
+        let names=packages.iter().map(|p|format!("{}.AppImage",p.digest)).collect::<HashSet<_>>();
+        let deadline=Instant::now()+Duration::from_secs(180);
+        let verified_all=||->Result<(),String>{
+            for p in &packages{
+                if Instant::now()>=deadline{return Err("Relocation verification timed out.".into());}
+                let path=package_path(&store,&p.digest);
+                if running(&path)?||!verified(&path,&p.digest)?{return Err("Close all retained packages and repair modified files before relocation.".into());}
+            }Ok(())
+        };
+        let moved=super::relocate_linux::relocate(&root,field("destination")?,url,MARKER,STORE,&raw,&names,deadline,verified_all)?;
+        let manifest=read_manifest(&moved,url)?;
+        return Ok(state(&moved.join(STORE),&manifest));
+    }
     recover(&root,&store,&mut m)?;
     if op=="status"||op=="open-folder"{return Ok(state(&store,&m));}
     if op=="launch"{

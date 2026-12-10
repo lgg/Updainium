@@ -2049,7 +2049,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function relocatePortable(source:TrackedSource,destination:string):Promise<void>{
-    if(!source.portableDirectory||platform?.os!=="windows"||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+    if(!source.portableDirectory||!platform||!["windows","linux"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
     const directory=source.portableDirectory;
     await withCatalogMutation(async()=>{
       const result=await invoke<PortableState>("portable_relocate",{sourceId:source.id,sourceUrl:source.url,directory,destination});
@@ -3122,7 +3122,7 @@ const downloadStatusLabel = $derived(
 
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
           {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforeAction={()=>persistSources(true)}/>{/key}{/if}
-          {#if platform?.os==="windows"&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)}/>{/key}{/if}
+          {#if platform&&["windows","linux"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} beforeAction={()=>persistSources(true)}/>{/key}
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforePreview={()=>persistSources(true)} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}

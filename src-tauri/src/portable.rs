@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 #[cfg(target_os="linux")]
 pub(crate) mod appimage;
+#[cfg(target_os="linux")]
+mod relocate_linux;
 #[cfg(any(target_os="linux",target_os="macos"))]
 pub(crate) mod unix_archive;
 
@@ -396,7 +398,30 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
         }).await.map_err(|_|"Relocation worker failed.".to_owned())?
     }
-    #[cfg(not(windows))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is currently available for Windows ZIP installations only.".into())}
+    #[cfg(target_os="linux")]{
+        tauri::async_runtime::spawn_blocking(move||{
+            use tauri::Manager;
+            use std::path::Path;
+            if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
+            crate::external::repository_url(&source_url)?;
+            let source=appimage::directory(&directory,false)?;
+            let target=appimage::directory(&destination,false)?;
+            let overlaps=|a:&Path,b:&Path|a==b||a.starts_with(b)||b.starts_with(a);
+            if overlaps(&source,&target){return Err("Relocation paths overlap.".into());}
+            let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+            if overlaps(&config,&target){return Err("Destination overlaps application configuration.".into());}
+            let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+            let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+            let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
+            let matches:Vec<_>=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str())).collect();
+            if matches.len()!=1||matches[0]["url"].as_str()!=Some(source_url.as_str())||matches[0]["portableDirectory"].as_str()!=Some(directory.as_str()){return Err("Saved installation identity changed.".into());}
+            if rows.iter().filter(|row|row["id"].as_str()!=Some(source_id.as_str())).filter_map(|row|row["portableDirectory"].as_str()).any(|p|overlaps(Path::new(p),&target)){return Err("Destination overlaps another tracked installation.".into());}
+            let src_lock=directory_lock(&directory)?;let dst_lock=directory_lock(&destination)?;
+            let _src=src_lock.try_lock().map_err(|_|"Source is busy.")?;let _dst=dst_lock.try_lock().map_err(|_|"Destination is busy.")?;
+            run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
+        }).await.map_err(|_|"Relocation worker failed.".to_owned())?
+    }
+    #[cfg(not(any(windows,target_os="linux")))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is available for Windows ZIP and eligible Linux installations only.".into())}
 }
 
 #[tauri::command]

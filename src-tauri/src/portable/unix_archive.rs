@@ -459,6 +459,27 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path).map_err(|e|e.to_string())?;
     lock.try_lock().map_err(|_|"Managed archive operation is active.")?;
     m=read_manifest(&root,url)?;let deadline=Instant::now()+Duration::from_secs(180);
+    #[cfg(target_os="linux")]
+    if op=="relocate"{
+        if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before relocation.".into());}
+        let dest=directory(field("destination")?,false)?;
+        let mut target=m.clone();target.directory=path_text(&dest)?.into();
+        let raw=serde_json::to_vec(&target).map_err(|e|e.to_string())?;
+        let packages=m.packages.iter().chain(&m.retired).collect::<Vec<_>>();
+        let names=packages.iter().map(|p|p.digest.clone()).collect::<HashSet<_>>();
+        let verified_all=||->Result<(),String>{
+            for p in &packages{
+                check(deadline)?;let dir=package_dir(&store,&p.digest);
+                if running(&dir)?{return Err("Close all retained packages before relocation.".into());}
+                let items=fs::read_dir(&dir).map_err(|e|e.to_string())?.take(3).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+                if items.len()!=2||!items.iter().all(|e|matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){return Err("Unknown package data prevents relocation.".into());}
+                verify(&dir,p,deadline,true)?;
+            }Ok(())
+        };
+        let moved=super::relocate_linux::relocate(&root,field("destination")?,url,MARKER,STORE,&raw,&names,deadline,verified_all)?;
+        let manifest=read_manifest(&moved,url)?;
+        return Ok(state(&moved.join(STORE),&manifest));
+    }
     recover(&root,&store,&mut m,deadline)?;
     if matches!(op,"status"|"open-folder"){return Ok(state(&store,&m));}
     let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d)).cloned();
