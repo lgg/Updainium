@@ -526,7 +526,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d)).cloned();
     if op=="launch"{
         let p=current.ok_or("No managed archive installed.")?;let dir=package_dir(&store,&p.digest);
-        verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
+        verify(&dir,&p,deadline,input["startupVerified"].as_bool()==Some(true))?;launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
         let mut s=state(&store,&m);#[cfg(target_os="linux")]{s.running=Some(running(&dir)?);}return Ok(s);
     }
     if !matches!(op,"install"|"rollback"|"uninstall"){return Err("Unsupported managed archive operation.".into());}

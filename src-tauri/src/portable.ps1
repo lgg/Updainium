@@ -69,13 +69,14 @@ function Read-Manifest([string]$root) {
         return $null
     }
     $manifestItem = Check-Item $file
-    if ($manifestItem.PSIsContainer) { Fail 'Invalid portable manifest.' }
+    if (!$manifestItem -or $manifestItem.PSIsContainer -or $manifestItem.Length -gt 16MB) { Fail 'Invalid or oversized portable manifest.' }
     $m = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
     $sameSource = if ($m.sourceUrl) { Same-Source $m.sourceUrl $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
     if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $key)) {
         Fail 'The folder belongs to a different portable application or installation path.'
     }
     if ([bool]$m.version -ne [bool]$m.executable) { Fail 'Invalid portable manifest version.' }
+    if (@($m.files).Count -gt 100000) { Fail 'Portable manifest file limit exceeded.' }
     $seen = @{}
     foreach ($f in $m.files) {
         $relative = Relative-Path ([string]$f.path)
@@ -533,12 +534,28 @@ function Move-Managed([string]$root,[string]$backup,$old){
         return @{version=[string]$old.version;executable=(Join-Path $dest (Relative-Path $old.executable));rollback=[bool]($plan.Count -gt 1)}
     }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}
 }
+function Verify-StartupPackage([string]$root,$manifest) {
+    if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { return $false }
+    $moveClock=[Diagnostics.Stopwatch]::StartNew()
+    $bytes=0L
+    foreach($f in $manifest.files){
+        if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Startup verification time limit exceeded.'}
+        $path=Join-Path $root (Relative-Path ([string]$f.path))
+        Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+        $item=Check-Item $path
+        if(!$item -or $item.PSIsContainer){return $false}
+        $bytes += [long]$item.Length
+        if($bytes -gt 16GB){Fail 'Startup package verification size limit exceeded.'}
+        if((Move-Hash $path) -ine $f.sha256){return $false}
+    }
+    return $true
+}
 function Prepare-Launch([string]$root, [string]$backup) {
     $state = State $root $backup
     if (!$state.executable) { Fail 'Portable executable is missing. Reinstall the package to repair it.' }
     if ($inputData.startupVerified -eq $true) {
         $manifest = Read-Manifest $root
-        if (!$manifest.sourceUrl -or !$manifest.directoryKey -or !(Test-PackageIntact $root $manifest)) { Fail 'Login launch requires a complete source-bound, unchanged managed package.' }
+        if (!(Verify-StartupPackage $root $manifest)) { Fail 'Login launch requires a complete source-bound, unchanged managed package.' }
     }
     $running = @(Running-Processes $root)
     $state.running = $running.Count -gt 0

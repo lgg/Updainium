@@ -200,7 +200,10 @@ fn create_file_with_args(path:&Path,name:&str,argument:&str,startup:bool)->Resul
     }
     #[cfg(target_os="macos")]{
         let _=name;
-        if startup{let executable=launcher()?;return write_new(path,launch_agent_xml(uri,executable.to_str().ok_or("Invalid launcher path.")?)?.as_bytes());}
+        if startup{
+            let executable=launcher()?;
+            return write_new(path,launch_agent_xml(uri,executable.to_str().ok_or("Invalid launcher path.")?)?.as_bytes());
+        }
         let uri=xml_text(uri)?;
         write_new(path,format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>URL</key><string>{uri}</string></dict></plist>\n").as_bytes())
     }
@@ -461,6 +464,11 @@ fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
         crate::check_regular_file(&path)?;
         let profile=std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or("User profile unavailable.")?;
         if !fs::canonicalize(&folder).map_err(|e|e.to_string())?.starts_with(fs::canonicalize(&profile).map_err(|e|e.to_string())?){return Err("Startup folder is not in the current user profile.".into());}
+    }
+    #[cfg(target_os="macos")]{
+        let executable=launcher()?;
+        let expected=launch_agent_xml(id,executable.to_str().ok_or("Invalid launcher path.")?)?;
+        if read(&path)?!=expected.as_bytes(){return Err("Managed login agent no longer targets this installed launcher.".into());}
     }
     if record.pending.is_some()||record.path!=path_text(&path)?||digest(&path)?!=record.digest{
         return Err("Managed startup entry is missing, disabled, changed or not fully committed.".into());
