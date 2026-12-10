@@ -10,18 +10,38 @@ pub fn supported_repository(marker: &str) -> bool {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::{fs, io::Write, os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt,ffi::OsStrExt}, process::Command, time::{Duration,Instant}};
-    use windows_sys::Win32::{Foundation::{CloseHandle,WAIT_OBJECT_0},Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH},System::Threading::{OpenProcess,WaitForSingleObject},UI::WindowsAndMessaging::{MessageBoxW,MB_ICONERROR,MB_OK}};
+    use std::{fs, io::{Read,Write}, os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt,ffi::OsStrExt,io::AsRawHandle}, process::Command, time::{Duration,Instant}};
+    use windows_sys::Win32::{Foundation::{CloseHandle,FILETIME,WAIT_OBJECT_0,WAIT_TIMEOUT,HANDLE},Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH,GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION},System::Threading::{OpenProcess,WaitForSingleObject,GetProcessTimes,GetCurrentProcess,PROCESS_QUERY_LIMITED_INFORMATION},UI::WindowsAndMessaging::{MessageBoxW,MB_ICONERROR,MB_OK}};
     const TXN: &str = ".updainium-self-update";
     const FILES: [&str;3] = ["updainium-cli.exe","updainium.portable","updainium.exe"];
-    #[derive(Serialize,Deserialize)]
-    struct Plan { schema:u32, repository:String, parent_pid:u32, old:[String;3], new:[String;3] }
+    #[derive(Serialize,Deserialize,PartialEq,Eq)]
+    struct Plan { schema:u32, repository:String, parent_pid:u32, #[serde(default,skip_serializing_if="Option::is_none")]parent_created:Option<u64>, old:[String;3], new:[String;3] }
 
     fn err(e:impl std::fmt::Display)->String{e.to_string()}
-    fn regular(path:&Path)->Result<(),String>{
-        let meta=fs::symlink_metadata(path).map_err(err)?;
-        if !meta.is_file() || meta.file_attributes()&0x400!=0 {return Err(format!("Unsafe package file: {}",path.display()));}
+    fn single_link(file:&fs::File)->Result<(),String>{
+        let meta=file.metadata().map_err(err)?;
+        let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+        if !meta.is_file()||meta.file_attributes()&0x400!=0||unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut info)}==0||info.nNumberOfLinks!=1{
+            return Err("Self-update requires an ordinary single-link package file.".into());
+        }
         Ok(())
+    }
+    fn open_package(path:&Path)->Result<fs::File,String>{
+        let file=crate::open_regular_file(path)?;
+        single_link(&file)?;
+        Ok(file)
+    }
+    fn regular(path:&Path)->Result<(),String>{open_package(path).map(drop)}
+    fn bounded_json<T:serde::de::DeserializeOwned>(path:&Path,limit:u64)->Result<T,String>{
+        let file=open_package(path)?;
+        if file.metadata().map_err(err)?.len()>limit{return Err("Invalid self-update metadata length.".into());}
+        let mut bytes=Vec::new();file.take(limit+1).read_to_end(&mut bytes).map_err(err)?;
+        if bytes.len() as u64>limit{return Err("Invalid self-update metadata length.".into());}
+        serde_json::from_slice(&bytes).map_err(err)
+    }
+    fn package_digest(path:&Path)->Result<String,String>{
+        // Bound package hashing even for malformed local recovery directories.
+        Ok(crate::download_control::reviewed_digest(path,None,Some(2*1024*1024*1024),||Ok(()))?.digest)
     }
     fn checked_dir(path:&Path)->Result<(),String>{
         for ancestor in path.ancestors(){
@@ -31,9 +51,7 @@ mod windows {
         Ok(())
     }
     fn marker(path:&Path)->Result<String,String>{
-        regular(path)?;
-        if fs::metadata(path).map_err(err)?.len()>4096{return Err("Invalid distribution marker.".into());}
-        let value:serde_json::Value=serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+        let value:serde_json::Value=bounded_json(path,4096)?;
         if value["schema"]!=1{return Err("Unsupported distribution marker.".into());}
         let repo=value["sourceUrl"].as_str().ok_or("Missing distribution identity.")?;
         if !supported_repository(repo){return Err("The distribution does not match this build.".into());}
@@ -41,12 +59,12 @@ mod windows {
     }
     fn hashes(path:&Path)->Result<[String;3],String>{
         let mut result=Vec::new();
-        for name in FILES{let p=path.join(name);regular(&p)?;result.push(crate::file_digest(&p)?);}
+        for name in FILES{result.push(package_digest(&path.join(name))?);}
         result.try_into().map_err(|_|"Invalid package manifest.".into())
     }
     fn exact_package(path:&Path,repo:&str)->Result<[String;3],String>{
         checked_dir(path)?;
-        let mut names=fs::read_dir(path).map_err(err)?.map(|e|e.map(|e|e.file_name().to_string_lossy().to_string())).collect::<Result<Vec<_>,_>>().map_err(err)?;
+        let mut names=fs::read_dir(path).map_err(err)?.take(FILES.len()+1).map(|e|e.map(|e|e.file_name().to_string_lossy().to_string())).collect::<Result<Vec<_>,_>>().map_err(err)?;
         names.sort();
         let mut expected=FILES.map(str::to_owned);expected.sort();
         if names.as_slice()!=expected.as_slice(){return Err("Self-update ZIP must contain exactly the three distribution files.".into());}
@@ -58,7 +76,8 @@ mod windows {
         if lock.exists(){regular(&lock)?;}
         let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT).open(lock).map_err(err)?;
         let meta=file.metadata().map_err(err)?;
-        if !meta.is_file()||meta.file_attributes()&0x400!=0{return Err("Unsafe self-update lock.".into());}
+        if !meta.is_file()||meta.file_attributes()&0x400!=0||meta.len()!=0{return Err("Unsafe self-update lock.".into());}
+        single_link(&file)?;
         Ok(file)
     }
     fn lock_wait(path:&Path)->Result<fs::File,String>{
@@ -66,13 +85,18 @@ mod windows {
         loop{match lock(path){Ok(file)=>return Ok(file),Err(e) if start.elapsed()<Duration::from_secs(30)=>{let _=e;std::thread::sleep(Duration::from_millis(200));},Err(e)=>return Err(format!("Another self-update process holds the transaction: {e}"))}}
     }
     fn wide(path:&Path)->Vec<u16>{path.as_os_str().encode_wide().chain(Some(0)).collect()}
-    fn replace_file(source:&Path,destination:&Path,txn:&Path,name:&str)->Result<(),String>{
-        regular(source)?;regular(destination)?;
+    fn replace_file(source:&Path,destination:&Path,txn:&Path,name:&str,expected_source:&str,expected_destination:&str)->Result<(),String>{
+        checked_dir(txn)?;
+        let source_review=crate::download_control::reviewed_digest(source,None,Some(2*1024*1024*1024),||Ok(()))?;
+        let destination_review=crate::download_control::reviewed_digest(destination,None,Some(2*1024*1024*1024),||Ok(()))?;
+        if source_review.digest!=expected_source||destination_review.digest!=expected_destination{return Err("Self-update source or destination changed after review.".into());}
         let replacement=txn.join(format!("replace-{name}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()));
-        let mut input=crate::open_regular_file(source)?;
+        let mut input=open_package(source)?;
         let mut output=fs::OpenOptions::new().write(true).create_new(true).open(&replacement).map_err(err)?;
-        std::io::copy(&mut input,&mut output).map_err(err)?;output.sync_all().map_err(err)?;drop(output);
-        if crate::file_digest(&replacement)?!=crate::file_digest(source)?{return Err("Self-update replacement copy failed verification.".into());}
+        std::io::copy(&mut input,&mut output).map_err(err)?;output.sync_all().map_err(err)?;drop(output);drop(input);
+        if package_digest(&replacement)?!=expected_source{return Err("Self-update replacement copy failed verification.".into());}
+        source_review.recheck(source)?;
+        destination_review.recheck(destination)?;
         let from=wide(&replacement);let to=wide(destination);
         let ok=unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)};
         if ok==0{return Err(format!("Cannot replace {name}: {}",std::io::Error::last_os_error()));}
@@ -80,32 +104,50 @@ mod windows {
     }
     fn load_plan(txn:&Path)->Result<Plan,String>{
         checked_dir(txn)?;
-        let path=txn.join("plan.json");regular(&path)?;
-        if fs::metadata(&path).map_err(err)?.len()>8192{return Err("Invalid self-update journal.".into());}
-        let plan:Plan=serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
-        if plan.schema!=1||plan.parent_pid==0||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
+        let plan:Plan=bounded_json(&txn.join("plan.json"),8192)?;
+        if !matches!(plan.schema,1|2)||plan.parent_pid==0||plan.schema==2&&!plan.parent_created.is_some_and(|v|v>0)||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
         if exact_package(&txn.join("old"),&plan.repository)?!=plan.old||exact_package(&txn.join("new"),&plan.repository)?!=plan.new{return Err("Self-update staged files do not match the journal.".into());}
         Ok(plan)
     }
-    fn process_exited(pid:u32,millis:u32)->Result<bool,String>{
-        // SYNCHRONIZE is the only requested access right; no process termination.
-        let handle=unsafe{OpenProcess(0x00100000,0,pid)};
+    fn creation_time(handle:HANDLE)->Result<u64,String>{
+        let mut created:FILETIME=unsafe{std::mem::zeroed()};
+        let mut exited=created;let mut kernel=created;let mut user=created;
+        if unsafe{GetProcessTimes(handle,&mut created,&mut exited,&mut kernel,&mut user)}==0{return Err("Cannot verify self-update parent process identity.".into());}
+        let value=(u64::from(created.dwHighDateTime)<<32)|u64::from(created.dwLowDateTime);
+        if value==0{return Err("Invalid self-update parent creation time.".into());}Ok(value)
+    }
+    fn process_exited(plan:&Plan,millis:u32)->Result<bool,String>{
+        // Never request termination rights. Schema 1 journals lack creation
+        // evidence and conservatively retain their original PID-only behavior.
+        let access=0x00100000|if plan.parent_created.is_some(){PROCESS_QUERY_LIMITED_INFORMATION}else{0};
+        let handle=unsafe{OpenProcess(access,0,plan.parent_pid)};
         if handle.is_null(){
             let error=std::io::Error::last_os_error();
             return if error.raw_os_error()==Some(87){Ok(true)}else{Err(format!("Cannot establish that the original GUI exited: {error}"))};
         }
-        let status=unsafe{WaitForSingleObject(handle,millis)};
-        unsafe{CloseHandle(handle)};
-        Ok(status==WAIT_OBJECT_0)
+        let result=(||{
+            if let Some(expected)=plan.parent_created{
+                if creation_time(handle)?!=expected{return Ok(true);}
+            }
+            match unsafe{WaitForSingleObject(handle,millis)}{
+                WAIT_OBJECT_0=>Ok(true),WAIT_TIMEOUT=>Ok(false),
+                _=>Err("Cannot wait for the original GUI to exit.".into()),
+            }
+        })();
+        unsafe{CloseHandle(handle);}
+        result
     }
     fn recover(root:&Path,txn:&Path,plan:&Plan)->Result<(),String>{
         let actual=hashes(root)?;
         let (expected,dir)=if actual[2]==plan.new[2]{(&plan.new,txn.join("new"))}else if actual[2]==plan.old[2]{(&plan.old,txn.join("old"))}else{return Err("The GUI no longer matches either verified self-update package. Restore the saved package manually.".into());};
-        // The running GUI already corresponds to the selected package. Repair only its companion files.
+        // Preflight every companion before modifying any of them.
+        for index in 0..2{
+            if actual[index]!=plan.old[index]&&actual[index]!=plan.new[index]{return Err(format!("Unexpected change to {}. Refusing to overwrite.",FILES[index]));}
+        }
+        // The running GUI corresponds to the selected package. Repair only its companion files.
         for index in 0..2{
             if actual[index]!=expected[index]{
-                if actual[index]!=plan.old[index]&&actual[index]!=plan.new[index]{return Err(format!("Unexpected change to {}. Refusing to overwrite.",FILES[index]));}
-                replace_file(&dir.join(FILES[index]),&root.join(FILES[index]),txn,FILES[index])?;
+                replace_file(&dir.join(FILES[index]),&root.join(FILES[index]),txn,FILES[index],&expected[index],&actual[index])?;
             }
         }
         if hashes(root)?!=*expected{return Err("Self-update recovery verification failed.".into());}
@@ -124,7 +166,7 @@ mod windows {
         let helper=txn.join("helper.exe");
         if helper.exists(){
             regular(&helper)?;
-            if crate::file_digest(&helper)?!=plan.old[2]{return Err("Unexpected helper identity; recovery data preserved.".into());}
+            if package_digest(&helper)?!=plan.old[2]{return Err("Unexpected helper identity; recovery data preserved.".into());}
             if fs::remove_file(&helper).is_err(){return Ok(());}
         }
         let retired=retire(txn,"completed")?;
@@ -138,7 +180,7 @@ mod windows {
         if exact_package(&retired.join("old"),&plan.repository).ok().as_ref()!=Some(&plan.old)||
            exact_package(&retired.join("new"),&plan.repository).ok().as_ref()!=Some(&plan.new){return Ok(());}
         let loaded=load_plan(&retired)?;
-        if loaded.repository!=plan.repository||loaded.parent_pid!=plan.parent_pid||loaded.old!=plan.old||loaded.new!=plan.new{return Ok(());}
+        if &loaded!=plan{return Ok(());}
         regular(&retired.join("lock"))?;
         if fs::metadata(retired.join("lock")).map_err(err)?.len()!=0{return Ok(());}
         for (dir,expected) in [("old",&plan.old),("new",&plan.new)]{
@@ -146,7 +188,7 @@ mod windows {
             for (index,name) in FILES.iter().enumerate(){
                 checked_dir(&folder)?;
                 let file=folder.join(name);regular(&file)?;
-                if crate::file_digest(&file)?!=expected[index]{return Err("Recovery file changed; retained data preserved.".into());}
+                if package_digest(&file)?!=expected[index]{return Err("Recovery file changed; retained data preserved.".into());}
                 fs::remove_file(file).map_err(err)?;
             }
             fs::remove_dir(folder).map_err(err)?;
@@ -173,7 +215,7 @@ mod windows {
             drop(guard);retire(&txn,"abandoned")?;return Ok(());
         }
         let plan=load_plan(&txn)?;
-        if !process_exited(plan.parent_pid,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
+        if !process_exited(&plan,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
         let _catalog=catalog_lease(root)?;
         recover(root,&txn,&plan)?;
         drop(guard);
@@ -197,13 +239,13 @@ mod windows {
             for name in ["updainium.exe","updainium-cli.exe"]{crate::signature::require_not_invalid(&new.join(name))?;}
             if exact_package(&new,repo)?!=new_hash{return Err("Staged self-update package changed during signature inspection.".into());}
             if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
-            let plan=Plan{schema:1,repository:repo.to_owned(),parent_pid:std::process::id(),old:old_hash,new:new_hash};
+            let plan=Plan{schema:2,repository:repo.to_owned(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()})?),old:old_hash,new:new_hash};
             let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.pending")).map_err(err)?;
             journal.write_all(&serde_json::to_vec(&plan).map_err(err)?).map_err(err)?;journal.sync_all().map_err(err)?;drop(journal);
             fs::rename(txn.join("plan.pending"),txn.join("plan.json")).map_err(err)?;
             let helper=txn.join("helper.exe");
             fs::copy(root.join("updainium.exe"),&helper).map_err(err)?;
-            if crate::file_digest(&helper)?!=plan.old[2]{return Err("Self-update helper verification failed.".into());}
+            if package_digest(&helper)?!=plan.old[2]{return Err("Self-update helper verification failed.".into());}
             Command::new(&helper).arg("--internal-self-update").creation_flags(0x08000000).spawn().map_err(err)?;
             drop(guard);
             Ok(())
@@ -218,12 +260,12 @@ mod windows {
         let root=txn.parent().ok_or("Missing package root.")?;
         let guard=lock_wait(txn)?;
         let plan=load_plan(txn)?;
-        if crate::file_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
-        if !process_exited(plan.parent_pid,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
+        if package_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
+        if !process_exited(&plan,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
         let catalog=catalog_lease(root)?;
         if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
         let result: Result<(), String> = (||{
-            for name in FILES{replace_file(&txn.join("new").join(name),&root.join(name),txn,name)?;}
+            for (index,name) in FILES.iter().enumerate(){replace_file(&txn.join("new").join(name),&root.join(name),txn,name,&plan.new[index],&plan.old[index])?;}
             if hashes(root)?!=plan.new{return Err("Updated package verification failed.".into());}
             Ok(())
         })();
@@ -244,13 +286,25 @@ mod windows {
     mod tests{
         use super::*;
         #[test]
+        fn process_identity_distinguishes_reused_pid_and_running_parent(){
+            let created=creation_time(unsafe{GetCurrentProcess()}).unwrap();
+            let mut plan=Plan{schema:2,repository:String::new(),parent_pid:std::process::id(),parent_created:Some(created),old:Default::default(),new:Default::default()};
+            assert!(!process_exited(&plan,0).unwrap());
+            plan.parent_created=Some(created.saturating_add(1));assert!(process_exited(&plan,0).unwrap());
+            plan.schema=1;plan.parent_created=None;assert!(!process_exited(&plan,0).unwrap());
+        }
+        #[test]
         fn atomic_replacement_does_not_change_other_files(){
             let root=std::env::temp_dir().join(format!("updainium-replace-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
             fs::create_dir(&root).unwrap();let txn=root.join("txn");fs::create_dir(&txn).unwrap();
             let from=txn.join("new.exe");let to=root.join("old.exe");let data=root.join("app-data");
             fs::write(txn.join("replace-old.exe"),b"unrelated").unwrap();
             fs::write(&from,b"new").unwrap();fs::write(&to,b"old").unwrap();fs::write(&data,b"user").unwrap();
-            replace_file(&from,&to,&txn,"old.exe").unwrap();
+            let new=package_digest(&from).unwrap();let old=package_digest(&to).unwrap();
+            assert!(replace_file(&from,&to,&txn,"old.exe",&"a".repeat(64),&old).is_err());
+            assert!(replace_file(&from,&to,&txn,"old.exe",&new,&"a".repeat(64)).is_err());
+            assert_eq!(fs::read(&to).unwrap(),b"old");
+            replace_file(&from,&to,&txn,"old.exe",&new,&old).unwrap();
             assert_eq!(fs::read(to).unwrap(),b"new");assert_eq!(fs::read(data).unwrap(),b"user");assert_eq!(fs::read(txn.join("replace-old.exe")).unwrap(),b"unrelated");fs::remove_dir_all(root).unwrap();
         }
     }
