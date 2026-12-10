@@ -285,3 +285,19 @@ test("automatic portable update requires native read-back before success",async(
     assert.equal(result.ok,false);assert.equal(result.reconciliationRequired,true);
   }
 });
+
+
+test("manual managed portable operation also requires native read-back",async()=>{
+  const managed={...source,portableDirectory:"C:/apps/a",portableExecutable:"a.exe",assetName:"a.exe",assetExtension:".exe"};
+  for(const nativeResult of [undefined,{version:"1.0.0",executable:"a.exe"},{version:source.version,executable:null},{version:source.version,executable:"a.exe"}]){
+    const manager=createDownloadManager({invoke:async(command,args)=>{
+      if(command==="download_release_asset_resilient")return {path:"/tmp/a.exe",sha256:source.sha256,verified:true};
+      if(command==="portable_install"){assert.equal(args.assetName,"a.exe");return nativeResult;}
+      assert.fail(command);
+    },openPath:async()=>assert.fail("no interactive fallback")});
+    const result=await manager.downloadAndOpen(managed);
+    const ok=nativeResult?.version===source.version&&!!nativeResult?.executable;
+    assert.equal(result.ok,ok);
+    if(!ok)assert.equal(result.reconciliationRequired,true);
+  }
+});

@@ -337,7 +337,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, asset_name:Option<String>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -372,6 +372,9 @@ pub async fn portable_install(
             if rows.next().is_some()||row["url"].as_str()!=Some(source_url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["assetExtension"].as_str()!=Some(".exe")||row["portableExecutable"].as_str()!=Some(name)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null(){return Err("Standalone EXE requires an explicit current managed catalog binding.".into());}
             let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing executable checksum.")?;
             if crate::file_digest(&archive)?!=digest{return Err("Standalone EXE checksum mismatch.".into());}
+            let original=asset_name.as_deref().ok_or("Missing reviewed standalone asset name.")?;
+            if row["version"].as_str()==Some(version.as_str())&&row["assetName"].as_str()!=Some(original){return Err("Reviewed standalone asset changed.".into());}
+            crate::installer_location::validate_standalone_exe(&archive,original)?;
             crate::installer_location::validate_standalone_exe(&archive,name)?;
             if crate::signature::inspect(&archive).status==crate::signature::Status::Invalid{return Err("Standalone executable signature is invalid.".into());}
         }

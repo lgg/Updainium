@@ -1,7 +1,7 @@
 import type { Architecture, AssetPatternMode } from "./assets";
 import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
-import { validVersionIdentity, validSkippedVersions, type InstalledNormalization } from "./versionComparison.ts";
+import { validVersionIdentity, validSkippedVersions, isMajorVersionChange as compareMajorVersion, type InstalledNormalization } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
 export type ExternalStatus = {
@@ -147,11 +147,7 @@ export function isMajorVersionChange(
   installedVersion: string | null | undefined,
   latestVersion: string | null | undefined,
 ): boolean {
-  const toParts = (value: string | null | undefined) => value?.match(/\d+/g)?.map(Number) ?? [];
-  const installed = toParts(installedVersion);
-  const latest = toParts(latestVersion);
-  if (!installed.length || !latest.length) return false;
-  return (latest[0] ?? 0) > (installed[0] ?? 0);
+  return compareMajorVersion(installedVersion,latestVersion);
 }
 
 export function isValidTrackedSource(value: unknown): value is TrackedSource {

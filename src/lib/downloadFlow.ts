@@ -297,6 +297,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               if (!options.stageOnly) await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256);
             } else {
               const result=await dependencies.invoke<{version?:string|null;executable?:string|null}>("portable_install", {
+                assetName:working.assetName,
               directory: working.portableDirectory,
               sourceId: working.id,
               sourceUrl: working.url,
@@ -309,8 +310,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
               ...(dependencies.portableRetentionBudget?{retentionBudgetGib:dependencies.portableRetentionBudget()}:{}),
             });
-              if(options.automaticFrom&&(!result||result.version!==working.version||!result.executable)){
-                const error="Managed update result requires reconciliation.";
+              if(!result||result.version!==working.version||!result.executable){
+                const error="Managed installation result requires reconciliation.";
                 setState(source.id,{status:"error",error});return {source:working,ok:false,error,reconciliationRequired:true};
               }
             }
