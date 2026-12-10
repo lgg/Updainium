@@ -6,7 +6,7 @@
  import {t} from "#lib/i18n";
  let result=$state<StartupInventory|null>(null),query=$state(""),section=$state<"all"|"application"|"service">("all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
  let disposed=false;
- let nativeSettings=$state(false);
+ let nativeSettings=$state(false),includeDiagnostics=$state(false);
  onMount(()=>{void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(()=>{});});
  async function openNativeSettings(){try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}}
  let page=$state(1);const pageSize=100;
@@ -16,7 +16,7 @@
  async function refresh(){
   if(request||mutating)return;
   const id=crypto.randomUUID();request=id;error="";result=null;
-  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id});if(!disposed&&request===id){if(response.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));result=response;}}
+  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(!disposed&&request===id){if(response.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));result=response;}}
   catch(e){if(!disposed&&request===id)error=String(e);}
   finally{if(request===id)request=null;}
  }
@@ -52,7 +52,7 @@
 </script>
 <main class="startup">
  <header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1><p>{t("startup.description")}</p></header>
- <div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if nativeSettings}<button type="button" disabled={!!request||mutating} onclick={openNativeSettings}>System startup settings ↗</button>{/if}{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
+ <div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if nativeSettings}<button type="button" disabled={!!request||mutating} onclick={openNativeSettings}>{t("startup.nativeSettings")} ↗</button><label><input type="checkbox" bind:checked={includeDiagnostics} disabled={!!request||mutating}/>{t("startup.diagnostics")}</label>{/if}{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
  {#if error}<p role="alert">{error}</p>{/if}
  {#if result}
   {#each result.adapters as adapter}<p class="status">{adapter.adapter}: {adapter.complete?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}

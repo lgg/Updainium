@@ -44,18 +44,20 @@ type Scan=fn(&Context<'_>)->Result<(Vec<Entry>,bool),String>;
 type Toggle=fn(&Context<'_>,&str,&str,bool)->Result<Entry,String>;
 type Review=fn(&Context<'_>,&str)->Result<Entry,String>;
 type RuntimeAction=fn(&Context<'_>,&str,&str,&str,&str)->Result<Entry,String>;
-struct Adapter {id:&'static str,platform:&'static str,scan:Scan,toggle:Option<Toggle>,review:Option<Review>,runtime:Option<RuntimeAction>}
+struct Adapter {id:&'static str,platform:&'static str,scan:Scan,toggle:Option<Toggle>,review:Option<Review>,runtime:Option<RuntimeAction>,diagnostic:bool,association_prefix:Option<&'static str>}
 const ADAPTERS:&[Adapter]=&[
-    Adapter{id:"xdg",platform:"linux",scan:xdg::scan,toggle:Some(xdg::toggle),review:None,runtime:None},
-    Adapter{id:"systemd-user",platform:"linux",scan:systemd::user,toggle:Some(systemd::toggle),review:Some(systemd::review),runtime:Some(systemd::runtime_action)},
-    Adapter{id:"systemd-system",platform:"linux",scan:systemd::system,toggle:None,review:None,runtime:None},
-    Adapter{id:"openrc",platform:"linux",scan:openrc::scan,toggle:None,review:None,runtime:None},
-    Adapter{id:"windows-startup-folder",platform:"windows",scan:windows::folders,toggle:None,review:None,runtime:None},
-    Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None,review:None,runtime:None},
-    Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:Some(windows::toggle_task),review:Some(windows::review_task),runtime:None},
-    Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None,review:None,runtime:None},
-    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:Some(macos::toggle_agent),review:Some(macos::review_agent),runtime:None},
-    Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None,review:None,runtime:None},
+    Adapter{id:"xdg",platform:"linux",scan:xdg::scan,toggle:Some(xdg::toggle),review:None,runtime:None,diagnostic:false,association_prefix:Some("Updainium-")},
+    Adapter{id:"systemd-user",platform:"linux",scan:systemd::user,toggle:Some(systemd::toggle),review:Some(systemd::review),runtime:Some(systemd::runtime_action),diagnostic:false,association_prefix:None},
+    Adapter{id:"systemd-system",platform:"linux",scan:systemd::system,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"openrc",platform:"linux",scan:openrc::scan,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"windows-startup-folder",platform:"windows",scan:windows::folders,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:Some("user/Updainium-")},
+    Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:Some(windows::toggle_task),review:Some(windows::review_task),runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:Some(macos::toggle_agent),review:Some(macos::review_agent),runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"windows-packaged-startup",platform:"windows",scan:windows::packaged,toggle:None,review:None,runtime:None,diagnostic:true,association_prefix:None},
+    Adapter{id:"macos-background-items",platform:"macos",scan:macos::background_items,toggle:None,review:None,runtime:None,diagnostic:true,association_prefix:None},
 ];
 static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
 fn active()->&'static Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
@@ -71,11 +73,13 @@ impl Lease{
 }
 impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
 pub(super) fn clean(value:&str)->bool{!value.is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)}
-fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>)->Inventory{
+fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagnostics:bool)->Inventory{
     let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel};
     let mut adapters=Vec::new();
-    for a in ADAPTERS.iter().filter(|a|a.platform==std::env::consts::OS){
-        let result=ctx.check().and_then(|_|(a.scan)(&ctx));
+    for a in ADAPTERS.iter().filter(|a|a.platform==std::env::consts::OS&&(!a.diagnostic||include_diagnostics)){
+        let diagnostic_ctx=Context{deadline:Instant::now()+Duration::from_secs(15),cancel};
+        let ctx=if a.diagnostic{&diagnostic_ctx}else{&ctx};
+        let result=ctx.check().and_then(|_|(a.scan)(ctx));
         let result=match result{
             Ok((mut entries,complete))=>{
                 let mut ids=std::collections::HashSet::new();
@@ -84,14 +88,14 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>)->Inventory{
                 let mut complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
                 entries.truncate(MAX_ROWS);
                 let mut error=None;
-                if let Some(app)=app.filter(|_|matches!(a.id,"xdg"|"windows-startup-folder")&&complete){
-                    let candidates=entries.iter().filter(|row|row.scope=="user"&&(row.id.starts_with("Updainium-")||row.id.starts_with("user/Updainium-"))).map(|row|row.id.clone()).collect();
+                if let (Some(app),Some(prefix))=(app.filter(|_|complete),a.association_prefix){
+                    let candidates=entries.iter().filter(|row|row.scope=="user"&&row.id.starts_with(prefix)).map(|row|row.id.clone()).collect();
                     match crate::shortcuts::startup_associations(app,&candidates,||ctx.check()){
                         Ok(mut links)=>for row in &mut entries{if let Some((id,name))=links.remove(&row.id){row.tracked_source_id=Some(id);row.tracked_source_name=Some(name);}},
                         Err(reason)=>{complete=false;error=Some(reason);}
                     }
                 }
-                if !complete||a.toggle.is_none(){for row in &mut entries{row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();}}
+                for row in &mut entries{if !complete||a.toggle.is_none(){row.can_toggle=false;}if !complete||a.review.is_none(){row.can_review=false;}if !complete||a.runtime.is_none(){row.runtime_actions.clear();}}
                 AdapterResult{adapter:a.id.into(),entries,complete,error}
             },
             Err(error)=>AdapterResult{adapter:a.id.into(),entries:vec![],complete:false,error:Some(error)}
@@ -101,9 +105,9 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>)->Inventory{
     Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled:cancel.load(Ordering::Acquire)}
 }
 #[tauri::command]
-pub async fn startup_inventory(app:tauri::AppHandle,request_id:String)->Result<Inventory,String>{
+pub async fn startup_inventory(app:tauri::AppHandle,request_id:String,include_diagnostics:Option<bool>)->Result<Inventory,String>{
     let lease=Lease::acquire(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app))).await.map_err(|_|"Startup inventory worker failed.".into())
+    tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app),include_diagnostics.unwrap_or(false))).await.map_err(|_|"Startup inventory worker failed.".into())
 }
 #[tauri::command]
 pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
@@ -185,5 +189,5 @@ mod tests{
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
         let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
     }
-    #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag,None);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
+    #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag,None,true);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }

@@ -5,7 +5,10 @@ fn ps(ctx:&Context<'_>,adapter:&str,script:&str)->Result<(Vec<Entry>,bool),Strin
     let exe=root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let script=format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $rows=@(& {{ {script} }}); ConvertTo-Json -InputObject $rows -Compress -Depth 4");
     let raw=ctx.command(&exe,&["-NoLogo","-NoProfile","-NonInteractive","-Command",&script])?;
-    let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid native startup response.")?;
+    parse_rows(adapter,&raw)
+}
+fn parse_rows(adapter:&str,raw:&str)->Result<(Vec<Entry>,bool),String>{
+    let value:Value=serde_json::from_str(raw).map_err(|_|"Invalid native startup response.")?;
     let rows=value.as_array().ok_or("Invalid startup inventory.")?;
     let mut entries=Vec::new();let mut complete=rows.len()<MAX_ROWS;
     for row in rows.iter().take(MAX_ROWS){
@@ -13,6 +16,11 @@ fn ps(ctx:&Context<'_>,adapter:&str,script:&str)->Result<(Vec<Entry>,bool),Strin
         let (Some(id),Some(name),Some(scope),Some(kind),Some(trigger),Some(configured),Some(runtime))=(field("id"),field("name"),field("scope"),field("kind"),field("trigger"),field("configured"),field("runtime"))else{complete=false;continue;};
         let mut entry=readonly(adapter,id,name,scope,kind,trigger,configured,runtime,"Native approval, protection or restoration requires review.");
         if adapter=="windows-tasks"{entry.can_review=row.get("canReview").and_then(Value::as_bool)==Some(true);if let Some(revision)=field("revision").filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit())){entry.revision=Some(revision.into());entry.can_toggle=entry.can_review;entry.limitation=None;}}
+        if adapter=="windows-packaged-startup"{
+            entry.configured="unknown".into();entry.runtime="unknown".into();
+            entry.limitation=Some("Package manifest declaration only. Actual per-user approval is unknown; use native Startup Apps settings.".into());
+            entry.target=field("target").map(str::to_owned);
+        }
         entries.push(entry);
     }Ok((entries,complete))
 }
@@ -124,3 +132,34 @@ Get-Service | Select-Object -First 4096 | ForEach-Object {
   @{id=$_.Name;name=$_.DisplayName;scope='system';kind='service';trigger='native';configured=$state;runtime=$_.Status.ToString().ToLowerInvariant()}
 }
 "#)}
+
+pub fn packaged(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-packaged-startup",r#"
+$packages=@(Get-AppxPackage | Select-Object -First 513)
+if($packages.Count -gt 512){@{partial=$true}}
+$count=0
+foreach($package in @($packages | Select-Object -First 512)){
+  try{
+    $manifest=Get-AppxPackageManifest -Package $package.PackageFullName
+    foreach($extension in $manifest.SelectNodes("//*[local-name()='Extension' and @Category='windows.startupTask']")){
+      $owner=$extension.ParentNode
+      while($owner -and $owner.LocalName -notin @('Application','Package')){$owner=$owner.ParentNode}
+      if(!$owner){@{partial=$true};continue}
+      $appId=if($owner.LocalName -eq 'Application'){$owner.GetAttribute('Id')}else{'package'}
+      foreach($task in $extension.SelectNodes("./*[local-name()='StartupTask']")){
+        if($count -ge 4096){@{partial=$true};return}
+        $taskId=$task.GetAttribute('TaskId')
+        if(!$appId -or !$taskId -or !$package.PackageFamilyName){@{partial=$true};continue}
+        $count++
+        @{id='user/'+$package.PackageFamilyName+'/'+$appId+'/'+$taskId;name=$package.Name+' / '+$taskId;scope='user';kind='application';trigger='login';configured='unknown';runtime='unknown';target=$package.PackageFamilyName+'/'+$appId}
+      }
+    }
+  }catch{@{partial=$true}}
+}
+"#)}
+#[cfg(test)]mod packaged_tests{
+ use super::*;
+ #[test]fn declaration_does_not_imply_approval(){
+ let (rows,complete)=parse_rows("windows-packaged-startup",r#"[{"id":"user/pkg/app/task","name":"Task","scope":"user","kind":"application","trigger":"login","configured":"enabled","runtime":"running","target":"pkg/app"},{"partial":true}]"#).unwrap();
+ assert!(!complete);assert_eq!(rows.len(),1);assert_eq!(rows[0].configured,"unknown");assert_eq!(rows[0].runtime,"unknown");assert!(!rows[0].can_toggle);assert!(!rows[0].can_review);
+ }
+}

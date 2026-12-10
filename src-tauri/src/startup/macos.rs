@@ -155,3 +155,61 @@ pub fn toggle_agent(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result
         let mut candidate=valid.clone();candidate[key]=value;assert!(simple_agent(&candidate).is_none());
     }
 }}
+
+fn parse_background(raw:&str,uid:u32)->Result<(Vec<Entry>,bool),String>{
+    fn flush(fields:&mut BTreeMap<String,String>,scope:Option<&str>,rows:&mut Vec<Entry>,complete:&mut bool){
+        if fields.is_empty(){return}
+        let data=std::mem::take(fields);
+        let Some(scope)=scope else{return};
+        let Some(kind)=data.get("Type").and_then(|v|v.split(" (").next())else{*complete=false;return};
+        let (kind,trigger)=match kind{
+            "developer"=>return,
+            "login item"|"legacy login item"=>("application","login"),
+            "app"=>("application","background-registration"),
+            "agent"|"legacy agent"|"daemon"|"legacy daemon"=>("service","native-registration"),
+            _=>{*complete=false;return}
+        };
+        let Some(id)=data.get("UUID").filter(|s|s.len()==36&&s.bytes().enumerate().all(|(i,b)|if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()}))else{*complete=false;return};
+        let Some(name)=data.get("Name").filter(|s|s.as_str()!="(null)"&&clean(s)).or_else(||data.get("Identifier").filter(|s|s.as_str()!="(null)"&&clean(s)))else{*complete=false;return};
+        let disposition=data.get("Disposition").and_then(|v|v.strip_prefix('[')).and_then(|v|v.split_once(']')).map(|(v,_)|v.split(',').map(str::trim).collect::<Vec<_>>()).unwrap_or_default();
+        let enabled=disposition.contains(&"enabled");let disabled=disposition.contains(&"disabled");
+        let allowed=disposition.contains(&"allowed");let disallowed=disposition.contains(&"disallowed");
+        let configured=if enabled&&!disabled&&allowed&&!disallowed{"enabled"}else if disabled&&!enabled{"disabled"}else{"unknown"};
+        if rows.len()>=MAX_ROWS{*complete=false;return}
+        let mut row=readonly("macos-background-items",&format!("{scope}/{id}"),name,scope,kind,trigger,configured,"unknown","Background registration diagnostic only; effective launch conditions and runtime are not verified. Use Login Items settings.");
+        row.target=data.get("Identifier").filter(|s|s.as_str()!="(null)"&&clean(s)).cloned();
+        rows.push(row);
+    }
+    let mut fields=BTreeMap::new();let mut rows=Vec::new();let mut scope=None;let mut item=false;let mut complete=true;let mut seen=false;
+    for line in raw.lines().map(str::trim){
+        if let Some(header)=line.strip_prefix("Records for UID "){
+            flush(&mut fields,scope,&mut rows,&mut complete);item=false;
+            let number=header.split_once(" : ").and_then(|(v,_)|v.parse::<i64>().ok());
+            scope=match number{Some(n) if n==i64::from(uid)=>{seen=true;Some("user")},Some(0)=>{seen=true;Some("system")},Some(_)=>None,None=>{complete=false;None}};
+            continue;
+        }
+        if scope.is_none(){continue}
+        if line.strip_prefix('#').and_then(|v|v.strip_suffix(':')).is_some_and(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_digit())){
+            flush(&mut fields,scope,&mut rows,&mut complete);item=true;continue;
+        }
+        if !item{continue}
+        if let Some((key,value))=line.split_once(": "){
+            if matches!(key,"UUID"|"Name"|"Identifier"|"Type"|"Disposition")&&fields.insert(key.to_owned(),value.to_owned()).is_some(){complete=false;}
+        }
+    }
+    flush(&mut fields,scope,&mut rows,&mut complete);
+    if !seen{return Err("No recognized current-user or system background-item diagnostic section.".into())}
+    Ok((rows,complete))
+}
+pub fn background_items(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{
+    #[cfg(target_os="macos")]{let raw=ctx.command(Path::new("/usr/bin/sfltool"),&["dumpbtm"])?;parse_background(&raw,unsafe{libc::geteuid()})}
+    #[cfg(not(target_os="macos"))]{let _=ctx;Err("Background item diagnostics require macOS.".into())}
+}
+#[cfg(test)]mod background_tests{
+ use super::*;
+ #[test]fn only_current_and_system_scope_and_explicit_disposition(){
+ let raw="Records for UID 501 : user\nItems:\n #1:\n UUID: 12345678-1234-1234-1234-123456789abc\n Name: Example\n Type: login item (0x1)\n Disposition: [enabled, disallowed, visible] (0x1)\n Identifier: com.example\n Embedded Item Identifiers:\n #1: other\nRecords for UID 502 : other\nItems:\n #1:\n UUID: 22345678-1234-1234-1234-123456789abc\n Name: Other\n Type: app (0x2)\nRecords for UID 0 : system\nItems:\n #1:\n UUID: 32345678-1234-1234-1234-123456789abc\n Name: System\n Type: daemon (0x4)\n Disposition: [disabled, allowed] (0x2)\n";
+ let (rows,complete)=parse_background(raw,501).unwrap();assert!(complete);assert_eq!(rows.len(),2);assert_eq!(rows[0].configured,"unknown");assert_eq!(rows[1].configured,"disabled");assert!(rows.iter().all(|r|!r.can_toggle&&r.runtime=="unknown"));
+ assert!(parse_background("unrecognized",501).is_err());
+ }
+}

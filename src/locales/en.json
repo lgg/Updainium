@@ -1100,7 +1100,9 @@
       "start": "Start",
       "stop": "Stop",
       "restart": "Restart"
-    }
+    },
+    "nativeSettings": "System startup settings",
+    "diagnostics": "Include packaged / background item diagnostics (read-only)"
   },
   "storage": {
     "title": "Application storage",
