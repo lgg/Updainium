@@ -1,0 +1,74 @@
+<script lang="ts">
+  import {onMount} from "svelte";
+  import {invoke} from "@tauri-apps/api/core";
+  import {confirm} from "@tauri-apps/plugin-dialog";
+  import {getSetting,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
+  import {t} from "#lib/i18n";
+  import StoreInventory from "#lib/StoreInventory.svelte";
+  import NativeInventoryPreview from "#lib/NativeInventoryPreview.svelte";
+  import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
+  let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),page=$state(1);
+  let selection=$state<Set<string>>(new Set()),origin=$state<Origin|"">(""),authority=$state<Authority|"">("");
+  const filtered=$derived(inventory.entries.filter(row=>(!originFilter||originOf(row)===originFilter)&&(!authorityFilter||authorityOf(row)===authorityFilter)&&[row.name,row.nativeId,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)));
+  $effect(()=>{query;originFilter;authorityFilter;page=1;selection=new Set();});
+  onMount(async()=>{
+    try{await loadSettings();if(!isSettingsFileValid())throw Error(t("external.invalidCatalog"));inventory=parseLocalInventory(getSetting("plugins.localInventory"));ready=true;}
+    catch(e){error=String(e);}
+    try{platform=(await invoke<{os:string}>("get_platform")).os;}catch(e){error=String(e);}
+  });
+  async function change(transform:(value:LocalInventory)=>LocalInventory){
+    if(!ready||busy)throw Error(t("operations.notCompleted"));
+    busy=true;error="";
+    try{
+      await updateSettings(current=>({...current,plugins:{...current.plugins,localInventory:transform(parseLocalInventory(current.plugins.localInventory))}}));
+      inventory=parseLocalInventory(getSetting("plugins.localInventory"));
+      page=Math.min(page,Math.max(1,Math.ceil(filtered.length/50)));
+    }finally{busy=false;}
+  }
+  async function add(items:InventoryCandidate[]){await change(current=>importObservations(current,items,Date.now(),()=>"local-"+crypto.randomUUID()));}
+  function toggle(id:string){const next=new Set(selection);if(next.has(id))next.delete(id);else if(next.size<100)next.add(id);selection=next;}
+  async function classify(reset=false){const ids=[...selection];if(!ids.length)return;try{await change(current=>classifyEntries(current,ids,reset?undefined:origin||undefined,reset?undefined:authority||undefined));selection=new Set();}catch(e){error=String(e);}}
+  async function forget(){const ids=[...selection];if(!ids.length)return;try{if(!await confirm(t("localInventory.forgetConfirm",{count:ids.length}),{title:t("localInventory.title")}))return;await change(current=>forgetEntries(current,ids));selection=new Set();}catch(e){error=String(e);}}
+  const originLabel=(value:Origin)=>["unknown","manual","os","updainium"].includes(value)?t("localInventory.origins."+value):value;
+</script>
+<main class="inventory-page">
+  <header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("localInventory.title")}</h1><p>{t("localInventory.description")}</p></header>
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#if ready}
+    <section class="discovery">
+      {#if platform==="windows"||platform==="macos"}<details><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
+      <details><summary>{t("storeInventory.title")}</summary><StoreInventory onImport={add}/></details>
+    </section>
+    <section class="catalog">
+      <h2>{t("localInventory.saved",{count:inventory.entries.length})}</h2>
+      <div class="filters">
+        <label>{t("storeInventory.search")}<input type="search" bind:value={query}/></label>
+        <label>{t("localInventory.origin")}<select bind:value={originFilter}><option value="">{t("localInventory.all")}</option>{#each originChoices as value}<option value={value}>{originLabel(value)}</option>{/each}</select></label>
+        <label>{t("localInventory.authority")}<select bind:value={authorityFilter}><option value="">{t("localInventory.all")}</option>{#each authorityChoices as value}<option value={value}>{t("localInventory.authorities."+value)}</option>{/each}</select></label>
+      </div>
+      {#if selection.size}
+        <div class="batch">
+          <strong>{t("localInventory.selected",{count:selection.size})}</strong>
+          <div class="filters"><label>{t("localInventory.origin")}<select bind:value={origin}><option value="">{t("localInventory.detected")}</option>{#each originChoices as value}<option value={value}>{originLabel(value)}</option>{/each}</select></label><label>{t("localInventory.authority")}<select bind:value={authority}><option value="">{t("localInventory.detected")}</option>{#each authorityChoices as value}<option value={value}>{t("localInventory.authorities."+value)}</option>{/each}</select></label></div>
+          <div class="actions"><button type="button" disabled={busy} onclick={()=>classify()}>{t("localInventory.classify")}</button><button type="button" disabled={busy} onclick={()=>classify(true)}>{t("localInventory.reset")}</button><button type="button" disabled={busy} onclick={forget}>{t("localInventory.forget")}</button></div>
+        </div>
+      {/if}
+      {#if !filtered.length}<p>{t("localInventory.empty")}</p>{/if}
+      {#each filtered.slice((page-1)*50,page*50) as row (row.id)}
+        <article class="entry">
+          <input type="checkbox" aria-label={t("localInventory.select",{name:row.name})} checked={selection.has(row.id)} disabled={busy||(!selection.has(row.id)&&selection.size>=100)} onchange={()=>toggle(row.id)}/>
+          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if row.path}<small>{row.path}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}</div>
+        </article>
+      {/each}
+      {#if filtered.length>50}<div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.ceil(filtered.length/50)}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>{/if}
+    </section>
+  {/if}
+</main>
+<style>
+  .inventory-page{max-width:980px;margin:0 auto;padding:24px;display:grid;gap:24px;color:var(--text);overflow-wrap:anywhere}
+  header{display:grid;gap:8px}header a{color:var(--accent);width:fit-content}h1,h2,p{margin:0}p,small{color:var(--muted)}h2{font-size:18px}
+  .discovery,.catalog{display:grid;gap:14px}details,.batch{padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-raised)}summary{cursor:pointer;font-weight:600}
+  .filters,.actions{display:flex;align-items:end;gap:10px;flex-wrap:wrap}.actions{align-items:center}label{display:grid;gap:5px;color:var(--muted);font-size:13px}
+  input[type=search],select,button{font:inherit;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);padding:8px 10px;max-width:100%}button:disabled{opacity:.5}
+  .batch{display:grid;gap:10px}.entry{display:flex;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--border)}.entry-content{display:grid;gap:5px;min-width:0}.metadata{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:13px}
+</style>

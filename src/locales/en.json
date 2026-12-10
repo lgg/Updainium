@@ -899,6 +899,32 @@
       "custom": "Custom tag filter"
     }
   },
+  "localInventory": {
+    "title": "Local application inventory",
+    "description": "Review applications already observed on this device. These records are read-only and are not update targets. Observations may be stale",
+    "native": "Native installed applications",
+    "nativeHint": "Inspect native application metadata without opening apps or creating repository links. Select only the observations you want to keep",
+    "scanNative": "Inspect installed applications",
+    "importCount": "Keep selected observations ({count})",
+    "saved": "Saved observations ({count})",
+    "all": "All",
+    "select": "Select {name}",
+    "selected": "{count} selected",
+    "origin": "Installation origin",
+    "authority": "Update authority",
+    "detected": "Evidence / default",
+    "assigned": "User assigned",
+    "classify": "Apply classification",
+    "reset": "Reset classification",
+    "forget": "Forget records",
+    "forgetConfirm": "Forget {count} local observations? No applications or files will be removed",
+    "reportedBuild": "Reported version / build: {build}",
+    "observed": "Last observed: {date}",
+    "evidence": "Detected origin: {origin}",
+    "empty": "No matching local observations",
+    "origins": {"unknown":"Unclassified","manual":"Manual / direct","os":"Operating system","updainium":"Updainium"},
+    "authorities": {"unknown":"Unknown","manual":"Manual","vendor":"Self-updated / vendor","os":"Operating system","manager":"Package manager","store":"Store","launcher":"Launcher","updainium":"Updainium"}
+  },
   "storeInventory": {
     "title": "Inspect launcher installations",
     "hint": "Select a local Steam library steamapps folder or Epic Manifests folder. This is a read-only evidence preview, not a game library import. No account data, launch or update operations",
