@@ -35,6 +35,18 @@ test("malformed native versions cannot become fresh mutation evidence",async()=>
  assert.equal(calls,1);
  assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>invalid,exact:async()=>invalid})),{version:undefined,complete:false});
  const apt:PackageIdentity={manager:"apt",id:"curl:amd64",scope:"system",source:"apt"};
- const malformed:NativeQueryResult={manager:"apt",packages:[{id:apt.id,source:apt.source,scope:apt.scope,version:"invalid version"}],truncated:false};
+ const malformed:NativeQueryResult={manager:"apt",packages:[{id:apt.id,source:apt.source,scope:apt.scope,version:"invalid\nversion"}],truncated:false};
  assert.deepEqual(await observeNativePackage(apt,"updates",deps({query:async()=>malformed})),{version:undefined,complete:false});
+});
+
+
+test("an exact absence cannot contradict a matching installed row with an unknown version",async()=>{
+ const unknown={...complete,packages:[{...complete.packages[0],version:undefined}]};
+ const missing={...complete,packages:[]};
+ assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>unknown,exact:async()=>missing})),{version:undefined,complete:false});
+ assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>partial,exact:async()=>missing})),{version:null,complete:true});
+});
+test("valid native display versions are retained even if not valid command arguments",async()=>{
+ const result={...complete,packages:[{...complete.packages[0],version:"1.2.3,456"}]};
+ assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>result})),{version:"1.2.3,456",complete:true});
 });

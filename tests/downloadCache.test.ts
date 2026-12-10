@@ -30,9 +30,14 @@ test("unsigned downloads never invent published verification or carry stale sign
 
 
 test("an explicitly malformed published checksum cannot be downgraded to unavailable verification",()=>{
- for(const sha256 of ["","sha256:","not-a-digest","a".repeat(63)]){
+ for(const sha256 of ["","sha256:","not-a-digest","a".repeat(63),digest+"\n"]){
   const result=downloadedCache({...prior,sha256},{path:"/cache/new",sha256:digest,verified:true});
   assert.equal(result.ok,false);assert.equal(result.fields.verificationStatus,"failed");assert.equal(result.fields.downloadPath,undefined);
  }
  assert.equal(downloadedCache({...prior,sha256:"sha256:"+digest.toUpperCase()},{path:"/cache/new",sha256:digest,verified:true}).ok,true);
+});
+
+
+test("a trailing line break is not part of a valid artifact digest",()=>{
+ assert.equal(downloadedCache(prior,{path:"/cache/new",sha256:digest+"\n",verified:true}).ok,false);
 });

@@ -18,7 +18,7 @@ export function mergeDownloadCache<T extends CacheFields>(current:T,reviewed:Cac
   if(!sameCache(current,reviewed)||sameCache(reviewed,result))return current;
   return {...current,...cacheFields(result)};
 }
-const digest=(value:unknown):value is string=>typeof value==="string"&&/^[a-f0-9]{64}$/i.test(value);
+const digest=(value:unknown):value is string=>typeof value==="string"&&value.length===64&&/^[a-f0-9]{64}$/i.test(value);
 export function failedCache(computed?:unknown):CacheFields{
   return {downloadPath:undefined,downloadedSha256:digest(computed)?computed.toLowerCase():undefined,hashVerified:false,verificationStatus:"failed",signatureStatus:"unavailable",signatureIdentity:undefined};
 }
