@@ -1185,5 +1185,19 @@
     "changed": "Installation or destination changed; review again.",
     "reconcile": "Verified copies were created at {destination}, but saving the catalog failed. Original files remain available. Retry the same destination without changing the source. {error}",
     "completed": "Catalog location switched. Original recovery copies remain at {directory}."
+  },
+  "leftovers": {
+    "title": "Verified uninstall leftovers",
+    "hint": "Inspect exact managed recovery paths and owned shortcuts after a confirmed managed uninstall. User data and rollback versions are protected and never selected automatically. No broad registry or disk scan.",
+    "scan": "Inspect known leftovers",
+    "kind": {
+      "protected-data": "Protected data or recovery",
+      "managed-shortcut": "Verified owned shortcut",
+      "unverified-shortcut": "Unverified shortcut"
+    },
+    "sizeUnknown": "Size not measured",
+    "bytes": "{count} bytes",
+    "remove": "Remove selected ({count})",
+    "confirm": "Remove only these verified owned shortcut files?\n{paths}"
   }
 }

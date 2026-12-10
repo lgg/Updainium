@@ -95,6 +95,39 @@ fn manifest(root:&Path,url:&str,key:&str)->Result<Manifest,String>{
     if let Some(exe)=&m.executable{relative(exe)?;if !seen.contains(&exe.replace('\\',"/").to_lowercase()){return Err("Executable is not package-owned.".into());}}
     Ok(m)
 }
+/// A verified inactive managed installation, without scanning or deleting its user data.
+pub(crate) fn uninstalled_paths(raw:&str,url:&str,source_id:&str)->Result<Vec<PathBuf>,String>{
+    #[cfg(windows)]{
+        let root=PathBuf::from(raw.replace('/',"\\").trim_end_matches('\\'));
+        fixed_drive(&root)?;safe_dir(&root)?;
+        let key=format!("{:X}",Sha256::digest(root.to_string_lossy().to_uppercase().as_bytes()));
+        let parent=root.parent().ok_or("Missing managed parent.")?;
+        if parent.join(format!(".updainium-txn-{key}")).exists(){return Err("Pending portable transaction requires recovery.".into());}
+        let m=manifest(&root,url,&key)?;
+        if m.version.is_some()||m.executable.is_some()||!m.files.is_empty(){return Err("Managed installation is not confirmed uninstalled.".into());}
+        let mut protected=vec![root.clone()];
+        let prefixes=[format!(".updainium-snapshot-{key}-"),format!(".updainium-preserved-{key}-")];
+        let exact=[format!(".updainium-previous-{key}"),format!(".updainium-previous-{source_id}")];
+        for (index,item) in fs::read_dir(parent).map_err(|e|e.to_string())?.enumerate(){
+            if index>=4096{return Err("Recovery path inventory exceeds limit.".into());}
+            let item=item.map_err(|e|e.to_string())?;
+            let name=item.file_name().to_string_lossy().into_owned();
+            if exact.iter().any(|v|v.eq_ignore_ascii_case(&name))||prefixes.iter().any(|v|name.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase())){
+                let path=item.path();manifest(&path,url,&key)?;protected.push(path);
+            }
+        }
+        Ok(protected)
+    }
+    #[cfg(target_os="linux")]{
+        let _=source_id;
+        let info=crate::portable::appimage::storage_info(raw,url)?;
+        if info.packages.iter().any(|p|p.active){return Err("Managed installation is not confirmed uninstalled.".into());}
+        let mut paths=vec![info.root];
+        paths.extend(info.packages.into_iter().map(|p|p.path));
+        Ok(paths)
+    }
+    #[cfg(not(any(windows,target_os="linux")))]{let _=(raw,url,source_id);Err("Verified managed uninstall is unavailable.".into())}
+}
 fn measure(root:&Path,budget:&mut Budget<'_>)->Size{measure_excluding(root,budget,None)}
 fn measure_excluding(root:&Path,budget:&mut Budget<'_>,excluded:Option<&Path>)->Size{
     let mut size=Size{complete:true,..Default::default()};

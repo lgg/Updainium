@@ -184,6 +184,80 @@ pub async fn shortcut_status(app:tauri::AppHandle,source_id:String,source_url:St
         source(&app,&source_id,&source_url)?;status(&app,&source_id,&source_url,&location)
     }).await.map_err(|_|"Shortcut inspection worker failed.".to_owned())?
 }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct LeftoverRow{path:String,kind:String,bytes:Option<u64>,location:Option<String>,revision:Option<String>,reason:Option<String>}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct LeftoverInventory{rows:Vec<LeftoverRow>,complete:bool,errors:Vec<String>}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct LeftoverSelection{location:String,revision:String}
+fn leftover_inventory(app:&tauri::AppHandle,id:&str,url:&str,directory:&str)->Result<LeftoverInventory,String>{
+    let row=source(app,id,url)?;
+    if row["portableDirectory"].as_str()!=Some(directory)||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){return Err("Exact managed source is unavailable.".into());}
+    let mut result=LeftoverInventory{rows:vec![],complete:true,errors:vec![]};
+    for path in crate::storage::uninstalled_paths(directory,url,id)?{
+        result.rows.push(LeftoverRow{path:path_text(&path)?,kind:"protected-data".into(),bytes:fs::symlink_metadata(&path).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()).map(|m|m.len()),location:None,revision:None,reason:Some("User data, managed metadata or retained recovery package; excluded from automatic cleanup.".into())});
+    }
+    for location in shortcut_locations(){
+        match status(app,id,url,&location.id){
+            Ok(found) if found.state=="owned"&&found.reason.is_none()=>{
+                let size=fs::symlink_metadata(&found.path).map_err(|e|e.to_string())?.len();
+                result.rows.push(LeftoverRow{path:found.path,kind:"managed-shortcut".into(),bytes:Some(size),location:Some(location.id),revision:found.revision,reason:None});
+            },
+            Ok(found) if found.state=="conflict"||found.state=="owned"=>{
+                result.rows.push(LeftoverRow{path:found.path,kind:"unverified-shortcut".into(),bytes:None,location:None,revision:None,reason:found.reason});
+            },
+            Ok(_)=>{},
+            Err(e)=>{result.complete=false;result.errors.push(format!("{}: {e}",location.label));}
+        }
+    }
+    Ok(result)
+}
+fn selected_rows<'a>(inventory:&'a LeftoverInventory,selection:&[LeftoverSelection])->Result<Vec<&'a LeftoverRow>,String>{
+    if !inventory.complete||selection.is_empty()||selection.len()>8{return Err("Review a complete inventory and select owned shortcuts.".into());}
+    let mut seen=std::collections::HashSet::new();
+    selection.iter().map(|s|{
+        if !seen.insert(s.location.as_str())||s.revision.len()!=64||!s.revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid or duplicate cleanup selection.".into());}
+        inventory.rows.iter().find(|row|row.kind=="managed-shortcut"&&row.location.as_deref()==Some(s.location.as_str())&&row.revision.as_deref()==Some(s.revision.as_str())).ok_or_else(||"Selected shortcut changed; refresh the inventory.".into())
+    }).collect()
+}
+#[tauri::command]
+pub async fn leftover_scan(app:tauri::AppHandle,source_id:String,source_url:String,directory:String)->Result<LeftoverInventory,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _shortcuts=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
+        let lock=crate::portable::directory_lock(&directory)?;let _portable=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+        leftover_inventory(&app,&source_id,&source_url,&directory)
+    }).await.map_err(|_|"Leftover inspection worker failed.".to_owned())?
+}
+#[tauri::command]
+pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,selection:Vec<LeftoverSelection>)->Result<LeftoverInventory,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _shortcuts=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
+        let lock=crate::portable::directory_lock(&directory)?;let _portable=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+        let inventory=leftover_inventory(&app,&source_id,&source_url,&directory)?;
+        let chosen=selected_rows(&inventory,&selection)?;
+        for row in chosen{
+            let location=row.location.as_deref().ok_or("Missing shortcut location.")?;
+            let before=status(&app,&source_id,&source_url,location)?;
+            if before.state!="owned"||before.reason.is_some()||before.path!=row.path||before.revision!=row.revision{return Err("Shortcut changed during cleanup; refresh before retrying.".into());}
+            remove_owned(&app,&source_id,location,&before)?;
+        }
+        leftover_inventory(&app,&source_id,&source_url,&directory)
+    }).await.map_err(|_|"Leftover cleanup worker failed; refresh before retrying.".to_owned())?
+}
+fn remove_owned(app:&tauri::AppHandle,id:&str,location:&str,before:&ShortcutStatus)->Result<(),String>{
+    if before.state!="owned"&&before.state!="missing"{return Err("No owned shortcut to remove.".into());}
+    let path=PathBuf::from(&before.path);
+    if before.state=="owned"{
+        if digest(&path).ok()!=before.revision{return Err("Shortcut changed before removal.".into());}
+        fs::remove_file(&path).map_err(|e|e.to_string())?;
+    }
+    let rec=record_path(app,id,location,false)?;
+    if exists(&rec)?{fs::remove_file(&rec).map_err(|e|e.to_string())?;}
+    Ok(())
+}
 #[tauri::command]
 pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:String,location:String,operation:String,expected_revision:Option<String>)->Result<ShortcutStatus,String>{
     tauri::async_runtime::spawn_blocking(move||{
@@ -194,12 +268,7 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
         let path=PathBuf::from(&before.path);
         let rec=record_path(&app,&source_id,&location,true)?;
         if operation=="remove"{
-            if before.state!="owned"&&before.state!="missing"{return Err("No owned shortcut to remove.".into());}
-            if before.state=="owned"{
-                if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before removal.".into());}
-                fs::remove_file(&path).map_err(|e|e.to_string())?;
-            }
-            if exists(&rec)?{fs::remove_file(&rec).map_err(|e|e.to_string())?;}
+            remove_owned(&app,&source_id,&location,&before)?;
         }else if operation=="create"||operation=="refresh"{
             if operation=="create"&&!matches!(before.state.as_str(),"absent"|"missing")||operation=="refresh"&&(before.state!="owned"||before.reason.is_some()){return Err("Invalid shortcut operation for this state.".into());}
             let folder=root(&location,true)?;
@@ -224,3 +293,5 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
     }).await.map_err(|_|"Shortcut mutation worker failed.".to_owned())?
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn stable_id_not_package_path_selects_action(){let row=serde_json::json!({"portableDirectory":"C:\\Old","repo":"Owner/App"});let uri=action(&row,"app-id").unwrap();assert_eq!(uri,"updainium://action/launch?id=app-id");assert_eq!(uri,action(&serde_json::json!({"portableDirectory":"D:\\New"}),"app-id").unwrap());assert_eq!(action(&serde_json::json!({"trackingOnly":true,"appIdentifier":"abc"}),"app-id").unwrap(),"updainium://action/review?id=app-id");}}
+
+#[cfg(test)]mod leftover_tests{use super::*;#[test]fn cleanup_selection_rejects_protected_or_stale_rows(){let revision="a".repeat(64);let rows=vec![LeftoverRow{path:"owned".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some(revision.clone()),reason:None},LeftoverRow{path:"user data".into(),kind:"protected-data".into(),bytes:None,location:None,revision:None,reason:None}];let mut inv=LeftoverInventory{rows,complete:true,errors:vec![]};let select=|location:&str,revision:&str|LeftoverSelection{location:location.into(),revision:revision.into()};assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_ok());assert!(selected_rows(&inv,&[select("protected",&revision)]).is_err());assert!(selected_rows(&inv,&[select("desktop",&"b".repeat(64))]).is_err());assert!(selected_rows(&inv,&[select("desktop",&revision),select("desktop",&revision)]).is_err());inv.complete=false;assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());}}

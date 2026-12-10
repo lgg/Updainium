@@ -29,6 +29,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import PortableMove from "#lib/PortableMove.svelte";
   import type {AdoptionPreview} from "#lib/portableAdoption";
   import ShortcutManager from "#lib/ShortcutManager.svelte";
+  import LeftoverManager from "#lib/LeftoverManager.svelte";
   import {type ExistingInstallation} from "#lib/installationLink";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
@@ -3116,6 +3117,7 @@ const downloadStatusLabel = $derived(
 </script>
 
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
+          {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforeAction={()=>persistSources(true)}/>{/key}{/if}
           {#if platform?.os==="windows"&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} beforeAction={()=>persistSources(true)}/>{/key}
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforePreview={()=>persistSources(true)} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
