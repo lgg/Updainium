@@ -623,7 +623,7 @@ mod platform {
         pids: Vec<u32>,
     }
 
-    fn bundle_candidates(app_name: &str, app_identifier: Option<&str>) -> Vec<String> {
+    fn bundle_candidates(app_name: &str) -> Vec<String> {
         let mut bundles = Vec::new();
         let mut roots = vec![PathBuf::from("/Applications")];
         if let Some(home) = std::env::var_os("HOME") {
@@ -648,28 +648,18 @@ mod platform {
                 }
             }
         }
-        if let Some(identifier) = app_identifier {
-            bundles.extend(bundle_candidates_from_identifier(identifier));
-        }
         bundles
     }
 
-    fn bundle_candidates_from_identifier(identifier: &str) -> Vec<String> {
-        let Ok(output) = Command::new("mdfind")
-            .arg(format!("kMDItemCFBundleIdentifier == '{identifier}'"))
-            .output()
-        else {
-            return Vec::new();
+    fn detect(app_name: &str, app_identifier: Option<&str>) -> Result<MacosState, String> {
+        let bundles = match app_identifier {
+            Some(id) => vec![exact_native_launch_path(id)?],
+            None => bundle_candidates(app_name),
         };
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|path| path.ends_with(".app") && Path::new(path).is_dir())
-            .map(str::to_owned)
-            .collect()
+        detect_bundles(app_name, &bundles, app_identifier.is_none())
     }
 
-    fn detect(app_name: &str, app_identifier: Option<&str>) -> Result<MacosState, String> {
-        let bundles = bundle_candidates(app_name, app_identifier);
+    fn detect_bundles(app_name:&str,bundles:&[String],allow_name_fallback:bool)->Result<MacosState,String>{
         let mut running = false;
         let mut launch_path = None;
         let mut pids = Vec::new();
@@ -685,7 +675,7 @@ mod platform {
                 .iter()
                 .find(|bundle| bundle_matches_command(&command, bundle))
                 .cloned();
-            if matched.is_none() {
+            if matched.is_none() && allow_name_fallback {
                 matched = bundle_from_command(&command).filter(|bundle| {
                     bundle
                         .rsplit('/')
@@ -723,8 +713,8 @@ mod platform {
 
     pub(super) fn quit(app_name: &str, app_identifier: Option<&str>) -> Result<bool, String> {
         let identifier=app_identifier.ok_or("Native identifier unavailable.")?;
-        let _path=exact_native_launch_path(identifier)?;
-        let state = detect(app_name, app_identifier)?;
+        let paths=vec![exact_native_launch_path(identifier)?];
+        let state = detect_bundles(app_name,&paths,false)?;
         if !state.running {
             return Ok(true);
         }
@@ -732,7 +722,7 @@ mod platform {
         crate::package_managers::query::run(Path::new("/usr/bin/osascript"),&["-e".into(),script],Instant::now()+QUIT_TIMEOUT,false,None)?;
         let budget = TimeBudget::start();
         loop {
-            if !detect(app_name, app_identifier)?.running {
+            if !detect_bundles(app_name,&paths,false)?.running {
                 return Ok(true);
             }
             if budget.expired() {
@@ -743,7 +733,7 @@ mod platform {
     }
 
     pub(super) fn open(
-        app_identifier: Option<&str>,
+        _app_identifier: Option<&str>,
         launch_path: Option<&str>,
         arguments: &[String],
         environment: &[(String, String)],
@@ -751,17 +741,11 @@ mod platform {
         let bundle = launch_path
             .filter(|path| Path::new(path).join("Contents").is_dir())
             .map(str::to_owned)
-            .or_else(|| {
-                app_identifier.and_then(|identifier| {
-                    bundle_candidates_from_identifier(identifier)
-                        .into_iter()
-                        .next()
-                })
-            })
+
             .ok_or_else(|| {
                 "The app bundle could not be found, so it could not be opened.".to_owned()
             })?;
-        let mut command = Command::new("open");
+        let mut command = Command::new("/usr/bin/open");
         command.arg(&bundle);
         if !arguments.is_empty() {
             command.arg("--args").args(arguments);
@@ -789,17 +773,7 @@ use platform::{open as open_macos, quit as quit_macos, running as running_macos}
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
-    use std::io::Write;
-    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-
-    const REGISTRY_UNINSTALL_ROOTS: [&str; 3] = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn process_names(app_name: &str) -> Vec<String> {
         let mut names = vec![app_name.to_owned()];
@@ -815,34 +789,10 @@ mod platform {
     }
 
     fn run_powershell(script: &str) -> Result<String, String> {
-        let mut child = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        {
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| "PowerShell stdin is unavailable.".to_owned())?;
-            stdin
-                .write_all(script.as_bytes())
-                .map_err(|error| error.to_string())?;
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "PowerShell exited with status {}; {}",
-                output.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        let system=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).ok_or("Windows directory unavailable.")?;
+        let exe=system.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let script=format!("[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);{script}");
+        crate::package_managers::query::run(&exe,&["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-Command".into(),script],Instant::now()+Duration::from_secs(10),false,None)
     }
 
     fn running_rows(process_name: &str) -> Result<Vec<PsProcess>, String> {
@@ -901,43 +851,8 @@ mod platform {
         }
     }
 
-    fn registry_launch_path(app_identifier: Option<&str>) -> Option<String> {
-        let identifier = app_identifier?;
-        for root in REGISTRY_UNINSTALL_ROOTS {
-            let output = Command::new("reg")
-                .args([
-                    "query",
-                    &format!(r"{root}\{identifier}"),
-                    "/v",
-                    "DisplayIcon",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                continue;
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let Some(line) = stdout.lines().find(|line| line.contains("DisplayIcon")) else {
-                continue;
-            };
-            let Some(value) = line.splitn(2, "REG_SZ").nth(1) else {
-                continue;
-            };
-            let value = value.trim();
-            let candidate = match value.rsplit_once(',') {
-                Some((path, parameter)) if !parameter.trim().is_empty() => path,
-                _ => value,
-            };
-            if Path::new(candidate.trim()).is_file() {
-                return Some(candidate.trim().to_owned());
-            }
-        }
-        None
-    }
-
     pub(super) fn open(
-        app_identifier: Option<&str>,
+        _app_identifier: Option<&str>,
         launch_path: Option<&str>,
         arguments: &[String],
         environment: &[(String, String)],
@@ -945,7 +860,7 @@ mod platform {
         let executable = launch_path
             .filter(|path| Path::new(path).is_file())
             .map(str::to_owned)
-            .or_else(|| registry_launch_path(app_identifier))
+
             .ok_or_else(|| {
                 "The app executable could not be found, so it could not be opened.".to_owned()
             })?;
@@ -1047,17 +962,20 @@ mod platform {
         // Open pidfds before checking exact current executable ownership.
         // No basename-only signals or PID-reuse races on supported kernels.
         let mut handles=Vec::new();
+        let deadline=Instant::now()+QUIT_TIMEOUT;
         if state.pids.len()>128{return Err("Too many matching processes; close the application manually.".into());}
         for pid in &state.pids{
+            if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget; close the application manually.".into());}
             let fd=unsafe{libc::syscall(libc::SYS_pidfd_open,*pid as libc::pid_t,0)};
             if fd<0{return Err("Exact process signaling unavailable; close the application manually.".into());}
             let fd=unsafe{OwnedFd::from_raw_fd(fd as i32)};
             let root=format!("/proc/{pid}");
             if fs::metadata(&root).map_err(|_|"Process changed.")?.uid()!=unsafe{libc::geteuid()}{return Err("Matching process belongs to another user.".into());}
             let path=fs::read_link(format!("{root}/exe")).map_err(|_|"Process executable unavailable.")?;
-            if !path.is_absolute()||crate::direct_linux::identify_path(&path)?!=identifier{return Err("Matching process ownership is not exact; close the application manually.".into());}
+            if !path.is_absolute()||crate::direct_linux::identify_path_until(&path,deadline)?!=identifier{return Err("Matching process ownership is not exact; close the application manually.".into());}
             handles.push(fd);
         }
+        if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget; close the application manually.".into());}
         for fd in handles{
             if unsafe{libc::syscall(libc::SYS_pidfd_send_signal,fd.as_raw_fd(),libc::SIGTERM,std::ptr::null::<libc::siginfo_t>(),0)}<0{return Err("Graceful signal request failed; review running state.".into());}
         }
@@ -1091,15 +1009,6 @@ mod platform {
         }
     }
 
-    fn which_launch_path(process_name: &str) -> Option<String> {
-        let output = Command::new("which").arg(process_name).output().ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (!path.is_empty()).then_some(path)
-    }
-
     fn spawn_detached(
         path: &str,
         arguments: &[String],
@@ -1125,15 +1034,14 @@ mod platform {
     }
 
     pub(super) fn open(
-        process_name: &str,
+        _process_name: &str,
         launch_path: Option<&str>,
         arguments: &[String],
         environment: &[(String, String)],
     ) -> Result<bool, String> {
         let path = launch_path
-            .filter(|path| Path::new(path).exists())
+            .filter(|path| Path::new(path).is_file())
             .map(str::to_owned)
-            .or_else(|| which_launch_path(process_name))
             .ok_or_else(|| {
                 "The app executable could not be found, so it could not be opened. If this is an AppImage, make sure it is on PATH.".to_owned()
             })?;

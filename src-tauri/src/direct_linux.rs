@@ -101,11 +101,13 @@ fn rpm_owner(path:&str,reply:Reply)->Result<Option<String>,String>{
     Ok(Some(format!("{name}.{arch}")))
 }
 pub(crate) fn identify_path(path:&Path)->Result<String,String>{
+    identify_path_until(path,Instant::now()+Duration::from_secs(30))
+}
+pub(crate) fn identify_path_until(path:&Path,deadline:Instant)->Result<String,String>{
     let canonical=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
     if !canonical.is_file(){return Err("Select an exact package-owned executable.".into());}
     let path=canonical.to_str().ok_or("Invalid executable path.")?;
     if path.chars().any(|c|c.is_control()||"*?[]\\".contains(c)){return Err("Pattern-like paths are not eligible for native file ownership queries.".into());}
-    let deadline=Instant::now()+Duration::from_secs(30);
     let deb=if let Some(exe)=dpkg(){debian_owner(path,query(&exe,&["--search","--",path],deadline)?)?}else{None};
     let rpm=if let Some(exe)=rpm(){rpm_owner(path,query(&exe,&["-qf","--qf","%{NAME}\t%{ARCH}\n","--",path],deadline)?)?}else{None};
     let (id,manager)=match (deb,rpm){(Some(id),None)=>(id,Manager::Debian),(None,Some(id))=>(id,Manager::Rpm),_=>return Err("File is not owned by one exact supported native package.".into())};
