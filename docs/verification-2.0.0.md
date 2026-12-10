@@ -311,3 +311,5 @@ OpenPGP follow-up: bind credential scope and published checksum to the local res
 ### Backup and restore binding follow-up
 
 JSON/Gist exports include the rollback disk budget, with explicit bounds and backward-compatible absence. Replacement keeps the exact local source identity and both directions of credential scope; legacy device-directory hints restore tracking-only. Unattended consent revocation and orphan preference cleanup are independent of the optional portable preference import switch. Added restore regressions for these cases, duplicate local IDs and the budget round trip.
+
+Native JSON file I/O now refuses nonregular import files and linked export destinations, protects live configuration/cache paths, and stages a complete flushed export before replacing the selected file. Added disposable replacement, size-bound, symlink and protected-parent fixtures.
