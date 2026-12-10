@@ -198,3 +198,7 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 ### Reviewed batch baseline
 
 - Batch updates recheck the original installed-version review at each existing mutation/preflight guard, including after the asynchronous guard, rather than silently accepting a changed installed version. Observer failures no longer leave the application marked busy indefinitely. Added frontend regression fixtures.
+
+### Native foreground transfer cancellation
+
+- Foreground HTTP header/chunk waits and retry delays observe native cancellation without waiting for the entire network timeout. Cache/transfer hashing runs in a blocking worker with exact-length and cancellation checks; paused transfers cannot publish while paused. Oversized responses relative to declared total are refused. Added isolated Rust fixtures (not executed here).

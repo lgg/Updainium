@@ -15,6 +15,8 @@ mod provider_http;
 mod private_provider;
 mod backup;
 mod cache_permissions;
+mod download_control;
+use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod deep_link;
 pub mod external;
@@ -1240,11 +1242,6 @@ async fn download_release_asset(
     download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,private_access,None,None,None).await
 }
 
-fn backoff_delay(attempt: u32) -> Duration {
-    let delay_ms = (2u64.pow(attempt.min(6)) * 500).min(30_000);
-    Duration::from_millis(delay_ms)
-}
-
 fn meta_path_for(directory: &std::path::Path, safe_name: &str) -> std::path::PathBuf {
     directory.join(format!("{safe_name}.meta"))
 }
@@ -1416,7 +1413,12 @@ async fn download_release_asset_resilient(
     while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(200)).await;}
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     if let Some(expected) = expected_sha256.as_deref() {
-        if let Some(asset) = cached_verified_asset(&directory,&safe_name,expected) {
+        let cached_path=directory.join(&safe_name);
+        let (hash_path,hash_control)=(cached_path.clone(),control.clone());
+        let observed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,None,&hash_control)).await.map_err(|_|"Cache verification worker failed.")?;
+        if !transfer_ready(&control).await{return Err("Download cancelled".into());}
+        if observed.as_deref()==Ok(expected){
+            let asset=DownloadedAsset{path:cached_path.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:expected.to_owned(),verified:true};
             ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
             #[cfg(unix)]
             if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
@@ -1496,12 +1498,16 @@ async fn download_release_asset_resilient(
             // Authentication failures or ambiguous redirects are never retried anonymously.
             let range=(received>0).then(||format!("bytes={received}-"));
             let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
-            match private_provider::download(scope,credential,parsed_url.clone(),range,validator).await{
-                Ok(response)=>Ok(response),
-                Err(private_provider::DownloadError::Transient(message))=>Err(message),
-                Err(private_provider::DownloadError::Rejected(message))=>return Err(message),
+            match transfer_or_cancel(&control,private_provider::download(scope,credential,parsed_url.clone(),range,validator)).await{
+                Some(Ok(response))=>Ok(response),
+                Some(Err(private_provider::DownloadError::Transient(message)))=>Err(message),
+                Some(Err(private_provider::DownloadError::Rejected(message)))=>return Err(message),
+                None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             }
-        }else{request.send().await.map_err(|error|error.without_url().to_string())};
+        }else{match transfer_or_cancel(&control,request.send()).await{
+            Some(result)=>result.map_err(|error|error.without_url().to_string()),
+            None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        }};
         let mut response = match response_result {
             Ok(resp) => resp,
             Err(error) => {
@@ -1512,7 +1518,7 @@ async fn download_release_asset_resilient(
                 }
                 let delay = backoff_delay(attempt);
                 emit_download_progress(&app, &download_id, "downloading", received, None);
-                tokio::time::sleep(delay).await;
+                if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                 continue;
             }
         };
@@ -1543,7 +1549,7 @@ async fn download_release_asset_resilient(
                     }
                     let delay = backoff_delay(attempt);
                     emit_download_progress(&app, &download_id, "downloading", received, total);
-                    tokio::time::sleep(delay).await;
+                    if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                     continue;
                 }
             }
@@ -1592,7 +1598,11 @@ async fn download_release_asset_resilient(
         let mut download_cancelled = false;
         let mut interrupted = false;
         loop {
-            let chunk = match response.chunk().await { Ok(Some(chunk))=>chunk, Ok(None)=>break, Err(_)=>{interrupted=true;break;} };
+            if !transfer_ready(&control).await{download_cancelled=true;break;}
+            let chunk = match transfer_or_cancel(&control,response.chunk()).await {
+                Some(Ok(Some(chunk)))=>chunk,Some(Ok(None))=>break,Some(Err(_))=>{interrupted=true;break;},
+                None=>{download_cancelled=true;break;}
+            };
             if control.cancelled.load(Ordering::SeqCst) {
                 download_cancelled = true;
                 break;
@@ -1608,8 +1618,9 @@ async fn download_release_asset_resilient(
                 download_cancelled = true;
                 break;
             }
+            chunk_received=chunk_received.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
+            if start_received.checked_add(chunk_received).is_none_or(|bytes|expected_total.is_some_and(|total|bytes>total)){drop(file);cleanup_partial(&directory,&safe_name);return Err("Server exceeded its declared download size.".into());}
             file.write_all(&chunk).map_err(|error| error.to_string())?;
-            chunk_received += chunk.len() as u64;
             if last_emit.elapsed() >= Duration::from_millis(100) {
                 emit_download_progress(
                     &app,
@@ -1638,25 +1649,16 @@ async fn download_release_asset_resilient(
             if etag.is_none() && last_modified.is_none() { received = 0; }
             save_download_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone()})?;
             if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
-            tokio::time::sleep(backoff_delay(attempt)).await;
+            if transfer_or_cancel(&control,tokio::time::sleep(backoff_delay(attempt))).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             continue;
         }
         while control.paused.load(Ordering::SeqCst) && !control.cancelled.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; }
         if control.cancelled.load(Ordering::SeqCst) { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
-        let mut file_hasher = Sha256::new();
-        let mut hash_file = fs::File::open(&temporary).map_err(|error| error.to_string())?;
-        let mut buffer = [0u8; 8192];
-        loop {
-            let read = hash_file
-                .read(&mut buffer)
-                .map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
-            }
-            file_hasher.update(&buffer[..read]);
-        }
-        drop(hash_file);
-        let sha256 = format!("{:x}", file_hasher.finalize());
+        emit_download_progress(&app,&download_id,"verifying",final_received,expected_total);
+        let (hash_path,hash_control)=(temporary.clone(),control.clone());
+        let hashed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(final_received),&hash_control)).await.map_err(|_|"Download verification worker failed.")?;
+        if !transfer_ready(&control).await{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        let sha256=hashed?;
 
         let meta = DownloadMeta {
             etag: response_etag.clone(),
@@ -1665,8 +1667,6 @@ async fn download_release_asset_resilient(
             source_id: source_id.clone(),
         };
         save_download_meta(&directory, &safe_name, &meta)?;
-
-        emit_download_progress(&app, &download_id, "verifying", final_received, expected_total);
 
         if let Some(expected_sha256) = expected_sha256.as_deref() {
             if sha256 != expected_sha256 {
@@ -1677,7 +1677,7 @@ async fn download_release_asset_resilient(
             }
         }
 
-        if control.cancelled.load(Ordering::SeqCst) { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
+        if !transfer_ready(&control).await { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
         external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
 
         #[cfg(unix)]
@@ -1707,28 +1707,6 @@ async fn download_release_asset_resilient(
     }.await;
     state.downloads.lock().await.remove(&download_id);
     result
-}
-
-fn is_strong_etag(value:&str)->bool {
-    value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && !value[1..value.len()-1].contains('"')
-}
-
-fn parse_resume_range(header:&str, received:u64, length:Option<u64>)->Option<(u64,u64)> {
-    let (range,size)=header.strip_prefix("bytes ")?.split_once('/')?;
-    let (start,end)=range.split_once('-')?;
-    let (start,end,size)=(start.parse::<u64>().ok()?,end.parse::<u64>().ok()?,size.parse::<u64>().ok()?);
-    if received==0 || start!=received || end<start || end>=size || length.is_some_and(|n|n!=end-start+1){return None;}
-    Some((end,size))
-}
-
-#[cfg(test)]
-#[test]
-fn resume_range_checks_full_response_bounds(){
-    assert_eq!(parse_resume_range("bytes 5-9/10",5,Some(5)),Some((9,10)));
-    for header in ["bytes 0-9/10","bytes 5-10/10","bytes 5-4/10","bytes 5-9/*","bytes 5-x/10"]{
-        assert_eq!(parse_resume_range(header,5,Some(5)),None);
-    }
-    assert_eq!(parse_resume_range("bytes 5-9/10",5,Some(4)),None);
 }
 
 fn partial_path(directory: &Path, safe_name: &str) -> std::path::PathBuf {
