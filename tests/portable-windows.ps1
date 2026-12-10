@@ -213,6 +213,11 @@ try {
     $null=Run-Operation install $v3 'v3' $metadataDir
     $metadataHeld=@(Get-ChildItem -LiteralPath $root -Directory -Force|Where-Object {$_.Name.StartsWith('.updainium-preserved-'+$metadataManifest.directoryKey+'-')})
     Assert (@($metadataHeld|Where-Object {Get-Item -LiteralPath (Join-Path $_.FullName 'App.exe') -Stream 'user-metadata' -ErrorAction SilentlyContinue}).Count -eq 1) 'Retirement deleted an alternate data stream'
+    # The same unsupported metadata must block a relocation before catalog switching.
+    $metadataDest=Join-Path $root 'MetadataMove'
+    Run-Operation relocate '' '' $metadataDir $true '' 'App.exe' 'Alternate data streams' 1 '' $metadataDest
+    Assert (!(Test-Path -LiteralPath $metadataDest)) 'Unsupported metadata was published'
+    Assert (Test-Path -LiteralPath (Join-Path $metadataDir 'App.exe')) 'Rejected relocation deleted source'
     # Relocation retains all originals, copies unique data and supports verified retry.
     $moveDest = Join-Path $root 'Relocated'
     $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest

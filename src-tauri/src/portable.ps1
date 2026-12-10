@@ -472,6 +472,9 @@ function Move-TextHash([string]$text) {
     try {[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','')}finally{$sha.Dispose()}
 }
 function Move-Inventory([string]$folder) {
+    Initialize-ReclaimMetadata
+    Check-Ancestors $folder
+    $null=[UpdainiumNativeMetadata]::Verify($folder,$true)
     $stack=New-Object 'System.Collections.Generic.Stack[string]'
     $stack.Push($folder);$count=0;$bytes=0L
     while($stack.Count){
@@ -481,6 +484,7 @@ function Move-Inventory([string]$folder) {
             if($count -gt 100000 -or $moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Relocation inventory budget exceeded.'}
             $item=Check-Item $path
             if(!$item){Fail 'File disappeared during relocation.'}
+            $null=[UpdainiumNativeMetadata]::Verify($item.FullName,[bool]$item.PSIsContainer)
             $rel=Rel $folder $item.FullName
             foreach($part in $rel.Split('\')){Check-Name $part}
             if($rel.Length -gt 4096 -or $rel.Split('\').Count -gt 32){Fail 'Relocation path budget exceeded.'}
@@ -491,8 +495,6 @@ function Move-Inventory([string]$folder) {
             }else{
                 $bytes += [long]$item.Length
                 if($bytes -gt 16GB){Fail 'Relocation size budget exceeded.'}
-                $streams=@(Get-Item -LiteralPath $item.FullName -Stream * | Where-Object {$_.Stream -ne ':$DATA' -and $_.Stream -ne '$DATA'})
-                if($streams.Count){Fail "Alternate data streams require manual relocation: $rel"}
                 [PSCustomObject]@{path=$rel;kind='file';bytes=[long]$item.Length;hash=(Move-Hash $item.FullName)}
             }
         }
@@ -502,11 +504,23 @@ function Move-Json($value){ConvertTo-Json -InputObject $value -Depth 10 -Compres
 function Move-Verify([string]$folder,$item){
     $actual=@(Move-Inventory $folder)
     if($actual.Count -ne $item.entries.Count){Fail 'Relocation tree contains missing or unexpected entries.'}
-    $expected=@{};foreach($e in $item.entries){$expected[$e.path]=$e}
+    $expected=@{};foreach($e in $item.entries){if($expected.ContainsKey($e.path)){Fail 'Duplicate relocation path.'};$expected[$e.path]=$e}
     foreach($e in $actual){
         if(!$expected.ContainsKey($e.path) -or $expected[$e.path].kind -ne $e.kind){Fail 'Relocation tree layout changed.'}
         $hash=if($e.path -ieq $marker){Move-TextHash $item.manifest}else{$expected[$e.path].hash}
         if($e.kind -eq 'file' -and $hash -cne $e.hash){Fail "Relocation verification failed: $($e.path)"}
+    }
+}
+function Move-CompareSecurity([string]$source,[string]$target,$entries){
+    # Do not switch the catalog when a copy would change owner, group or DACL.
+    # This deliberately excludes moves between incompatible security policies.
+    if((Get-Acl -LiteralPath $source).Sddl -cne (Get-Acl -LiteralPath $target).Sddl){Fail 'Destination directory security differs; original remains protected.'}
+    foreach($e in $entries){
+        if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Relocation security verification timed out.'}
+        $from=Join-Path $source $e.path;$to=Join-Path $target $e.path
+        Check-Ancestors ([IO.Path]::GetDirectoryName($from));Check-Ancestors ([IO.Path]::GetDirectoryName($to))
+        $null=Check-Item $from;$null=Check-Item $to
+        if((Get-Acl -LiteralPath $from).Sddl -cne (Get-Acl -LiteralPath $to).Sddl){Fail 'Destination file security differs; original remains protected.'}
     }
 }
 function Move-Stage([string]$folder,$item){
@@ -601,6 +615,7 @@ function Move-Managed([string]$root,[string]$backup,$old){
             $part=Join-Path $stage ('tree-'+$item.index)
             if(Check-Item $part){[IO.Directory]::Move($part,$item.target)}
             Move-Verify $item.target $item
+            Move-CompareSecurity $item.from $item.target $item.entries
         }
         Assert-Stopped $root
         foreach($item in $planned){
@@ -871,7 +886,7 @@ function Reclaim-Managed([string]$root,[string]$backup){
                 $expected=@($item.entries|Where-Object {$_.path -ieq $marker})[0]
                 Reclaim-CompareMetadata $markerPath (Join-Path $item.target $marker) $false
                 if((Move-Hash $markerPath) -cne $expected.hash){Fail 'Original ownership marker changed.'}
-                if(@([IO.Directory]::EnumerateFileSystemEntries($quarantine)).Count -ne 1){Fail 'Additional recovery data remains protected.'}
+                if(@([IO.Directory]::EnumerateFileSystemEntries($quarantine)|Select-Object -First 2).Count -ne 1){Fail 'Additional recovery data remains protected.'}
                 [IO.File]::Delete($markerPath)
             }
             Reclaim-CompareMetadata $quarantine $item.target $true
