@@ -373,7 +373,15 @@ pub async fn portable_install(
             let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing executable checksum.")?;
             if crate::file_digest(&archive)?!=digest{return Err("Standalone EXE checksum mismatch.".into());}
             let original=asset_name.as_deref().ok_or("Missing reviewed standalone asset name.")?;
-            if row["version"].as_str()==Some(version.as_str())&&row["assetName"].as_str()!=Some(original){return Err("Reviewed standalone asset changed.".into());}
+            if row["version"].as_str()==Some(version.as_str()){
+                if row["assetName"].as_str()!=Some(original){return Err("Reviewed standalone asset changed.".into());}
+                let url=row["assetUrl"].as_str().ok_or("Missing reviewed standalone download endpoint.")?;
+                let expected_name=crate::verified_cache_name(url,original,&digest,Some(source_id.as_str()))?;
+                if archive.file_name().and_then(|v|v.to_str())!=Some(expected_name.as_str()){return Err("Standalone cache path does not match the reviewed release.".into());}
+                if let Some(published)=row["sha256"].as_str(){
+                    if crate::normalize_expected_sha256(Some(published.to_owned()))?.as_deref()!=Some(digest.as_str()){return Err("Published standalone checksum changed.".into());}
+                }
+            }
             crate::installer_location::validate_standalone_exe(&archive,original)?;
             crate::installer_location::validate_standalone_exe(&archive,name)?;
             if crate::signature::inspect(&archive).status==crate::signature::Status::Invalid{return Err("Standalone executable signature is invalid.".into());}

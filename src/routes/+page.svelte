@@ -1673,6 +1673,10 @@ const downloadStatusLabel = $derived(
         const state=await invoke<PortableState>("portable_state",{directory:currentSource.portableDirectory,sourceId:currentSource.id,sourceUrl:currentSource.url});
         if(state.version||state.rollback)throw Error(t("portable.archiveRootChange"));
       }
+      if(sourcePortable&&platform?.os==="windows"&&extensionInput===".exe"&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&currentSource.assetExtension===".exe"&&currentSource.portableExecutable!==sourcePortableExecutable.trim()){
+        const state=await invoke<PortableState>("portable_state",{directory:currentSource.portableDirectory,sourceId:currentSource.id,sourceUrl:currentSource.url});
+        if(state.version||state.rollback)throw Error(t("portable.standaloneNameLocked"));
+      }
       if(sourcePortable&&platform?.os==="linux"&&extensionInput!==".appimage"&&!sourcePortableExecutable.trim())throw Error(t("portable.archiveExecutableRequired"));
       if(sourcePortable&&platform?.os==="macos"&&!sourcePortableExecutable.trim().endsWith(".app"))throw Error(t("portable.bundleRequired"));
       if(sourcePortable&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&platform?.os==="linux"&&((currentSource.assetExtension??".appimage")===".appimage")!==(extensionInput===".appimage"))throw Error(t("portable.archiveRootChange"));
@@ -1811,6 +1815,7 @@ const downloadStatusLabel = $derived(
       const previewSource: TrackedSource = {
         id: "preview", repo: reference.repo, url: reference.url, privateProvider:sourcePrivateProvider||undefined, version: "", assetName: "", assetUrl: "",
         checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
+        portableExecutable:sourcePortable?sourcePortableExecutable.trim()||undefined:undefined,
         assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
         releaseTagPattern:releaseTagPattern.trim() || undefined,versionExtractionPattern:versionExtractionPattern.trim() || undefined,versionExtractionSource,
         assetArchitecture: sourceArchitecture,
