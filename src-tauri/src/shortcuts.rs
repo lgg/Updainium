@@ -14,13 +14,13 @@ pub struct ShortcutLocation{id:String,label:String}
 pub struct ShortcutStatus{path:String,state:String,revision:Option<String>,reason:Option<String>}
 #[derive(Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]startup_directory:Option<String>}
+struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]startup_directory:Option<String>,#[serde(default)]startup_revoked:bool}
 fn hash(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
 fn nonce()->Result<u128,String>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_nanos()).map_err(|_|"Clock unavailable.".into())}
 fn exists(path:&Path)->Result<bool,String>{match fs::symlink_metadata(path){Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())}}
 fn safe_dir(path:&Path)->Result<(),String>{
     if !path.is_absolute()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid shortcut folder.".into());}
-    for ancestor in path.ancestors(){let m=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink(){return Err("Unsafe shortcut folder.".into());}
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev(){let m=fs::symlink_metadata(ancestor).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_type().is_symlink(){return Err("Unsafe shortcut folder.".into());}
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("Linked shortcut folder is not supported.".into());}}
     }Ok(())
 }
@@ -50,6 +50,65 @@ fn config_records_at(config:&Path,create:bool)->Result<PathBuf,String>{
     if !exists(&records)?&&create{fs::create_dir(&records).map_err(|e|e.to_string())?;}
     if exists(&records)?{safe_dir(&records)?;}
     Ok(records)
+}
+// Compare only execution identity, not transient release/status observations.
+fn same_startup_route(a:&Value,b:&Value)->bool{
+    a["trackingOnly"].as_bool().unwrap_or(false)==b["trackingOnly"].as_bool().unwrap_or(false)&&
+    ["url","portableDirectory","portableExecutable","appIdentifier","packageIdentity","launchArguments","launchEnvironment","privateProvider","updateAuthority"].iter().all(|key|a[*key]==b[*key])
+}
+fn startup_catalog_rows(root:&Value)->Option<std::collections::BTreeMap<&str,&Value>>{
+    if root["version"]!=1{return None;}
+    let mut result=std::collections::BTreeMap::new();
+    for row in root["sources"].as_array().filter(|rows|rows.len()<=1000)?.iter(){
+        let id=row["id"].as_str().filter(|v|crate::external::valid_id(v))?;
+        if result.insert(id,row).is_some(){return None;}
+    }
+    Some(result)
+}
+fn revoke_record(records:&Path,id:&str)->Result<(),String>{
+    let path=records.join(record_name(id,"startup"));
+    if let Some(mut record)=get_record(&path,id,"startup")?{
+        if !record.startup_revoked{
+            record.startup_revoked=true;
+            write_record(&path,&record)?;
+        }
+    }
+    Ok(())
+}
+/// Retain the shortcut ownership record, but permanently revoke its automatic
+/// launch permission before committing a changed catalog. A failed catalog
+/// write may conservatively leave the consent revoked; it can never resurrect.
+pub(crate) fn guard_catalog_write(config:&Path,next:&Value)->Result<std::sync::MutexGuard<'static,()>,String>{
+    let guard=LOCK.lock().map_err(|_|"Shortcut operation lock unavailable.")?;
+    let records=config.join("managed-shortcuts");
+    if !exists(&records)?{return Ok(guard);}
+    let records=config_records_at(config,false)?;
+    let previous=crate::external_store::read_settings(config).ok().flatten().and_then(|raw|serde_json::from_str::<Value>(&raw).ok());
+    let old=previous.as_ref().and_then(startup_catalog_rows);
+    let new=startup_catalog_rows(next);
+    if let (Some(old),Some(new))=(old,new){
+        for (id,row) in &old{
+            if new.get(id).is_none_or(|next|!same_startup_route(row,next)){revoke_record(&records,id)?;}
+        }
+        // A newly introduced ID must not inherit a previously owned shortcut.
+        for id in new.keys().filter(|id|!old.contains_key(*id)){revoke_record(&records,id)?;}
+    }else{
+        // Recovery or ambiguous catalogs: revoke all valid owned startup
+        // records, not arbitrary files, under a fixed enumeration bound.
+        for (index,entry) in fs::read_dir(&records).map_err(|_|"Shortcut records unavailable.")?.enumerate(){
+            if index>=4096{return Err("Shortcut record scan limit reached; review existing records.".into());}
+            let entry=entry.map_err(|_|"Shortcut record unavailable.")?;
+            let name=entry.file_name();
+            let Some(name)=name.to_str()else{continue;};
+            if name.len()!=69||!name.ends_with(".json")||!name[..64].bytes().all(|b|b.is_ascii_hexdigit()){continue;}
+            let raw=read(&entry.path())?;
+            let Ok(record)=serde_json::from_slice::<Record>(&raw)else{continue;};
+            if record.location=="startup"&&crate::external::valid_id(&record.id)&&record_name(&record.id,"startup")==name{
+                revoke_record(&records,&record.id)?;
+            }
+        }
+    }
+    Ok(guard)
 }
 fn source(app:&tauri::AppHandle,id:&str,url:&str)->Result<Value,String>{
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -387,7 +446,7 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
                 let next=digest(&temp)?;
                 let checked=status(&app,&source_id,&source_url,&location)?;
                 if checked.state=="conflict"||checked.revision!=expected_revision{return Err("Shortcut changed before commit.".into());}
-                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone()),startup_directory:startup_directory.clone()};
+                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone()),startup_directory:startup_directory.clone(),startup_revoked:false};
                 write_record(&rec,&record)?;
                 if expected_revision.is_some(){if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before replacement.".into());}crate::external_store::replace_file(&temp,&path).map_err(|e|e.to_string())?;}
                 else{fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;fs::remove_file(&temp).map_err(|e|e.to_string())?;}
@@ -421,6 +480,7 @@ fn authorized_startup(config:&Path,id:&str)->Result<(String,String),String>{
     Ok((record.source_url,directory))
 }
 fn check_startup_binding(record:&Record,row:&Value)->Result<String,String>{
+    if record.startup_revoked{return Err("Startup consent was revoked; remove and recreate after review.".into());}
     let directory=startup_binding(row)?;
     if row["url"].as_str()!=Some(record.source_url.as_str())||record.startup_directory.as_deref()!=Some(directory){
         return Err("Managed installation binding changed; review startup again.".into());
@@ -521,6 +581,31 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
 }
 #[cfg(test)]mod startup_tests{use super::*;
+#[test]fn catalog_changes_revoke_startup_consent_without_losing_ownership(){
+    let root=std::env::temp_dir().join(format!("updainium-startup-consent-{}-{}",std::process::id(),nonce().unwrap()));
+    fs::create_dir(&root).unwrap();
+    // Normalize the temporary fixture's directory (e.g. macOS /var alias).
+    let root=fs::canonicalize(root).unwrap();
+    #[cfg(windows)]
+    let root=PathBuf::from(root.to_str().unwrap().strip_prefix(r"\\?\").unwrap_or(root.to_str().unwrap()));
+    struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    let source=serde_json::json!({"id":"app","url":"https://github.com/a/b","portableDirectory":"/home/me/app","portableExecutable":"app"});
+    let root_value=|source:&Value|serde_json::json!({"version":1,"sources":[source]});
+    crate::external_store::write_settings_atomic(&root,&root_value(&source).to_string()).unwrap();
+    let records=config_records_at(&root,true).unwrap();
+    let record_path=records.join(record_name("app","startup"));
+    let record=Record{schema:1,id:"app".into(),location:"startup".into(),path:"fixture".into(),source_url:"https://github.com/a/b".into(),digest:"a".repeat(64),pending:None,startup_directory:Some("/home/me/app".into()),startup_revoked:false};
+    write_record(&record_path,&record).unwrap();
+    let mut changed=source.clone();changed["version"]="2".into();
+    crate::external_store::write_settings_atomic(&root,&root_value(&changed).to_string()).unwrap();
+    assert!(!get_record(&record_path,"app","startup").unwrap().unwrap().startup_revoked);
+    changed["updateAuthority"]="vendor".into();
+    crate::external_store::write_settings_atomic(&root,&root_value(&changed).to_string()).unwrap();
+    crate::external_store::write_settings_atomic(&root,&root_value(&source).to_string()).unwrap();
+    let saved=get_record(&record_path,"app","startup").unwrap().unwrap();
+    assert!(saved.startup_revoked);assert_eq!(saved.digest,record.digest);assert!(check_startup_binding(&saved,&source).is_err());
+}
 #[test]fn startup_binding_never_accepts_tracking_native_or_custom_commands(){
     let valid=serde_json::json!({"portableDirectory":"/home/me/app"});assert_eq!(startup_binding(&valid).unwrap(),"/home/me/app");
     for (key,value) in [("updateAuthority",serde_json::json!("vendor")),("trackingOnly",serde_json::json!(true)),("packageIdentity",serde_json::json!({"id":"a"})),("appIdentifier",serde_json::json!("another")),("launchArguments",serde_json::json!("--flag")),("launchEnvironment",serde_json::json!("TOKEN=value")),("launchArguments",serde_json::json!([1])),("portableDirectory",serde_json::json!(""))]{

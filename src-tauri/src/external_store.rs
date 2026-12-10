@@ -143,6 +143,7 @@ pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), Stri
     let value: Value = serde_json::from_str(content).map_err(|_| "Invalid settings JSON.")?;
     if value["version"] != 1 || !value["sources"].is_array() { return Err("Invalid settings schema.".into()); }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let _shortcut_guard=crate::shortcuts::guard_catalog_write(directory,&value)?;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = directory.join(format!(".settings-{}-{}-{}.tmp", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
