@@ -19,7 +19,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key])||(*key=="updateAuthority"&&!binding.contains_key(*key)&&row[*key].is_null()))||
         row["url"].as_str()!=Some(req.url)||row["portableDirectory"].as_str()!=Some(req.directory)||row["portableExecutable"].as_str()!=req.executable||
         row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["pinnedVersion"].is_null()||
-        row["ignoreIndefinitely"].as_bool()==Some(true)||!row["ignoredUntil"].is_null()||!row["versionExtractionPattern"].is_null()||
+        row["ignoreIndefinitely"].as_bool()==Some(true)||row["ignoredUntil"].as_str().is_some_and(|until|crate::version_semantics::timestamp_ms(until).is_none_or(|at|at>crate::external_store::now_ms()))||(!row["ignoredUntil"].is_null()&&!row["ignoredUntil"].is_string())||!row["versionExtractionPattern"].is_null()||
         row["releasePrerelease"].as_bool()==Some(true)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
         row["version"].as_str()!=Some(req.version)||row["sha256"].as_str().map(|v|v.eq_ignore_ascii_case(req.digest))!=Some(true)||
         row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false)||!same_major_upgrade(req.from,req.version){

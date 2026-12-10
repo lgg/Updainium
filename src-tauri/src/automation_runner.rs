@@ -2,11 +2,14 @@
  //! download, native transaction and persisted result. An external tick is not consent.
 use crate::{automation_schedule as schedule,external::{API_VERSION,CheckScope},external_store,headless_check,portable,release_native};
 use serde_json::{json,Value};
-use std::path::{Path,PathBuf};
+use std::path::Path;
 fn result(code:u8,state:&str,rows:Vec<Value>)->(u8,Value){(code,json!({"apiVersion":API_VERSION,"state":state,"jobs":rows}))}
 fn save(config:&Path,root:&Value)->Result<(),String>{external_store::write_settings_atomic(config,&root.to_string())}
 fn field<'a>(row:&'a Value,key:&str)->Result<&'a str,String>{row[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||"Incomplete managed source binding.".into())}
-fn install(config:&Path,cache:&Path,root:&mut Value,id:&str)->Result<(),String>{
+fn ignored(row:&Value,now:u64)->bool{
+    row["ignoreIndefinitely"].as_bool()==Some(true)||row["ignoredUntil"].as_str().and_then(crate::version_semantics::timestamp_ms).is_some_and(|until|until>now)
+}
+fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result<(),String>{
     let row=root["sources"].as_array().and_then(|rows|rows.iter().find(|r|r["id"].as_str()==Some(id))).ok_or("Source disappeared.")?.clone();
     let from=field(&row["externalStatus"],"installedVersion")?;
     let version=field(&row,"version")?;
@@ -28,6 +31,17 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str)->Result<(),String>{
     let asset_result=tauri::async_runtime::block_on(async{tokio::time::timeout(std::time::Duration::from_secs(180),crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access)).await}).map_err(|_|"Automatic download deadline exceeded.")??;
     let retention=root["portableRollbackRetention"].as_u64().and_then(|v|u8::try_from(v).ok());
     let budget=root["portableRollbackBudgetGiB"].as_u64().and_then(|v|u16::try_from(v).ok());
+    // Persist an uncertain outcome before entering the native transaction. A crash
+    // must not erase the attempt or allow the next tick to report success.
+    let history=&mut root["operationHistory"];
+    if history.is_null(){*history=json!([]);}
+    let entries=history.as_array_mut().ok_or("Invalid operation history.")?;
+    let attempt=format!("{run_id}-install");
+    if entries.iter().any(|entry|entry["id"].as_str()==Some(attempt.as_str())){return Err("Duplicate installation attempt.".into());}
+    entries.push(json!({"id":attempt,"sourceId":id,"operation":"update","outcome":"reconciliation-required","at":external_store::now_ms(),"from":from,"to":version}));
+    if entries.len()>200{entries.drain(..entries.len()-200);}
+    save(config,root)?;
+    let transaction=(||->Result<(),String>{
     let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),false)?;
     if actual.version.as_deref()!=Some(version)||actual.executable.is_none(){return Err("Managed installation needs reconciliation.".into());}
     let readback=portable::observed_state(directory,id,url)?;
@@ -37,6 +51,18 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str)->Result<(),String>{
     target["hashVerified"]=json!(true);target["verificationStatus"]=json!("verified");
     target["externalStatus"]["installedVersion"]=json!(version);target["externalStatus"]["installedCheckedAt"]=json!(external_store::now_ms());target["externalStatus"]["updateState"]=json!("up-to-date");
     Ok(())
+    })();
+    if transaction.is_err(){
+        if let Some(target)=root["sources"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"].as_str()==Some(id))){
+            target["externalStatus"]["installedVersion"]=Value::Null;
+            target["externalStatus"]["installedCheckedAt"]=Value::Null;
+            target["externalStatus"]["updateState"]=json!("unknown");
+        }
+    }else if let Some(entry)=root["operationHistory"].as_array_mut().and_then(|entries|entries.iter_mut().find(|entry|entry["id"].as_str()==Some(attempt.as_str()))){
+        entry["outcome"]=json!("completed");
+    }
+    save(config,root)?;
+    transaction
 }
 pub(crate) fn execute(config:&Path,cache:&Path,root:&mut Value)->Result<Vec<Value>,String>{
     let mut jobs=schedule::jobs(&root["plugins"]["automationJobs"])?;
@@ -51,14 +77,14 @@ pub(crate) fn execute(config:&Path,cache:&Path,root:&mut Value)->Result<Vec<Valu
         let job=jobs[index].clone();
         root["plugins"]["automationJobs"]=json!(jobs);save(config,root)?;
         let bound=root["sources"].as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(&job.source_id)&&row["url"].as_str()==Some(&job.url)));
-        let ignored=root["sources"].as_array().and_then(|rows|rows.iter().find(|row|row["id"].as_str()==Some(&job.source_id))).is_some_and(|row|!row["ignoredUntil"].is_null());
+        let ignored=root["sources"].as_array().and_then(|rows|rows.iter().find(|row|row["id"].as_str()==Some(&job.source_id))).is_some_and(|row|ignored(row,now));
         let outcome=if !bound{"cancelled"}else if ignored{"partial"}else{
             match headless_check::check_root(config,root,CheckScope::Id(job.source_id.clone())){
                 Ok((partial,_,rows))=>{
                     save(config,root)?;
                     let update=rows.first().is_some_and(|row|row["updateState"]=="update-available");
                     if job.install&&update{
-                        if install(config,cache,root,&job.source_id).is_ok(){"completed"}else{"review-required"}
+                        if install(config,cache,root,&job.source_id,&run_id).is_ok(){"completed"}else{"review-required"}
                     }else if partial{"partial"}else{"completed"}
                 },Err(_)=>"partial",
             }
@@ -79,4 +105,15 @@ pub fn tick()->(u8,Value){
     };
     if root["version"]!=1||!root["sources"].is_array()||!root["plugins"].is_object(){return result(4,"invalid-catalog",vec![]);}
     match execute(&config,&cache,&mut root){Ok(rows)=>result(if rows.iter().any(|v|v["outcome"]!="completed"){5}else{0},"ready",rows),Err(_)=>result(4,"execution-incomplete",vec![])}
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn ignored_sources_respect_indefinite_and_expiring_policy(){
+        let now=crate::version_semantics::timestamp_ms("2026-12-10T00:00:00Z").unwrap();
+        assert!(ignored(&json!({"ignoreIndefinitely":true}),now));
+        assert!(ignored(&json!({"ignoredUntil":"2026-12-11T00:00:00Z"}),now));
+        assert!(!ignored(&json!({"ignoredUntil":"2026-12-09T00:00:00Z"}),now));
+        assert!(!ignored(&json!({}),now));
+    }
 }
