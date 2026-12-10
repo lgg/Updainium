@@ -47,6 +47,8 @@ pub(super) struct ManagerContract {
     pub identity:IdentityContract,
     #[serde(rename="exactQuery")]
     pub exact_query:bool,
+    #[serde(rename="versionArguments")]
+    pub version_arguments:Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -119,7 +121,7 @@ mod tests {
     #[test] fn shared_contract_matches_compiled_registry(){
         assert_eq!(contract_version(),super::super::CONTRACT_VERSION);
         assert_eq!(REGISTRY.len(),contracts().len());
-        for adapter in REGISTRY{let entry=&contracts()[adapter.id];assert!(!entry.executables.is_empty());assert_eq!(adapter.action.is_some(),!entry.operations.is_empty());assert!(entry.operations.keys().all(|scope|entry.scopes.contains(scope)));assert!(entry.options.iter().all(|key|matches!(key.as_str(),"architecture"|"interactive"|"installVersion"|"installLocation"|"channel")));}
+        for adapter in REGISTRY{let entry=&contracts()[adapter.id];assert!(!entry.executables.is_empty());assert_eq!(adapter.action.is_some(),!entry.operations.is_empty());assert!(entry.operations.keys().all(|scope|entry.scopes.contains(scope)));assert!(entry.options.iter().all(|key|matches!(key.as_str(),"architecture"|"interactive"|"installVersion"|"installLocation"|"channel")));assert!(entry.version_arguments.iter().all(|key|matches!(key.as_str(),"updateTarget"|"uninstallInstalled")));}
     }
     #[test] fn shared_identity_fixtures(){
         let values:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../../tests/fixtures/native-identities.json")).unwrap();

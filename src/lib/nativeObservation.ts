@@ -1,5 +1,7 @@
 import {installedPackageVersion,nativeExactQuery,identityFromRow,packageIdentityKey,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
 
+import {nativeDisplayVersion} from "./nativeVersionEvidence.ts";
+
 export type NativeObservation={version:string|null|undefined;complete:boolean};
 export type NativeObservationDependencies={
   query:(manager:PackageIdentity["manager"],kind:"installed"|"updates")=>Promise<NativeQueryResult>;
@@ -15,7 +17,7 @@ export async function observeNativePackage(identity:PackageIdentity,kind:"instal
     let result=await deps.query(identity.manager,kind);
     if(!active())return;
     let version=installedPackageVersion(result,identity);
-    const known=()=>version===null||(typeof version==="string"&&version.length>0&&version.trim()===version&&new TextEncoder().encode(version).length<=256&&!/[\x00-\x1f\x7f-\x9f]/.test(version));
+    const known=()=>version===null||nativeDisplayVersion(version);
     if((!known()||result.truncated)&&nativeExactQuery(identity.manager)){
       const observedMatch=result.packages.some(row=>{const key=identityFromRow(result.manager,row);return key&&packageIdentityKey(key)===packageIdentityKey(identity);});
       result=await deps.exact(identity,kind==="updates");

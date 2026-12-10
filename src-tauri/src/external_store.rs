@@ -494,8 +494,8 @@ mod tests {
         for value in ["ghp_secret","glpat-secret","https://host/path","C:\\private","/home/private","foo\nbar"," 1.0"]{assert!(!public_version(value,true,false),"{value}");}
         assert!(public_version("release/v1.2",false,true));
         assert!(!public_version("release/v1.2",false,false));
-        let base=json!({"id":"native","repo":"homebrew/App","url":"pkg://homebrew/App","packageIdentity":{"manager":"homebrew","id":"app","source":"homebrew/cask","scope":"user","variant":"cask"},"version":"1.0,2","externalStatus":{"installedVersion":"1.0,1","latestVersion":"1.0,2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
-        // The text policy is independent of native identity validation.
+        let base=json!({"id":"native","repo":"homebrew/App","url":"pkg://homebrew/App","packageIdentity":{"manager":"homebrew","id":"homebrew/cask/app","source":"cask","scope":"prefix"},"version":"1.0,2","externalStatus":{"installedVersion":"1.0,1","latestVersion":"1.0,2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        let native=project(&base,11).unwrap();assert_eq!(native.update_state,"update-available");assert_eq!(native.installed_version.as_deref(),Some("1.0,1"));
         let mut direct=json!({"id":"app","repo":"a/b","url":"https://github.com/a/b","version":"v2","externalStatus":{"installedVersion":"C:\\private","latestVersion":"v2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"not-installed"}});
         let entry=project(&direct,11).unwrap();
         assert_eq!(entry.update_state,"unknown");assert!(entry.installed_version.is_none());assert!(entry.stale);

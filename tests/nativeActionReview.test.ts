@@ -36,3 +36,14 @@ test("native action review rejects tracking-only and conflicting direct or manag
   }
   assert.notEqual(reviewNativeAction({...source,updateAuthority:"manager"},state,"update")?.key,reviewNativeAction(source,state,"update")?.key);
 });
+
+test("observed native versions are only command-constrained when used as argv",()=>{
+  const brew:TrackedSource={...source,repo:"homebrew/homebrew/cask/example",url:"pkg://homebrew/homebrew%2Fcask%2Fexample?source=cask&scope=prefix",packageIdentity:{manager:"homebrew",id:"homebrew/cask/example",source:"cask",scope:"prefix"},version:"1.3,456"};
+  const observed={...state,installed:"1.2,345"};
+  assert.equal(reviewNativeAction(brew,observed,"update")?.target,"1.3,456");
+  assert.equal(reviewNativeAction(brew,observed,"uninstall")?.expectedInstalled,"1.2,345");
+  assert.equal(reviewNativeAction(source,observed,"uninstall"),undefined);
+  assert.equal(reviewNativeAction(source,observed,"update")?.expectedInstalled,"1.2,345");
+  assert.equal(reviewNativeAction({...source,version:"2,3"},observed,"update"),undefined);
+  assert.equal(reviewNativeAction(brew,{...observed,installed:"1\n2"},"update"),undefined);
+});

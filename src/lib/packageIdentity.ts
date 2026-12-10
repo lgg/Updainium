@@ -1,9 +1,11 @@
 import contract from "./nativeManagerContract.json" with {type:"json"};
+import {nativeVersionValid,nativeOperationVersionValid} from "./nativeVersionEvidence.ts";
+export {nativeVersionValid} from "./nativeVersionEvidence.ts";
 export const nativeManagerContractVersion=contract.version;
 export type ManagerId = keyof typeof contract.managers;
 export const managerIds=Object.keys(contract.managers) as ManagerId[];
 type IdentityContract={idPattern:string;sourcePattern:string;variantPattern:string|null;trackable:boolean;caseInsensitive:boolean;blockedIds:string[];maxIdLength:number;requiresLetter:boolean;nameStrategy:string;osIdentifierHint:boolean;migrationBinding:string|null};
-type ManagerContract={scopes:string[];sources:string[];operations:Record<string,string[]>;queries:string[];options:string[];identity:IdentityContract;exactQuery:boolean};
+type ManagerContract={scopes:string[];sources:string[];operations:Record<string,string[]>;queries:string[];options:string[];identity:IdentityContract;exactQuery:boolean;versionArguments:string[]};
 const managerContract=(id:ManagerId):ManagerContract=>contract.managers[id];
 const identityMatchers=new Map(managerIds.map(id=>{const rules=managerContract(id).identity;return [id,{id:new RegExp(rules.idPattern),source:new RegExp(rules.sourcePattern),variant:rules.variantPattern?new RegExp(rules.variantPattern):null}] as const;}));
 export function nativeExactQuery(manager:ManagerId):boolean{return managerContract(manager).exactQuery;}
@@ -82,7 +84,12 @@ export type NativeActionKind="install"|"update"|"uninstall";
 export const nativeArchitectures=["auto","x86","x64","arm64"] as const;
 export type NativeArchitecture=typeof nativeArchitectures[number];
 export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean;installVersion?:string;channel?:string;installLocation?:string};
-export const nativeVersionValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=256&&value.trim()===value&&/^[A-Za-z0-9][A-Za-z0-9.+~:_-]*$/.test(value);
+export function nativeReviewedVersionValid(identity:PackageIdentity,kind:NativeActionKind,field:"installed"|"target",value:unknown):value is string{
+  const args=managerContract(identity.manager).versionArguments;
+  const commandArgument=kind==="update"&&field==="target"&&args.includes("updateTarget")||
+    kind==="uninstall"&&field==="installed"&&args.includes("uninstallInstalled");
+  return nativeOperationVersionValid(value,commandArgument);
+}
 export const snapChannelValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9.-]*\/(stable|candidate|beta|edge)$/.test(value);
 export function nativeLocationValid(value:unknown):value is string{
   if(typeof value!=="string"||new TextEncoder().encode(value).length>240||! /^[A-Za-z]:[\\/]/.test(value)||/[\u0000-\u001f\u007f-\u009f<>"|?*]/.test(value)||value.slice(3).includes(":"))return false;

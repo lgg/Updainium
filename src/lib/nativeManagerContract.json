@@ -50,7 +50,11 @@
         "osIdentifierHint": false,
         "migrationBinding": "windows-registry"
       },
-      "exactQuery": true
+      "exactQuery": true,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
     },
     "msstore": {
       "platform": "windows",
@@ -91,7 +95,11 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": true
+      "exactQuery": true,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
     },
     "scoop": {
       "platform": "windows",
@@ -133,7 +141,8 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     },
     "chocolatey": {
       "platform": "windows",
@@ -174,7 +183,11 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
     },
     "homebrew": {
       "platform": "macos",
@@ -216,7 +229,8 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     },
     "macports": {
       "platform": "macos",
@@ -254,7 +268,8 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     },
     "flatpak": {
       "platform": "linux",
@@ -293,7 +308,8 @@
         "osIdentifierHint": true,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     },
     "snap": {
       "platform": "linux",
@@ -335,7 +351,8 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     },
     "apt": {
       "platform": "linux",
@@ -374,7 +391,10 @@
         "osIdentifierHint": true,
         "migrationBinding": "debian"
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": [
+        "updateTarget"
+      ]
     },
     "dnf": {
       "platform": "linux",
@@ -413,7 +433,10 @@
         "osIdentifierHint": true,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": [
+        "updateTarget"
+      ]
     },
     "pacman": {
       "platform": "linux",
@@ -451,7 +474,8 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     },
     "aur": {
       "platform": "linux",
@@ -486,7 +510,8 @@
         "osIdentifierHint": false,
         "migrationBinding": null
       },
-      "exactQuery": false
+      "exactQuery": false,
+      "versionArguments": []
     }
   }
 }

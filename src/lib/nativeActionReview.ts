@@ -1,6 +1,6 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
-import {nativeActionSupported,nativeInstallAllowed,nativeMutationReady,nativeVersionBlocked,nativeVersionValid,packageIdentityKey,validNativeOptions,type NativeActionKind,type PackageIdentity,type NativeOptions} from "./packageIdentity.ts";
+import {nativeActionSupported,nativeInstallAllowed,nativeMutationReady,nativeVersionBlocked,nativeReviewedVersionValid,packageIdentityKey,validNativeOptions,type NativeActionKind,type PackageIdentity,type NativeOptions} from "./packageIdentity.ts";
 
 export type NativeObservationState={
   enabled:boolean;
@@ -26,12 +26,12 @@ export function reviewNativeAction(source:TrackedSource,state:NativeObservationS
   const installed=state.installed;
   if(!lifecycleAllowed(source)||!identity||source.trackingOnly||source.privateProvider!==undefined||source.appIdentifier!==undefined||source.portableDirectory!==undefined||source.portableExecutable!==undefined||source.installerDirectory!==undefined||source.launchArguments!==undefined||source.launchEnvironment!==undefined||!state.enabled||!nativeActionSupported(identity,kind)||
     !nativeMutationReady(kind,state.installedComplete,state.updatesComplete)||
-    installed===undefined||(installed!==null&&!nativeVersionValid(installed))||
+    installed===undefined||(installed!==null&&!nativeReviewedVersionValid(identity,kind,"installed",installed))||
     (source.nativeOptions!==undefined&&!validNativeOptions(source.nativeOptions,identity)))return;
   if(kind==="install"){
     if(installed!==null||!nativeInstallAllowed(source))return;
   }else if(!installed)return;
-  if(kind==="update"&&(!source.releaseCheckSucceeded||!nativeVersionValid(source.version)||source.version===installed||nativeVersionBlocked(source,source.version)))return;
+  if(kind==="update"&&(!source.releaseCheckSucceeded||!nativeReviewedVersionValid(identity,kind,"target",source.version)||source.version===installed||nativeVersionBlocked(source,source.version)))return;
   const target=kind==="update"?source.version:undefined;
   const options=source.nativeOptions?{...source.nativeOptions}:undefined;
   const key=JSON.stringify([source.id,source.url,packageIdentityKey(identity),kind,installed,target,options??null,source.pinnedVersion??null,source.skippedVersion??null,source.skippedVersions??[],source.updateAuthority??null]);

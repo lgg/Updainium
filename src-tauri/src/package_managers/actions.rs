@@ -89,8 +89,12 @@ pub(super) fn observed_after_exact(inventory:&QueryResult,exact:&QueryResult,ide
 }
 fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
     let id=&request.identity;
-    if !adapters::valid_identity(id)||
-        request.expected_installed.as_deref().is_some_and(|v|!version_safe(v))||request.target.as_deref().is_some_and(|v|!version_safe(v)){return Err("Invalid native package identity or version.".into());}
+    if !adapters::valid_identity(id){return Err("Invalid native package identity.".into());}
+    let descriptor=&adapters::contracts()[&id.manager];
+    let argument=|key:&str|descriptor.version_arguments.iter().any(|value|value==key);
+    let valid=|value:&str,used_as_argument:bool|if used_as_argument{version_safe(value)}else{display_version(value)};
+    if request.expected_installed.as_deref().is_some_and(|v|!valid(v,request.kind==Kind::Uninstall&&argument("uninstallInstalled")))||
+        request.target.as_deref().is_some_and(|v|!valid(v,request.kind==Kind::Update&&argument("updateTarget"))){return Err("Invalid native package version.".into());}
     if request.kind==Kind::Install && request.expected_installed.is_some() ||
         request.kind!=Kind::Install && request.expected_installed.is_none() ||
         request.kind==Kind::Update && request.target.is_none() ||
@@ -243,6 +247,20 @@ mod tests{
         assert!(observed(&result,&identity).is_err());
         let result=QueryResult{packages:vec![],..result};
         assert_eq!(observed(&result,&identity).unwrap(),None);
+    }
+    #[test]fn native_display_evidence_is_not_interpolated_into_commands(){
+        let mut r=request();r.identity=Identity{manager:"homebrew".into(),id:"homebrew/cask/example".into(),source:"cask".into(),scope:"prefix".into(),variant:None};
+        r.expected_installed=Some("1.2,345".into());r.target=Some("1.3,456".into());
+        assert_eq!(args(&r).unwrap(),vec!["upgrade","--cask","homebrew/cask/example"]);
+        r.kind=Kind::Uninstall;r.target=None;
+        assert_eq!(args(&r).unwrap(),vec!["uninstall","--cask","homebrew/cask/example"]);
+        r.identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
+        assert!(args(&r).is_err());
+        r.kind=Kind::Update;r.target=Some("2.0".into());
+        assert!(args(&r).is_ok());
+        r.target=Some("2.0,123".into());assert!(args(&r).is_err());
+        r.identity=Identity{manager:"homebrew".into(),id:"homebrew/cask/example".into(),source:"cask".into(),scope:"prefix".into(),variant:None};
+        r.expected_installed=Some("1\n2".into());assert!(args(&r).is_err());
     }
     #[test]fn exact_user_flatpak_reference(){
         assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);

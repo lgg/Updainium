@@ -168,7 +168,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         let row=&mut sources[index];
         let now=external_store::now_ms();
         let (installed,available)=match result {
-            Ok((i,a)) if Instant::now()<deadline&&i.as_deref().map_or(true,native_version)&&a.as_deref().map_or(true,native_version)=>(i,a),
+            Ok((i,a)) if Instant::now()<deadline=>(i,a),
             _=>{
                 partial=true;changed=true;
                 row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
@@ -178,7 +178,10 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         };
         let latest=available.as_deref().or(installed.as_deref());
         let state=native_state(row,installed.as_deref(),available.as_deref());
-        partial|=state=="unknown";
+        let public_installed=installed.as_deref().filter(|v|native_version(v));
+        let public_latest=latest.filter(|v|native_version(v));
+        let public_state=if installed.is_some()&&public_installed.is_none()||latest.is_some()&&public_latest.is_none(){"unknown"}else{state};
+        partial|=public_state=="unknown";
         row["version"]=json!(latest.unwrap_or_default());
         if let Some(value)=installed.as_deref(){
             row["lastKnownInstalledVersion"]=json!(value);
@@ -192,7 +195,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         row["releaseCheckSucceeded"]=json!(true);
         row["externalStatus"]=json!({"installedVersion":installed,"latestVersion":latest,"releaseCheckedAt":now,"installedCheckedAt":now,"releaseSucceeded":true,"updateState":state});
         changed=true;
-        rows.push(json!({"id":id,"installedVersion":installed,"latestVersion":latest,"updateState":state,"checkedAt":now}));
+        rows.push(json!({"id":id,"installedVersion":public_installed,"latestVersion":public_latest,"updateState":public_state,"checkedAt":now}));
     }
     Ok((partial,changed,rows))
 }
