@@ -1,5 +1,6 @@
 import type { ReleaseAsset } from "../assets";
 import type { Release, SourceReference } from "./types";
+import {publishedIntegrity} from "../releaseAssetEvidence.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -9,15 +10,6 @@ function stringField(value: unknown, key: string): string | undefined {
   if (!isRecord(value)) return undefined;
   const field = value[key];
   return typeof field === "string" && field.length > 0 ? field : undefined;
-}
-
-function sha256Field(value: unknown): string | undefined {
-  const digest = stringField(value, "digest") ?? stringField(value, "sha256");
-  if (!digest) return undefined;
-  const normalized = digest.startsWith("sha256:") ? digest.slice("sha256:".length) : digest;
-  return normalized.length === 64 && /^[0-9a-fA-F]+$/.test(normalized)
-    ? normalized.toLowerCase()
-    : undefined;
 }
 
 export function createReference(
@@ -43,7 +35,7 @@ export function normalizeRelease(payload: unknown): Release {
       const url = stringField(item, "browser_download_url");
       if (assetName && url) {
         const apiUrl=stringField(item,"url");
-        assets.push({ name: assetName, browser_download_url: url, sha256: sha256Field(item), ...(apiUrl?{apiUrl}:{}) });
+        assets.push({ name: assetName, browser_download_url: url, ...publishedIntegrity(item as Record<string,unknown>), ...(apiUrl?{apiUrl}:{}) });
       }
     }
   } else if (isRecord(rawAssets) && Array.isArray(rawAssets.links)) {
@@ -51,7 +43,7 @@ export function normalizeRelease(payload: unknown): Release {
       const assetName = stringField(link, "name");
       const url = stringField(link, "direct_asset_url") ?? stringField(link, "url");
       if (assetName && url) {
-        assets.push({ name: assetName, browser_download_url: url, sha256: sha256Field(link) });
+        assets.push({ name: assetName, browser_download_url: url, ...publishedIntegrity(link as Record<string,unknown>) });
       }
     }
   }

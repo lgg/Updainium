@@ -87,3 +87,11 @@ test("exact release lookup fetches one tag and refuses substituted or ambiguous 
     await assert.rejects(fetchHistoryTag(source,platform,tag,async()=>{assert.fail("invalid tag must not fetch");}));
   }
 });
+
+
+test("historical release refuses invalid integrity metadata and ambiguous case-insensitive filenames",async()=>{
+ const raw={...release,assets:[{...asset,digest:"sha256:bad"}]};
+ const result=await fetchHistoryTag(source,platform,"v2",async()=>({payload:raw,hasNext:false,fetchedAt:1,cached:false}));
+ assert.deepEqual(result.entries[0].assets,[]);
+ assert.equal(historicalSource(source,{...release,assets:[asset,{...asset,name:asset.name.toUpperCase(),browser_download_url:"https://example.com/other.exe",integrityInvalid:true}]},asset,platform),undefined);
+});

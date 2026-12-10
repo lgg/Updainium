@@ -45,20 +45,8 @@ function publishedAt(item: Record<string, unknown>): number {
   return Number.isFinite(time) ? time : 0;
 }
 
-/** Only unambiguous, validated download endpoints may become install candidates. */
-export function safeReleaseAssets(source: TrackedSource, assets: ReleaseAsset[]): ReleaseAsset[] {
-  const candidates = assets.flatMap(asset => {
-    const url = privateAssetUrl(source, asset);
-    return url ? [{asset, url}] : [];
-  });
-  const counts = new Map<string, number>();
-  const browserCounts = new Map<string, number>();
-  for (const {asset, url} of candidates) {
-    counts.set(url, (counts.get(url) ?? 0) + 1);
-    browserCounts.set(asset.browser_download_url, (browserCounts.get(asset.browser_download_url) ?? 0) + 1);
-  }
-  return candidates.filter(({asset, url}) => counts.get(url) === 1 && browserCounts.get(asset.browser_download_url) === 1).map(({asset}) => asset);
-}
+import {safeReleaseAssets} from "./releaseAssetEvidence.ts";
+export {safeReleaseAssets} from "./releaseAssetEvidence.ts";
 
 const managedFormats: Record<string, readonly string[]> = {
   windows: [".zip", ".exe"], linux: [".appimage", ".zip", ".tar.gz"], macos: [".zip", ".dmg"],

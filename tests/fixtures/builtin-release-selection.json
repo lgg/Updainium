@@ -221,5 +221,119 @@
     },
     "tag": "2",
     "asset": null
+  },
+  {
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "tag": "2",
+    "asset": null,
+    "name": "invalid advertised checksum",
+    "payload": {
+      "tag_name": "2",
+      "assets": [
+        {
+          "name": "app-win-x64.exe",
+          "browser_download_url": "https://example.com/app.exe",
+          "digest": "sha256:bad"
+        }
+      ]
+    }
+  },
+  {
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "tag": "2",
+    "asset": null,
+    "name": "conflicting advertised checksums",
+    "payload": {
+      "tag_name": "2",
+      "assets": [
+        {
+          "name": "app-win-x64.exe",
+          "browser_download_url": "https://example.com/app.exe",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    }
+  },
+  {
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "tag": "2",
+    "asset": null,
+    "name": "same filename with distinct endpoints",
+    "payload": {
+      "tag_name": "2",
+      "assets": [
+        {
+          "name": "app-win-x64.exe",
+          "browser_download_url": "https://example.com/app.exe"
+        },
+        {
+          "name": "APP-WIN-X64.EXE",
+          "browser_download_url": "https://example.com/other.exe",
+          "digest": "sha256:bad"
+        }
+      ]
+    }
+  },
+  {
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "tag": "2",
+    "asset": "app-win-x64.exe",
+    "name": "null checksum is unavailable not invalid",
+    "payload": {
+      "tag_name": "2",
+      "assets": [
+        {
+          "name": "app-win-x64.exe",
+          "browser_download_url": "https://example.com/app.exe",
+          "digest": null
+        }
+      ]
+    }
+  },
+  {
+    "source": {
+      "url": "https://github.com/owner/repo"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "tag": "2",
+    "asset": null,
+    "name": "invalid path-like asset name",
+    "payload": {
+      "tag_name": "2",
+      "assets": [
+        {
+          "name": "dir/app.exe",
+          "browser_download_url": "https://example.com/app.exe"
+        }
+      ]
+    }
   }
 ]

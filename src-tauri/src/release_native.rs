@@ -13,6 +13,7 @@ struct Asset{
     name:String,browser_download_url:String,
     #[serde(skip_serializing_if="Option::is_none")]sha256:Option<String>,
     #[serde(rename="apiUrl",skip_serializing_if="Option::is_none")]api_url:Option<String>,
+    #[serde(rename="integrityInvalid",skip_serializing_if="Option::is_none")]integrity_invalid:Option<bool>,
 }
 #[derive(Clone,Debug,Serialize)]
 struct Release{
@@ -33,12 +34,20 @@ pub(crate) struct Choice{
     #[serde(rename="downloadUrl",skip_serializing_if="Option::is_none")]download_url:Option<String>,
 }
 fn field(v:&Value,key:&str)->Option<String>{v[key].as_str().filter(|s|!s.is_empty()).map(str::to_owned)}
-fn digest(v:&Value)->Option<String>{
-    let s=field(v,"digest").or_else(||field(v,"sha256"))?;
-    crate::normalize_expected_sha256(Some(s)).ok().flatten()
+fn digest(v:&Value)->Result<Option<String>,String>{
+    let mut previous=None;
+    for key in ["digest","sha256"]{
+        if v[key].is_null(){continue;}
+        let raw=v[key].as_str().ok_or("Malformed published checksum.")?;
+        let normalized=crate::normalize_expected_sha256(Some(raw.to_owned()))?.ok_or("Missing published checksum.")?;
+        if previous.as_ref().is_some_and(|value|value!=&normalized){return Err("Conflicting published checksums.".into());}
+        previous=Some(normalized);
+    }
+    Ok(previous)
 }
 fn asset(v:&Value,links:bool)->Option<Asset>{
-    Some(Asset{name:field(v,"name")?,browser_download_url:if links{field(v,"direct_asset_url").or_else(||field(v,"url"))?}else{field(v,"browser_download_url")?},sha256:digest(v),api_url:if links{None}else{field(v,"url")}})
+    let (sha256,integrity_invalid)=match digest(v){Ok(value)=>(value,None),Err(_)=>(None,Some(true))};
+    Some(Asset{name:field(v,"name")?,browser_download_url:if links{field(v,"direct_asset_url").or_else(||field(v,"url"))?}else{field(v,"browser_download_url")?},sha256,integrity_invalid,api_url:if links{None}else{field(v,"url")}})
 }
 fn normalize(v:&Value)->Option<Release>{
     if !v.is_object()||v["draft"].as_bool()==Some(true){return None;}
@@ -64,10 +73,12 @@ fn safe_url(asset:&Asset,scope:Option<&Scope>,private_github:bool)->Option<Strin
 }
 fn safe_assets<'a>(release:&'a Release,scope:Option<&Scope>,private_github:bool)->Vec<(&'a Asset,String)>{
     let candidates:Vec<_>=release.assets.iter().filter_map(|a|safe_url(a,scope,private_github).map(|u|(a,u))).collect();
-    let mut urls=HashMap::<&str,usize>::new();let mut browser=HashMap::<&str,usize>::new();
-    for (a,u) in &candidates{*urls.entry(u).or_default()+=1;*browser.entry(&a.browser_download_url).or_default()+=1;}
-    // Count both raw browser URLs and final credential-scoped endpoints.
-    candidates.iter().filter(|(a,u)|urls.get(u.as_str())==Some(&1)&&browser.get(a.browser_download_url.as_str())==Some(&1)).map(|(a,u)|(*a,u.clone())).collect()
+    let mut urls=HashMap::<&str,usize>::new();let mut browser=HashMap::<String,usize>::new();let mut names=HashMap::<String,usize>::new();
+    let browser_key=|a:&Asset|Url::parse(&a.browser_download_url).map(|u|u.to_string()).unwrap_or_else(|_|a.browser_download_url.clone());
+    for (a,u) in &candidates{*urls.entry(u).or_default()+=1;*browser.entry(browser_key(a)).or_default()+=1;*names.entry(a.name.to_lowercase()).or_default()+=1;}
+    // Count identities before excluding invalid integrity evidence.
+    candidates.iter().filter(|(a,u)|urls.get(u.as_str())==Some(&1)&&browser.get(&browser_key(a))==Some(&1)&&names.get(&a.name.to_lowercase())==Some(&1)&&
+        a.integrity_invalid!=Some(true)&&!a.name.trim().is_empty()&&a.name.len()<=1024&&!a.name.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'))).map(|(a,u)|(*a,u.clone())).collect()
 }
 const ARCH:&[(&str,&[&str])]=&[("x86_64",&["x86_64","amd64","x64"]),("aarch64",&["aarch64","arm64","armv8"]),("x86",&["i386","i686","ia32","x86"]),("arm",&["armv7","armhf","arm"])];
 const OS:&[(&str,&[&str])]=&[("windows",&["windows","win32","win64","win"]),("linux",&["linux"]),("macos",&["macos","darwin","osx","mac"])];

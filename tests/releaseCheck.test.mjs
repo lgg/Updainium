@@ -384,3 +384,14 @@ test("shared built-in selection fixtures match GUI fallback",async()=>{
  const fixtures=JSON.parse(readFileSync(new URL("./fixtures/builtin-release-selection.json",import.meta.url),"utf8"));
  for(const c of fixtures){const selected=selectCompatibleRelease(c.payload,c.source.updateChannel??"stable",normalizeRelease,c.source,c.platform);assert.equal(selected.release.tag_name,c.tag,c.name);assert.equal(selected.asset?.name??null,c.asset,c.name);}
 });
+
+
+test("malformed published digests are never offered as unsigned downloads",async()=>{
+ const binary={name:"app-linux-x64.AppImage",browser_download_url:"https://example.com/app.AppImage"};
+ for(const metadata of [{digest:""},{digest:"sha256:broken"},{sha256:123},{digest:"a".repeat(64),sha256:"b".repeat(64)}]){
+  const result=await checkSourceFlow(source,platform,{fetchReleaseMetadata:async()=>({tag_name:"v2",assets:[{...binary,...metadata}]})});
+  assert.equal(result.ok,false);assert.equal(result.source.releaseCheckSucceeded,false);
+ }
+ const valid=await checkSourceFlow(source,platform,{fetchReleaseMetadata:async()=>({tag_name:"v2",assets:[{...binary,digest:"sha256:"+"A".repeat(64),sha256:"a".repeat(64)}]})});
+ assert.equal(valid.ok,true);assert.equal(valid.source.sha256,"a".repeat(64));
+});
