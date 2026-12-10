@@ -21,6 +21,7 @@ pub mod external;
 pub mod external_store;
 pub mod headless_check;
 mod version_semantics;
+mod release_native;
 pub mod package_managers;
 mod github;
 mod gist_git;
@@ -365,6 +366,7 @@ pub fn run() {
             verify_cached_release_signature,
             signature::verify_installed_signature,
             fetch_release_metadata,
+            release_native::select_builtin_release,
             provider_http::fetch_provider_page,
             provider_http::search_github_repositories,
             fetch_repository_icon,

@@ -1,0 +1,291 @@
+//! Shared built-in release selection for GUI refresh and closed-GUI live checks.
+//! Custom providers and user regex policies retain the existing JS engine;
+//! headless reports those configurations as unsupported rather than guessing.
+use crate::{external,private_provider::{PrivateAccess,Provider,Scope},version_semantics};
+use reqwest::Url;
+use serde::Serialize;
+use serde_json::{Value,json};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+#[derive(Clone,Debug,Serialize)]
+struct Asset{
+    name:String,browser_download_url:String,
+    #[serde(skip_serializing_if="Option::is_none")]sha256:Option<String>,
+    #[serde(rename="apiUrl",skip_serializing_if="Option::is_none")]api_url:Option<String>,
+}
+#[derive(Clone,Debug,Serialize)]
+struct Release{
+    #[serde(skip_serializing_if="Option::is_none")]tag_name:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]name:Option<String>,
+    #[serde(rename="webUrl",skip_serializing_if="Option::is_none")]web_url:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]published_at:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]body:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]prerelease:Option<bool>,
+    assets:Vec<Asset>,
+}
+impl Release{
+    fn tag(&self)->&str{self.tag_name.as_deref().or(self.name.as_deref()).unwrap_or("")}
+}
+#[derive(Clone,Debug,Serialize)]
+pub(crate) struct Choice{
+    release:Release,asset:Option<Asset>,
+    #[serde(rename="downloadUrl",skip_serializing_if="Option::is_none")]download_url:Option<String>,
+}
+fn field(v:&Value,key:&str)->Option<String>{v[key].as_str().filter(|s|!s.is_empty()).map(str::to_owned)}
+fn digest(v:&Value)->Option<String>{
+    let s=field(v,"digest").or_else(||field(v,"sha256"))?;
+    crate::normalize_expected_sha256(Some(s)).ok().flatten()
+}
+fn asset(v:&Value,links:bool)->Option<Asset>{
+    Some(Asset{name:field(v,"name")?,browser_download_url:if links{field(v,"direct_asset_url").or_else(||field(v,"url"))?}else{field(v,"browser_download_url")?},sha256:digest(v),api_url:if links{None}else{field(v,"url")}})
+}
+fn normalize(v:&Value)->Option<Release>{
+    if !v.is_object()||v["draft"].as_bool()==Some(true){return None;}
+    let assets=if let Some(a)=v["assets"].as_array(){a.iter().filter_map(|a|asset(a,false)).collect()}
+        else if let Some(a)=v["assets"]["links"].as_array(){a.iter().filter_map(|a|asset(a,true)).collect()}else{vec![]};
+    Some(Release{tag_name:field(v,"tag_name"),name:field(v,"name"),web_url:field(v,"html_url").or_else(||field(&v["_links"],"self")),
+        published_at:field(v,"published_at").or_else(||field(v,"released_at")).or_else(||field(v,"created_at")),
+        body:field(v,"body").or_else(||field(v,"description")),prerelease:v["prerelease"].as_bool(),assets})
+}
+fn access(source:&Value)->Result<Option<PrivateAccess>,String>{
+    let Some(provider)=source["privateProvider"].as_str()else{
+        return if source["privateProvider"].is_null(){Ok(None)}else{Err("Invalid private provider.".into())};
+    };
+    serde_json::from_value(json!({"provider":provider,"repositoryUrl":source["url"]})).map(Some).map_err(|_|"Invalid private provider.".into())
+}
+fn safe_url(asset:&Asset,scope:Option<&Scope>,private_github:bool)->Option<String>{
+    let raw=if private_github{asset.api_url.as_deref()?}else{&asset.browser_download_url};
+    let url=Url::parse(raw).ok()?;
+    if url.scheme()!="https"||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some(){return None;}
+    if url.query_pairs().any(|(key,_)|matches!(key.to_ascii_lowercase().as_str(),"token"|"access_token"|"private_token"|"api_key"|"apikey"|"password"|"auth"|"authorization")){return None;}
+    if let Some(scope)=scope{scope.validate_asset(&url).ok()?;}
+    Some(url.to_string())
+}
+fn safe_assets<'a>(release:&'a Release,scope:Option<&Scope>,private_github:bool)->Vec<(&'a Asset,String)>{
+    let candidates:Vec<_>=release.assets.iter().filter_map(|a|safe_url(a,scope,private_github).map(|u|(a,u))).collect();
+    let mut urls=HashMap::<&str,usize>::new();let mut browser=HashMap::<&str,usize>::new();
+    for (a,u) in &candidates{*urls.entry(u).or_default()+=1;*browser.entry(&a.browser_download_url).or_default()+=1;}
+    // Count both raw browser URLs and final credential-scoped endpoints.
+    candidates.iter().filter(|(a,u)|urls.get(u.as_str())==Some(&1)&&browser.get(a.browser_download_url.as_str())==Some(&1)).map(|(a,u)|(*a,u.clone())).collect()
+}
+const ARCH:&[(&str,&[&str])]=&[("x86_64",&["x86_64","amd64","x64"]),("aarch64",&["aarch64","arm64","armv8"]),("x86",&["i386","i686","ia32","x86"]),("arm",&["armv7","armhf","arm"])];
+const OS:&[(&str,&[&str])]=&[("windows",&["windows","win32","win64","win"]),("linux",&["linux"]),("macos",&["macos","darwin","osx","mac"])];
+#[derive(Clone,Copy)]enum Boundary{Marker,Word,Universal,Channel}
+fn mentions(s:&str,word:&str,boundary:Boundary)->bool{
+    s.match_indices(word).any(|(i,_)|{
+        let b=s.as_bytes();let end=i+word.len();
+        let alphabet=|v:u8|match boundary{Boundary::Channel=>v.is_ascii_alphabetic(),_=>v.is_ascii_alphanumeric()};
+        let left=i==0||!alphabet(b[i-1]);
+        let right=end==b.len()||(!alphabet(b[end])&&match boundary{
+            Boundary::Word=>b[end]!=b'_'||!b.get(end+1).is_some_and(u8::is_ascii_digit),
+            Boundary::Universal=>b[end]!=b'_',_=>true
+        });
+        left&&right
+    })
+}
+fn any(s:&str,words:&[&str],boundary:Boundary)->bool{words.iter().any(|w|mentions(s,w,boundary))}
+fn os_words(os:&str)->&'static [&'static str]{OS.iter().find(|(name,_)|*name==os).map(|(_,words)|*words).unwrap_or(&[])}
+fn aliases(arch:&str)->&'static [&'static str]{ARCH.iter().find(|(name,_)|*name==arch).map(|(_,words)|*words).unwrap_or(&[])}
+fn specificity(name:&str,arch:&str)->Option<u8>{
+    let n=name.to_ascii_lowercase();let own=any(&n,aliases(arch),Boundary::Word);
+    let known=ARCH.iter().any(|(_,words)|any(&n,words,Boundary::Word));
+    let universal=any(&n,&["universal","universal2"],Boundary::Universal);
+    if known&&!own&&!universal{return None;}Some(if own{0}else if universal{1}else{2})
+}
+fn foreign(n:&str,os:&str,boundary:Boundary)->bool{
+    OS.iter().any(|(other,words)|*other!=os&&any(n,words,boundary))||any(n,&["android","ios","freebsd","openbsd","netbsd"],boundary)
+}
+fn formats(os:&str,managed:bool)->&'static [&'static str]{
+    match (os,managed){
+        ("windows",true)=>&[".zip",".exe"],("linux",true)=>&[".appimage",".zip",".tar.gz"],("macos",true)=>&[".zip",".dmg"],
+        ("windows",false)=>&[".msi",".exe",".zip"],("linux",false)=>&[".appimage",".deb",".rpm"],("macos",false)=>&[".dmg",".pkg"],_=>&[]
+    }
+}
+fn best(mut candidates:Vec<(usize,u8,usize)>)->Option<usize>{
+    candidates.sort_by_key(|(rank,specificity,_)|(*rank,*specificity));
+    let first=candidates.first()?;
+    if candidates.get(1).is_some_and(|v|v.0==first.0&&v.1==first.1){None}else{Some(first.2)}
+}
+fn select_asset(assets:&[(&Asset,String)],source:&Value,os:&str,arch:&str)->Option<usize>{
+    let managed=source["portableDirectory"].as_str().is_some_and(|s|!s.is_empty());
+    let selected=source["assetArchitecture"].as_str().filter(|s|*s!="auto").unwrap_or(arch);
+    let extension=source["assetExtension"].as_str().filter(|s|!s.is_empty()).map(str::to_ascii_lowercase);
+    let extension=if managed{Some(extension.unwrap_or_else(||formats(os,true)[0].to_owned()))}else{extension};
+    let pattern=source["assetPattern"].as_str().filter(|s|!s.is_empty()).map(str::trim).map(str::to_ascii_lowercase);
+    let local:Vec<_>=assets.iter().enumerate().filter(|(_, (a,_))|{
+        if !managed{return true;}
+        let n=a.name.to_ascii_lowercase();
+        let e=extension.as_deref().unwrap_or("");
+        formats(os,true).contains(&e)&&n.ends_with(e)&&!foreign(&n,os,Boundary::Marker)&&
+            (e!=".exe"||source["portableExecutable"].as_str().is_some_and(|s|!s.trim().is_empty())&&!any(&n,&["setup","installer","uninstaller"],Boundary::Marker)&&!installer_name(&n))
+    }).collect();
+    if let Some(pattern)=pattern{
+        let mut matches=local.iter().filter(|(_, (a,_))|a.name.eq_ignore_ascii_case(&pattern)&&extension.as_deref().map_or(true,|e|a.name.to_ascii_lowercase().ends_with(e))&&specificity(&a.name,selected).is_some());
+        let first=matches.next()?.0;
+        return matches.next().is_none().then_some(first);
+    }
+    if managed{
+        let binary:Vec<_>=local.iter().filter(|(_, (a,_))|!any(&a.name.to_ascii_lowercase(),&["source","sources","src","debug","symbols","pdb","sdk","checksums"],Boundary::Marker)).collect();
+        let native:Vec<_>=binary.iter().filter(|(_, (a,_))|any(&a.name.to_ascii_lowercase(),os_words(os),Boundary::Marker)).collect();
+        if !native.is_empty(){
+            return best(native.iter().filter_map(|(i,(a,_))|specificity(&a.name,selected).map(|s|(0,s,*i))).collect());
+        }
+        let mut compatible=binary.iter().filter(|(_, (a,_))|specificity(&a.name,selected).is_some());
+        let first=compatible.next()?.0;return compatible.next().is_none().then_some(first);
+    }
+    if let Some(extension)=extension{
+        return best(local.iter().filter_map(|(i,(a,_))|a.name.to_ascii_lowercase().ends_with(&extension).then(||specificity(&a.name,selected).map(|s|(0,s,*i))).flatten()).collect());
+    }
+    let candidates:Vec<_>=local.iter().filter_map(|(i,(a,_))|{
+        let n=a.name.to_ascii_lowercase();
+        if foreign(&n,os,Boundary::Word)||any(&n,&["source","sources","src","debug","symbols","pdb","sdk","checksum","checksums","sha256","sha512","signature","signatures","readme","license","changelog","notice"],Boundary::Marker){return None;}
+        specificity(&n,selected).map(|s|(*i,n,s))
+    }).collect();
+    let extensions:Vec<_>=candidates.iter().filter_map(|(i,n,s)|formats(os,false).iter().position(|e|n.ends_with(*e)).map(|rank|(rank,*s,*i))).collect();
+    if !extensions.is_empty(){return best(extensions);}
+    let extensionless:Vec<_>=candidates.iter().filter(|(_,n,_)|!n.rsplit_once('.').is_some_and(|(_,suffix)|!suffix.is_empty()&&!suffix.contains('/'))).collect();
+    let named:Vec<_>=extensionless.iter().filter(|(_,n,_)|any(n,os_words(os),Boundary::Word)).map(|(i,_,s)|(0,*s,*i)).collect();
+    if !named.is_empty(){return best(named);}
+    if assets.len()==1&&extensionless.len()==1{Some(extensionless[0].0)}else{None}
+}
+fn installer_name(name:&str)->bool{
+    static RE:OnceLock<regex::Regex>=OnceLock::new();
+    RE.get_or_init(||regex::Regex::new(r"(?:^|[^a-z0-9])unins[0-9]*(?:$|[^a-z0-9])").expect("fixed marker")).is_match(name)
+}
+fn preview(r:&Release)->bool{
+    static RE:OnceLock<regex::Regex>=OnceLock::new();
+    let tag=r.tag().split('+').next().unwrap_or("").to_ascii_lowercase();
+    r.prerelease==Some(true)||any(&tag,&["beta","alpha","rc","pre","dev","nightly","preview","canary"],Boundary::Channel)||
+        r.prerelease!=Some(false)&&RE.get_or_init(||regex::Regex::new(r"^v?[0-9]+(?:\.[0-9]+)*-").expect("fixed marker")).is_match(&tag)
+}
+fn channel_matches(r:&Release,channel:&str)->bool{
+    let tag=r.tag().split('+').next().unwrap_or("").to_ascii_lowercase();
+    match channel{"stable"=>!preview(r),"pre-release"=>true,"nightly"=>any(&tag,&["nightly","canary","dev"],Boundary::Channel),"alpha"|"beta"=>mentions(&tag,channel,Boundary::Channel),_=>false}
+}
+fn skipped(source:&Value,tag:&str)->bool{
+    source["skippedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(tag)))||
+    source["skippedVersion"].as_str().is_some_and(|s|version_semantics::equivalent(s,tag))
+}
+fn supported(source:&Value,os:&str,arch:&str)->bool{
+    let absent=|key:&str|source[key].is_null()||source[key].as_str()==Some("");
+    !formats(os,false).is_empty()&&!aliases(arch).is_empty()&&
+    absent("releaseTagPattern")&&absent("versionExtractionPattern")&&
+    (absent("assetPattern")||source["assetPatternMode"].as_str()==Some("exact")&&source["assetPattern"].as_str().is_some_and(|s|s.is_ascii()&&!s.trim().is_empty()&&s.len()<=1024))&&
+    source["assetArchitecture"].as_str().map_or(true,|s|s=="auto"||!aliases(s).is_empty())&&
+    matches!(source["updateChannel"].as_str().unwrap_or("stable"),"stable"|"pre-release"|"alpha"|"beta"|"nightly")&&
+    source["assetExtension"].as_str().map_or(true,|s|s.is_ascii()&&s.len()<=64)
+}
+pub(crate) fn select(payload:&Value,source:&Value,os:&str,arch:&str)->Result<Option<Choice>,String>{
+    if !supported(source,os,arch){return Ok(None);}
+    let access=access(source)?;let scope=access.as_ref().map(Scope::from_access).transpose()?;
+    let private_github=access.as_ref().is_some_and(|a|a.provider==Provider::Github);
+    let mut releases:Vec<_>=match payload.as_array(){Some(a)=>a.iter().filter_map(normalize).collect(),None=>normalize(payload).into_iter().collect()};
+    // Native ASCII filename boundaries match the shared GUI rules for this supported subset.
+    if releases.len()>500||releases.iter().any(|r|r.assets.len()>1000||r.assets.iter().any(|a|!a.name.is_ascii()||a.name.len()>1024)){return Ok(None);}
+    let channel=source["updateChannel"].as_str().unwrap_or("stable");
+    releases.retain(|r|channel_matches(r,channel));
+    releases.sort_by(|a,b|{
+        let rank=|r:&Release|(if channel=="pre-release"&&!preview(r){1}else{0},std::cmp::Reverse(r.published_at.as_deref().and_then(version_semantics::timestamp_ms).unwrap_or(0)));
+        rank(a).cmp(&rank(b))
+    });
+    let first=releases.first().ok_or("No published release matches the selected update channel.")?.clone();
+    let mut first_compatible=None;
+    for release in releases{
+        let selected={
+            let safe=safe_assets(&release,scope.as_ref(),private_github);
+            select_asset(&safe,source,os,arch).map(|i|(safe[i].0.clone(),safe[i].1.clone()))
+        };
+        let Some((asset,url))=selected else{continue};
+        let blocked=skipped(source,release.tag());
+        let choice=Choice{release,asset:Some(asset),download_url:Some(url)};
+        if !blocked{return Ok(Some(choice));}
+        first_compatible.get_or_insert(choice);
+    }
+    Ok(Some(first_compatible.unwrap_or(Choice{release:first,asset:None,download_url:None})))
+}
+
+#[tauri::command]
+pub(crate) fn select_builtin_release(payload:Value,source:Value,os:String,arch:String)->Result<Option<Choice>,String>{select(&payload,&source,&os,&arch)}
+
+fn endpoint(base:&Url,segments:&[&str],query:&str)->Result<String,String>{
+    let mut u=base.clone();u.set_path("/");u.set_query(None);u.set_fragment(None);
+    u.path_segments_mut().map_err(|_|"Invalid provider URL.")?.pop_if_empty().extend(segments.iter().copied());
+    u.set_query(Some(query));Ok(u.to_string())
+}
+fn endpoints(source:&Value)->Result<(Vec<String>,Option<PrivateAccess>,Provider),String>{
+    let raw=source["url"].as_str().ok_or("Missing repository URL.")?;
+    let repo=external::repository_url(raw)?;
+    let parts:Vec<_>=repo.path().trim_matches('/').split('/').collect();
+    if parts.len()<2||parts.len()>16||parts.iter().any(|p|p.is_empty()||p.len()>256||*p=="."||*p==".."||!p.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))){return Err("Unsupported built-in repository identity.".into());}
+    let access=access(source)?;
+    let provider=access.as_ref().map(|a|a.provider).unwrap_or_else(||match repo.host_str(){Some("github.com")=>Provider::Github,Some("gitlab.com")=>Provider::Gitlab,_=>Provider::Gitea});
+    let origin=Url::parse(&repo.origin().ascii_serialization()).map_err(|_|"Invalid repository origin.")?;
+    let path=parts.join("/");
+    let mut urls=Vec::new();
+    match provider{
+        Provider::Github=>{
+            if repo.host_str()!=Some("github.com")||repo.port().is_some()||parts.len()!=2{return Err("Unsupported GitHub repository identity.".into());}
+            urls.push(endpoint(&Url::parse("https://api.github.com/").expect("fixed URL"),&["repos",parts[0],parts[1],"releases"],"per_page=100")?);
+        }
+        Provider::Gitlab=>urls.push(endpoint(&origin,&["api","v4","projects",&path,"releases"],"per_page=100")?),
+        Provider::Gitea=>{
+            if access.is_some()&&parts.len()!=2{return Err("Unsupported private Gitea repository identity.".into());}
+            let mut first=vec!["api","v1","repos"];first.extend(parts.iter().copied());first.push("releases");
+            urls.push(endpoint(&origin,&first,"limit=100")?);
+            if access.is_none(){
+                let mut second=vec!["api","v3","repos"];second.extend(parts.iter().copied());second.push("releases");
+                urls.push(endpoint(&origin,&second,"per_page=100")?);
+                urls.push(endpoint(&origin,&["api","v4","projects",&path,"releases"],"per_page=100")?);
+            }
+        }
+    }
+    Ok((urls,access,provider))
+}
+fn release_page(source:&Value,choice:&Choice,provider:Provider)->Option<String>{
+    let tag=choice.release.tag_name.as_deref()?;
+    if tag.is_empty()||tag=="."||tag==".."||tag.chars().any(char::is_control){return None;}
+    let mut url=external::repository_url(source["url"].as_str()?).ok()?;
+    let gitlab=provider==Provider::Gitlab||provider==Provider::Gitea&&choice.release.web_url.as_deref().is_some_and(|s|s.starts_with(&format!("{}/-/releases/",url.as_str().trim_end_matches('/'))));
+    let mut segments=url.path_segments_mut().ok()?;
+    segments.pop_if_empty();
+    if gitlab{segments.extend(["-","releases",tag]);}else{segments.extend(["releases","tag",tag]);}
+    drop(segments);Some(url.to_string())
+}
+pub(crate) struct Observation{pub version:String,pub tag:Option<String>,pub date:Option<String>,pub notes:Option<String>,pub page:Option<String>,pub prerelease:Option<bool>,pub name:String,pub url:String,pub sha256:Option<String>}
+pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache,tokens:&crate::github::ApiTokenState)->Result<Observation,String>{
+    let os=std::env::consts::OS;let arch=std::env::consts::ARCH;
+    if !supported(source,os,arch){return Err("This release policy still requires the GUI.".into());}
+    let (urls,access,provider)=endpoints(source)?;
+    let page=crate::provider_http::fetch_page(cache,tokens,urls,crate::provider_http::Mode::PublicTracking,access).await?;
+    let choice=select(&page.payload,source,os,arch)?.ok_or("This release response still requires the GUI.")?;
+    let asset=choice.asset.as_ref().ok_or("No unambiguous compatible release asset.")?;
+    let version=choice.release.tag();
+    if version.is_empty()||version.len()>1024||version.chars().any(char::is_control){return Err("Missing or invalid exact release version.".into());}
+    Ok(Observation{version:version.into(),tag:choice.release.tag_name.clone(),date:choice.release.published_at.clone(),notes:choice.release.body.clone(),page:release_page(source,&choice,provider),prerelease:choice.release.prerelease,name:asset.name.clone(),url:choice.download_url.clone().ok_or("Missing validated download URL.")?,sha256:asset.sha256.clone()})
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    fn app(name:&str)->Value{json!({"name":name,"browser_download_url":format!("https://example.com/{name}")})}
+    #[test]fn standalone_and_skip_policy(){
+        let payload=json!([{"tag_name":"4.0.0.9","published_at":"2026-10-04T00:00:00Z","assets":[app("ContextMenuManager.exe")]},{"tag_name":"4.0.0.8","published_at":"2026-08-01T00:00:00Z","assets":[app("ContextMenuManager.exe")]}]);
+        let mut source=json!({"url":"https://github.com/Jack251970/ContextMenuManager","portableDirectory":"C:/apps/cmm","portableExecutable":"ContextMenuManager.exe","assetExtension":".exe"});
+        assert_eq!(select(&payload,&source,"windows","x86_64").unwrap().unwrap().release.tag(),"4.0.0.9");
+        source["skippedVersions"]=json!(["4.0.0.9"]);
+        assert_eq!(select(&payload,&source,"windows","x86_64").unwrap().unwrap().release.tag(),"4.0.0.8");
+        source["portableExecutable"]=Value::Null;
+        assert!(select(&payload,&source,"windows","x86_64").unwrap().unwrap().asset.is_none());
+    }
+    #[test]fn native_rank_and_ambiguous_names(){
+        let source=json!({"url":"https://github.com/owner/app"});
+        let payload=json!({"tag_name":"2.0","assets":[app("app-win-arm64.exe"),app("app-win-x64.exe"),app("app-linux-x64.exe")]});
+        assert_eq!(select(&payload,&source,"windows","x86_64").unwrap().unwrap().asset.unwrap().name,"app-win-x64.exe");
+        let p=json!({"tag_name":"2.0","assets":[app("a.exe"),app("b.exe")]});
+        assert!(select(&p,&source,"windows","x86_64").unwrap().unwrap().asset.is_none());
+    }
+    #[test]fn endpoint_and_plugin_subset(){
+        let source=json!({"url":"https://gitlab.com/group/sub/app","privateProvider":"gitlab"});
+        assert_eq!(endpoints(&source).unwrap().0[0],"https://gitlab.com/api/v4/projects/group%2Fsub%2Fapp/releases?per_page=100");
+        assert!(!supported(&json!({"assetPattern":"app.*","assetPatternMode":"regex"}),"windows","x86_64"));
+    }
+}

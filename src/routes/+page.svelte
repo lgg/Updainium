@@ -1461,6 +1461,7 @@ const downloadStatusLabel = $derived(
       const observation=await collectReleaseObservation(source,device,{
         active:isCurrent,
         fetchReleaseMetadata:(apiUrls,privateAccess)=>invoke("fetch_release_metadata",{apiUrls,privateAccess}),
+        selectBuiltinRelease:(payload,source,platform)=>invoke("select_builtin_release",{payload,source,os:platform.os,arch:platform.arch}),
         fetchRepositoryIcon:(apiUrl,privateAccess)=>invoke<string|null>("fetch_repository_icon",{apiUrl,privateAccess}),
       });
       if(!observation||!isCurrent())return;

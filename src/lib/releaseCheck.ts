@@ -9,7 +9,7 @@ import {
   type Platform,
   type ReleaseAsset,
 } from "./assets.ts";
-import { resolveProvider } from "./providers/registry.ts";
+import { resolveProvider, isBuiltInProvider } from "./providers/registry.ts";
 import { privateAccess, privateAssetUrl, type PrivateAccess } from "./privateAccess.ts";
 import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
@@ -22,6 +22,7 @@ import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 
 export type ReleaseCheckDependencies = {
   fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess) => Promise<unknown>;
+  selectBuiltinRelease?: (payload:unknown,source:TrackedSource,platform:Platform)=>Promise<{release:Release;asset:ReleaseAsset|null;downloadUrl?:string}|null>;
   fetchRepositoryIcon?: (apiUrl: string, access?:PrivateAccess) => Promise<string | null | undefined>;
   now?: () => string;
   active?:()=>boolean;
@@ -277,10 +278,15 @@ export async function collectReleaseObservation(source:TrackedSource,platform:Pl
   if(!active())return;
   const payload=await dependencies.fetchReleaseMetadata(apiUrls,access);
   if(!active())return;
-  const {release,asset,normalizedVersion}=selectCompatibleRelease(payload,getUpdateChannel(source),candidate=>provider.normalize(candidate),source,platform);
+  const native=platform&&dependencies.selectBuiltinRelease&&isBuiltInProvider(provider,source.privateProvider)
+    ?await dependencies.selectBuiltinRelease(payload,source,platform):null;
+  if(!active())return;
+  const {release,asset,normalizedVersion}=native
+    ?{release:native.release,asset:native.asset??undefined,normalizedVersion:undefined}
+    :selectCompatibleRelease(payload,getUpdateChannel(source),candidate=>provider.normalize(candidate),source,platform);
   if(!asset)throw noCompatibleAsset(source,release,platform);
   const downloadUrl=privateAssetUrl(source,asset);
-  if(!downloadUrl)throw new Error(t("privateProvider.noAsset"));
+  if(!downloadUrl||native&&native.downloadUrl!==downloadUrl)throw new Error(t("privateProvider.noAsset"));
   let iconUrl=source.privateProvider?undefined:source.iconUrl;
   if(!source.privateProvider&&!iconUrl&&dependencies.fetchRepositoryIcon){
     if(!active())return;

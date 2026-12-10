@@ -1,5 +1,5 @@
-//! Live native package checks without a webview or installation side effects.
-use crate::{external::{CheckScope,API_VERSION,valid_id},external_store,package_managers};
+//! Live native package and built-in direct-release checks without a webview or installation side effects.
+use crate::{external::{CheckScope,API_VERSION,valid_id},external_store,package_managers,release_native,version_semantics};
 use serde_json::{json,Value};
 use std::{path::Path,time::{Duration,Instant,SystemTime},collections::HashSet};
 
@@ -29,6 +29,73 @@ fn select(root:&Value,scope:&CheckScope)->Result<Vec<usize>,&'static str>{
     if selected.is_empty()&&matches!(scope,CheckScope::Id(_)){return Err("unknown-id");}
     Ok(selected)
 }
+fn plugins_may_override(directory:&Path)->bool{
+    match std::fs::read_dir(directory.join("plugins")){
+        Ok(mut entries)=>entries.next().is_some(),
+        Err(e)=>e.kind()!=std::io::ErrorKind::NotFound,
+    }
+}
+fn failed_direct(row:&mut Value,id:&str,reason:&str)->Value{
+    row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
+    row["releaseCheckSucceeded"]=json!(false);
+    row["error"]=json!("Live release check requires review.");
+    row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
+    json!({"id":id,"updateState":"unknown","reason":reason})
+}
+fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,tokens:&crate::github::ApiTokenState,deadline:Instant,plugins:bool)->(bool,Value){
+    if plugins&&row["privateProvider"].is_null(){return (true,failed_direct(row,id,"custom-provider-review"));}
+    let remaining=deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero(){return (true,failed_direct(row,id,"deadline"));}
+    let observed=tauri::async_runtime::block_on(async{tokio::time::timeout(remaining,release_native::observe(row,cache,tokens)).await});
+    let observation=match observed{
+        Ok(Ok(value))=>value,_=>return (true,failed_direct(row,id,"direct-release-incomplete")),
+    };
+    let installed=if let Some(directory)=row["portableDirectory"].as_str(){
+        match row["url"].as_str(){Some(url)=>crate::portable::installed_version(directory,id,url),None=>Err("Missing repository identity.".into())}
+    }else if row["installedVersionSource"].as_str()==Some("manual"){
+        Ok(row["lastKnownInstalledVersion"].as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned))
+    }else if let Some(identifier)=row["appIdentifier"].as_str(){
+        crate::get_installed_app_version_inner(identifier.to_owned(),None)
+    }else{Err("Installed version is not known.".into())};
+    let now=external_store::now_ms();
+    let old_tag=row["releaseTag"].as_str().or(row["version"].as_str());
+    let new_tag=observation.tag.as_deref().unwrap_or(&observation.version);
+    let same=old_tag==Some(new_tag)&&row["assetName"].as_str()==Some(observation.name.as_str())&&row["assetUrl"].as_str()==Some(observation.url.as_str())&&row["sha256"].as_str()==observation.sha256.as_deref();
+    if !same{
+        for field in ["downloadPath","downloadedSha256","hashVerified","signatureIdentity"]{row.as_object_mut().expect("validated source").remove(field);}
+        row["verificationStatus"]=json!(if observation.sha256.is_some(){"pending"}else{"unavailable"});
+        row["signatureStatus"]=json!("unavailable");
+    }
+    row["version"]=json!(observation.version);
+    row["releaseTag"]=json!(observation.tag);
+    row["releaseDate"]=json!(observation.date);
+    row["releasePageUrl"]=json!(observation.page);
+    row["releaseNotes"]=json!(observation.notes);
+    row["releasePrerelease"]=json!(observation.prerelease);
+    row["assetName"]=json!(observation.name);
+    row["assetUrl"]=json!(observation.url);
+    row["sha256"]=json!(observation.sha256);
+    row.as_object_mut().expect("validated source").remove("normalizedVersion");
+    row["releaseCheckSucceeded"]=json!(true);
+    row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
+    row["error"]=json!("");
+    if !row["privateProvider"].is_null(){row.as_object_mut().expect("validated source").remove("iconUrl");}
+    let latest=row["version"].as_str().unwrap_or("");
+    let tag=row["releaseTag"].as_str().unwrap_or(latest);
+    let blocked=row["pinnedVersion"].as_str().is_some_and(|s|s!=tag)||
+        row["skippedVersion"].as_str().is_some_and(|s|version_semantics::equivalent(s,tag))||
+        row["skippedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(tag)));
+    let installed_ok=installed.is_ok()&&Instant::now()<deadline;
+    let installed=installed.ok().flatten();
+    let state=if !installed_ok||blocked{"unknown"}else if let Some(i)=installed.as_deref(){
+        match version_semantics::compare(latest,i){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
+    }else{"not-installed"};
+    let safe_latest=Some(latest).filter(|s|version(s));
+    let safe_installed=installed.as_deref().filter(|s|version(s));
+    let status=if safe_latest.is_none()||installed.is_some()&&safe_installed.is_none(){"unknown"}else{state};
+    row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":now,"installedCheckedAt":if installed_ok{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
+    (status=="unknown",json!({"id":id,"installedVersion":safe_installed,"latestVersion":safe_latest,"updateState":status,"checkedAt":now}))
+}
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     let _lease=match external_store::CatalogLease::acquire(directory){
         Ok(lease)=>lease,
@@ -42,6 +109,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     let selected=match select(&root,&scope){Ok(v)=>v,Err(e)=>return response(4,"error",e)};
     let sources=root["sources"].as_array_mut().expect("validated sources");
     let mut batch=package_managers::NativeCheckBatch::default();
+    let cache=crate::provider_http::PageCache::default();let tokens=crate::github::ApiTokenState::default();let plugins=plugins_may_override(directory);
     let deadline=Instant::now()+Duration::from_secs(120);
     let mut rows=Vec::new();
     let mut partial=false;
@@ -49,8 +117,11 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     for index in selected{
         let id=sources[index]["id"].as_str().unwrap_or_default().to_owned();
         let identity=sources[index]["packageIdentity"].clone();
-        let reason=if identity.is_null(){"source-not-supported"}
-            else if sources.iter().enumerate().any(|(i,s)|i!=index&&package_managers::duplicate_identity(&identity,&s["packageIdentity"])){"duplicate-identity"}
+        if identity.is_null(){
+            let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,deadline,plugins);
+            partial|=incomplete;changed=true;rows.push(status);continue;
+        }
+        let reason=if sources.iter().enumerate().any(|(i,s)|i!=index&&package_managers::duplicate_identity(&identity,&s["packageIdentity"])){"duplicate-identity"}
             else if Instant::now()>=deadline{"deadline"}
             else {""};
         if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}

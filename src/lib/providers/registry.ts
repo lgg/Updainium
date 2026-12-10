@@ -7,6 +7,9 @@ import type { PrivateProvider } from "../privateAccess.ts";
 
 const builtInProviders: Provider[] = [githubProvider, gitlabProvider, giteaProvider];
 let providers: Provider[] = [...builtInProviders];
+export function isBuiltInProvider(provider:Provider,privateProvider?:PrivateProvider):boolean{
+  return privateProvider?provider.id===privateProvider:builtInProviders.includes(provider);
+}
 
 export function resetProviders(): void {
   providers = [...builtInProviders];
