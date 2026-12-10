@@ -26,7 +26,7 @@ if (Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinu
     $targets = @(& rustup.exe target list --installed --toolchain $name)
     if ($LASTEXITCODE -ne 0 -or $targets -notcontains $Target) { throw "Missing existing Rust target $Target. Ask the owner." }
     $env:RUSTUP_TOOLCHAIN = $name
-    if ($env:GITHUB_ENV) { Add-Content -LiteralPath $env:GITHUB_ENV -Value "RUSTUP_TOOLCHAIN=$name" -Encoding UTF8 }
+    if ($env:GITHUB_ENV) { [IO.File]::AppendAllText($env:GITHUB_ENV, "RUSTUP_TOOLCHAIN=$name`n", (New-Object System.Text.UTF8Encoding($false))) }
 }
 $rust = & rustc.exe --version
 if ($LASTEXITCODE -ne 0) { throw 'Existing rustc is unavailable.' }

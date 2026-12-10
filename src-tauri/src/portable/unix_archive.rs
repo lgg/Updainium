@@ -679,7 +679,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     }
     if !matches!(op,"install"|"rollback"|"uninstall"){return Err("Unsupported managed archive operation.".into());}
     if let Some(p)=&current{if running(&package_dir(&store,&p.digest))?{return Err("Close the managed application before changing its version.".into());}}
-    if let Some(from)=input["automaticFrom"].as_str(){let p=current.as_ref().filter(|p|p.version==from).ok_or("Automatic update requires the same installed version.")?;verify(&package_dir(&store,&p.digest),p,deadline,false)?;}
+    if let Some(from)=input["automaticFrom"].as_str(){let p=current.as_ref().filter(|p|p.version==from).ok_or("Automatic update requires the same installed version.")?;verify(&package_dir(&store,&p.digest),p,deadline,true)?;}
     let retention=validate_retention(input.get("retention").and_then(Value::as_u64).map(|v|u8::try_from(v).unwrap_or(0)))?;
     let budget=validate_retention_budget(input.get("retentionBudgetGiB").and_then(Value::as_u64).map(|v|u16::try_from(v).unwrap_or(0)))?;
     cleanup(&root,&store,&mut m,deadline)?;

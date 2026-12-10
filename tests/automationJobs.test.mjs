@@ -19,3 +19,14 @@ test("missed-run policy, edits and interrupted claims",()=>{
   const recovered=recoverJobClaims(claim.jobs);assert.equal(recovered[0].lastRun.outcome,"interrupted");assert.equal(dueJobSlot(recovered[0],monday),undefined);
   assert.equal(normalizeJobs([{...jobs()[0],lastSlot:"invalid"}]).length,0);
 });
+
+test("a DST gap does not permanently shift the weekly wall-clock time",()=>{
+  const previous=process.env.TZ;
+  try{
+    process.env.TZ="America/New_York";
+    const sunday=new Date(2026,2,8,4,0,0).getTime();
+    const job={...jobs()[0],weekday:0,hour:2,minute:30};
+    const next=new Date(nextJobRun(job,sunday));
+    assert.equal(next.getDate(),15);assert.equal(next.getHours(),2);assert.equal(next.getMinutes(),30);
+  }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
+});

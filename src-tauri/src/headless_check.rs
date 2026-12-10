@@ -73,6 +73,13 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
             else{"update-available"};
         partial|=state=="unknown";
         row["version"]=json!(latest.unwrap_or_default());
+        if let Some(value)=installed.as_deref(){
+            row["lastKnownInstalledVersion"]=json!(value);
+            row["installedVersionSource"]=json!("detected");
+        }else{
+            row.as_object_mut().unwrap().remove("lastKnownInstalledVersion");
+            row.as_object_mut().unwrap().remove("installedVersionSource");
+        }
         row.as_object_mut().unwrap().remove("releaseTag");
         row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
         row["releaseCheckSucceeded"]=json!(true);

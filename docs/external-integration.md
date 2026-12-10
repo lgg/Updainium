@@ -1,6 +1,6 @@
 # External integration API v1
 
-The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables and the bundled portable marker file (updainium.portable) together. No administrator access, HTTP server or daemon is needed for catalog queries. macOS and Linux release packaging also produces a target-specific CLI ZIP; extract the executable, keep it executable, and set UPDAINIUM_GUI to the actual installed GUI executable for interactive commands if it is not adjacent. The GUI remains the sole installer and update manager.
+The Windows distribution includes the native console companion **updainium-cli.exe** beside Updainium.exe. Call it by absolute path (e.g. from Flow Launcher) or add its folder to PATH. For a portable copy, keep both executables and the bundled portable marker file (updainium.portable) together. No administrator access, HTTP server or daemon is needed for catalog queries. macOS and Linux release packaging also produces a target-specific CLI ZIP; extract the executable, keep it executable, and set UPDAINIUM_GUI to the actual installed GUI executable for interactive commands if it is not adjacent. The GUI remains the installer and update manager; the CLI also supports explicit native live checks.
 
 ## CLI
 ```powershell
@@ -11,6 +11,12 @@ The Windows distribution includes the native console companion **updainium-cli.e
 .\updainium-cli.exe status --json
 .\updainium-cli.exe history --json
 .\updainium-cli.exe history --id <catalog-id> --json
+.\updainium-cli.exe check --id <catalog-id> --json
+.\updainium-cli.exe check --favorites --json
+.\updainium-cli.exe check --all --json
+.\updainium-cli.exe update --id <catalog-id>
+.\updainium-cli.exe rollback --id <catalog-id>
+.\updainium-cli.exe open-folder --id <catalog-id>
 .\updainium-cli.exe open
 .\updainium-cli.exe library
 .\updainium-cli.exe add https://github.com/webtorrent/webtorrent-desktop
@@ -26,7 +32,7 @@ The Windows distribution includes the native console companion **updainium-cli.e
 
 install is an alias for add: it opens the form, never installs unattended. review --all opens the updates view, not Update All. launch and remove show a confirmation in the GUI; remove removes the catalog entry only. IDs are stable catalog IDs, not repository names or installed package IDs. Unknown IDs and invalid inputs do not mutate anything.
 
-Exit codes: 0 = success (interactive requests were handed to the OS, not necessarily completed in the GUI); 2 = invalid arguments; 3 = dispatch/registration failure; 4 = unreadable, corrupt or incompatible local catalog. Diagnostics go to stderr. Read-only verbs output JSON only, even when no catalog exists. capabilities returns apiVersion and supported verbs.
+Exit codes: 5 = partial live check; 6 = catalog writer busy (no changes made by this check); 0 = success (interactive requests were handed to the OS, not necessarily completed in the GUI); 2 = invalid arguments; 3 = dispatch/registration failure; 4 = unreadable, corrupt or incompatible local catalog. Diagnostics go to stderr. Read-only verbs output JSON only, even when no catalog exists. capabilities returns apiVersion and supported verbs.
 
 Set UPDAINIUM_GUI to an absolute executable path if the GUI is not adjacent to the CLI. This direct launch works even when no URI handler is registered. On Windows, register-protocol is an explicit per-user registration/repair command; it refuses existing unrelated or machine-wide associations. Installer-created associations are recognized when pointing to the same executable. On macOS/Linux registration is managed by the platform installer.
 
@@ -43,6 +49,9 @@ updainium://action/refresh
 updainium://action/review?id=CATALOG_ID
 updainium://action/launch?id=CATALOG_ID
 updainium://action/remove?id=CATALOG_ID
+updainium://action/update?id=CATALOG_ID
+updainium://action/rollback?id=CATALOG_ID
+updainium://action/open-folder?id=CATALOG_ID
 updainium://action/settings
 ```
 
@@ -117,3 +126,11 @@ Discovery reports platform support, executable availability, query capabilities 
 All explicit native CLI queries now honor the same persisted local opt-in as GUI queries. `managers` remains a local executable discovery query and does not run disabled managers. Disabled native integrations return an error before executing any subprocess.
 
 The `manager-resolve MANAGER SOURCE ID` command resolves incomplete search results on demand for supported enabled managers. Examples: `manager-resolve apt apt curl` and `manager-resolve homebrew formula git`. It returns exact architecture-qualified APT or tap-qualified Homebrew identities without changing the catalog or installing packages.
+
+## Live headless native checks and automation
+
+`check` is separate from cached `updates`: it selects catalog IDs (or favorites/all), queries explicitly enabled native managers through the existing adapters, validates exact installed/package-source identity, honors pin/skip, and persists the resulting observation in the same catalog. It never installs or launches the GUI. Repository-release entries are currently reported as unsupported/unknown in this command; they are checked by the GUI's release pipeline. Incomplete native inventory is unknown, not up-to-date. It returns partial (exit 5) for any such entry. The current headless check requires a closed GUI; both processes hold an exclusive OS-released catalog writer lease, and cached reads remain available. A config override cannot grant live execution permission.
+
+`update`, `rollback` and `open-folder` dispatch to the library, revalidate the tracked identity and use the normal review and confirmation flow. Folder/rollback are currently limited to managed portable installations; update also supports eligible native packages. These verbs do not grant background execution permission.
+
+The fork permits unattended same-major managed updates only with explicit global and device-local per-app authorization, a published and verified SHA-256, appropriate signature state, and an unchanged, non-running managed installation. Weekly internal jobs can opt into this permission, persist the claimed slot before execution and record completion or review/interruption. They operate while the library is running (including its tray window), not as a separate daemon. They and automatic-install consent are excluded from portable backup/sync. Native OS scheduling, shared direct-repository headless checks and additional external commands are remaining work, not claimed capabilities.
