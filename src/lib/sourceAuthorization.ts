@@ -30,8 +30,12 @@ export function revokeChangedBindings<T extends Catalog>(previous:Catalog,next:T
   if(!changed.size)return next;
   const plugins={...next.plugins};
   if(record(plugins.resumeSessions))plugins.resumeSessions=omitKeys(plugins.resumeSessions,changed);
-  if(record(plugins.automaticUpdates)&&record(plugins.automaticUpdates.apps)){
-    plugins.automaticUpdates={...plugins.automaticUpdates,apps:omitKeys(plugins.automaticUpdates.apps,changed)};
+  if(record(plugins.automaticUpdates)){
+    const automatic={...plugins.automaticUpdates};
+    for(const key of ["apps","appPolicies"]){
+      if(record(automatic[key]))automatic[key]=omitKeys(automatic[key],changed);
+    }
+    plugins.automaticUpdates=automatic;
   }
   if(Array.isArray(plugins.automationJobs)){
     plugins.automationJobs=plugins.automationJobs.filter(job=>!record(job)||typeof job.sourceId!=="string"||!changed.has(job.sourceId));

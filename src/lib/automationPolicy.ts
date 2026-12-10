@@ -1,0 +1,67 @@
+import {validSourceId} from "./sourceId.ts";
+
+export const automationModes=["on-discovery","window","manual"] as const;
+export type AutomationMode=typeof automationModes[number];
+export type AutomationPolicy={mode:AutomationMode;windowStart:string;windowEnd:string;requireAc:boolean};
+export type AutomationOverride=Partial<AutomationPolicy>;
+export const defaultAutomationPolicy:AutomationPolicy={mode:"on-discovery",windowStart:"22:00",windowEnd:"06:00",requireAc:false};
+const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+const time=(v:unknown):v is string=>typeof v==="string"&&/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(v)&&v.length===5;
+function parse(raw:unknown):AutomationOverride|undefined{
+  if(raw===undefined)return {};
+  if(!record(raw))return;
+  const out:AutomationOverride={};
+  for(const [key,value] of Object.entries(raw)){
+    if(key==="mode"&&automationModes.includes(value as AutomationMode))out.mode=value as AutomationMode;
+    else if(key==="windowStart"&&time(value))out.windowStart=value;
+    else if(key==="windowEnd"&&time(value))out.windowEnd=value;
+    else if(key==="requireAc"&&typeof value==="boolean")out.requireAc=value;
+    else return;
+  }
+  return out;
+}
+export function readAutomationOverride(raw:unknown,id?:string):AutomationOverride|undefined{
+  if(id!==undefined&&!validSourceId(id))return;
+  if(raw===undefined)return {};
+  if(!record(raw))return;
+  if(id===undefined)return parse(raw.policy);
+  if(raw.appPolicies===undefined)return {};
+  if(!record(raw.appPolicies))return;
+  return parse(Object.hasOwn(raw.appPolicies,id)?raw.appPolicies[id]:undefined);
+}
+export function effectiveAutomationPolicy(raw:unknown,id?:string):AutomationPolicy|undefined{
+  const global=readAutomationOverride(raw),local=id===undefined?{}:readAutomationOverride(raw,id);
+  if(!global||!local)return;
+  const base={...defaultAutomationPolicy,...global};
+  if(base.mode==="window"&&base.windowStart===base.windowEnd)return;
+  const result={...base,...local};
+  return result.mode==="window"&&result.windowStart===result.windowEnd?undefined:result;
+}
+export function automationTimeAllowed(raw:unknown,id:string,now=Date.now()):boolean{
+  const policy=effectiveAutomationPolicy(raw,id),date=new Date(now);
+  if(!policy||policy.mode==="manual"||!Number.isFinite(date.getTime()))return false;
+  if(policy.mode==="on-discovery")return true;
+  const at=date.getHours()*60+date.getMinutes();
+  const minutes=(value:string)=>Number(value.slice(0,2))*60+Number(value.slice(3));
+  const start=minutes(policy.windowStart),end=minutes(policy.windowEnd);
+  return start<end?at>=start&&at<end:at>=start||at<end;
+}
+export function windowRetryDue(raw:unknown,id:string,last:unknown,now=Date.now()):boolean{
+  return effectiveAutomationPolicy(raw,id)?.mode==="window"&&automationTimeAllowed(raw,id,now)&&
+    (last===undefined||typeof last==="number"&&Number.isFinite(last)&&now-last>=60*60*1000);
+}
+export function patchAutomationPolicy(raw:unknown,id:string|undefined,patch:AutomationOverride):Record<string,unknown>{
+  const checked=parse(patch);
+  if(!checked||id!==undefined&&!validSourceId(id))throw Error("Invalid automatic update policy.");
+  const old=record(raw)?raw:{};
+  const next={...old};
+  if(id===undefined)next.policy=checked;
+  else{
+    const apps=record(old.appPolicies)?{...old.appPolicies}:{};
+    delete apps[id];
+    if(Object.keys(checked).length)Object.defineProperty(apps,id,{value:checked,enumerable:true,writable:true,configurable:true});
+    next.appPolicies=apps;
+  }
+  if(!effectiveAutomationPolicy(next,id))throw Error("Invalid automatic update policy or empty time window.");
+  return next;
+}

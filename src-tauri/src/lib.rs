@@ -22,6 +22,7 @@ pub mod external_store;
 pub mod headless_check;
 pub mod automation_runner;
 mod automation_schedule;
+mod automation_policy;
 mod os_scheduler;
 mod version_semantics;
 mod release_native;
@@ -373,6 +374,7 @@ pub fn run() {
             fetch_release_metadata,
             release_native::select_builtin_release,
             automation_schedule::plan_weekly_job,
+            automation_policy::check_automatic_constraints,
             os_scheduler::os_scheduler_status,
             os_scheduler::os_scheduler_set,
             provider_http::fetch_provider_page,

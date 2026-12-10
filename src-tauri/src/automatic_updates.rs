@@ -43,7 +43,9 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let digest=crate::normalize_expected_sha256(Some(req.digest.into()))?.ok_or_else(refuse)?;
     let name=crate::verified_cache_name(url,asset,&digest,Some(req.id))?;
     if req.archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err(refuse());}
-    entry["allowUnsigned"].as_bool().ok_or_else(refuse)
+    let allow=entry["allowUnsigned"].as_bool().ok_or_else(refuse)?;
+    crate::automation_policy::authorize(config,req.id)?;
+    Ok(allow)
 }
 pub(crate) fn authorize(config:&Path,request:&Request<'_>)->Result<bool,String>{
     let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;

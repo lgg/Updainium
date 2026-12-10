@@ -2,6 +2,7 @@ import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
 import {isIgnored} from "./updateChannels.ts";
 import {isReleaseBlocked} from "./versionComparison.ts";
+import {automationTimeAllowed} from "./automationPolicy.ts";
 
 // Device-local consent is bound to the reviewed installation and selection policy.
 // Never serialize it into portable backups.
@@ -33,7 +34,7 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
 export {sameMajorUpgrade} from "./numericVersion.ts";
 import {sameMajorUpgrade} from "./numericVersion.ts";
 export function automaticCandidate(raw:unknown,source:TrackedSource,installed:string|null|undefined,os:string|undefined):boolean{
-  if(!lifecycleAllowed(source)||!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||source.pinnedVersion||(source.ignoredUntil!==undefined&&!Number.isFinite(Date.parse(source.ignoredUntil)))||isIgnored(source)||isReleaseBlocked(source)||source.releaseCheckSucceeded!==true||source.releasePrerelease||source.versionExtractionPattern||source.verificationStatus==="failed"||source.hashVerified===false||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256)||!sameMajorUpgrade(installed,source.version))return false;
+  if(!lifecycleAllowed(source)||!record(raw)||raw.enabled!==true||!automationTimeAllowed(raw,source.id)||!automaticConsent(raw,source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||source.pinnedVersion||(source.ignoredUntil!==undefined&&!Number.isFinite(Date.parse(source.ignoredUntil)))||isIgnored(source)||isReleaseBlocked(source)||source.releaseCheckSucceeded!==true||source.releasePrerelease||source.versionExtractionPattern||source.verificationStatus==="failed"||source.hashVerified===false||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256)||!sameMajorUpgrade(installed,source.version))return false;
   const formats=os==="windows"?(source.assetExtension===".exe"&&source.portableExecutable?/\.exe$/i:/\.zip$/i):os==="linux"?/\.(zip|appimage|tar\.gz)$/i:os==="macos"?/\.(zip|dmg)$/i:null;
   return !!formats&&formats.test(source.assetName);
 }

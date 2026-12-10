@@ -75,7 +75,11 @@ export function removeTrackedSource(current:Settings,id:string,expectedUrl:strin
   plugins.libraryOrganization=normalizeOrganization(plugins.libraryOrganization,sources.map(item=>item.id));
   if(record(plugins.resumeSessions)){const sessions={...plugins.resumeSessions};delete sessions[id];plugins.resumeSessions=sessions;}
   if(Array.isArray(plugins.automationJobs))plugins.automationJobs=plugins.automationJobs.filter(job=>!record(job)||job.sourceId!==id);
-  if(record(plugins.automaticUpdates)&&record(plugins.automaticUpdates.apps)){const apps={...plugins.automaticUpdates.apps};delete apps[id];plugins.automaticUpdates={...plugins.automaticUpdates,apps};}
+  if(record(plugins.automaticUpdates)){
+    const automatic={...plugins.automaticUpdates};
+    for(const key of ["apps","appPolicies"]){if(record(automatic[key])){const values={...automatic[key]};delete values[id];automatic[key]=values;}}
+    plugins.automaticUpdates=automatic;
+  }
   if(record(plugins.updateChecks)){
     const checks={...plugins.updateChecks};
     for(const key of ["apps","attempts","notified"]){
