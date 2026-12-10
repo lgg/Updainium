@@ -11,5 +11,5 @@ test("an exact durable attempt is finalized without duplicating history",()=>{
 });
 test("lost, ambiguous or rebound attempt cannot be reported as completed",()=>{
  for(const entries of [[],[pending,pending],[{...pending,outcome:"completed"}]])assert.throws(()=>finishHistoryAttempt(entries,"attempt",final));
- for(const changed of [{...final,sourceId:"other"},{...final,sourceRef:"github.com/a/c"},{...final,operation:"uninstall"},{...final,from:"3"}])assert.throws(()=>finishHistoryAttempt([pending],"attempt",changed));
+ for(const changed of [{...final,sourceId:"other"},{...final,sourceRef:"github.com/a/c"},{...final,operation:"uninstall"},{...final,from:"3"},{...final,to:"3"}])assert.throws(()=>finishHistoryAttempt([pending],"attempt",changed));
 });

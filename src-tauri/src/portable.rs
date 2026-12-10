@@ -749,27 +749,55 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
     }
 }
 
+fn reviewed_version(value:&serde_json::Value)->Result<Option<&str>,String>{
+    let obj=value.as_object().filter(|o|o.len()==1).ok_or("Invalid installed-version review.")?;
+    match obj.get("version"){
+        Some(serde_json::Value::Null)=>Ok(None),
+        Some(serde_json::Value::String(version)) if !version.trim().is_empty()&&version.len()<=1024&&!version.chars().any(char::is_control)=>Ok(Some(version)),
+        _=>Err("Invalid installed-version review.".into()),
+    }
+}
+fn require_rollback_review(state:&PortableState,expected:Option<&str>,snapshot:&str,target:&str)->Result<(),String>{
+    if state.version.as_deref()!=expected||snapshot.is_empty()||target.trim().is_empty()||
+        state.snapshots.iter().filter(|item|item.id==snapshot).count()!=1||
+        !state.snapshots.iter().any(|item|item.id==snapshot&&item.version==target){
+        return Err("Installed version or rollback snapshot changed; review again.".into());
+    }
+    Ok(())
+}
 #[tauri::command]
-pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, snapshot_id: Option<String>, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
+pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, snapshot_id: String, expected_current:serde_json::Value,expected_target:String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
-        run(serde_json::json!({
+        let expected=reviewed_version(&expected_current)?;
+        let lock=directory_lock(&directory)?;
+        let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
+        let state=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
+        require_rollback_review(&state,expected,&snapshot_id,&expected_target)?;
+        crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
+        run_locked(serde_json::json!({
             "operation": "rollback", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "snapshotId": snapshot_id, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?
         }))
     }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
+pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, expected_version:String,retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
-        run(serde_json::json!({
+        if expected_version.trim().is_empty()||expected_version.len()>1024||expected_version.chars().any(char::is_control){return Err("Invalid installed-version review.".into());}
+        let lock=directory_lock(&directory)?;
+        let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
+        let state=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
+        if state.version.as_deref()!=Some(expected_version.as_str()){return Err("Installed version changed; review uninstall again.".into());}
+        crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
+        run_locked(serde_json::json!({
             "operation": "uninstall", "directory": directory, "sourceId": source_id, "sourceUrl": source_url, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?
         }))
     }).await.map_err(|e| e.to_string())?
@@ -894,5 +922,26 @@ mod automatic_readiness_tests{
         assert!(require_stopped_version(&state(None),"1").is_err());
         assert!(require_stopped_version(&state(Some(true)),"1").is_err());
         assert!(require_stopped_version(&state(Some(false)),"2").is_err());
+    }
+}
+
+#[cfg(test)]mod reviewed_lifecycle_tests{
+    use super::*;
+    #[test]fn rollback_requires_exact_current_observation_and_unique_snapshot(){
+        let mut state=PortableState{version:Some("2".into()),executable:Some("app".into()),rollback:true,snapshots:vec![RollbackSnapshot{id:"snap".into(),version:"1".into()}],is_self:None,running:None,process_ids:vec![],cleanup_pending:None};
+        assert!(require_rollback_review(&state,Some("2"),"snap","1").is_ok());
+        assert!(require_rollback_review(&state,Some("3"),"snap","1").is_err());
+        assert!(require_rollback_review(&state,Some("2"),"snap","0").is_err());
+        assert!(require_rollback_review(&state,Some("2"),"other","1").is_err());
+        state.version=None;state.executable=None;
+        assert!(require_rollback_review(&state,None,"snap","1").is_ok());
+        state.snapshots.push(RollbackSnapshot{id:"snap".into(),version:"1".into()});
+        assert!(require_rollback_review(&state,None,"snap","1").is_err());
+    }
+    #[test]fn expected_absence_must_be_explicit(){
+        use serde_json::json;
+        assert_eq!(reviewed_version(&json!({"version":null})).unwrap(),None);
+        assert_eq!(reviewed_version(&json!({"version":"v1"})).unwrap(),Some("v1"));
+        for value in [json!({}),json!(null),json!({"version":false}),json!({"version":" "}),json!({"version":"v1","other":1})]{assert!(reviewed_version(&value).is_err());}
     }
 }

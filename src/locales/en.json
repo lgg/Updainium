@@ -77,7 +77,8 @@
     "macManaged": "Managed signed application bundle",
     "bundlePath": "Exact relative .app bundle path",
     "bundleRequired": "Enter the exact .app bundle path relative to the ZIP or disk image root.",
-    "macHint": "Choose a native-architecture signed .app from a ZIP or single-volume DMG. Bundles requiring links or unsupported special metadata are rejected. Signature and Gatekeeper assessment must pass. Custom launch environments are unavailable."
+    "macHint": "Choose a native-architecture signed .app from a ZIP or single-volume DMG. Bundles requiring links or unsupported special metadata are rejected. Signature and Gatekeeper assessment must pass. Custom launch environments are unavailable.",
+    "rollbackExactConfirm": "Roll back the managed installation from {from} to {to}? User data is preserved; changed or unavailable snapshots require another review."
   },
   "app": {
     "name": "Updainium",
@@ -254,7 +255,8 @@
     "batchDeleteConfirm": "Delete {count} selected app(s)?",
     "continue": "Continue",
     "removeConfirmMessage": "{name}",
-    "removeConfirmTitle": "{name}"
+    "removeConfirmTitle": "{name}",
+    "uninstallExactConfirm": "Uninstall {appName} ({version})? The tracked catalog entry will remain."
   },
   "errors": {
     "invalidUrl": "Enter a valid HTTPS repository URL.",

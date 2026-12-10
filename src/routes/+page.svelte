@@ -1861,20 +1861,21 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function rollbackPortable(source: TrackedSource, snapshotId = "previous"): Promise<void> {
-    if (!lifecycleAllowed(source)||!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
-    if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
+  async function rollbackPortable(source: TrackedSource, snapshotId: string): Promise<void> {
+    if (!lifecycleAllowed(source)||!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()||weeklyRunning||scheduledCheckRunning||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id)) return;
+    const from=installedVersions[source.id],target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
+    if(from===undefined||!target)return;
+    const binding=executionBinding(source);
+    if (!(await requestConfirm(t("portable.rollbackExactConfirm",{from:from??"—",to:target}), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
     const current=sources.find(item=>item.id===source.id);
-    if(anyOperationInFlight()||!current||!lifecycleAllowed(current)||!installedSourceIsCurrent(source))return;
-    const from=installedVersionForComparison(source);
-    const target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
-    if(!from||!target||installedCheckErrors.includes(source.id))return;
+    if(anyOperationInFlight()||weeklyRunning||scheduledCheckRunning||!current||!lifecycleAllowed(current)||executionBinding(current)!==binding||installedVersions[source.id]!==from||
+      installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version!==target)return;
     downloading = source.id;
     let attemptId:string|undefined;
     try {
       const result=await operationCoordinator.run(source.id,"rollback",async()=>{
         attemptId=await beginOperationAttempt(source,"rollback",from,target);
-        return invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId, retention:getSettings().portableRollbackRetention ?? 1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 });
+        return invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId,expectedCurrent:{version:from},expectedTarget:target, retention:getSettings().portableRollbackRetention ?? 1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 });
       });
       await checkInstalled(source);
       const confirmed=result.version===target&&!!result.executable&&installedVersions[source.id]===target&&!installedCheckErrors.includes(source.id);
@@ -2725,11 +2726,12 @@ const downloadStatusLabel = $derived(
   async function uninstallApp(source: TrackedSource): Promise<void> {
     if (!canUninstall(source)) return;
     const appName = source.repo.split("/").at(-1) ?? source.repo;
-    if (!(await requestConfirm(t("dialogs.uninstallConfirm", { appName }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
+    const from=installedVersions[source.id],binding=executionBinding(source);
+    if(typeof from!=="string"||!from.trim()||weeklyRunning||scheduledCheckRunning)return;
+    if (!(await requestConfirm(t("dialogs.uninstallExactConfirm", { appName,version:from }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
     const current=sources.find(item=>item.id===source.id);
-    if(!current||!installedSourceIsCurrent(source)||!canUninstall(current))return;
+    if(!current||executionBinding(current)!==binding||installedVersions[source.id]!==from||weeklyRunning||scheduledCheckRunning||!canUninstall(current))return;
     source=current;
-    const from=installedVersionForComparison(source);
     uninstalling = source.id;
     installWatches.delete(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
@@ -2738,7 +2740,7 @@ const downloadStatusLabel = $derived(
       await revokeResumeSession(source.id);
       await operationCoordinator.run(source.id,"uninstall",async()=>{
         attemptId=await beginOperationAttempt(source,"uninstall",from);
-        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier });
+        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,expectedVersion:from,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier });
       });
       sources = sources.map((item) =>
         item.id === source.id
