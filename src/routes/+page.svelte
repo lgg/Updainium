@@ -26,6 +26,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
   import PortableAdoption from "#lib/PortableAdoption.svelte";
+  import PortableMove from "#lib/PortableMove.svelte";
   import type {AdoptionPreview} from "#lib/portableAdoption";
   import ShortcutManager from "#lib/ShortcutManager.svelte";
   import {type ExistingInstallation} from "#lib/installationLink";
@@ -2042,6 +2043,23 @@ const downloadStatusLabel = $derived(
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
 
+  async function relocatePortable(source:TrackedSource,destination:string):Promise<void>{
+    if(!source.portableDirectory||platform?.os!=="windows"||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+    const directory=source.portableDirectory;
+    await withCatalogMutation(async()=>{
+      const result=await invoke<PortableState>("portable_relocate",{sourceId:source.id,sourceUrl:source.url,directory,destination});
+      if(!result.version||!result.executable)throw Error(t("relocation.changed"));
+      try{await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&item.url===source.url&&item.portableDirectory===directory))throw Error(t("relocation.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item)};
+      });}catch(e){throw Error(t("relocation.reconcile",{destination,error:messageOf(e)}));}
+      sources=sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+      showSnackbar(t("relocation.completed",{directory}),10000);
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
+  }
+
   async function adoptPortable(source:TrackedSource,preview:AdoptionPreview,executable:string,requestId:string):Promise<void>{
     if(!source.trackingOnly||source.appIdentifier||platform?.os!=="windows"||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
     await withCatalogMutation(async()=>{
@@ -3098,6 +3116,7 @@ const downloadStatusLabel = $derived(
 </script>
 
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
+          {#if platform?.os==="windows"&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} beforeAction={()=>persistSources(true)}/>{/key}
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} beforePreview={()=>persistSources(true)} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}

@@ -316,6 +316,47 @@ pub async fn portable_validate_root(directory: String) -> Result<String, String>
 }
 
 #[tauri::command]
+pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,destination:String)->Result<PortableState,String>{
+    #[cfg(windows)]{
+        tauri::async_runtime::spawn_blocking(move||{
+            use tauri::Manager;
+            use std::{path::{Path,Component},fs};
+            if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
+            crate::external::repository_url(&source_url)?;
+            ensure_not_current_directory(&directory)?;ensure_not_current_directory(&destination)?;
+            let source=checked_folder(&directory)?;
+            let target=Path::new(&destination);
+            let parent=target.parent().ok_or("Select an app-specific destination.")?;
+            checked_folder(parent.to_str().ok_or("Invalid parent path.")?)?;
+            crate::storage::fixed_drive(&source)?;crate::storage::fixed_drive(target)?;
+            if target.file_name().is_none()||target.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid destination.".into());}
+            for p in target.components().filter_map(|c|if let Component::Normal(v)=c{Some(v.to_string_lossy())}else{None}){
+                if p.to_ascii_lowercase().starts_with(".updainium-")||p.ends_with(['.',' '])||p.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c)){return Err("Unsafe destination component.".into());}
+            }
+            let key=|s:&Path|s.to_string_lossy().replace('/',"\\").trim_end_matches('\\').to_lowercase();
+            let a=key(&source);let b=key(target);
+            let overlaps=|a:&str,b:&str|a==b||a.starts_with(&(b.to_owned()+"\\"))||b.starts_with(&(a.to_owned()+"\\"));
+            if overlaps(&a,&b){return Err("Relocation paths overlap.".into());}
+            for v in ["SystemRoot","ProgramFiles","ProgramFiles(x86)","ProgramData","USERPROFILE","APPDATA","LOCALAPPDATA"]{
+                if let Some(raw)=std::env::var_os(v){let root=key(Path::new(&raw));if b==root||root.starts_with(&(b.clone()+"\\"))||matches!(v,"SystemRoot"|"ProgramFiles"|"ProgramFiles(x86)"|"ProgramData")&&b.starts_with(&(root+"\\")){return Err("Destination overlaps a system or shared directory.".into());}}
+            }
+            for ancestor in target.ancestors().skip(1){if fs::symlink_metadata(ancestor.join(".updainium-portable.json")).is_ok(){return Err("Destination is nested inside a managed application.".into());}}
+            let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+            let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+            let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+            let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
+            let matches:Vec<_>=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str())).collect();
+            if matches.len()!=1||matches[0]["url"].as_str()!=Some(source_url.as_str())||matches[0]["portableDirectory"].as_str()!=Some(directory.as_str()){return Err("Saved installation identity changed.".into());}
+            if rows.iter().filter(|row|row["id"].as_str()!=Some(source_id.as_str())).filter_map(|row|row["portableDirectory"].as_str()).any(|p|overlaps(&key(Path::new(p)),&b)){return Err("Destination overlaps another tracked installation.".into());}
+            let src_lock=directory_lock(&directory)?;let dst_lock=directory_lock(&destination)?;
+            let _src=src_lock.try_lock().map_err(|_|"Source is busy.")?;let _dst=dst_lock.try_lock().map_err(|_|"Destination is busy.")?;
+            run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
+        }).await.map_err(|_|"Relocation worker failed.".to_owned())?
+    }
+    #[cfg(not(windows))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is currently available for Windows ZIP installations only.".into())}
+}
+
+#[tauri::command]
 pub async fn portable_open_folder(directory: String, source_id: String, source_url: String) -> Result<(), String> {
     #[cfg(windows)]
     {

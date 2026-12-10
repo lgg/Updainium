@@ -1173,5 +1173,17 @@
     "confirm": "Adopt version {version} at {directory}? Only {owned} exactly matching package files will become managed. {extra} extra files remain user data. Close the application first.",
     "changed": "The installation or catalog source changed; review again.",
     "reconcile": "The ownership manifest was written at {directory}, but catalog save failed. No package files were changed. Reattach this existing managed folder for the same repository. {error}"
+  },
+  "relocation": {
+    "title": "Relocate managed portable app",
+    "hint": "Copy the active installation, retained versions and protected recovery trees to a new local fixed-drive folder, verify every file, then switch the catalog path. Original copies are retained for recovery. Close the app first.",
+    "destination": "New installation folder",
+    "choose": "Choose destination parent",
+    "apply": "Verify and switch location",
+    "working": "Copying and verifying installation trees…",
+    "confirm": "Copy and verify {from} → {to}, then switch the tracked installation? Original files are retained. The app must be closed; the destination must be new or belong to an interrupted identical relocation.",
+    "changed": "Installation or destination changed; review again.",
+    "reconcile": "Verified copies were created at {destination}, but saving the catalog failed. Original files remain available. Retry the same destination without changing the source. {error}",
+    "completed": "Catalog location switched. Original recovery copies remain at {directory}."
   }
 }

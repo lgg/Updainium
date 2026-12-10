@@ -384,6 +384,150 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     [IO.File]::Delete($journalPath)
     [IO.Directory]::Delete($txn)
 }
+function Move-Hash([string]$path) {
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+        $buffer=New-Object byte[] 65536
+        while (($n=$stream.Read($buffer,0,$buffer.Length)) -gt 0) {
+            if ($moveClock.Elapsed.TotalSeconds -gt 180) { Fail 'Relocation time limit exceeded.' }
+            $null=$sha.TransformBlock($buffer,0,$n,$buffer,0)
+        }
+        $null=$sha.TransformFinalBlock($buffer,0,0)
+        [BitConverter]::ToString($sha.Hash).Replace('-','')
+    } finally {$stream.Dispose();$sha.Dispose()}
+}
+function Move-TextHash([string]$text) {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','')}finally{$sha.Dispose()}
+}
+function Move-Inventory([string]$folder) {
+    $stack=New-Object 'System.Collections.Generic.Stack[string]'
+    $stack.Push($folder);$count=0;$bytes=0L
+    while($stack.Count){
+        $dir=$stack.Pop();Check-Ancestors $dir
+        foreach($path in [IO.Directory]::EnumerateFileSystemEntries($dir)){
+            $count++
+            if($count -gt 100000 -or $moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Relocation inventory budget exceeded.'}
+            $item=Check-Item $path
+            if(!$item){Fail 'File disappeared during relocation.'}
+            $rel=Rel $folder $item.FullName
+            foreach($part in $rel.Split('\')){Check-Name $part}
+            if($rel.Length -gt 4096 -or $rel.Split('\').Count -gt 32){Fail 'Relocation path budget exceeded.'}
+            if($item.PSIsContainer){
+                if($item.Name -like '.updainium-*'){Fail 'Nested managed work directory.'}
+                $stack.Push($item.FullName)
+                [PSCustomObject]@{path=$rel;kind='directory';bytes=0L;hash=''}
+            }else{
+                $bytes += [long]$item.Length
+                if($bytes -gt 16GB){Fail 'Relocation size budget exceeded.'}
+                $streams=@(Get-Item -LiteralPath $item.FullName -Stream * | Where-Object {$_.Stream -ne ':$DATA' -and $_.Stream -ne '$DATA'})
+                if($streams.Count){Fail "Alternate data streams require manual relocation: $rel"}
+                [PSCustomObject]@{path=$rel;kind='file';bytes=[long]$item.Length;hash=(Move-Hash $item.FullName)}
+            }
+        }
+    }
+}
+function Move-Json($value){ConvertTo-Json -InputObject $value -Depth 10 -Compress}
+function Move-Verify([string]$folder,$item){
+    $actual=@(Move-Inventory $folder)
+    if($actual.Count -ne $item.entries.Count){Fail 'Relocation tree contains missing or unexpected entries.'}
+    $expected=@{};foreach($e in $item.entries){$expected[$e.path]=$e}
+    foreach($e in $actual){
+        if(!$expected.ContainsKey($e.path) -or $expected[$e.path].kind -ne $e.kind){Fail 'Relocation tree layout changed.'}
+        $hash=if($e.path -ieq $marker){Move-TextHash $item.manifest}else{$expected[$e.path].hash}
+        if($e.kind -eq 'file' -and $hash -cne $e.hash){Fail "Relocation verification failed: $($e.path)"}
+    }
+}
+function Move-Stage([string]$folder,$item){
+    if(!(Check-Item $folder)){[IO.Directory]::CreateDirectory($folder)|Out-Null}
+    Check-Ancestors $folder
+    foreach($e in $item.entries){
+        if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Relocation time limit exceeded.'}
+        $target=Join-Path $folder $e.path
+        if($e.kind -eq 'directory'){[IO.Directory]::CreateDirectory($target)|Out-Null;Check-Ancestors $target;continue}
+        Check-Ancestors ([IO.Path]::GetDirectoryName($target))
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))|Out-Null
+        if(!(Check-Item $target)){
+            if($e.path -ieq $marker){
+                $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                try{$data=[Text.UTF8Encoding]::new($false).GetBytes($item.manifest);$stream.Write($data,0,$data.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+            }else{[IO.File]::Copy((Join-Path $item.from $e.path),$target,$false)}
+        }
+        $hash=if($e.path -ieq $marker){Move-TextHash $item.manifest}else{$e.hash}
+        if((Move-Hash $target) -cne $hash){Fail 'Staged copy is incomplete or modified. Original files are retained.'}
+    }
+    Move-Verify $folder $item
+}
+function Move-Managed([string]$root,[string]$backup,$old){
+    if(!$old -or !$old.version){Fail 'No installed portable version to relocate.'}
+    $moveClock=[Diagnostics.Stopwatch]::StartNew()
+    $dest=[IO.Path]::GetFullPath([string]$inputData.destination).TrimEnd('\')
+    $destParent=[IO.Path]::GetDirectoryName($dest)
+    if($dest -ieq $root -or $dest.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -or $root.StartsWith($dest+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Relocation paths overlap.'}
+    Check-Ancestors $destParent
+    if(!(Check-Item $destParent)){Fail 'Destination parent must exist.'}
+    $destKey=Move-TextHash $dest.ToUpperInvariant()
+    $destMutex=[Threading.Mutex]::new($false,"Local\UpdainiumPortable-$destKey")
+    $destLocked=$false
+    try{
+        try{$destLocked=$destMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$destLocked=$true}
+        if(!$destLocked){Fail 'Destination is busy.'}
+        Assert-Stopped $root
+        $plan=@(@{from=$root;target=$dest})
+        if(Check-Item $backup){$plan+=@{from=$backup;target=(Join-Path $destParent ('.updainium-previous-'+$destKey))}}
+        foreach($snapshot in @(Snapshot-List)){$plan+=@{from=$snapshot.path;target=(Join-Path $destParent ('.updainium-snapshot-'+$destKey+'-'+$snapshot.id))}}
+        foreach($entry in @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name.StartsWith(('.updainium-preserved-'+$key+'-'),[StringComparison]::OrdinalIgnoreCase)})){
+            $suffix=$entry.Name.Substring(('.updainium-preserved-'+$key+'-').Length)
+            if($suffix -notmatch '^[0-9]{19}-[a-f0-9]{32}$'){Fail 'Unrecognized recovery directory.'}
+            $plan+=@{from=$entry.FullName;target=(Join-Path $destParent ('.updainium-preserved-'+$destKey+'-'+$suffix))}
+        }
+        if($plan.Count -gt 32){Fail 'Too many recovery copies.'}
+        $stage=Join-Path $destParent ('.updainium-move-'+$destKey)
+        $planned=@();$total=0L;$count=0
+        for($i=0;$i -lt $plan.Count;$i++){
+            $item=$plan[$i];$manifest=Read-Manifest $item.from
+            if(!$manifest){Fail 'Relocation ownership is not confirmed.'}
+            $entries=@(Move-Inventory $item.from|Sort-Object path)
+            $count+=$entries.Count;foreach($e in $entries){$total+=[long]$e.bytes}
+            if($count -gt 100000 -or $total -gt 16GB){Fail 'Combined relocation budget exceeded.'}
+            $manifest|Add-Member -NotePropertyName directoryKey -NotePropertyValue $destKey -Force
+            $planned+= [PSCustomObject]@{from=$item.from;target=$item.target;entries=$entries;manifest=(Move-Json $manifest);index=$i}
+        }
+        $revision=Move-TextHash (Move-Json $planned)
+        $journal=Join-Path $stage 'plan.json'
+        if(!(Check-Item $stage)){
+            foreach($item in $planned){if(Check-Item $item.target){Fail 'Destination or recovery path already exists.'}}
+            $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($dest))
+            if($drive.DriveType -ne 'Fixed' -or $drive.AvailableFreeSpace -lt ($total+16MB)){Fail 'Insufficient free space on fixed drive.'}
+            [IO.Directory]::CreateDirectory($stage)|Out-Null
+            $record=Move-Json @{schema=1;source=$root;destination=$dest;id=$inputData.sourceId;url=$inputData.sourceUrl;revision=$revision}
+            $stream=[IO.File]::Open($journal,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{$data=[Text.UTF8Encoding]::new($false).GetBytes($record);$stream.Write($data,0,$data.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+        }else{
+            Check-Ancestors $stage;$file=Check-Item $journal
+            if(!$file -or $file.PSIsContainer -or $file.Length -gt 16384){Fail 'Incomplete relocation journal; original is retained.'}
+            $record=Get-Content -LiteralPath $journal -Raw -Encoding UTF8|ConvertFrom-Json
+            if($record.schema -ne 1 -or $record.source -cne $root -or $record.destination -cne $dest -or $record.id -cne $inputData.sourceId -or $record.url -cne $inputData.sourceUrl -or $record.revision -cne $revision){Fail 'Relocation plan changed; original and staged files are retained.'}
+        }
+        foreach($item in $planned){
+            $part=Join-Path $stage ('tree-'+$item.index)
+            if(Check-Item $item.target){if(Check-Item $part){Fail 'Ambiguous staged and promoted trees.'};Move-Verify $item.target $item}
+            else{Move-Stage $part $item}
+        }
+        Assert-Stopped $root
+        foreach($item in $planned){
+            $again=@(Move-Inventory $item.from|Sort-Object path)
+            if((Move-Json $again) -cne (Move-Json $item.entries)){Fail 'Original files changed; catalog switch refused.'}
+        }
+        foreach($item in $planned){
+            $part=Join-Path $stage ('tree-'+$item.index)
+            if(Check-Item $part){[IO.Directory]::Move($part,$item.target)}
+            Move-Verify $item.target $item
+        }
+        return @{version=[string]$old.version;executable=(Join-Path $dest (Relative-Path $old.executable));rollback=[bool]($plan.Count -gt 1)}
+    }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}
+}
 function Prepare-Launch([string]$root, [string]$backup) {
     $state = State $root $backup
     if (!$state.executable) { Fail 'Portable executable is missing. Reinstall the package to repair it.' }
@@ -438,6 +582,7 @@ try {
         $previous = Read-Manifest $backup
         if ($inputData.operation -eq 'status') { State $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
+        if ($inputData.operation -eq 'relocate') { Move-Managed $root $backup $old | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }
         Assert-Stopped $root
         if ($inputData.repair -and ($inputData.operation -ne 'install' -or !$old -or !$old.version -or $old.version -cne $inputData.version)) { Fail 'Repair requires the exact installed version.' }
