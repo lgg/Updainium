@@ -306,7 +306,7 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
   const incoming = safePreferences(backup.settings.plugins, backup.sources.map(source => source.id));
   const result = { ...current };
   // Replacing a catalog must not resurrect device-local unattended consent.
-  if(mode==="replace"){delete result.automaticUpdates;delete result.automationJobs;}
+  if(mode==="replace"){delete result.automaticUpdates;delete result.automationJobs;delete result.resumeSessions;}
   for (const key of ["favorites", "pinned"]) {
     if (!Array.isArray(incoming[key])) {
       if(Array.isArray(current[key]))result[key]=current[key].filter(id=>typeof id==="string"&&idSet.has(id));

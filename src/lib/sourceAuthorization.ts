@@ -29,6 +29,7 @@ export function revokeChangedBindings<T extends Catalog>(previous:Catalog,next:T
   for(const id of nextBindings.keys())if(!old.has(id))changed.add(id);
   if(!changed.size)return next;
   const plugins={...next.plugins};
+  if(record(plugins.resumeSessions))plugins.resumeSessions=omitKeys(plugins.resumeSessions,changed);
   if(record(plugins.automaticUpdates)&&record(plugins.automaticUpdates.apps)){
     plugins.automaticUpdates={...plugins.automaticUpdates,apps:omitKeys(plugins.automaticUpdates.apps,changed)};
   }

@@ -4,18 +4,20 @@ import {executionBinding,revokeChangedBindings} from "./sourceAuthorization.ts";
 import type {TrackedSource} from "./catalog.ts";
 const source:TrackedSource={id:"app",repo:"a/b",url:"https://github.com/a/b",portableDirectory:"C:/App",version:"1",assetName:"",assetUrl:"",checkedAt:"",error:""};
 const other={...source,id:"other",url:"https://github.com/a/other"};
-const plugins={automaticUpdates:{enabled:true,apps:{app:{binding:"old"},other:{binding:"other"}}},automationJobs:[{sourceId:"app"},{sourceId:"other"}],updateChecks:{attempts:{app:1,other:2},notified:{app:"1",other:"2"},apps:{app:{notify:false}}},libraryOrganization:{categories:["Tools"]},favorites:["app"]};
+const plugins={resumeSessions:{app:{targetVersion:"2"},other:{targetVersion:"2"}},automaticUpdates:{enabled:true,apps:{app:{binding:"old"},other:{binding:"other"}}},automationJobs:[{sourceId:"app"},{sourceId:"other"}],updateChecks:{attempts:{app:1,other:2},notified:{app:"1",other:"2"},apps:{app:{notify:false}}},libraryOrganization:{categories:["Tools"]},favorites:["app"]};
 test("changing a bound route revokes consent, jobs and stale observations atomically",()=>{
  const previous={sources:[source,other],plugins};
  const next=revokeChangedBindings(previous,{...previous,sources:[{...source,portableDirectory:"D:/App"},other]});
  assert.deepEqual(next.plugins.automaticUpdates.apps,{other:{binding:"other"}});
  assert.deepEqual(next.plugins.automationJobs,[{sourceId:"other"}]);
+ assert.deepEqual(next.plugins.resumeSessions,{other:{targetVersion:"2"}});
  assert.deepEqual(next.plugins.updateChecks.attempts,{other:2});
  assert.deepEqual(next.plugins.updateChecks.notified,{other:"2"});
  assert.deepEqual(next.plugins.updateChecks.apps,plugins.updateChecks.apps);
  assert.deepEqual(next.plugins.favorites,["app"]);assert.deepEqual(next.plugins.libraryOrganization,plugins.libraryOrganization);
  const reverted=revokeChangedBindings(next,{...next,sources:previous.sources});
  assert.deepEqual(reverted.plugins.automaticUpdates.apps,{other:{binding:"other"}});
+ assert.deepEqual(reverted.plugins.resumeSessions,{other:{targetVersion:"2"}});
  assert.deepEqual(previous.plugins,plugins);
 });
 test("status-only refresh does not revoke authorization; all route and policy changes do",()=>{

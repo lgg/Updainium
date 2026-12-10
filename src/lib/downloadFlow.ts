@@ -29,8 +29,8 @@ export type DownloadDependencies = {
   verifyArtifact?: (source:TrackedSource,path:string,digest:string,historical:boolean)=>Promise<void>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
-  saveResumeSession?: (source: TrackedSource, session: ResumeSession) => void;
-  deleteResumeSession?: (sourceId: string) => void;
+  saveResumeSession?: (source: TrackedSource, session: ResumeSession) => void|Promise<void>;
+  deleteResumeSession?: (sourceId: string) => void|Promise<void>;
   now?: () => number;
   portableRetention?: () => number;
   portableRetentionBudget?:()=>number;
@@ -87,12 +87,13 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
 
   async function prepareUpdateSession(source: TrackedSource): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
     const appName = appNameFor(source);
+    if (!source.appIdentifier) return { ok: true, session: null };
     const baseSession = {
+      sourceUrl:source.url,appIdentifier:source.appIdentifier,
       wasRunning: false,
       targetVersion: source.normalizedVersion ?? source.version,
       savedAt: (dependencies.now ?? (() => Date.now()))(),
     };
-    if (!source.appIdentifier) return { ok: true, session: null };
     try {
       const state = await dependencies.invoke<{
         running: boolean;
@@ -146,7 +147,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     try {
       return await operationCoordinator.run(source.id,kind,async()=>{
         const result=await executeDownload(source,options);
-        if(!result.ok) dependencies.deleteResumeSession?.(source.id);
+        if(!result.ok) await dependencies.deleteResumeSession?.(source.id);
         // Keep the application operation reserved until its outcome is recorded.
         try { await dependencies.onOutcome?.(source,kind,from,result); }
         catch(error) { console.error("Could not record operation outcome",error instanceof Error?error.name:"Error"); }
@@ -191,7 +192,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       verificationStatus: source.verificationStatus,
       signatureStatus: source.signatureStatus,
     };
-    dependencies.deleteResumeSession?.(source.id);
+    await dependencies.deleteResumeSession?.(source.id);
 
 
     dependencies.onProgress?.({
@@ -286,7 +287,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               return { source: { ...working, error: prepared.message }, ok: false, error: prepared.message };
             }
             if (prepared.session) {
-              dependencies.saveResumeSession?.(working, prepared.session);
+              await dependencies.saveResumeSession?.(working, prepared.session);
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

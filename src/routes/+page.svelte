@@ -29,7 +29,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {executionBinding} from "#lib/sourceAuthorization";
   import NativePackagePanel from "#lib/NativePackagePanel.svelte";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
-  import {parseResumeSessions, type ResumeSession} from "#lib/resumeSessions";
+  import {parseResumeSessions,resumeMatches, type ResumeSession} from "#lib/resumeSessions";
   import {observeNativePackage} from "#lib/nativeObservation";
   import {reviewNativeAction,reviewNativeInstallOrUpdate,type NativeActionReview,type NativeObservationState} from "#lib/nativeActionReview";
   import {SourceChecks} from "#lib/sourceChecks";
@@ -84,7 +84,6 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     received: number;
     total: number | null;
   };
-  const resumeStorageKey = "updainium.resume.v1";
   const architectures: { value: Architecture; label: string }[] = [
     { value: "auto", label: t("addApp.architectureAuto") },
     { value: "x86_64", label: t("addApp.architectureX86_64") },
@@ -258,7 +257,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let installedCheckErrors = $state<string[]>([]);
   let installedVersionEditorOpenFor = $state<string | null>(null);
   let installedVersionDraft = $state("");
-  let resumeSessions = $state<Record<string, ResumeSession | undefined>>({});
+  const resumeSessions = $derived(parseResumeSessions(JSON.stringify(getSettings().plugins.resumeSessions??{})));
   let resumeLaunching = $state(false);
   let launchingApp = $state<string | null>(null);
   let scheduledCheckRunning = $state(false);
@@ -737,15 +736,6 @@ const downloadStatusLabel = $derived(
     return t("status.neverChecked");
   });
 
-  $effect(() => {
-    if (!ready) return;
-    try {
-      localStorage.setItem(resumeStorageKey, JSON.stringify(resumeSessions));
-    } catch (error) {
-      showSnackbar(t("errors.couldNotSaveResume", { error: messageOf(error) }), 6000, "error");
-    }
-  });
-
   onMount(async () => {
     try {
       await loadUserPlugins();
@@ -783,7 +773,8 @@ const downloadStatusLabel = $derived(
       if (Array.isArray(savedFavorites)) {
         favoriteIds = new Set(savedFavorites.filter((id): id is string => typeof id === "string"));
       }
-      resumeSessions = parseResumeSessions(localStorage.getItem(resumeStorageKey));
+      // Legacy localStorage records were not bound to a source route; never execute them.
+      try{localStorage.removeItem("updainium.resume.v1");}catch{/* No legacy migration needed. */}
     } catch (error) {
       showSnackbar(t("errors.couldNotLoadCatalog", { error: messageOf(error) }), 6000, "error");
     }
@@ -1408,25 +1399,43 @@ const downloadStatusLabel = $derived(
     return source.repo.split("/").at(-1) ?? source.repo;
   }
 
-  function saveResumeSession(source: TrackedSource, session: ResumeSession): void {
-    resumeSessions = { ...resumeSessions, [source.id]: session };
+  async function saveResumeSession(source: TrackedSource, session: ResumeSession): Promise<void> {
+    await updateSettings(current=>{
+      const saved=current.sources.find(item=>item.id===source.id);
+      if(!saved||!resumeMatches(session,saved)||!lifecycleAllowed(saved)||executionBinding(saved)!==executionBinding(source))throw Error(t("operations.notCompleted"));
+      const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
+      return {...current,plugins:{...current.plugins,resumeSessions:{...sessions,[source.id]:session}}};
+    });
   }
 
-  function deleteResumeSession(sourceId: string): void {
-    if (resumeSessions[sourceId] === undefined) return;
-    delete resumeSessions[sourceId];
-    resumeSessions = { ...resumeSessions };
+  async function deleteResumeSession(sourceId: string): Promise<void> {
+    if (!Object.hasOwn(getSettings().plugins.resumeSessions??{},sourceId)) return;
+    try{await updateSettings(current=>{
+      const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
+      delete sessions[sourceId];
+      return {...current,plugins:{...current.plugins,resumeSessions:sessions}};
+    });}catch(error){showSnackbar(t("errors.couldNotSaveResume",{error:messageOf(error)}),6000,"error");}
   }
 
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
     const session = resumeSessions[source.id];
-    if (!lifecycleAllowed(source)||source.trackingOnly || !session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
-    if (anyOperationInFlight()) return;
+    if (!session?.wasRunning||resumeLaunching||anyOperationInFlight()||pageDisposed)return;
+    if(!resumeMatches(session,source)||!lifecycleAllowed(source)){await deleteResumeSession(source.id);return;}
+    if(installedCheckErrors.includes(source.id)||!installedSourceIsCurrent(source))return;
     const installedVersion = installedVersions[source.id];
-    if (Date.now()-session.savedAt > 24*60*60*1000) { deleteResumeSession(source.id); return; }
+    if (Date.now()-session.savedAt > 24*60*60*1000||session.savedAt>Date.now()) { await deleteResumeSession(source.id); return; }
     if (!installedVersion?.trim() || !versionsEqual(comparableInstalledVersion(source, installedVersion) ?? installedVersion, session.targetVersion)) return;
     resumeLaunching = true;
     try {
+      // Consume durable consent before launching; a crash cannot replay it.
+      await updateSettings(current=>{
+        const saved=current.sources.find(item=>item.id===source.id);
+        const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
+        if(!saved||executionBinding(saved)!==executionBinding(source)||!lifecycleAllowed(saved)||JSON.stringify(sessions[source.id])!==JSON.stringify(session))throw Error(t("operations.notCompleted"));
+        delete sessions[source.id];
+        return {...current,plugins:{...current.plugins,resumeSessions:sessions}};
+      });
+      if(pageDisposed||!installedSourceIsCurrent(source))return;
       const launched = await invoke<boolean>("open_installed_app", {
         sourceId:source.id,
         appName: appNameFor(source),
@@ -1435,10 +1444,8 @@ const downloadStatusLabel = $derived(
         launchArguments: source.launchArguments ?? null,
         launchEnvironment: source.launchEnvironment ?? null,
       });
-      deleteResumeSession(source.id);
       if (launched) showSnackbar(t("snackbar.appReopened", { appName: appNameFor(source) }), 6000);
     } catch (error) {
-      deleteResumeSession(source.id);
       const detail = t("snackbar.couldNotReopen", { appName: appNameFor(source), error: messageOf(error) });
       setSourceError(source.id, detail);
     } finally {
@@ -2380,7 +2387,7 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
