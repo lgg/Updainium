@@ -125,6 +125,8 @@ struct DownloadMeta {
     received: u64,
     #[serde(default)]
     source_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    sha256:Option<String>,
 }
 
 fn emit_download_progress(
@@ -484,6 +486,7 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
         let name=verified_cache_name(&url,&file_name,expected.as_deref().unwrap_or("unverified"),Some(&source_id))?;
         let (installer,_handle)=verify_cached_installer(&directory,Path::new(&path),&digest)?;
         if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached installer belongs to a different release asset.".into());}
+        require_cached_asset_binding(&directory,&name,&source_id,&url,&file_name,expected.as_deref(),&digest)?;
         let evidence=signature::inspect(&installer);
         if file_digest(&installer)?!=digest{return Err("Package changed during signature verification.".into());}
         Ok(evidence)
@@ -543,7 +546,9 @@ fn require_cached_asset_binding(cache:&Path,name:&str,source_id:&str,asset_url:&
     let actual=normalize_expected_sha256(Some(actual_sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
     if expected.is_some_and(|digest|digest!=actual.as_str()){return Err("Published SHA-256 verification failed.".into());}
     let key=verified_cache_name(asset_url,file_name,expected.unwrap_or("unverified"),Some(source_id))?;
-    if key!=name||load_download_meta(cache,name).and_then(|m|m.source_id).as_deref()!=Some(source_id){
+    let size=open_regular_file(&cache.join(name))?.metadata().map_err(|e|e.to_string())?.len();
+    if key!=name||!load_download_meta(cache,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==size&&m.sha256.as_deref().is_none_or(|v|v==actual)){
+
         return Err("Cached installer belongs to a different or unbound release asset. Download it again.".into());
     }
     Ok(())
@@ -1223,7 +1228,7 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     prefetch_deadline(deadline)?;
     if let Some(review)=cached{
         review.recheck(&destination)?;
-        ensure_verified_cache_binding(directory,&name,Some(&source_id))?;
+        ensure_verified_cache_binding(directory,&name,Some(&source_id),&digest)?;
         return Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true});
     }
     if limit==0{return Err("Automatic download cache budget is exhausted.".into());}
@@ -1260,7 +1265,7 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     cache_permissions::validate_directory(directory)?;
     external_store::replace_file(&cleanup.path,&destination).map_err(|e|e.to_string())?;
     cleanup.owned=false;
-    save_download_meta(directory,&name,&DownloadMeta{etag:None,last_modified:None,received:size,source_id:Some(source_id)})?;
+    save_download_meta(directory,&name,&DownloadMeta{etag:None,last_modified:None,received:size,source_id:Some(source_id),sha256:Some(digest.clone())})?;
     Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
 }
 
@@ -1282,9 +1287,17 @@ fn meta_path_for(directory: &std::path::Path, safe_name: &str) -> std::path::Pat
     directory.join(format!("{safe_name}.meta"))
 }
 
+fn partial_meta_path(directory:&Path,name:&str)->std::path::PathBuf{
+    directory.join(format!("{name}.download.meta"))
+}
+fn missing(path:&Path)->bool{
+    matches!(fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+}
 fn load_download_meta(directory: &std::path::Path, safe_name: &str) -> Option<DownloadMeta> {
-    let path = meta_path_for(directory, safe_name);
-    let file=open_regular_file(&path).ok()?;
+    read_download_meta(&meta_path_for(directory,safe_name))
+}
+fn read_download_meta(path:&Path)->Option<DownloadMeta>{
+    let file=open_regular_file(path).ok()?;
     const MAX_META:u64=64*1024;
     if file.metadata().ok()?.len()>MAX_META{return None;}
     let mut bytes=Vec::new();
@@ -1295,18 +1308,35 @@ fn load_download_meta(directory: &std::path::Path, safe_name: &str) -> Option<Do
 
 // A matching cache name is derived from the exact URL, checksum and source ID.
 // Recreate missing sidecar metadata only after the caller verifies that cache key and content.
-fn ensure_verified_cache_binding(directory:&Path,name:&str,source_id:Option<&str>)->Result<(),String>{
+fn ensure_verified_cache_binding(directory:&Path,name:&str,source_id:Option<&str>,digest:&str)->Result<(),String>{
     let Some(source_id)=source_id else{return Ok(());};
     let received=open_regular_file(&directory.join(name))?.metadata().map_err(|e|e.to_string())?.len();
-    if load_download_meta(directory,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==received){return Ok(());}
-    save_download_meta(directory,name,&DownloadMeta{etag:None,last_modified:None,received,source_id:Some(source_id.to_owned())})
+    if load_download_meta(directory,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==received&&m.sha256.as_deref()==Some(digest)){return Ok(());}
+    save_download_meta(directory,name,&DownloadMeta{etag:None,last_modified:None,received,source_id:Some(source_id.to_owned()),sha256:Some(digest.to_owned())})
+}
+fn load_partial_meta(directory:&Path,name:&str,source:Option<&str>)->Option<DownloadMeta>{
+    // Legacy metadata was shared. Migrate only if no completed file exists
+    // and no new (possibly malformed) partial metadata has been published.
+    if missing(&partial_path(directory,name)){return None;}
+    let path=partial_meta_path(directory,name);
+    let meta=if missing(&path)&&missing(&directory.join(name)){load_download_meta(directory,name)}else{read_download_meta(&path)}?;
+    (meta.source_id.as_deref()==source&&meta.sha256.is_none()).then_some(meta)
+}
+fn save_partial_meta(directory:&Path,name:&str,meta:&DownloadMeta)->Result<(),String>{
+    write_download_meta_file(&partial_meta_path(directory,name),meta)
+}
+fn remove_partial_meta(directory:&Path,name:&str){
+    let path=partial_meta_path(directory,name);
+    if check_regular_file(&path).is_ok(){let _=fs::remove_file(path);}
 }
 fn save_download_meta(
     directory: &std::path::Path,
     safe_name: &str,
     meta: &DownloadMeta,
 ) -> Result<(), String> {
-    let path = meta_path_for(directory, safe_name);
+    write_download_meta_file(&meta_path_for(directory,safe_name),meta)
+}
+fn write_download_meta_file(path:&Path,meta:&DownloadMeta)->Result<(),String>{
     let content = serde_json::to_vec(meta).map_err(|error| error.to_string())?;
     if content.len()>64*1024{return Err("Download metadata exceeds its size limit.".into());}
     match fs::symlink_metadata(&path){
@@ -1467,7 +1497,7 @@ async fn download_release_asset_resilient(
         if let Ok(review)=observed{if review.digest==expected{
             review.recheck(&cached_path)?;
             let asset=DownloadedAsset{path:cached_path.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:expected.to_owned(),verified:true};
-            ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
+            ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref(),expected)?;
             #[cfg(unix)]
             if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
             if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
@@ -1486,7 +1516,7 @@ async fn download_release_asset_resilient(
     let destination = directory.join(&safe_name);
     let temporary = partial_path(&directory,&safe_name);
 
-    for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name)] {
+    for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name),&partial_meta_path(&directory,&safe_name)] {
         match fs::symlink_metadata(path) {
             Ok(_) => check_regular_file(path)?,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
@@ -1497,7 +1527,7 @@ async fn download_release_asset_resilient(
     let mut etag: Option<String> = None;
     let mut last_modified: Option<String> = None;
 
-    if let Some(meta) = load_download_meta(&directory, &safe_name) {
+    if let Some(meta) = load_partial_meta(&directory,&safe_name,source_id.as_deref()) {
         if meta.received > 0 && temporary.exists() {
             received = fs::metadata(&temporary)
                 .map_err(|error| error.to_string())?
@@ -1589,7 +1619,7 @@ async fn download_release_asset_resilient(
                     drop(open_partial(&temporary,0,true)?);
                     etag = None;
                     last_modified = None;
-                    let _ = fs::remove_file(&meta_path_for(&directory, &safe_name));
+                    remove_partial_meta(&directory,&safe_name);
                     continue;
                 }
                 _ => {
@@ -1640,6 +1670,8 @@ async fn download_release_asset_resilient(
 
         let mut chunk_received: u64 = 0;
         let mut last_emit = std::time::Instant::now();
+        let mut last_checkpoint=last_emit;
+        let mut checkpoint_received=start_received;
         emit_download_progress(&app, &download_id, "downloading", start_received, expected_total);
 
         let mut download_cancelled = false;
@@ -1668,6 +1700,14 @@ async fn download_release_asset_resilient(
             chunk_received=chunk_received.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
             if start_received.checked_add(chunk_received).is_none_or(|bytes|expected_total.is_some_and(|total|bytes>total)){drop(file);cleanup_partial(&directory,&safe_name);return Err("Server exceeded its declared download size.".into());}
             file.write_all(&chunk).map_err(|error| error.to_string())?;
+            let current=start_received+chunk_received;
+            if (response_etag.is_some()||response_last_modified.is_some())&&
+                (current-checkpoint_received>=8*1024*1024||last_checkpoint.elapsed()>=Duration::from_secs(5)){
+                // Flush actual bytes before committing the exact durable offset.
+                file.sync_data().map_err(|e|e.to_string())?;
+                save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:response_etag.clone(),last_modified:response_last_modified.clone(),received:current,source_id:source_id.clone(),sha256:None})?;
+                checkpoint_received=current;last_checkpoint=std::time::Instant::now();
+            }
             if last_emit.elapsed() >= Duration::from_millis(100) {
                 emit_download_progress(
                     &app,
@@ -1694,7 +1734,7 @@ async fn download_release_asset_resilient(
             etag = response_etag;
             last_modified = response_last_modified;
             if etag.is_none() && last_modified.is_none() { received = 0; }
-            save_download_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone()})?;
+            save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone(),sha256:None})?;
             if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
             if transfer_or_cancel(&control,tokio::time::sleep(backoff_delay(attempt))).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             continue;
@@ -1713,6 +1753,7 @@ async fn download_release_asset_resilient(
             last_modified: response_last_modified.clone(),
             received: final_received,
             source_id: source_id.clone(),
+            sha256:Some(sha256.clone()),
         };
         if let Some(expected_sha256) = expected_sha256.as_deref() {
             if sha256 != expected_sha256 {
@@ -1728,6 +1769,7 @@ async fn download_release_asset_resilient(
         cache_permissions::validate_directory(&directory)?;
         external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
         save_download_meta(&directory, &safe_name, &meta)?;
+        remove_partial_meta(&directory,&safe_name);
 
         #[cfg(unix)]
         if has_appimage_extension(&destination) {
@@ -1764,6 +1806,7 @@ fn partial_path(directory: &Path, safe_name: &str) -> std::path::PathBuf {
 fn cleanup_partial(directory: &std::path::Path, safe_name: &str) {
     let path=partial_path(directory,safe_name);
     if check_regular_file(&path).is_ok(){let _=fs::remove_file(path);}
+    if missing(&partial_path(directory,safe_name)){remove_partial_meta(directory,safe_name);}
     // The completed asset may predate a cancelled retry of the same key.
     // Never strip its source-bound evidence on cancellation.
     if matches!(fs::symlink_metadata(directory.join(safe_name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound)&&
@@ -1934,12 +1977,33 @@ mod tests {
         let name=verified_cache_name("https://example.com/app.zip","app.zip",&"a".repeat(64),Some("app")).unwrap();
         fs::write(dir.join(&name),b"finished").unwrap();
         fs::write(partial_path(&dir,&name),b"partial").unwrap();
-        save_download_meta(&dir,&name,&DownloadMeta{etag:None,last_modified:None,received:8,source_id:Some("app".into())}).unwrap();
+        save_download_meta(&dir,&name,&DownloadMeta{etag:None,last_modified:None,received:8,source_id:Some("app".into()),sha256:Some("a".repeat(64))}).unwrap();
+        save_partial_meta(&dir,&name,&DownloadMeta{etag:Some("\"etag\"".into()),last_modified:None,received:7,source_id:Some("app".into()),sha256:None}).unwrap();
+        assert_eq!(load_partial_meta(&dir,&name,Some("app")).unwrap().received,7);
+        assert!(load_partial_meta(&dir,&name,Some("different")).is_none());
+        assert_eq!(load_download_meta(&dir,&name).unwrap().received,8);
         cleanup_partial(&dir,&name);
         assert!(dir.join(&name).is_file());assert!(load_download_meta(&dir,&name).is_some());
-        assert!(!partial_path(&dir,&name).exists());
+        assert!(!partial_path(&dir,&name).exists());assert!(!partial_meta_path(&dir,&name).exists());
         fs::remove_file(dir.join(&name)).unwrap();cleanup_partial(&dir,&name);
         assert!(load_download_meta(&dir,&name).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn legacy_partial_metadata_is_used_only_when_unambiguous(){
+        let dir=temporary_cache_directory("legacy-partial");
+        let name=verified_cache_name("https://example.com/app.zip","app.zip","unverified",Some("app")).unwrap();
+        let meta=DownloadMeta{etag:Some("\"v1\"".into()),last_modified:None,received:4,source_id:Some("app".into()),sha256:None};
+        fs::write(partial_path(&dir,&name),b"data").unwrap();
+        save_download_meta(&dir,&name,&meta).unwrap();
+        assert_eq!(load_partial_meta(&dir,&name,Some("app")).unwrap().received,4);
+        fs::write(dir.join(&name),b"old").unwrap();
+        assert!(load_partial_meta(&dir,&name,Some("app")).is_none());
+        save_partial_meta(&dir,&name,&meta).unwrap();
+        assert_eq!(load_partial_meta(&dir,&name,Some("app")).unwrap().received,4);
+        fs::remove_file(dir.join(&name)).unwrap();
+        fs::write(partial_meta_path(&dir,&name),b"invalid").unwrap();
+        assert!(load_partial_meta(&dir,&name,Some("app")).is_none());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -2076,6 +2140,7 @@ mod tests {
             last_modified: None,
             received: file_size(&directory.join(file_name)),
             source_id: Some(source_id.to_owned()),
+            sha256:None,
         };
         fs::write(
             meta_path_for(directory, file_name),
@@ -2148,11 +2213,11 @@ mod tests {
         let _cleanup=Cleanup(dir.clone());
         let name=verified_cache_name("https://example.com/a","a.exe","unverified",Some("app")).unwrap();
         fs::write(dir.join(&name),b"fixture").unwrap();
-        ensure_verified_cache_binding(&dir,&name,Some("app")).unwrap();
+        ensure_verified_cache_binding(&dir,&name,Some("app"),&"a".repeat(64)).unwrap();
         assert_eq!(load_download_meta(&dir,&name).unwrap().source_id.as_deref(),Some("app"));
         fs::write(meta_path_for(&dir,&name),vec![b'x';65537]).unwrap();
         assert!(load_download_meta(&dir,&name).is_none());
-        ensure_verified_cache_binding(&dir,&name,Some("app")).unwrap();
+        ensure_verified_cache_binding(&dir,&name,Some("app"),&"a".repeat(64)).unwrap();
         assert_eq!(load_download_meta(&dir,&name).unwrap().received,7);
     }
 
@@ -2205,10 +2270,13 @@ mod tests {
         let directory=temporary_cache_directory("binding");
         let name=verified_cache_name("https://example.com/app.zip","app.zip",&digest,Some("source-1")).unwrap();
         assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
+        fs::write(directory.join(&name),b"fixture").unwrap();
         write_download_meta(&directory,&name,"source-1");
         assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_ok());
         assert!(require_cached_asset_binding(&directory,&name,"source-2","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
         assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&"b".repeat(64)).is_err());
+        save_download_meta(&directory,&name,&DownloadMeta{etag:None,last_modified:None,received:7,source_id:Some("source-1".into()),sha256:Some("b".repeat(64))}).unwrap();
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]

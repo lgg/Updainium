@@ -310,6 +310,9 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             let transfers=app_worker.state::<crate::DownloadsState>();
             let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
             if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
+            let name=archive.file_name().and_then(|v|v.to_str()).ok_or("Invalid self-update cache name.")?;
+            let selected=row["assetUrl"].as_str().ok_or("Self-update asset URL is missing.")?;
+            crate::require_cached_asset_binding(&directory,name,&id,selected,&asset_name,Some(&sha256.to_ascii_lowercase()),&sha256)?;
             windows::prepare(&root,&archive,&sha256,&source_url)
         }).await.map_err(|e|e.to_string())??;
         app.exit(0);

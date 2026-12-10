@@ -437,7 +437,7 @@ pub(crate) fn completed_sidecar_revision_for_source(cache:&Path,name:&str,size:u
     crate::open_regular_file(&path).ok()?.take(64*1024+1).read_to_end(&mut raw).ok()?;
     if raw.len() as u64!=meta.len(){return None;}
     let binding:crate::DownloadMeta=serde_json::from_slice(&raw).ok()?;
-    if binding.received!=size||!binding.source_id.as_deref().is_some_and(crate::external::valid_id)||expected_source.is_some_and(|id|binding.source_id.as_deref()!=Some(id)){return None;}
+    if binding.received!=size||!binding.source_id.as_deref().is_some_and(crate::external::valid_id)||expected_source.is_some_and(|id|binding.source_id.as_deref()!=Some(id))||binding.sha256.as_deref().is_some_and(|hash|hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_hexdigit())){return None;}
     let stamp=revision(&meta)?;
     if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()!=Some(stamp.as_str()){return None;}
     Some(format!("{:x}",Sha256::digest([stamp.as_bytes(),raw.as_slice()].concat())))
@@ -460,7 +460,7 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         let interrupted=prefetch_partial_name(&name);
         let foreground_partial=name.strip_suffix(".download").filter(|base|owned_cache_name(base));
         let completed=owned_cache_name(&name);
-        let sidecar=name.strip_suffix(".meta").is_some_and(owned_cache_name);
+        let sidecar=name.strip_suffix(".download.meta").is_some_and(owned_cache_name)||name.strip_suffix(".meta").is_some_and(owned_cache_name);
         let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};
         if !meta.is_file(){continue;}
         let size=meta.len();
