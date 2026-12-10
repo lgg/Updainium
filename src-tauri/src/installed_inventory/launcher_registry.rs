@@ -8,7 +8,7 @@ pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let exe=system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let script=r#"
 $ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$rows=New-Object 'System.Collections.Generic.List[object]';$partial=$false
+$rows=New-Object 'System.Collections.Generic.List[object]';$partial=$false;$visited=0
 $views=@('Registry32');if([Environment]::Is64BitOperatingSystem){$views+=@('Registry64')}
 $spec=@(@{source='ubisoft';key='SOFTWARE\ubisoft\Launcher\Installs';value='InstallDir'},@{source='gog-distribution';key='SOFTWARE\GOG.com\Games';value='path'})
 foreach($view in $views){
@@ -19,7 +19,7 @@ foreach($view in $views){
     $root=$base.OpenSubKey($s.key);if(!$root){continue}
     try{
      foreach($id in $root.GetSubKeyNames()){
-      if($rows.Count -ge 1024){$partial=$true;break}
+      $visited++;if($rows.Count -ge 1024 -or $visited -gt 4096){$partial=$true;break}
       if($id -notmatch '^[1-9][0-9]{0,19}$'){continue}
       try{
        $k=$root.OpenSubKey($id);if(!$k){$partial=$true;continue}
@@ -52,7 +52,7 @@ fn parse(raw:&str,ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
         if ctx.check().is_err(){complete=false;break;}
         let field=|key:&str|row.get(key).and_then(serde_json::Value::as_str).filter(|s|text(s));
         let (Some(id),Some(source),Some(location))=(field("id"),field("source"),field("location"))else{complete=false;continue;};
-        if !matches!(source,"ubisoft"|"gog-distribution")||!super::super::store_inventory::valid_product_id(id){complete=false;continue;}
+        if !matches!(source,"ubisoft"|"gog-distribution")||!crate::store_inventory::valid_product_id(id){complete=false;continue;}
         let path=PathBuf::from(location.replace('/',"\\"));
         let result=inspect_path(source,id,&path,&mut remaining,ctx);
         match result{

@@ -27,6 +27,9 @@ test("conflicting builds, stale observations and independent user authority requ
  assert.equal(exactObservationGroup({...a,path:"D:/../other"}),undefined);
  assert.equal(exactObservationGroup({...a,adapter:"windows-registry"}),undefined);
  assert.equal(exactObservationGroup({...a,path:"//remote/share"}),undefined);
+ assert.equal(exactObservationGroup({...a,path:"D:/"}),undefined);
+ assert.equal(exactObservationGroup({...a,path:"/"}),undefined);
+ assert.equal(exactObservationGroup({...a,path:"D:/Games//Game"}),undefined);
 });
 test("aggregate filters respect explicit origins without inferring an updater",()=>{
  assert.equal(matchesOriginFilter("heroic","group:games-launchers"),true);

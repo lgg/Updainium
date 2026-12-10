@@ -26,7 +26,8 @@ export function observedDirectory(row:InventoryCandidate):string|undefined{
     path=path[0].toUpperCase()+path.slice(1);
   }else if(!path.startsWith("/")||path.startsWith("//"))return;
   if(path.includes("\\")||path.split("/").slice(1).some(part=>part==="."||part===".."))return;
-  return path.replace(/\/+$/,"");
+  const normalized=path.replace(/\/+$/,"");
+  return normalized&&!/^[A-Z]:$/.test(normalized)&&!normalized.includes("//")?normalized:undefined;
 }
 export function exactObservationGroup(row:InventoryCandidate):string|undefined{
   const path=observedDirectory(row);

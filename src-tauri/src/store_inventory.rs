@@ -165,6 +165,7 @@ fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<Store
             Ok(rows)=>{
                 roots_inspected+=1;
                 for mut row in rows{
+                    if local_directory(&row.path).is_err(){scan.reject();continue;}
                     let canonical=match fs::canonicalize(&row.path){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
                     #[cfg(windows)]
                     {
@@ -231,6 +232,42 @@ mod tests{
         assert!(cancel_store_inventory("fixture-one".into()).unwrap());
         assert!(lease.0.load(Ordering::Acquire));drop(lease);
         assert!(Lease::acquire("fixture-two".into()).is_ok());
+    }
+    #[cfg(target_os="linux")]
+    #[test]fn scans_independent_libraries_and_verified_payloads(){
+        use std::io::Write;
+        let root=std::env::temp_dir().join(format!("updainium-launchers-extra-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let cancel=AtomicBool::new(false);
+        let one=root.join("one/steamapps");let two=root.join("two/steamapps");
+        for library in [&one,&two]{
+            fs::create_dir_all(library.join("common/Game")).unwrap();
+            fs::write(library.join("appmanifest_42.acf"),r#""AppState" { "appid" "42" "name" "Game" "StateFlags" "4" "installdir" "Game" }"#).unwrap();
+        }
+        let result=inspect_roots("steam",&[one.clone(),two.clone(),one],&cancel).unwrap();
+        assert_eq!(result.rows.len(),2);assert_eq!(result.roots_inspected,2);assert!(result.complete);
+        assert_ne!(result.rows[0].path,result.rows[1].path);
+        let game=root.join("gog-game");fs::create_dir(&game).unwrap();fs::write(game.join("game.exe"),b"fixture").unwrap();
+        let info=serde_json::json!({"gameId":"42","rootGameId":"42","name":"GOG game","buildId":"9","playTasks":[{"isPrimary":true,"type":"FileTask","category":"game","path":"game.exe"}]});
+        fs::write(game.join("goggame-42.info"),info.to_string()).unwrap();
+        let mut dlc=info.clone();dlc["gameId"]="43".into();fs::write(game.join("goggame-43.info"),dlc.to_string()).unwrap();
+        let result=inspect("gog-distribution",&game,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(!result.complete);assert_eq!(result.rows[0].product_id,"42");
+        let heroic=root.join("gog_store");fs::create_dir(&heroic).unwrap();
+        fs::write(heroic.join("installed.json"),serde_json::json!({"installed":[{"appName":"42","install_path":game,"is_dlc":false},{"appName":"43","install_path":game,"is_dlc":true}]}).to_string()).unwrap();
+        let result=inspect("heroic-gog",&heroic,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);
+        let legendary=root.join("legendary");fs::create_dir(&legendary).unwrap();
+        let installed=serde_json::json!({"app_name":"app42","install_path":game,"title":"Fixture","version":"1","executable":"game.exe","is_dlc":false,"save_path":"private"});
+        let mut stale=installed.clone();stale["app_name"]="stale".into();stale["executable"]="missing.exe".into();
+        fs::write(legendary.join("installed.json"),serde_json::json!({"app42":installed,"stale":stale}).to_string()).unwrap();
+        let result=inspect("legendary",&legendary,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(!result.complete);assert!(!serde_json::to_string(&result).unwrap().contains("save_path"));
+        let itch=root.join("itch-game");fs::create_dir_all(itch.join(".itch")).unwrap();fs::write(itch.join("game"),b"fixture").unwrap();
+        let receipt=serde_json::json!({"game":{"id":7,"title":"Itch game"},"upload":{"id":8,"type":"default"},"build":{"id":9,"uploadId":8,"gameId":7},"files":["game"]});
+        let file=fs::File::create(itch.join(".itch/receipt.json.gz")).unwrap();
+        let mut gzip=flate2::write::GzEncoder::new(file,flate2::Compression::default());gzip.write_all(receipt.to_string().as_bytes()).unwrap();gzip.finish().unwrap();
+        let result=inspect("itch",&itch,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);assert_eq!(result.rows[0].product_id,"7:8");
+        fs::remove_file(itch.join("game")).unwrap();let result=inspect("itch",&itch,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+        fs::remove_file(game.join("game.exe")).unwrap();let result=inspect("heroic-gog",&heroic,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
     }
     #[cfg(target_os="linux")]
     #[test]fn scans_disposable_steam_and_epic_fixtures_without_account_fields(){

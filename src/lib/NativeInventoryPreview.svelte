@@ -42,7 +42,7 @@
   <div class="controls"><button type="button" disabled={!!request||saving} onclick={scan}>{t("localInventory.scanNative")}</button>{#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}</div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if result}
-    <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete&&rows.length===result.rows.length?"storeInventory.complete":"storeInventory.partial",{count:rows.length,rejected:result.rows.length-rows.length})} {result.error??""}</p>
+    <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete&&rows.length===result.rows.length?"localInventory.nativeComplete":"storeInventory.partial",{count:rows.length,rejected:result.rows.length-rows.length})} {result.error??""}</p>
     <button type="button" disabled={saving||!selected.size} onclick={save}>{t("localInventory.importCount",{count:selected.size})}</button>
     <label>{t("storeInventory.search")}<input type="search" bind:value={query} oninput={()=>page=1}/></label>
     <div class="controls"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.max(1,Math.ceil(filtered.length/50))}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>

@@ -912,6 +912,7 @@
     "description": "Review applications already observed on this device. These records are read-only and are not update targets. Observations may be stale",
     "native": "Native installed applications",
     "nativeHint": "Inspect native application metadata without opening apps or creating repository links. Select only the observations you want to keep",
+    "nativeComplete": "{count} native installation candidates",
     "scanNative": "Inspect installed applications",
     "managerTitle": "Package manager observations",
     "managerHint": "Only complete, unambiguous installed package identities can be kept here. Manager association does not establish installation origin",
