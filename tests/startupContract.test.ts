@@ -1,7 +1,37 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {startupRows,canToggleStartup,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
+import {startupRows,canToggleStartup,startupFilterOptions,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
 const base:StartupEntry={id:"app",adapter:"xdg",name:"App",scope:"user",kind:"application",trigger:"login",configured:"enabled",runtime:"unknown",canToggle:true,revision:"a".repeat(64)};
 test("startup rows keep scope and source and gate partial inventories",()=>{const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",entries:[base],complete:true},{adapter:"other",entries:[{...base,adapter:"other",scope:"system",kind:"service"}],complete:false}]};assert.equal(startupRows(inv,"all","").length,2);assert.equal(startupRows(inv,"service","system")[0].canToggle,false);assert.equal(canToggleStartup(startupRows(inv,"application","user")[0]),true);assert.equal(canToggleStartup(startupRows({...inv,cancelled:true},"application","")[0]),false);assert.equal(startupRows({...inv,contractVersion:2},"all","").length,0);});
 
 test("startup search includes confirmed catalog ownership without guessing by display name",()=>{const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[{...base,id:"first",trackedSourceId:"local-123",trackedSourceName:"owner/repository"},{...base,id:"second"}]}]};assert.deepEqual(startupRows(inv,"application","owner/repository").map(row=>row.id),["first"]);assert.deepEqual(startupRows(inv,"application","local-123").map(row=>row.id),["first"]);assert.equal(startupRows(inv,"application","App").length,2);});
+
+test("exact startup facets combine independently without name-based ownership",()=>{
+ const other={...base,id:"other",adapter:"systemd-user",scope:"system",kind:"service",trigger:"boot",configured:"disabled",runtime:"inactive",trackedSourceId:"tracked"};
+ const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[base]},{adapter:"systemd-user",complete:true,entries:[other]}]};
+ const rows=startupRows(inv,"all","");
+ assert.deepEqual(startupFilterOptions(rows,"scope"),["system","user"]);
+ assert.deepEqual(startupRows(inv,"all","App",{scope:"system",configured:"disabled",ownership:"tracked"}).map(row=>row.id),["other"]);
+ assert.deepEqual(startupRows(inv,"all","",{adapter:"xdg",ownership:"unmatched"}).map(row=>row.id),["app"]);
+ assert.deepEqual(startupRows(inv,"service","",{trigger:"login"}),[]);
+});
+test("duplicate or mismatched native responses cannot acquire review capabilities",()=>{
+ const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[base,{...base},{...base,id:"mismatch",adapter:"other"}]}]};
+ assert.deepEqual(startupRows(inv,"all",""),[]);
+ const duplicateAdapters={...inv,adapters:[{adapter:"xdg",complete:true,entries:[base]},{adapter:"xdg",complete:true,entries:[{...base,id:"other"}]}]};
+ assert.equal(startupRows(duplicateAdapters,"all","").every(row=>!canToggleStartup(row)),true);
+});
+test("startup response preserves reviewed identity except explicit XDG override transitions",()=>{
+ const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[base]}]};
+ const updated={...base,configured:"disabled",revision:"b".repeat(64)};
+ assert.equal(replaceStartupEntry(inv,base,updated).adapters[0].entries[0].configured,"disabled");
+ for(const bad of [{...updated,id:"other"},{...updated,scope:"system"},{...updated,adapter:"other"}])assert.throws(()=>replaceStartupEntry(inv,base,bad));
+ assert.throws(()=>replaceStartupEntry(inv,{...base,revision:"c".repeat(64)},updated));
+ assert.throws(()=>replaceStartupEntry({...inv,cancelled:true},base,updated));
+ const system={...base,scope:"system"};
+ const systemInv={...inv,adapters:[{...inv.adapters[0],entries:[system]}]};
+ assert.throws(()=>replaceStartupEntry(systemInv,system,updated));
+ const disabled=replaceStartupEntry(systemInv,system,updated,true);
+ assert.equal(disabled.adapters[0].entries[0].scope,"user");
+ assert.equal(replaceStartupEntry(disabled,updated,system,true).adapters[0].entries[0].scope,"system");
+});

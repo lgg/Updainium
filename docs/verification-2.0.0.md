@@ -186,3 +186,7 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 
 - Completed-cache cleanup now requires bounded source-bound metadata, exact byte count and no pending transfer. Preview revision binds the selected file and metadata; missing/unbound/mismatched metadata and resumable partials remain protected. Automatic previous-version cleanup uses the same predicate and does not remove metadata when asset removal fails.
 - Storage rejects duplicate/invalid catalog IDs and malformed cache references. Cancelled or expired scans cannot report completeness. Added disposable native regression fixtures for sidecar replacement, missing evidence and protected partials. Rust tests remain unexecuted locally.
+
+### Startup workspace filters and response review
+
+- Added independently combinable exact source/scope/trigger/configured/runtime/association facets, reset and empty states. Duplicate native identities are excluded rather than merged or keyed ambiguously. A review or mutation response cannot replace a different or stale entry; the documented XDG user/system override transition remains supported. Added contract regression tests; full native verification remains pending.

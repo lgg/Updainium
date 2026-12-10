@@ -1228,6 +1228,18 @@
     "description": "Inspect native startup sources on demand. Startup configuration and observed runtime state are independent. Unsupported or incomplete sources are read-only.",
     "scan": "Detect startup entries",
     "filter": "Filter entries, scope, trigger or state",
+    "filters": {
+      "adapter": "Source",
+      "scope": "Scope",
+      "trigger": "Trigger",
+      "configured": "Configured state",
+      "runtime": "Runtime state",
+      "ownership": "Tracked association",
+      "tracked": "Confirmed tracked app",
+      "unmatched": "No confirmed association",
+      "reset": "Reset filters",
+      "empty": "No entries match the current filters."
+    },
     "section": "Entry type",
     "all": "All entries",
     "applications": "Applications",
