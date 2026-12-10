@@ -1,6 +1,6 @@
 export {externalReleaseReview,externalVersionPolicy,applyExactVersionPolicy,versionPolicySignature} from "./releaseReview.ts";
 
-export type ExternalKind = "open" | "add" | "library" | "search" | "refresh" | "review" | "launch" | "remove" | "settings" | "app" | "apps" | "native-track" | "native-install" | "native-update" | "native-uninstall" | "update" | "rollback" | "open-folder" | "release-history" | "release-review" | "install-tracked" | "uninstall" | "repair" | "version-policy";
+export type ExternalKind = "open" | "add" | "library" | "search" | "refresh" | "review" | "launch" | "remove" | "settings" | "app" | "apps" | "native-track" | "native-install" | "native-update" | "native-uninstall" | "update" | "rollback" | "open-folder" | "release-history" | "release-review" | "install-tracked" | "uninstall" | "repair" | "version-policy" | "queue-review";
 export type ExternalAction = { kind: ExternalKind; payload: string | null };
 export type PendingAction = { deliveryId: number; action: ExternalAction };
 type Handler = (action: ExternalAction) => Promise<boolean>;

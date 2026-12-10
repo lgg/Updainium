@@ -1,0 +1,20 @@
+/** Controls the boundary between reviewed operations, not a native transaction.
+ * Pausing never interrupts an installer; cancelling always releases a paused gate. */
+export class BatchGate {
+  private paused=false;
+  private cancelled=false;
+  private skipped=new Set<string>();
+  private waiters=new Set<()=>void>();
+  get isPaused(){return this.paused;}
+  get isCancelled(){return this.cancelled;}
+  get skippedIds(){return [...this.skipped];}
+  private wake(){for(const resolve of this.waiters)resolve();this.waiters.clear();}
+  pause(){if(this.cancelled)return false;this.paused=true;return true;}
+  resume(){this.paused=false;this.wake();}
+  cancel(){this.cancelled=true;this.resume();}
+  skip(id:string){if(this.cancelled||this.skipped.has(id))return false;this.skipped.add(id);this.wake();return true;}
+  async wait(id:string):Promise<"proceed"|"skip"|"cancel">{
+    while(this.paused&&!this.cancelled&&!this.skipped.has(id))await new Promise<void>(resolve=>this.waiters.add(resolve));
+    return this.cancelled?"cancel":this.skipped.has(id)?"skip":"proceed";
+  }
+}

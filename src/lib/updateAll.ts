@@ -1,4 +1,5 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
+import {BatchGate} from "./batchGate.ts";
 import type { TrackedSource } from "./catalog.ts";
 import { isMajorVersionChange as compareMajorVersion, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { isIgnored } from "./updateChannels.ts";
@@ -23,6 +24,8 @@ export type UpdateAllProgress = {
   currentId?: string | null;
   current?: string | null;
   statuses?: Record<string, UpdateAllStatus>;
+  paused?: boolean;
+  skipRequested?:string[];
 };
 
 export type UpdateAllItemResult = {
@@ -195,6 +198,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   let cancelled = false;
   let running = false;
   let currentId: string | null = null;
+  let gate=new BatchGate();
+  let lastProgress:UpdateAllProgress|undefined;
 
   function isCancelledNow(): boolean {
     if (cancelled) return true;
@@ -205,6 +210,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   }
 
   function emitProgress(progress: UpdateAllProgress): void {
+    progress={...progress,paused:gate.isPaused,skipRequested:gate.skippedIds};
+    lastProgress=progress;
     deps.onProgress?.(progress);
     deps.onUpdateProgress?.(progress);
     deps.onStatusChange?.(progress);
@@ -218,6 +225,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     running = true;
     try {
     cancelled = false;
+    gate=new BatchGate();lastProgress=undefined;
     let resolvedOptions: UpdateAllOptions = (options as UpdateAllOptions) ?? {};
     const optionValues = Object.values(options ?? {});
     const looksLikeInstalledVersionsMap =
@@ -238,7 +246,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     const eligible = getEligibleUpdates(allSources, installedVersions);
     const majorUpdates = getMajorUpdates(allSources, installedVersions);
 
-    const statuses: Record<string, UpdateAllStatus> = {};
+    const statuses: Record<string, UpdateAllStatus> = Object.create(null);
     for (const source of allSources) {
       statuses[source.id] = eligible.includes(source) ? "pending" : "skipped";
     }
@@ -296,7 +304,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     });
 
     for (const source of toProcess) {
-      if (isCancelledNow()) {
+      const decision=isCancelledNow()?"cancel":await gate.wait(source.id);
+      if (decision==="cancel"||isCancelledNow()) {
         cancelled = true;
         statuses[source.id] = "cancelled";
         cancelledCount += 1;
@@ -311,9 +320,9 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
-      if(deps.stillEligible&&!deps.stillEligible(source)){
+      if(decision==="skip"||deps.stillEligible&&!deps.stillEligible(source)){
         statuses[source.id]="skipped";skipped++;
-        results.push({source,ok:false,skipped:true,skipReason:t("operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
+        results.push({source,ok:false,skipped:true,skipReason:t(decision==="skip"?"updateAll.queueSkipped":"operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
         emitProgress({total:allSources.length,eligible:eligible.length,completed,failed,skipped,cancelled:cancelledCount,currentId:null,statuses:{...statuses}});
         continue;
       }
@@ -456,11 +465,17 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     } finally {
       currentId = null;
       running = false;
+      gate.cancel();lastProgress=undefined;
     }
   }
 
+  function publishControl(){if(lastProgress)emitProgress(lastProgress);}
+  function pause():boolean{if(!running||!lastProgress||!gate.pause())return false;publishControl();return true;}
+  function resume():boolean{if(!running||!gate.isPaused)return false;gate.resume();publishControl();return true;}
+  function skipPending(id:string):boolean{if(!running||lastProgress?.statuses?.[id]!=="pending"||currentId===id||!gate.skip(id))return false;publishControl();return true;}
   function cancel(): void {
     cancelled = true;
+    gate.cancel();publishControl();
     if (currentId) {
       void downloadManager.cancel(currentId);
     }
@@ -468,6 +483,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
 
   return {
     run,
+    pause,resume,skipPending,
     cancel,
     cancelAll: cancel,
     stop: cancel,

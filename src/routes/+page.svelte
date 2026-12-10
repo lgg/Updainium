@@ -4,7 +4,7 @@
   import {patchAutomationPolicy,windowRetryDue,type AutomationOverride} from "#lib/automationPolicy";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
-  import { onMount } from "svelte";
+  import { onMount,tick } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -154,6 +154,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let updateAllCancelling=$state(false);
   let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
   function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
+  let queueExpanded=$state(false);
+  let queueRoot:HTMLElement|undefined;
+  function revealQueue(){showLibrary("",true);queueExpanded=true;void tick().then(()=>queueRoot?.scrollIntoView({block:"start"}));}
   let verifying = $state<string | null>(null);
   type SignatureReport={status:"trusted"|"untrusted"|"trust-unknown"|"unsigned"|"unsupported"|"unavailable"|"invalid";method:string;signer?:string|null;detail:string};
   let signatureReports=$state<Record<string,{source:TrackedSource;path:string;digest:string;report:SignatureReport}>>({});
@@ -1075,7 +1078,9 @@ const downloadStatusLabel = $derived(
   }
 
   async function applyExternalAction(action: ExternalAction): Promise<boolean> {
-    if (!ready || pageDisposed || adding || batchBusy || scheduledCheckRunning || removeConfirmOpen || anyOperationInFlight() || launchingApp) return false;
+    if (!ready || pageDisposed || removeConfirmOpen || removeConfirmResolver) return false;
+    if(action.kind==="queue-review"&&updateAllInProgress){revealQueue();return true;}
+    if (adding || batchBusy || scheduledCheckRunning || anyOperationInFlight() || launchingApp) return false;
     if (action.kind === "open") return true;
     if (!isSettingsFileValid()) {
       showSnackbar(t("external.invalidCatalog"), 6000, "error");
@@ -1094,6 +1099,7 @@ const downloadStatusLabel = $derived(
           } else startAdd();
           break;
         case "library": showLibrary(); break;
+        case "queue-review": revealQueue();showSnackbar(t("updateAll.queueInactive"));break;
         case "search": showLibrary(action.payload ?? ""); break;
         case "settings": await persistSources(); await goto("/settings"); break;
         case "refresh":
@@ -1287,7 +1293,7 @@ const downloadStatusLabel = $derived(
   });
 
   $effect(() => {
-    if (ready && !adding && !batchBusy && !scheduledCheckRunning && !removeConfirmOpen && !anyOperationInFlight() && !launchingApp) notifyExternalReady();
+    if (ready && !removeConfirmOpen && (updateAllInProgress&&updateAllProgress || !adding && !batchBusy && !scheduledCheckRunning && !anyOperationInFlight() && !launchingApp)) notifyExternalReady();
   });
 
   onMount(() => {
@@ -4052,11 +4058,23 @@ aria-label={t("dialogs.checkForUpdates")}
       </div>
 
       {#if updateAllInProgress&&updateAllProgress}
-        <div class="batch-progress" role="status" aria-live="polite">
+        <div class="batch-progress" bind:this={queueRoot} role="status" aria-live="polite">
           <span>{t("updateAll.progress",{done:updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled,total:updateAllProgress.total})}</span>
           <progress aria-label={t("updateAll.updatingAll")} max={Math.max(1,updateAllProgress.total)} value={updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled}></progress>
           {#if updateAllProgress.currentId}<span>{sources.find(item=>item.id===updateAllProgress?.currentId)?.repo??""}</span>{/if}
+          {#if updateAllProgress.paused}<span>{t("updateAll.queuePaused")}</span>{/if}
+          <button type="button" class="mark-current-button" disabled={updateAllCancelling} onclick={()=>updateAllProgress?.paused?activeUpdateAll?.resume():activeUpdateAll?.pause()}>{t(updateAllProgress.paused?"updateAll.queueResume":"updateAll.queuePause")}</button>
+          <button type="button" class="mark-current-button" aria-expanded={queueExpanded} onclick={()=>queueExpanded=!queueExpanded}>{t("updateAll.queueDetails")}</button>
         </div>
+        {#if queueExpanded}
+          <section aria-label={t("updateAll.queueDetails")} class="update-queue-list">
+            {#each Object.entries(updateAllProgress.statuses??{}) as [id,status] (id)}
+              <div><span>{sources.find(item=>item.id===id)?.repo??id}</span><small>{t("updateAll.queueStatus."+status)}</small>
+                {#if status==="pending"}<button type="button" class="mark-current-button" disabled={updateAllCancelling||updateAllProgress.skipRequested?.includes(id)} onclick={()=>activeUpdateAll?.skipPending(id)}>{t(updateAllProgress.skipRequested?.includes(id)?"updateAll.queueSkipped":"updateAll.queueSkip")}</button>{/if}
+              </div>
+            {/each}
+          </section>
+        {/if}
       {/if}
       <div class="summary-row">
         <div class="summary-card">
@@ -5246,4 +5264,7 @@ aria-label={t("dialogs.checkForUpdates")}
     border-color: var(--accent, #705394);
     color: white;
   }
+  .update-queue-list{display:grid;gap:6px;max-height:18rem;overflow:auto;padding:8px 0}
+  .update-queue-list>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border-color, currentColor)}
+  .update-queue-list>div>span{overflow-wrap:anywhere;min-width:0}
 </style>

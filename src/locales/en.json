@@ -13,7 +13,12 @@
     "updateConfirm": "Update {name} to the reviewed version {version}?",
     "installConfirm": "Install {name} at the reviewed version {version}?",
     "policyConfirm": "{operation} for {name}: {version}? This changes version selection, not the installed files.",
-    "policy": {"pin":"Pin version","unpin":"Remove version pin","skip":"Skip version","unskip":"Restore skipped version"},
+    "policy": {
+      "pin": "Pin version",
+      "unpin": "Remove version pin",
+      "skip": "Skip version",
+      "unskip": "Restore skipped version"
+    },
     "launch": "Launch",
     "noNewApps": "All imported applications are already tracked.",
     "importConfirm": "Add {count} repositories to the library? Nothing will be installed.",
@@ -699,7 +704,22 @@
     "cancelled": "Cancelled",
     "cancelling": "Cancelling remaining updates…",
     "progress": "{done}/{total} applications processed",
-    "summary": "{portable} portable updates completed, {opened} installers opened (completion not verified), {failed} failed, {skipped} skipped, {cancelled} cancelled."
+    "summary": "{portable} portable updates completed, {opened} installers opened (completion not verified), {failed} failed, {skipped} skipped, {cancelled} cancelled.",
+    "queuePause": "Pause after current item",
+    "queueResume": "Resume queue",
+    "queuePaused": "Queue paused between operations",
+    "queueDetails": "Update queue",
+    "queueInactive": "No active update queue. Review eligible updates before starting one.",
+    "queueSkip": "Skip item",
+    "queueSkipped": "Skip requested",
+    "queueStatus": {
+      "pending": "Pending",
+      "downloading": "In progress",
+      "completed": "Dispatched / completed",
+      "failed": "Failed / review required",
+      "skipped": "Skipped",
+      "cancelled": "Cancelled"
+    }
   },
   "installAction": {
     "uninstalling": "Uninstalling…",
@@ -959,8 +979,22 @@
     "observed": "Last observed: {date}",
     "evidence": "Detected origin: {origin}",
     "empty": "No matching local observations",
-    "origins": {"unknown":"Unclassified","manual":"Manual / direct","os":"Operating system","updainium":"Updainium"},
-    "authorities": {"unknown":"Unknown","manual":"Manual","vendor":"Self-updated / vendor","os":"Operating system","manager":"Package manager","store":"Store","launcher":"Launcher","updainium":"Updainium"}
+    "origins": {
+      "unknown": "Unclassified",
+      "manual": "Manual / direct",
+      "os": "Operating system",
+      "updainium": "Updainium"
+    },
+    "authorities": {
+      "unknown": "Unknown",
+      "manual": "Manual",
+      "vendor": "Self-updated / vendor",
+      "os": "Operating system",
+      "manager": "Package manager",
+      "store": "Store",
+      "launcher": "Launcher",
+      "updainium": "Updainium"
+    }
   },
   "storeInventory": {
     "title": "Inspect launcher installations",

@@ -166,3 +166,7 @@ Tracked-app JSON adds optional `installationOrigin`, `updateAuthority` and `life
 ### Version policy requests
 
 `pin`, `unpin`, `skip`, and `unskip` require GUI confirmation and revalidate the tracked source and existing policy before saving. Version strings are exact, opaque identities (a provider tag or native package version). No downloads or installations are authorized by these commands. The canonical link is `updainium://action/version-policy?json=...` with a percent-encoded JSON object such as `{"id":"CATALOG_ID","operation":"skip","version":"v2.0.0"}`; omit version for unpin. Legacy single-version skip matching is preserved until the exact legacy value is removed. Existing catalog membership and other preferences are preserved.
+
+### Update queue review
+
+`queue-review` or `updainium://action/queue-review` opens the update queue in the GUI (or eligible updates when idle). The user can pause between items, resume, skip a pending item or cancel remaining work. A pause never suspends a running native installer, and cancellation never pretends that an already-entered native transaction was stopped. Queue controls are intentionally interactive; there is no remote force-cancel, unattended batch start or persistent external queue mutation. Normal FIFO delivery can defer review behind an earlier interactive request.

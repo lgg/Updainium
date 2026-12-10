@@ -61,3 +61,15 @@ test("cancelling the remaining batch does not hide an uncertain native result",a
  const result=await manager.run([item,{...item,id:"next"}],{installedVersions:{app:"1",next:"1"}});
  assert.equal(result.failed,1);assert.equal(result.cancelled,1);assert.equal(result.results[0].reconciliationRequired,true);
 });
+
+test("queue pause and skip affect pending items without interrupting an active transaction",async()=>{
+ let manager;const progress=[];
+ manager=createUpdateAllManager({confirmMajor:()=>true,onProgress:p=>{
+   progress.push(p);
+   if(p.currentId==="app"&&!p.paused){manager.pause();assert.equal(manager.skipPending("app"),false);assert.equal(manager.skipPending("next"),true);}
+   if(p.paused&&p.skipped===1)manager.resume();
+ },invoke:async()=>({path:"/tmp/app.zip",sha256:source.sha256,verified:true}),openPath:async()=>{}});
+ const result=await manager.run([source,{...source,id:"next"}],{installedVersions:{app:"1",next:"1"}});
+ assert.equal(result.completed,1);assert.equal(result.skipped,1);
+ assert.ok(progress.some(p=>p.paused&&p.skipRequested.includes("next")));
+});
