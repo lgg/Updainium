@@ -905,6 +905,7 @@
     "native": "Native installed applications",
     "nativeHint": "Inspect native application metadata without opening apps or creating repository links. Select only the observations you want to keep",
     "scanNative": "Inspect installed applications",
+    "cancelled": "Inspection cancelled: {count} observations collected",
     "importCount": "Keep selected observations ({count})",
     "saved": "Saved observations ({count})",
     "all": "All",

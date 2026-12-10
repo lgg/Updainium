@@ -173,7 +173,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
 pub enum CheckScope { All, Id(String), Favorites }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), Check(CheckScope), AutomationTick, Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
+pub enum Cli { Help, Version, Capabilities, Read(&'static str), History(Option<String>), LocalInventory, Check(CheckScope), AutomationTick, Managers, ManagerVersion(String), ManagerInstalled(String), ManagerUpdates(String), ManagerSearch(String,String), ManagerResolve(String,String,String), ProtocolStatus, RegisterProtocol, Interactive(Action) }
 
 pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
     let verb = args.first().map(String::as_str).unwrap_or("--help");
@@ -199,6 +199,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
             };
             Ok(Cli::Check(scope))
         }
+        "local-inventory" if rest.is_empty() || rest == ["--json"] => Ok(Cli::LocalInventory),
         "history" => {
             let args = rest.strip_suffix(&["--json".to_owned()]).unwrap_or(rest);
             match args {
@@ -272,6 +273,8 @@ mod tests {
         assert!(parse(&["check","--all","--favorites"]).is_err());
         assert_eq!(parse(&["managers","--json"]).unwrap(), Cli::Managers);
         assert_eq!(parse(&["history","--json"]).unwrap(), Cli::History(None));
+        assert_eq!(parse(&["local-inventory","--json"]).unwrap(), Cli::LocalInventory);
+        assert!(parse(&["local-inventory","--id","a"]).is_err());
         assert_eq!(parse(&["history","--id","app-1","--json"]).unwrap(), Cli::History(Some("app-1".into())));
         assert!(parse(&["history","--id","../other"]).is_err());
         assert!(parse(&["history","--json","--json"]).is_err());

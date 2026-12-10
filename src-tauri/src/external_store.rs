@@ -279,6 +279,33 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     Ok(json!({"apiVersion":API_VERSION,"state":data_state,"total":total,"unknown":unknown,"updateCount":update_count,"apps":entries}))
 }
 
+/// Separate read-only projection of device-local observations; no paths, native
+/// identifiers, URLs, credentials, command fields or execution capabilities.
+pub fn local_inventory(directory:&Path)->Result<Value,String>{
+    let Some(bytes)=read_settings_bytes(directory)? else{return Ok(json!({"apiVersion":API_VERSION,"state":"missing","entries":[]}));};
+    let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Library data is corrupt.")?;
+    if root["version"]!=1||!root["sources"].is_array(){return Err("Unsupported library schema.".into());}
+    let data=&root["plugins"]["localInventory"];
+    if data.is_null(){return Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":[]}));}
+    let rows=data["entries"].as_array().filter(|a|a.len()<=1000).ok_or("Invalid local inventory schema.")?;
+    if data["version"]!=1{return Err("Invalid local inventory schema.".into());}
+    let origins=["unknown","manual","os","updainium","winget","msstore","scoop","chocolatey","homebrew","macports","apt","dnf","pacman","aur","flatpak","snap","mac-app-store","steam","epic","gog","ea","ubisoft","battle-net","xbox","riot","rockstar","itch","amazon-games","heroic","lutris","minecraft","roblox","wargaming","hoyoplay"];
+    let authorities=["unknown","manual","vendor","os","manager","store","launcher","updainium"];
+    let mut ids=std::collections::HashSet::new();let mut entries=Vec::new();
+    for row in rows{
+        let id=safe_text(&row["id"],42).filter(|v|v.starts_with("local-")&&v.len()==42&&v[6..].bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i){b==b'-'}else{b.is_ascii_digit()||matches!(b,b'a'..=b'f')})).ok_or("Invalid local inventory ID.")?;
+        if !ids.insert(id.clone()){return Err("Ambiguous local inventory ID.".into());}
+        let adapter=row["adapter"].as_str().filter(|v|matches!(*v,"steam"|"epic"|"windows-registry"|"macos-bundle")).ok_or("Invalid inventory adapter.")?;
+        let name=safe_text(&row["name"],4096).ok_or("Invalid local inventory name.")?;
+        let detected=match adapter{"steam"=>"steam","epic"=>"epic",_=>"unknown"};
+        let origin=if row["originOverride"].is_null(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains(v)).ok_or("Invalid inventory origin.")?};
+        let authority=if row["authorityOverride"].is_null(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains(v)).ok_or("Invalid inventory authority.")?};
+        let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now_ms().saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
+        entries.push(json!({"id":id,"name":name,"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
+    }
+    Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":entries}))
+}
+
 /// Bounded, read-only projection of the existing GUI operation history.
 pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
     if id.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }

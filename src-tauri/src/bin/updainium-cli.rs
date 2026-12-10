@@ -1,7 +1,7 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
 use updainium_lib::{external::{self,Cli}, external_store, package_managers, headless_check, automation_runner};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  history [--id ID] [--json]\n  check --all|--favorites|--id ID [--json] (built-in direct and native sources, GUI closed)\n  automation-tick [--json] (owned scheduler only)\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove|update|rollback|open-folder --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  history [--id ID] [--json]\n  local-inventory [--json]\n  check --all|--favorites|--id ID [--json] (built-in direct and native sources, GUI closed)\n  automation-tick [--json] (owned scheduler only)\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove|update|rollback|open-folder --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
 fn distinct_gui(path: &Path, current: &Path) -> bool {
     if !path.is_absolute() || !path.is_file() { return false; }
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
         Cli::Help => println!("{HELP}"),
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
-            "scheme":"updainium","readOnly":["list","updates","status","history","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","add","search","refresh","review","launch","remove","update","rollback","open-folder","settings","native-track","native-install","native-update","native-uninstall"],
+            "scheme":"updainium","readOnly":["list","updates","status","history","local-inventory","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","add","search","refresh","review","launch","remove","update","rollback","open-folder","settings","native-track","native-install","native-update","native-uninstall"],
             "liveCheck":{"sources":["native","builtin-direct"],"requiresClosedGui":true,"installs":false},"portable":cfg!(any(windows,target_os="linux")),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove","update","rollback","open-folder","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
@@ -161,6 +161,12 @@ fn main() -> ExitCode {
             let (code,data)=headless_check::run(scope);
             println!("{data}");
             return ExitCode::from(code);
+        }
+        Cli::LocalInventory => {
+            match external_store::config_dir().and_then(|dir|external_store::local_inventory(&dir)) {
+                Ok(data)=>println!("{data}"),
+                Err(err)=>{eprintln!("{err}");return ExitCode::from(4);}
+            }
         }
         Cli::History(id) => {
             match external_store::config_dir().and_then(|dir|external_store::history(&dir,id.as_deref())) {

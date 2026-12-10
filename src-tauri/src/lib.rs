@@ -380,6 +380,7 @@ pub fn run() {
             open_cached_installer,
             installation_link::inspect_existing_installation,
             store_inventory::inspect_store_inventory,
+            store_inventory::cancel_store_inventory,
             installed_inventory::installed_inventory,
             installed_inventory::cancel_installed_inventory,
             adoption::portable_discovery,

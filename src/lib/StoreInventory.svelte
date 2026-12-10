@@ -1,36 +1,45 @@
 <script lang="ts">
   import {open} from "@tauri-apps/plugin-dialog";
+  import {onDestroy} from "svelte";
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
   import {candidateKey,type InventoryCandidate,type InventoryAdapter} from "./localInventory.ts";
   let {onImport}:{onImport?:(items:InventoryCandidate[])=>Promise<void>}=$props();
   type Row={productId:string;name:string;path:string;build?:string|null};
-  type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;rejected:number};
+  type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number};
   let adapter=$state<InventoryAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
+  let request=$state<string|null>(null);
+  let disposed=false;
+  async function cancel(){const id=request;if(id)await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
+  onDestroy(()=>{disposed=true;void cancel();});
   const toCandidate=(row:Row):InventoryCandidate=>({adapter:result!.adapter,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build?{build:row.build}:{})});
   function toggle(row:Row){const key=candidateKey(toCandidate(row)),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
   async function importSelected(){if(!onImport||!result||busy||!selected.size)return;busy=true;error="";try{await onImport(result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row))));selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
   const filtered=$derived(result?.rows.filter(row=>[row.name,row.productId,row.path].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))??[]);
   async function inspect(){
     if(busy)return;
-    const selected=adapter;
+    const selectedAdapter=adapter;
+    const id=crypto.randomUUID();
     busy=true;error="";result=null;query="";page=1;selected=new Set();
     try{
-      const root=await open({directory:true,multiple:false,title:t("storeInventory.choose",{directory:selected==="steam"?"steamapps":"Manifests"})});
-      if(typeof root!=="string")return;
-      result=await invoke<Result>("inspect_store_inventory",{adapter:selected,root});
-    }catch(e){error=String(e);}finally{busy=false;}
+      const root=await open({directory:true,multiple:false,title:t("storeInventory.choose",{directory:selectedAdapter==="steam"?"steamapps":"Manifests"})});
+      if(typeof root!=="string"||disposed)return;
+      request=id;
+      const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root,requestId:id});
+      if(!disposed&&request===id)result=data;
+    }catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;busy=false;}
   }
 </script>
 <section class="inventory">
   <p>{t("storeInventory.hint")}</p>
   <div class="controls">
     <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}><option value="steam">Steam</option><option value="epic">Epic Games Launcher</option></select></label>
-    <button type="button" disabled={busy} onclick={inspect}>{t(busy?"storeInventory.scanning":"storeInventory.scan")}</button>
+    <button type="button" disabled={busy} onclick={inspect}>{t(request?"storeInventory.scanning":"storeInventory.scan")}</button>
+    {#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if result}
-    <p role="status">{t(result.complete?"storeInventory.complete":"storeInventory.partial",{count:result.rows.length,rejected:result.rejected})}</p>
+    <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete?"storeInventory.complete":"storeInventory.partial",{count:result.rows.length,rejected:result.rejected})}</p>
     {#if onImport}<button type="button" disabled={busy||!selected.size} onclick={importSelected}>{t("localInventory.importCount",{count:selected.size})}</button>{/if}
     <label>{t("storeInventory.search")}<input type="search" bind:value={query} oninput={()=>page=1}/></label>
     <div class="controls pagination"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.max(1,Math.ceil(filtered.length/50))}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>
