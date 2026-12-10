@@ -3,7 +3,7 @@
   import {onDestroy} from "svelte";
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
-  import {candidateKey,type InventoryCandidate,type InventoryAdapter} from "./localInventory.ts";
+  import {candidate,candidateKey,type InventoryCandidate,type InventoryAdapter} from "./localInventory.ts";
   import contract from "./inventoryContract.json" with {type:"json"};
   const adapters=contract.launcherAdapters;
   type LauncherAdapter=keyof typeof adapters;
@@ -16,7 +16,8 @@
   let disposed=false;
   async function cancel(){const id=request;if(id)await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
   onDestroy(()=>{disposed=true;void cancel();});
-  const toCandidate=(row:Row):InventoryCandidate=>({adapter:result!.adapter,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build?{build:row.build}:{}),...(result!.adapter==="xbox-gdk"?{evidence:"gdk-association" as const}:{})});
+  const candidateFor=(source:InventoryAdapter,row:Row):InventoryCandidate=>candidate({adapter:source,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build!=null?{build:row.build}:{}),...(source==="xbox-gdk"?{evidence:"gdk-association"}:{})});
+  const toCandidate=(row:Row):InventoryCandidate=>candidateFor(result!.adapter,row);
   function toggle(row:Row){const key=candidateKey(toCandidate(row)),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
   async function importSelected(){if(!onImport||!result||busy||!selected.size)return;busy=true;error="";try{await onImport(result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row))));selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
   const filtered=$derived(result?.rows.filter(row=>[row.name,row.productId,row.path].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))??[]);
@@ -34,7 +35,20 @@
       const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id});
       if(!disposed&&request===id){
         if(data.adapter!==selectedAdapter)throw Error("Launcher inventory response does not match the selected adapter");
-        result=data;
+        if(!Array.isArray(data.rows)||!Number.isSafeInteger(data.rejected)||data.rejected<0||!Number.isSafeInteger(data.rootsInspected)||data.rootsInspected<0||typeof data.complete!=="boolean"||typeof data.cancelled!=="boolean")throw Error("Invalid launcher inventory response");
+        const rows=new Map<string,Row>(),duplicates=new Set<string>();
+        let invalid=0;
+        for(const row of data.rows){
+          try{
+            const value=candidateFor(selectedAdapter,row);
+            if(value.path===undefined)throw Error("Missing observation path");
+            const key=candidateKey(value);
+            if(duplicates.has(key)){invalid++;continue;}
+            if(rows.has(key)){rows.delete(key);duplicates.add(key);invalid+=2;continue;}
+            rows.set(key,row);
+          }catch{invalid++;}
+        }
+        result={...data,rows:[...rows.values()],rejected:data.rejected+invalid,complete:data.complete&&invalid===0};
       }
     }catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;busy=false;}
   }

@@ -290,6 +290,9 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
 
 /// Separate read-only projection of device-local observations; no paths, native
 /// identifiers, URLs, credentials, command fields or execution capabilities.
+fn inventory_text(value:&Value,max:usize)->Option<&str>{
+    value.as_str().filter(|v|!v.trim().is_empty()&&v.encode_utf16().count()<=max&&!v.chars().any(|c|c<='\u{1f}'||c=='\u{7f}'))
+}
 pub fn local_inventory(directory:&Path)->Result<Value,String>{
     let Some(bytes)=read_settings_bytes(directory)? else{return Ok(json!({"apiVersion":API_VERSION,"state":"missing","entries":[]}));};
     let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Library data is corrupt.")?;
@@ -297,23 +300,28 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
     let data=&root["plugins"]["localInventory"];
     if data.is_null(){return Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":[]}));}
     let rows=data["entries"].as_array().filter(|a|a.len()<=1000).ok_or("Invalid local inventory schema.")?;
-    if data["version"]!=1{return Err("Invalid local inventory schema.".into());}
+    if data["version"]!=1||serde_json::to_vec(data).map_err(|_|"Invalid local inventory schema.")?.len()>1024*1024{return Err("Invalid local inventory schema.".into());}
     let contract:Value=serde_json::from_str(include_str!("../../src/lib/inventoryContract.json")).map_err(|_|"Invalid inventory contract.")?;
     if contract["version"]!=1{return Err("Unsupported inventory contract.".into());}
     let origins=contract["origins"].as_object().ok_or("Invalid inventory contract.")?;
     let authorities=contract["authorities"].as_object().ok_or("Invalid inventory contract.")?;
     let adapters=contract["adapters"].as_object().ok_or("Invalid inventory contract.")?;
-    let mut ids=std::collections::HashSet::new();let mut entries=Vec::new();
+    let mut ids=std::collections::HashSet::new();let mut keys=std::collections::HashSet::new();let mut entries=Vec::new();
     for row in rows{
         let id=safe_text(&row["id"],42).filter(|v|v.starts_with("local-")&&v.len()==42&&v[6..].bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i){b==b'-'}else{b.is_ascii_digit()||matches!(b,b'a'..=b'f')})).ok_or("Invalid local inventory ID.")?;
         if !ids.insert(id.clone()){return Err("Ambiguous local inventory ID.".into());}
         let adapter=row["adapter"].as_str().filter(|v|adapters.contains_key(*v)).ok_or("Invalid inventory adapter.")?;
-        let name=safe_text(&row["name"],4096).ok_or("Invalid local inventory name.")?;
+        let name=inventory_text(&row["name"],1024).ok_or("Invalid local inventory name.")?;
+        let native_id=inventory_text(&row["nativeId"],1024).ok_or("Invalid local inventory native ID.")?;
+        let scope=inventory_text(&row["scope"],128).ok_or("Invalid local inventory scope.")?;
+        let path=match row.get("path"){Some(v)=>Some(inventory_text(v,4096).ok_or("Invalid local inventory path.")?),None=>None};
+        if let Some(v)=row.get("build"){inventory_text(v,256).ok_or("Invalid local inventory build.")?;}
+        if !keys.insert((adapter,native_id,scope,path)){return Err("Ambiguous local inventory identity.".into());}
         let detected=adapters.get(adapter).and_then(Value::as_str).filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory contract.")?;
-        let origin=if row["originOverride"].is_null(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory origin.")?};
-        let authority=if row["authorityOverride"].is_null(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
+        let origin=if row.get("originOverride").is_none(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory origin.")?};
+        let authority=if row.get("authorityOverride").is_none(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
         let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now_ms().saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
-        let evidence=row["evidence"].as_str().filter(|v|contract["evidence"].get(*v).is_some());
+        let evidence=match row.get("evidence"){Some(v)=>Some(v.as_str().filter(|v|contract["evidence"].get(*v).is_some()).ok_or("Invalid local inventory evidence.")?),None=>None};
         entries.push(json!({"evidence":evidence,"id":id,"name":name,"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
     }
     Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":entries}))
@@ -392,6 +400,30 @@ mod tests {
         let result=local_inventory(&dir).unwrap();
         let row=&result["entries"][0];
         assert_eq!(row["origin"],"steam");assert_eq!(row["authority"],"vendor");assert_eq!(row["installedState"],"unknown");assert_eq!(row["readOnly"],true);
+        assert!(!result.to_string().contains("private"));
+        let mut duplicate=data.clone();
+        let rows=duplicate["plugins"]["localInventory"]["entries"].as_array_mut().unwrap();
+        let mut copy=rows[0].clone();
+        copy["id"]=json!("local-00000000-0000-4000-8000-000000000002");
+        rows.push(copy);
+        write_settings_atomic(&dir,&duplicate.to_string()).unwrap();
+        assert!(local_inventory(&dir).is_err());
+        for (field,value) in [("scope",json!(" ")),("path",Value::Null),("evidence",json!("invalid")),("originOverride",Value::Null)]{
+            let mut invalid=data.clone();
+            invalid["plugins"]["localInventory"]["entries"][0][field]=value;
+            write_settings_atomic(&dir,&invalid.to_string()).unwrap();
+            assert!(local_inventory(&dir).is_err(),"{field}");
+        }
+        let mut gdk=data.clone();
+        let entry=&mut gdk["plugins"]["localInventory"]["entries"][0];
+        entry["adapter"]=json!("xbox-gdk");
+        entry["evidence"]=json!("gdk-association");
+        entry.as_object_mut().unwrap().remove("authorityOverride");
+        write_settings_atomic(&dir,&gdk.to_string()).unwrap();
+        let result=local_inventory(&dir).unwrap();
+        assert_eq!(result["entries"][0]["origin"],"unknown");
+        assert_eq!(result["entries"][0]["authority"],"unknown");
+        assert_eq!(result["entries"][0]["evidence"],"gdk-association");
         assert!(!result.to_string().contains("private"));
         fs::remove_dir_all(dir).unwrap();
     }
