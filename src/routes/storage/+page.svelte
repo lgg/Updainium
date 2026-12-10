@@ -3,7 +3,7 @@
  import {invoke} from "@tauri-apps/api/core";
  import {listen} from "@tauri-apps/api/event";
  import {confirm} from "@tauri-apps/plugin-dialog";
- import {storageTotals,storageBytes,type StorageInventory,type CachePreview} from "#lib/storageModel";
+ import {storageTotals,storageBytes,maxCacheCleanupSelection,type StorageInventory,type CachePreview} from "#lib/storageModel";
  import {t} from "#lib/i18n";
  let result=$state<StorageInventory|null>(null),preview=$state<CachePreview|null>(null),request=$state<string|null>(null),busy=$state(false),selected=$state<string[]>([]),error=$state(""),message=$state(""),progress=$state({completed:0,total:0});
  let disposed=false;
@@ -21,7 +21,7 @@
   try{const data=await invoke<CachePreview>("cache_cleanup_preview");if(!disposed)preview=data;}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
  async function cleanup(){
-  if(!preview?.complete||!chosen.length||request||busy)return;busy=true;error="";message="";
+  if(!preview?.complete||!chosen.length||chosen.length>maxCacheCleanupSelection||request||busy)return;busy=true;error="";message="";
   try{if(!await confirm(t("storage.confirm",{count:chosen.length,size:storageBytes(chosen.reduce((sum,e)=>sum+e.bytes,0))}),{title:t("storage.cache")}))return;if(disposed)return;const data=await invoke<{removed:number;freedBytes:number;failed:number}>("cache_cleanup_selected",{entries:chosen});if(!disposed){preview=null;selected=[];message=t("storage.cleaned",{count:data.removed,size:storageBytes(data.freedBytes),failed:data.failed});}}
   catch(e){if(!disposed){error=String(e);preview=null;selected=[];}}finally{busy=false;}
  }
@@ -33,8 +33,8 @@
   {#each result.apps as app (app.sourceId)}<article><strong>{app.name}</strong><p>{t("storage.managed")}: {app.managed?storageBytes(app.managed.bytes):"—"} {app.managed&&!app.managed.complete?t("startup.partial"):""} · {t("storage.rollback")}: {app.rollback?storageBytes(app.rollback.bytes):"—"} {app.rollback&&!app.rollback.complete?t("startup.partial"):""}</p>{#if app.nativeMeasured}<p>{t("storage.nativeMeasured")}: {storageBytes(app.nativeMeasured.bytes)} {app.nativeMeasured.complete?"":t("startup.partial")}</p>{/if}{#if app.nativeEstimatedBytes!=null}<p>{t("storage.nativeEstimated")}: {storageBytes(app.nativeEstimatedBytes)}</p>{/if}{#if app.integrity}<p>{t("storage.integrity",{checked:app.integrity.checked,missing:app.integrity.missing,modified:app.integrity.modified})} {app.integrity.complete?"":t("startup.partial")}</p>{/if}{#if app.error}<p role="status">{app.error}</p>{/if}</article>{/each}
  {/if}</section>
  <section><h2>{t("storage.cache")}</h2><button type="button" disabled={!!request||busy} onclick={cache}>{t("storage.preview")}</button>
- {#if preview}<p>{t("storage.protected",{size:storageBytes(preview.protectedBytes)})} · {preview.complete?t("startup.complete"):t("startup.partial")}</p>{#each preview.entries as e (e.fileName)}<label><input type="checkbox" disabled={busy||!preview.complete} checked={selected.includes(e.fileName)} onchange={event=>{selected=event.currentTarget.checked?[...selected,e.fileName]:selected.filter(name=>name!==e.fileName);}}/>{e.fileName} · {storageBytes(e.bytes)}{#if e.interruptedPrefetch} · {t("storage.interruptedPrefetch")}{/if}</label>{/each}
- <button type="button" disabled={busy||!!request||!chosen.length||!preview.complete} onclick={cleanup}>{t("storage.cleanup")}</button>{/if}</section>
+ {#if preview}<p>{t("storage.selectionLimit",{count:selected.length,max:maxCacheCleanupSelection})}</p><p>{t("storage.protected",{size:storageBytes(preview.protectedBytes)})} · {preview.complete?t("startup.complete"):t("startup.partial")}</p>{#each preview.entries as e (e.fileName)}<label><input type="checkbox" disabled={busy||!preview.complete||selected.length>=maxCacheCleanupSelection&&!selected.includes(e.fileName)} checked={selected.includes(e.fileName)} onchange={event=>{selected=event.currentTarget.checked?[...selected,e.fileName]:selected.filter(name=>name!==e.fileName);}}/>{e.fileName} · {storageBytes(e.bytes)}{#if e.interruptedPrefetch} · {t("storage.interruptedPrefetch")}{/if}</label>{/each}
+ <button type="button" disabled={busy||!!request||!chosen.length||chosen.length>maxCacheCleanupSelection||!preview.complete} onclick={cleanup}>{t("storage.cleanup")}</button>{/if}</section>
  {#if error}<p role="alert">{error}</p>{/if}{#if message}<p role="status">{message}</p>{/if}
 </main>
 <style>.storage{max-width:980px;margin:auto;padding:20px;display:grid;gap:14px}section{display:grid;gap:8px}article,label{padding:10px;border:1px solid var(--border);border-radius:8px;overflow-wrap:anywhere}label{display:flex;align-items:center;gap:8px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}p{margin:4px 0}button{font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}button:disabled{opacity:.5}</style>

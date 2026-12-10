@@ -1,6 +1,7 @@
 export type MeasuredSize={bytes:number;files:number;complete:boolean};
 export type StorageApp={sourceId:string;name:string;volume?:string|null;managed?:MeasuredSize|null;rollback?:MeasuredSize|null;nativeMeasured?:MeasuredSize|null;nativeEstimatedBytes?:number|null;integrity?:{checked:number;missing:number;modified:number;complete:boolean}|null;error?:string|null};
 export type StorageInventory={apps:StorageApp[];cancelled:boolean;complete:boolean};
+export const maxCacheCleanupSelection=256;
 export type CacheCandidate={fileName:string;bytes:number;revision:string;interruptedPrefetch?:boolean};
 export type CachePreview={entries:CacheCandidate[];protectedBytes:number;complete:boolean};
 export function storageTotals(apps:StorageApp[]){

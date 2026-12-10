@@ -1267,7 +1267,8 @@
     "cleanup": "Remove selected installers",
     "confirm": "Remove {count} unreferenced cached installers ({size})? Active and recovery-related files are excluded.",
     "cleaned": "Removed: {count} · Reclaimed: {size} · Failed: {failed}",
-    "interruptedPrefetch": "Interrupted background download"
+    "interruptedPrefetch": "Interrupted background download",
+    "selectionLimit": "{count} / {max} selected for this cleanup"
   },
   "installerLocation": {
     "title": "Preferred initial installer location",

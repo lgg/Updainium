@@ -5,6 +5,7 @@ use sha2::{Sha256,Digest};
 use std::{collections::{HashSet,BTreeMap},fs,io::Read,path::{Path,PathBuf,Component},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration,UNIX_EPOCH}};
 use tauri::{Manager,Emitter};
 const MAX_ENTRIES:usize=100_000;
+const MAX_CLEANUP_SELECTION:usize=256;
 const MAX_MANIFEST:u64=8*1024*1024;
 const MAX_HASH_BYTES:u64=8*1024*1024*1024;
 const TIMEOUT:Duration=Duration::from_secs(30);
@@ -41,6 +42,7 @@ impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;
 fn settings(dir:&Path)->Result<Vec<Value>,String>{
     let raw=crate::external_store::read_settings(dir)?.ok_or("No catalog is available.")?;
     let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    if value["version"]!=1{return Err("Unsupported catalog schema.".into());}
     let rows=value.get("sources").and_then(Value::as_array).filter(|a|a.len()<=1000).ok_or("Invalid catalog.")?;
     Ok(rows.clone())
 }
@@ -443,7 +445,7 @@ pub async fn cache_cleanup_preview(app:tauri::AppHandle)->Result<CachePreview,St
 }
 #[tauri::command]
 pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandidate>)->Result<CleanupResult,String>{
-    if entries.is_empty()||entries.len()>MAX_ENTRIES{return Err("Invalid cleanup selection.".into());}
+    if entries.is_empty()||entries.len()>MAX_CLEANUP_SELECTION{return Err("Select 1–256 cache entries per cleanup.".into());}
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"A download or cache operation is active.")?;
         let cache=app.path().app_cache_dir().map_err(|_|"Cache unavailable.")?;
@@ -456,9 +458,13 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
             if !seen.insert(&e.file_name)||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision&&v.interrupted_prefetch==e.interrupted_prefetch){return Err("Cache changed or selection is protected; nothing deleted.".into());}
         }
         let mut result=CleanupResult{removed:0,freed_bytes:0,failed:0};
-        for e in entries{
+        let deadline=Instant::now()+TIMEOUT;
+        let count=entries.len();
+        for (index,e) in entries.into_iter().enumerate(){
+            if Instant::now()>=deadline{result.failed+=count-index;break;}
             let path=cache.join(&e.file_name);
-            let current_rows=settings(&dir)?;
+            let current_rows=match settings(&dir){Ok(rows)=>rows,Err(_)=>{result.failed+=count-index;break;}};
+            if Instant::now()>=deadline{result.failed+=count-index;break;}
             let protected=current_rows.iter().filter_map(|row|row["downloadPath"].as_str()).filter_map(|p|Path::new(p).file_name()?.to_str()).any(|name|name.eq_ignore_ascii_case(&e.file_name)||prefetch_partial_name(&e.file_name).is_some_and(|base|name.eq_ignore_ascii_case(base)));
             let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&revision(&m).as_deref()==Some(e.revision.as_str())&&if e.interrupted_prefetch{
                 prefetch_partial_name(&e.file_name).is_some()&&stale_prefetch(&m,std::time::SystemTime::now())

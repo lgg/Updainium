@@ -10,6 +10,8 @@ try {
   const run=(...args)=>execFileSync(exe,args,{env,encoding:"utf8",timeout:10000}).trim();
   assert.equal(run("--version"),JSON.parse(readFileSync("package.json","utf8")).version);
   const capabilities=JSON.parse(run("capabilities","--json"));assert.equal(capabilities.apiVersion,1);
+  assert.equal(capabilities.portable,true);
+  assert.deepEqual(capabilities.portableFormats,process.platform==="win32"?["zip","standalone-exe"]:process.platform==="darwin"?["zip-app","dmg-app"]:["appimage","zip","tar.gz"]);
   assert.ok(capabilities.readOnly.includes("managers"));assert.ok(capabilities.readOnly.includes("history"));assert.ok(capabilities.interactive.includes("release-history"));assert.ok(capabilities.interactive.includes("release-review"));
   for(const action of ["queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review"])assert.ok(capabilities.interactive.includes(action),action);
   for(const action of ["queue-pause","queue-resume","queue-cancel","queue-skip"])assert.ok(capabilities.requiresConfirmation.includes(action),action);
