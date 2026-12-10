@@ -470,7 +470,7 @@ pub(super) fn retired_file_evidence(path:&Path,expected:&str,deadline:Instant)->
 }
 #[derive(Serialize,Deserialize)]
 struct RetirementPlan{schema:u32,digest:String,tree_digest:String,entries:Vec<Entry>}
-fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<(RetirementPlan,Vec<u8>,Vec<Entry>,bool),String>{
+fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,read_tree:impl Fn()->Result<Vec<super::unix_archive::TreeEntry>,String>)->Result<(RetirementPlan,Vec<u8>,Vec<Entry>,bool),String>{
     if !digest_shape(digest)||!digest_shape(tree_digest){return Err("Invalid retirement identity.".into());}
     let dev=fs::metadata(store).map_err(|e|e.to_string())?.dev();
     directory(store,dev)?;
@@ -484,7 +484,6 @@ fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,ver
         let plan:RetirementPlan=serde_json::from_slice(&raw).map_err(|_|"Invalid retirement plan.")?;
         (plan,raw)
     }else{
-        verify()?;
         let entries=inventory(store,digest,dev,deadline)?;
         let plan=RetirementPlan{schema:1,digest:digest.into(),tree_digest:tree_digest.into(),entries};
         let raw=serde_json::to_vec(&plan).map_err(|e|e.to_string())?;
@@ -500,17 +499,32 @@ fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,ver
         let items=names(&dir,3)?;
         if !items.iter().all(|n|matches!(n.as_str(),"payload"|"tree.json"))||!pending&&items.len()!=2{return Err("Additional package data is protected.".into());}
     }
-    let actual=inventory(store,digest,dev,deadline)?;
-    if if pending{!subset(&actual,&plan.entries)}else{actual!=plan.entries}{return Err("Retired package changed; cleanup is protected.".into());}
+    let actual=if pending{inventory(store,digest,dev,deadline)?}else{plan.entries.clone()};
+    if pending&&!subset(&actual,&plan.entries){return Err("Retired package changed; cleanup is protected.".into());}
+    let tree_path=dir.join("tree.json");
+    if !absent(&tree_path)?{
+        // Reconcile the complete deletion plan against the immutable package ownership manifest,
+        // not merely against a previous filesystem scan.
+        let expected=read_tree()?;
+        let payload=format!("{digest}/payload/");
+        let mut planned=plan.entries.iter().filter_map(|e|e.path.strip_prefix(&payload).map(|path|(path,e))).collect::<BTreeMap<_,_>>();
+        if planned.len()!=expected.len(){return Err("Retirement plan contains additional or missing package data.".into());}
+        for e in expected{
+            let found=planned.remove(e.path.as_str()).ok_or("Retirement path is not package-owned.")?;
+            if found.directory!=e.directory||found.bytes!=e.bytes||found.digest!=e.digest||
+               (!e.directory&&(found.mode&0o100!=0)!=e.executable){return Err("Retirement plan differs from the verified package tree.".into());}
+        }
+        if !planned.is_empty(){return Err("Unexpected retirement payload.".into());}
+    }else if !pending||actual.iter().any(|e|e.path!=digest){return Err("Package ownership record missing before payload cleanup completed.".into());}
     Ok((plan,raw,actual,pending))
 }
-pub(super) fn retired_tree_evidence(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<(u64,String),String>{
-    let (_,raw,actual,_)=retirement_plan(store,digest,tree_digest,deadline,verify)?;
+pub(super) fn retired_tree_evidence(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,read_tree:impl Fn()->Result<Vec<super::unix_archive::TreeEntry>,String>)->Result<(u64,String),String>{
+    let (_,raw,actual,_)=retirement_plan(store,digest,tree_digest,deadline,read_tree)?;
     Ok((actual.iter().map(|e|e.bytes).sum(),hash(&raw)))
 }
-pub(super) fn retired_tree_remove(store:&Path,digest:&str,tree_digest:&str,revision:&str,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<(),String>{
-    let (plan,raw,actual,pending)=retirement_plan(store,digest,tree_digest,deadline,verify)?;
-    if hash(&raw)!=revision{return Err("Retired package review changed.".into());}
+pub(super) fn retired_tree_remove(store:&Path,digest:&str,tree_digest:&str,revision:Option<&str>,deadline:Instant,read_tree:impl Fn()->Result<Vec<super::unix_archive::TreeEntry>,String>)->Result<(),String>{
+    let (plan,raw,actual,pending)=retirement_plan(store,digest,tree_digest,deadline,read_tree)?;
+    if revision.is_some_and(|expected|hash(&raw)!=expected){return Err("Retired package review changed.".into());}
     let dev=fs::metadata(store).map_err(|e|e.to_string())?.dev();
     let journal=store.join(format!(".cleanup-{digest}.json"));
     if !pending{write_new(&journal,&raw)?;sync_dir(store)?;}
@@ -545,14 +559,18 @@ pub(super) fn retired_tree_remove(store:&Path,digest:&str,tree_digest:&str,revis
     fs::create_dir(&dir).unwrap();fs::create_dir(dir.join("payload")).unwrap();
     fs::write(dir.join("payload/app"),b"package").unwrap();fs::write(dir.join("tree.json"),b"manifest").unwrap();
     let td=hash(b"manifest");let deadline=Instant::now()+Duration::from_secs(30);
-    let (plan,raw,_,_)=retirement_plan(&base,&digest,&td,deadline,||Ok(())).unwrap();
+    let expected=||Ok(vec![super::super::unix_archive::TreeEntry{path:"app".into(),directory:false,bytes:7,digest:Some(hash(b"package")),executable:false}]);
+    fs::write(dir.join("payload/extra"),b"unowned").unwrap();
+    assert!(retirement_plan(&base,&digest,&td,deadline,expected).is_err());
+    fs::remove_file(dir.join("payload/extra")).unwrap();
+    let (plan,raw,_,_)=retirement_plan(&base,&digest,&td,deadline,expected).unwrap();
     assert_eq!(plan.entries.len(),4);
     let revision=hash(&raw);write_new(&base.join(format!(".cleanup-{digest}.json")),&raw).unwrap();
     fs::remove_file(dir.join("payload/app")).unwrap();fs::write(dir.join("payload/new-data"),b"keep").unwrap();
-    assert!(retired_tree_remove(&base,&digest,&td,&revision,deadline,||Err("must not re-read missing payload".into())).is_err());
+    assert!(retired_tree_remove(&base,&digest,&td,Some(&revision),deadline,expected).is_err());
     assert_eq!(fs::read(dir.join("payload/new-data")).unwrap(),b"keep");
     fs::remove_file(dir.join("payload/new-data")).unwrap();
-    retired_tree_remove(&base,&digest,&td,&revision,deadline,||Err("pending plan must be used".into())).unwrap();
+    retired_tree_remove(&base,&digest,&td,Some(&revision),deadline,expected).unwrap();
     assert!(!dir.exists());assert!(!base.join(format!(".cleanup-{digest}.json")).exists());
     fs::remove_dir(base).unwrap();
  }

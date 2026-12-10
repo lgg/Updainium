@@ -415,12 +415,12 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
 fn retired_evidence(store:&Path,p:&Package,deadline:Instant)->Result<(u64,String),String>{
     let dir=package_dir(store,&p.digest);
     if fs::symlink_metadata(&dir).is_ok()&&running(&dir)?{return Err("Retired package is running.".into());}
-    super::relocate_unix::retired_tree_evidence(store,&p.digest,&p.tree_digest,deadline,||verify(&dir,p,deadline,true).map(|_|()))
+    super::relocate_unix::retired_tree_evidence(store,&p.digest,&p.tree_digest,deadline,||read_tree(&dir,p).map(|t|t.entries))
 }
-fn remove_retired_tree(store:&Path,p:&Package,revision:&str,deadline:Instant)->Result<(),String>{
+fn remove_retired_tree(store:&Path,p:&Package,revision:Option<&str>,deadline:Instant)->Result<(),String>{
     let dir=package_dir(store,&p.digest);
     if fs::symlink_metadata(&dir).is_ok()&&running(&dir)?{return Err("Retired package is running.".into());}
-    super::relocate_unix::retired_tree_remove(store,&p.digest,&p.tree_digest,revision,deadline,||verify(&dir,p,deadline,true).map(|_|()))
+    super::relocate_unix::retired_tree_remove(store,&p.digest,&p.tree_digest,revision,deadline,||read_tree(&dir,p).map(|t|t.entries))
 }
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
     for p in m.retired.clone().into_iter().take(2){
@@ -430,8 +430,7 @@ fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
         let absent=matches!(fs::symlink_metadata(&dir),Err(e) if e.kind()==std::io::ErrorKind::NotFound)&&
             matches!(fs::symlink_metadata(&journal),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
         if !absent{
-            let Ok((_,revision))=retired_evidence(store,&p,deadline)else{continue;};
-            if remove_retired_tree(store,&p,&revision,deadline).is_err(){continue;}
+            if remove_retired_tree(store,&p,None,deadline).is_err(){continue;}
         }
         m.retired.retain(|v|v.digest!=p.digest);
     }
@@ -459,7 +458,7 @@ pub(super) fn retired_candidates(raw:&str,url:&str)->Result<Vec<super::RetiredCa
 pub(super) fn remove_retired(raw:&str,url:&str,id:&str,revision:&str)->Result<(),String>{
     let (root,store,_lock,mut m)=locked_uninstalled(raw,url)?;
     let p=m.retired.iter().find(|p|p.digest==id).cloned().ok_or("Retired package is not eligible.")?;
-    remove_retired_tree(&store,&p,revision,Instant::now()+Duration::from_secs(180))?;
+    remove_retired_tree(&store,&p,Some(revision),Instant::now()+Duration::from_secs(180))?;
     m.retired.retain(|p|p.digest!=id);write_manifest(&root,&m)
 }
 fn empty()->PortableState{PortableState{version:None,executable:None,rollback:false,snapshots:vec![],is_self:None,running:None,process_ids:vec![],cleanup_pending:None}}

@@ -222,9 +222,10 @@ fn retired_evidence(store:&Path,p:&Package,deadline:Instant)->Result<(u64,String
     if !header_valid(&header){return Err("Invalid retired AppImage header.".into());}
     super::relocate_unix::retired_file_evidence(&path,&p.digest,deadline)
 }
-fn remove_retired_file(store:&Path,p:&Package,revision:&str,deadline:Instant)->Result<(),String>{
+fn remove_retired_file(store:&Path,p:&Package,revision:Option<&str>,deadline:Instant)->Result<(),String>{
     let path=package_path(store,&p.digest);
-    if retired_evidence(store,p,deadline)?.1!=revision{return Err("Retired AppImage changed; review again.".into());}
+    let (_,observed)=retired_evidence(store,p,deadline)?;
+    if revision.is_some_and(|expected|observed!=expected){return Err("Retired AppImage changed; review again.".into());}
     fs::remove_file(&path).map_err(|e|e.to_string())?;
     fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())
 }
@@ -235,8 +236,7 @@ fn cleanup(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
         match fs::symlink_metadata(package_path(store,&p.digest)){
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
             Ok(_)=>{
-                let Ok((_,revision))=retired_evidence(store,&p,deadline)else{continue;};
-                if remove_retired_file(store,&p,&revision,deadline).is_err(){continue;}
+                if remove_retired_file(store,&p,None,deadline).is_err(){continue;}
             },
             _=>continue,
         }
@@ -266,7 +266,7 @@ pub(super) fn retired_candidates(raw:&str,url:&str)->Result<Vec<super::RetiredCa
 pub(super) fn remove_retired(raw:&str,url:&str,id:&str,revision:&str)->Result<(),String>{
     let (root,store,_lock,mut m)=locked_uninstalled(raw,url)?;
     let p=m.retired.iter().find(|p|p.digest==id).cloned().ok_or("Retired package is not eligible.")?;
-    remove_retired_file(&store,&p,revision,Instant::now()+Duration::from_secs(120))?;
+    remove_retired_file(&store,&p,Some(revision),Instant::now()+Duration::from_secs(120))?;
     m.retired.retain(|p|p.digest!=id);write_manifest(&root,&m)
 }
 pub(crate) struct StoragePackage{pub path:PathBuf,pub digest:String,pub active:bool}
