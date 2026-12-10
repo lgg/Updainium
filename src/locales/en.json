@@ -59,7 +59,11 @@
     "packageFormat": "Package format",
     "archiveExecutableRequired": "Enter the exact executable path relative to the extracted Linux archive.",
     "archiveHint": "Use a compatible ZIP or ordinary USTAR TAR.GZ with an explicit executable path (include any wrapper directory). Links and special files are unsupported. Modified files in retired versions remain protected; data written inside a version directory is not automatically migrated.",
-    "archiveRootChange": "Changing between AppImage and archive management requires a separate installation folder. Existing user data and recovery packages are not overwritten."
+    "archiveRootChange": "Changing between AppImage and archive management requires a separate installation folder. Existing user data and recovery packages are not overwritten.",
+    "macManaged": "Managed signed application bundle",
+    "bundlePath": "Exact relative .app bundle path",
+    "bundleRequired": "Enter the exact .app bundle path relative to the ZIP or disk image root.",
+    "macHint": "Choose a native-architecture signed .app from a ZIP or single-volume DMG. Bundles requiring links or unsupported special metadata are rejected. Signature and Gatekeeper assessment must pass. Custom launch environments are unavailable."
   },
   "app": {
     "name": "Updainium",

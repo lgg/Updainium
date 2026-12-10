@@ -107,7 +107,22 @@ pub(crate) fn ensure_not_current_directory(directory: &str) -> Result<(), String
     if current_directory_relation(directory)?.1 {
         return Err("Cannot modify a directory overlapping the running Updainium installation. Download its portable update and quit before replacing the package files.".into());
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::path::{Path,PathBuf};
+        let target=Path::new(directory);
+        if !target.is_absolute(){return Err("Choose an absolute managed directory.".into());}
+        let mut parent=target;let mut suffix=Vec::new();
+        let mut canonical=loop{match std::fs::canonicalize(parent){
+            Ok(p)=>break p,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{suffix.push(parent.file_name().ok_or("Cannot resolve managed directory.")?.to_owned());parent=parent.parent().ok_or("Cannot resolve managed directory.")?;},Err(e)=>return Err(e.to_string())
+        }};
+        for p in suffix.into_iter().rev(){canonical.push(p);}
+        let mut own=vec![std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e|e.to_string())?];
+        #[cfg(target_os="linux")]
+        if let Some(path)=std::env::var_os("APPIMAGE"){own.push(std::fs::canonicalize(PathBuf::from(path)).map_err(|_|"Cannot confirm running AppImage path.")?);}
+        for exe in own{if exe.starts_with(&canonical){return Err("Cannot modify a directory containing the running Updainium installation.".into());}}
+    }
+    #[cfg(not(any(windows,unix)))]
     let _ = directory;
     Ok(())
 }
@@ -405,7 +420,7 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
     {
         tauri::async_runtime::spawn_blocking(move||{
             let state=run(serde_json::json!({"operation":"open-folder","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
-            if state.version.is_none(){return Err("No managed AppImage installed.".into());}
+            if state.version.is_none(){return Err("No managed package installed.".into());}
             tauri_plugin_opener::open_path(directory,None::<&str>).map_err(|e|e.to_string())
         }).await.map_err(|_|"Could not open managed directory.".to_owned())?
     }

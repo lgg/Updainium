@@ -131,7 +131,13 @@ pub(crate) fn uninstalled_paths(raw:&str,url:&str,source_id:&str)->Result<Vec<Pa
         paths.extend(info.packages.into_iter().map(|p|p.path));
         Ok(paths)
     }
-    #[cfg(not(any(windows,target_os="linux")))]{let _=(raw,url,source_id);Err("Verified managed uninstall is unavailable.".into())}
+    #[cfg(target_os="macos")]{
+        let _=source_id;
+        let info=crate::portable::unix_archive::storage_info(raw,url,Instant::now()+TIMEOUT)?;
+        if info.packages.iter().any(|p|p.active){return Err("Managed installation is not confirmed uninstalled.".into());}
+        let mut paths=vec![info.root];paths.extend(info.packages.into_iter().map(|p|p.path));Ok(paths)
+    }
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(raw,url,source_id);Err("Verified managed uninstall is unavailable.".into())}
 }
 fn measure(root:&Path,budget:&mut Budget<'_>)->Size{measure_excluding(root,budget,None)}
 fn measure_excluding(root:&Path,budget:&mut Budget<'_>,excluded:Option<&Path>)->Size{
@@ -247,7 +253,7 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     }
     output.managed=Some(active);output.rollback=Some(rollback);if verify_files{output.integrity=Some(integrity);}Ok(())
 }
-#[cfg(target_os="linux")]
+#[cfg(any(target_os="linux",target_os="macos"))]
 fn archive_storage(raw:&str,url:&str,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<PathBuf>,output:&mut AppStorage)->Result<(),String>{
     use std::os::unix::fs::MetadataExt;
     let info=crate::portable::unix_archive::storage_info(raw,url,budget.deadline)?;
@@ -274,7 +280,14 @@ fn archive_storage(raw:&str,url:&str,budget:&mut Budget<'_>,verify_files:bool,se
     }
     output.managed=Some(active);output.rollback=Some(rollback);if verify_files{output.integrity=Some(integrity);}Ok(())
 }
-#[cfg(not(any(windows,target_os="linux")))]
+#[cfg(target_os="macos")]
+fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<PathBuf>,output:&mut AppStorage)->Result<(),String>{
+    let raw=row.get("portableDirectory").and_then(Value::as_str).ok_or("No managed installation.")?;
+    let url=row.get("url").and_then(Value::as_str).ok_or("No repository identity.")?;
+    let lock=crate::portable::directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
+    archive_storage(raw,url,budget,verify_files,seen,output)
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn managed(_: &Value,_:&mut Budget<'_>,_:bool,_:&mut Vec<PathBuf>,_:&mut AppStorage)->Result<(),String>{Err("Managed portable storage is unavailable on this platform.".into())}
 #[tauri::command]
 pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_files:bool)->Result<StorageInventory,String>{

@@ -161,8 +161,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
     }
     if(options.repair&&(!source.portableDirectory||!source.sha256||dependencies.installedVersion?.(source)!==source.version))return {source,ok:false,error:"Repair requires a published checksum and the exact installed managed version."};
-    if (source.portableDirectory && !/\.(zip|appimage|tar\.gz)$/i.test(source.assetName)) {
-      return { source, ok: false, error: "Managed portable installation requires a supported ZIP, TAR.GZ or AppImage package." };
+    if (source.portableDirectory && !/\.(zip|appimage|tar\.gz|dmg)$/i.test(source.assetName)) {
+      return { source, ok: false, error: "Managed portable installation requires a supported ZIP, TAR.GZ, AppImage or DMG package." };
     }
 
     const existing = getState(source.id).status;

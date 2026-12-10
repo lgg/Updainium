@@ -269,6 +269,7 @@ mod dmg{
         if hash_file(archive,deadline)?!=expected{return Err("DMG checksum mismatch.".into());}
         let mount=stage.join("mount");fs::DirBuilder::new().mode(0o700).create(&mount).map_err(|e|e.to_string())?;
         let host_dev=fs::metadata(stage).map_err(|e|e.to_string())?.dev();let mount_text=path_text(&mount)?.to_owned();
+        let mut devices=Vec::<String>::new();
         let result=(||->Result<(),String>{
             let raw=native(&["attach".into(),"-readonly".into(),"-nobrowse".into(),"-noautoopen".into(),"-mountpoint".into(),mount_text.clone(),"-plist".into(),path_text(archive)?.into()],deadline)?;
             // The mount is checked independently of localized output. A single mount at the
@@ -277,20 +278,35 @@ mod dmg{
             let info=stage.join("attach.plist");write_atomic(&info,raw.as_bytes())?;
             let json=crate::package_managers::query::run(Path::new("/usr/bin/plutil"),&["-convert".into(),"json".into(),"-o".into(),"-".into(),path_text(&info)?.into()],deadline,false,None)?;
             let value:Value=serde_json::from_str(&json).map_err(|_|"Invalid disk image attachment metadata.")?;
-            let mounts:Vec<_>=value["system-entities"].as_array().ok_or("Disk image attachment metadata unavailable.")?.iter().filter_map(|e|e["mount-point"].as_str()).collect();
-            if mounts.as_slice()!=[mount_text.as_str()]{return Err("Only a single disk image volume at the requested mount point is supported.".into());}
+            let entities=value["system-entities"].as_array().ok_or("Disk image attachment metadata unavailable.")?;
+            for entity in entities{
+                if let Some(device)=entity["dev-entry"].as_str(){
+                    if let Some(rest)=device.strip_prefix("/dev/disk"){
+                        let number:String=rest.chars().take_while(|c|c.is_ascii_digit()).collect();
+                        if !number.is_empty()&&rest[number.len()..].split('s').all(|part|part.bytes().all(|b|b.is_ascii_digit())){
+                            let root=format!("/dev/disk{number}");if !devices.contains(&root){devices.push(root);}
+                        }
+                    }
+                }
+            }
+            let mounts:Vec<_>=entities.iter().filter_map(|e|e["mount-point"].as_str()).collect();
+            if devices.len()!=1||mounts.as_slice()!=[mount_text.as_str()]{return Err("Only a single disk image volume at the requested mount point is supported.".into());}
             let dev=readonly_mount(&mount,host_dev)?;
             copy_bundle(&mount,payload,launch,dev,deadline)?;
             if hash_file(archive,deadline)?!=expected{return Err("DMG changed during extraction.".into());}
             fs::remove_file(info).map_err(|e|e.to_string())?;Ok(())
         })();
         // Detach even after failed extraction; never force-detach or delete a mounted stage.
-        let attached=fs::symlink_metadata(&mount).map(|m|m.dev()!=host_dev).unwrap_or(true);
-        if attached{
-            native(&["detach".into(),mount_text],Instant::now()+Duration::from_secs(20)).map_err(|_|"Disk image could not be detached; the stage is protected for manual recovery.")?;
+        let mount_state=||match fs::symlink_metadata(&mount){Ok(m)=>Ok(m.dev()!=host_dev),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())};
+        let detach_deadline=Instant::now()+Duration::from_secs(20);
+        let mut detach_error=false;
+        if !devices.is_empty(){
+            for device in devices{if native(&["detach".into(),device],detach_deadline).is_err(){detach_error=true;}}
+        }else if mount_state()?{
+            if native(&["detach".into(),mount_text],detach_deadline).is_err(){detach_error=true;}
         }
-        if fs::symlink_metadata(&mount).map(|m|m.dev()!=host_dev).unwrap_or(true){return Err("Disk image mount state is unknown; stage retained.".into());}
-        fs::remove_dir(&mount).map_err(|e|e.to_string())?;
+        if detach_error||mount_state()?{return Err("Disk image could not be detached completely; the stage is protected for manual recovery.".into());}
+        match fs::remove_dir(&mount){Ok(())=>(),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),Err(e)=>return Err(e.to_string())}
         result
     }
 }
@@ -318,7 +334,7 @@ fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,
     })();
     if result.is_err(){
         #[cfg(target_os="macos")]
-        if fs::symlink_metadata(stage.join("mount")).is_ok(){return result;}
+        if format=="dmg"&&(fs::symlink_metadata(stage.join("mount")).is_ok()||stage.join("attach.plist").exists()){return result;}
         let _=fs::remove_dir_all(&stage);
     }result
 }
@@ -492,7 +508,7 @@ pub(crate) fn storage_info(raw:&str,url:&str,deadline:Instant)->Result<StorageIn
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn p(c:&str,bytes:u64)->Package{Package{digest:c.repeat(64),version:c.into(),format:"zip".into(),launch:"app".into(),tree_digest:"a".repeat(64),bytes}}
+    fn p(c:&str,bytes:u64)->Package{Package{digest:c.repeat(64),version:c.into(),format:"zip".into(),launch:if cfg!(target_os="macos"){"App.app".into()}else{"app".into()},tree_digest:"a".repeat(64),bytes}}
     #[test]fn retention_keeps_newest_rollback_even_over_budget(){let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:"/home/user/app".into(),current:None,packages:vec![],retired:vec![],pending:None};promote(&mut m,p("a",2<<30),2,1);promote(&mut m,p("b",2<<30),2,1);promote(&mut m,p("c",2<<30),2,1);assert_eq!(m.packages.len(),2);assert_eq!(m.retired[0].digest,"a".repeat(64));}
     #[test]fn launch_path_rejects_escape_and_internal_state(){for s in ["../app","/app","a//b","a/../b","a\\b",".updainium-archive.json"]{assert!(relative(s).is_err());}assert!(relative("wrapper/app").is_ok());}
 }
