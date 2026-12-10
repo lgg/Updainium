@@ -4,6 +4,7 @@
   import {nativeOptionSupported,nativeArchitectures,nativeVersionBlocked,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
   import {skippedReleaseIdentities} from "./versionComparison.ts";
   import {reviewNativeAction} from "./nativeActionReview.ts";
+  import {lifecycleAllowed} from "./trackedAuthority.ts";
 
   let {source,identity,enabled,installed,installedComplete,updatesComplete,checking,checkingInstalled,busy,scheduled,actionRunning,hasUpdate,
     onOptions,onPin,onSkip,onUnskip,onCheck,onAction,onRemove}:{
@@ -24,6 +25,7 @@
   {#if source.error}<p role="alert" class="error">{source.error}</p>{/if}
   <p class="hint">{t("nativeManagers.noReleaseAsset")}</p>
   {#if !enabled}<p role="status">{t("nativeManagers.disabled")}</p>{/if}
+  {#if !lifecycleAllowed(source)}<p class="hint">{t("trackedAuthority.blocked")}</p>{/if}
 
   {#if nativeOptionSupported(identity,"architecture")||nativeOptionSupported(identity,"interactive")||
     installed===null&&(nativeOptionSupported(identity,"installVersion")||nativeOptionSupported(identity,"installLocation")||nativeOptionSupported(identity,"channel"))}

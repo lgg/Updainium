@@ -899,6 +899,14 @@
       "custom": "Custom tag filter"
     }
   },
+  "trackedAuthority": {
+    "configured": "Existing configured route",
+    "delegated": "Delegated updates",
+    "hint": "Classification does not transfer ownership or install software. Delegated authority blocks competing lifecycle operations",
+    "blocked": "This update authority does not permit lifecycle operations through Updainium. Review classification to change it",
+    "confirm": "Apply classification to {count} tracked applications? Changing update authority removes existing unattended consent and weekly jobs. No applications will be installed or removed",
+    "saved": "Classification saved"
+  },
   "localInventory": {
     "title": "Local application inventory",
     "description": "Review applications already observed on this device. These records are read-only and are not update targets. Observations may be stale",

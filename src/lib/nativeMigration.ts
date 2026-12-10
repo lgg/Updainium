@@ -1,3 +1,4 @@
+import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
 import {executionBinding} from "./sourceAuthorization.ts";
 import {packageIdentity,packageUrl,packageIdentityKey,identityFromRow,installedPackageVersion,nativeMigrationBinding,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
@@ -8,7 +9,7 @@ export function migrationSourceSignature(source:TrackedSource):string{
 export function migrationTargetVersion(source:TrackedSource,target:PackageIdentity,inventory:NativeQueryResult):string{
   const id=packageIdentity(target);
   const binding=source.appIdentifier;
-  if(!id||!binding||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
+  if(!lifecycleAllowed(source)||!id||!binding||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
   let candidates:PackageIdentity[]=[];
   const strategy=nativeMigrationBinding(id.manager);
   if(strategy==="windows-registry"){
@@ -33,6 +34,6 @@ export function previewNativeMigration(source:TrackedSource,target:PackageIdenti
   if(catalog.some(row=>row.id!==source.id&&row.packageIdentity&&packageIdentityKey(row.packageIdentity)===packageIdentityKey(identity)))throw new Error("This native package is already tracked. No entries were merged.");
   const replacement:TrackedSource={id:source.id,repo:identity.manager+"/"+identity.id,url,packageIdentity:identity,
     version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",lastKnownInstalledVersion:newVersion,installedVersionSource:"detected",
-    addedAt:source.addedAt,ignoredUntil:source.ignoredUntil,ignoreIndefinitely:source.ignoreIndefinitely};
+    addedAt:source.addedAt,installationOrigin:source.installationOrigin,ignoredUntil:source.ignoredUntil,ignoreIndefinitely:source.ignoreIndefinitely};
   return {from:source.url,to:url,installed:newVersion,replacement};
 }

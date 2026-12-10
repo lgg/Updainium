@@ -22,6 +22,10 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
   import LibraryFilterSheet from "#lib/LibraryFilterSheet.svelte";
   import LibraryActionsSheet from "#lib/LibraryActionsSheet.svelte";
+  import TrackedClassification from "#lib/TrackedClassification.svelte";
+  import {classifyTracked,lifecycleAllowed,type ClassificationPatch} from "#lib/trackedAuthority";
+  import {originName} from "#lib/localInventory";
+  import {executionBinding} from "#lib/sourceAuthorization";
   import NativePackagePanel from "#lib/NativePackagePanel.svelte";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
   import {parseResumeSessions, type ResumeSession} from "#lib/resumeSessions";
@@ -174,6 +178,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
   async function openInstaller(path:string,sha256:string,source?:TrackedSource):Promise<void>{
+    if(source&&!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
     if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
       const location=source.installerDirectory;
       const confirmedAbsent=Boolean(source.appIdentifier)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);
@@ -457,6 +462,23 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       if (filterCategory === old) filterCategory = remove ? "" : categoryDraft.trim();
       categoryDraft = ""; categoryEditing = "";
     } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
+  async function classifyTrackedSources(ids:string[],patch:ClassificationPatch):Promise<void>{
+    if(!ids.length||ids.length>100||anyOperationInFlight()||scheduledCheckRunning)throw Error(t("operations.notCompleted"));
+    const selected=new Set(ids);
+    const reviewed=sources.filter(row=>selected.has(row.id));
+    if(reviewed.length!==selected.size)throw Error(t("operations.notCompleted"));
+    const binding=new Map(reviewed.map(row=>[row.id,JSON.stringify([executionBinding(row),row.installationOrigin])]));
+    if(!await requestConfirm(t("trackedAuthority.confirm",{count:ids.length}),{actionLabel:t("actions.save")}))return;
+    await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
+        if(reviewed.some(row=>!current.sources.some(item=>item.id===row.id&&JSON.stringify([executionBinding(item),item.installationOrigin])===binding.get(row.id))))throw Error(t("operations.notCompleted"));
+        return {...current,sources:current.sources.map(row=>selected.has(row.id)?classifyTracked(row,patch):row)};
+      });
+      sources=getSettings().sources.slice();
+      for(const row of reviewed){deleteResumeSession(row.id);installWatches.delete(row.id);}
+    });
+    showSnackbar(t("trackedAuthority.saved"));
   }
   function toggleCategory(id: string,name: string) {
     const current = organization.assignments[id] ?? [];
@@ -781,7 +803,7 @@ const downloadStatusLabel = $derived(
   });
 
   async function migrateToNative(source:TrackedSource,items:PackageIdentity[]):Promise<void>{
-    if(items.length!==1||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())throw new Error(t("nativeManagers.migrationBlocked"));
+    if(!lifecycleAllowed(source)||items.length!==1||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())throw new Error(t("nativeManagers.migrationBlocked"));
     const identity=packageIdentity(items[0]);
     if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!source.appIdentifier||source.portableDirectory||source.packageIdentity)throw new Error(t("nativeManagers.migrationBlocked"));
     const signature=migrationSourceSignature(source);
@@ -1374,7 +1396,7 @@ const downloadStatusLabel = $derived(
 
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
     const session = resumeSessions[source.id];
-    if (source.trackingOnly || !session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
+    if (!lifecycleAllowed(source)||source.trackingOnly || !session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
     if (anyOperationInFlight()) return;
     const installedVersion = installedVersions[source.id];
     if (Date.now()-session.savedAt > 24*60*60*1000) { deleteResumeSession(source.id); return; }
@@ -1443,7 +1465,7 @@ const downloadStatusLabel = $derived(
   }
 
   function releaseSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity, source.portableDirectory, source.portableExecutable, source.assetExtension,
+    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity,source.updateAuthority, source.portableDirectory, source.portableExecutable, source.assetExtension,
       source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
       source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource,source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
   }
@@ -1612,9 +1634,10 @@ const downloadStatusLabel = $derived(
   }
 
   async function rollbackPortable(source: TrackedSource, snapshotId = "previous"): Promise<void> {
-    if (!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
+    if (!lifecycleAllowed(source)||!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
     if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
-    if(anyOperationInFlight())return;
+    const current=sources.find(item=>item.id===source.id);
+    if(anyOperationInFlight()||!current||!lifecycleAllowed(current)||!installedSourceIsCurrent(source))return;
     const from=installedVersionForComparison(source);
     const target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
     downloading = source.id;
@@ -1731,6 +1754,8 @@ const downloadStatusLabel = $derived(
         appIdentifier: appIdentifier || undefined,
         installerDirectory: !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"?sourceInstallerDirectory.trim()||undefined:undefined,
         trackingOnly:!sourcePortable&&sourceTrackingOnly?true:undefined,
+        installationOrigin:currentSource?.installationOrigin,
+        updateAuthority:currentSource?.updateAuthority,
         portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
         portableExecutable: sourcePortable&&(platform?.os==="windows"||extensionInput!==".appimage") ? sourcePortableExecutable.trim() || undefined : undefined,
         launchArguments,
@@ -1952,7 +1977,7 @@ const downloadStatusLabel = $derived(
   }
 
   function batchUpdateCandidate(source:TrackedSource):boolean{
-    return !pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&(!source.appIdentifier||installedVersions[source.id]!==undefined);
+    return lifecycleAllowed(source)&&!pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&(!source.appIdentifier||installedVersions[source.id]!==undefined);
   }
   async function updateAllApps(): Promise<void> {
     if (batchBusy || scheduledCheckRunning || updateAllInProgress || anyOperationInFlight()) return;
@@ -2028,7 +2053,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.portableExecutable, source.appIdentifier,source.installerDirectory,source.trackingOnly,source.packageIdentity]);
+    return JSON.stringify([source.url, source.portableDirectory, source.portableExecutable, source.appIdentifier,source.installerDirectory,source.trackingOnly,source.packageIdentity,source.updateAuthority]);
   }
 
   function installedSourceIsCurrent(source: TrackedSource): boolean {
@@ -2333,13 +2358,14 @@ const downloadStatusLabel = $derived(
   }
 
   function needsManualVersionReview(source:TrackedSource):boolean{
-    if(source.packageIdentity||source.trackingOnly||isSelfPortable(source)||!source.version||source.releaseCheckSucceeded!==true||isReleaseBlocked(source)||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
+    if(!lifecycleAllowed(source)||source.packageIdentity||source.trackingOnly||isSelfPortable(source)||!source.version||source.releaseCheckSucceeded!==true||isReleaseBlocked(source)||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
     const installed=installedVersionForComparison(source);
     if(!installed||versionsEqual(installed,source.version))return false;
     const normalized=comparableInstalledVersion(source,installed);
     return !normalized||Number.isNaN(compareVersions(normalized,source.normalizedVersion??source.version));
   }
   function installActionLabel(source: TrackedSource): string {
+    if(!lifecycleAllowed(source))return t("trackedAuthority.delegated");
     if(source.trackingOnly)return t("actions.downloadAsset");
     if (uninstalling === source.id) return t("installAction.uninstalling");
     if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
@@ -2361,7 +2387,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (!lifecycleAllowed(source) || source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if(source.trackingOnly)return source.verificationStatus!=="failed"&&!(source.sha256&&source.hashVerified===false);
     if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)))return false;
@@ -2371,13 +2397,13 @@ const downloadStatusLabel = $derived(
   }
 
   function canUninstall(source: TrackedSource): boolean {
-    if (source.packageIdentity || source.trackingOnly || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || checkingInstalledIds.includes(source.id) || installedCheckErrors.includes(source.id) || anyOperationInFlight()) return false;
+    if (!lifecycleAllowed(source) || source.packageIdentity || source.trackingOnly || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || checkingInstalledIds.includes(source.id) || installedCheckErrors.includes(source.id) || anyOperationInFlight()) return false;
     if(source.portableDirectory&&isSelfPortable(source))return false;
     return typeof installedVersions[source.id]==="string"&&!!installedVersions[source.id]?.trim();
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
-    if (isReleaseBlocked(source)) return;
+    if (!lifecycleAllowed(source)||isReleaseBlocked(source)) return;
     if(source.trackingOnly){if(canInstallOrUpdate(source))await downloadAndOpen(source);return;}
     if (isSelfPortable(source)) {
       if (canInstallOrUpdate(source)) await downloadAndOpen(source);
@@ -2469,7 +2495,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset): Promise<void> {
-    if (!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source) || source.trackingOnly) return;
+    if (!lifecycleAllowed(source)||!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source) || source.trackingOnly) return;
     const candidate = historicalSource(source,release,asset,platform);
     if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
     if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
@@ -2506,7 +2532,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canRepairPortable(source:TrackedSource):boolean{
-    return Boolean(source.portableDirectory&&!isSelfPortable(source)&&source.sha256&&/^[a-f0-9]{64}$/i.test(source.sha256)&&installedVersions[source.id]===source.version&&source.releaseCheckSucceeded===true&&!isReleaseBlocked(source)&&source.assetUrl&&source.verificationStatus!=="failed"&&!installedCheckErrors.includes(source.id)&&!anyOperationInFlight()&&!checking.includes(source.id));
+    return Boolean(lifecycleAllowed(source)&&source.portableDirectory&&!isSelfPortable(source)&&source.sha256&&/^[a-f0-9]{64}$/i.test(source.sha256)&&installedVersions[source.id]===source.version&&source.releaseCheckSucceeded===true&&!isReleaseBlocked(source)&&source.assetUrl&&source.verificationStatus!=="failed"&&!installedCheckErrors.includes(source.id)&&!anyOperationInFlight()&&!checking.includes(source.id));
   }
   async function repairPortable(source:TrackedSource):Promise<void>{
     if(!canRepairPortable(source))return;
@@ -2646,7 +2672,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (source.trackingOnly || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded===false || !sources.some(item=>sameReleaseAsset(item,source)&&!isReleaseBlocked(item))) return;
+    if (!lifecycleAllowed(source)||source.trackingOnly || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded===false || !sources.some(item=>sameReleaseAsset(item,source)&&!isReleaseBlocked(item))) return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
@@ -3120,6 +3146,9 @@ const downloadStatusLabel = $derived(
           </section>
           <section class="detail-card" aria-label={t("organization.title")}>
             <strong>{t("organization.title")}</strong>
+            <div class="detail-hint">{t("localInventory.origin")}: {originName(detailSource.installationOrigin??"unknown")} · {t("localInventory.authority")}: {detailSource.updateAuthority?t("localInventory.authorities."+detailSource.updateAuthority):t("trackedAuthority.configured")}</div>
+            {#if !lifecycleAllowed(detailSource)}<p class="detail-hint">{t("trackedAuthority.blocked")}</p>{/if}
+            {#key detailSource.id}<TrackedClassification disabled={anyOperationInFlight()||scheduledCheckRunning} onApply={patch=>classifyTrackedSources([detailSource.id],patch)}/>{/key}
             <button type="button" class="mark-current-button" aria-pressed={isFavorite(detailSource.id)} onclick={()=>toggleFavorite(detailSource.id)}>{isFavorite(detailSource.id) ? t("organization.unfavorite") : t("organization.favorite")}</button>
             <div class="category-chips">{#each allCategories as name}<button type="button" class="category-chip" class:active={hasCategory(detailSource.id,name)} disabled={organizationBusy} onclick={()=>toggleCategory(detailSource.id,name)}>{name}</button>{/each}</div>
             <label class="filter-field"><span>{t("organization.manageCategories")}</span><select bind:value={categoryEditing} onchange={()=>{categoryDraft=categoryEditing;}}><option value="">{t("organization.newCategory")}</option>{#each allCategories as name}<option value={name}>{name}</option>{/each}</select></label>
@@ -4056,7 +4085,7 @@ aria-label={t("dialogs.checkForUpdates")}
       batchDelete={()=>runSelectedBatch(batchDelete)} batchCheckRelease={()=>runSelectedBatch(batchCheckRelease)}
       batchInstallOrUpdate={()=>runSelectedBatch(batchInstallOrUpdate)} batchPin={()=>runSelectedBatch(batchPin)}
       batchUnpin={()=>runSelectedBatch(batchUnpin)} batchFavorite={()=>runSelectedBatch(batchFavorite)}
-      batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)}/>
+      batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)} batchClassify={patch=>classifyTrackedSources([...selectedAppIds],patch)}/>
   {/if}
 
   <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={finishConfirm} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">

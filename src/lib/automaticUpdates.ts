@@ -1,3 +1,4 @@
+import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
 import {isIgnored} from "./updateChannels.ts";
 import {isReleaseBlocked} from "./versionComparison.ts";
@@ -24,7 +25,7 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
   const apps=record(previous.apps)?{...previous.apps}:{};
   delete apps[source.id];
   if(enabled){
-    if(!source.portableDirectory||source.trackingOnly||source.packageIdentity)throw Error("Only managed portable applications are eligible.");
+    if(!lifecycleAllowed(source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity)throw Error("Only managed portable applications are eligible.");
     Object.defineProperty(apps,source.id,{value:{binding:automaticBinding(source),allowUnsigned},enumerable:true,writable:true,configurable:true});
   }
   return {...previous,apps};
@@ -32,7 +33,7 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
 export {sameMajorUpgrade} from "./numericVersion.ts";
 import {sameMajorUpgrade} from "./numericVersion.ts";
 export function automaticCandidate(raw:unknown,source:TrackedSource,installed:string|null|undefined,os:string|undefined):boolean{
-  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||source.pinnedVersion||source.ignoredUntil||isIgnored(source)||isReleaseBlocked(source)||source.releaseCheckSucceeded!==true||source.releasePrerelease||source.versionExtractionPattern||source.verificationStatus==="failed"||source.hashVerified===false||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256)||!sameMajorUpgrade(installed,source.version))return false;
+  if(!lifecycleAllowed(source)||!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!source.portableDirectory||source.trackingOnly||source.packageIdentity||source.appIdentifier||source.pinnedVersion||source.ignoredUntil||isIgnored(source)||isReleaseBlocked(source)||source.releaseCheckSucceeded!==true||source.releasePrerelease||source.versionExtractionPattern||source.verificationStatus==="failed"||source.hashVerified===false||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256)||!sameMajorUpgrade(installed,source.version))return false;
   const formats=os==="windows"?(source.assetExtension===".exe"&&source.portableExecutable?/\.exe$/i:/\.zip$/i):os==="linux"?/\.(zip|appimage|tar\.gz)$/i:os==="macos"?/\.(zip|dmg)$/i:null;
   return !!formats&&formats.test(source.assetName);
 }

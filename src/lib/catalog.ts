@@ -1,4 +1,5 @@
 import type { Architecture, AssetPatternMode } from "./assets";
+import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions, isMajorVersionChange as compareMajorVersion, type InstalledNormalization } from "./versionComparison.ts";
@@ -23,6 +24,8 @@ export type TrackedSource = {
   appIdentifier?: string;
   installerDirectory?: string;
   trackingOnly?: boolean;
+  installationOrigin?: Origin;
+  updateAuthority?: Authority;
   portableDirectory?: string;
   portableExecutable?: string;
   releaseCheckSucceeded?: boolean;
@@ -161,6 +164,8 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.privateProvider === undefined || isPrivateProvider(source.privateProvider)) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.trackingOnly === undefined || typeof source.trackingOnly === "boolean") &&
+    (source.installationOrigin === undefined || validOrigin(source.installationOrigin)) &&
+    (source.updateAuthority === undefined || validAuthority(source.updateAuthority)) &&
     (source.trackingOnly !== true || (!source.packageIdentity && !source.portableDirectory && !source.installerDirectory)) &&
     (source.installerDirectory === undefined || (typeof source.installerDirectory === "string" && source.installerDirectory.length <= 1024 && !/[\x00-\x1f\x7f]/.test(source.installerDirectory))) &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&

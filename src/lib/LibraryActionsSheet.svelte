@@ -1,10 +1,12 @@
 <script lang="ts">
   import LibrarySheet from "./LibrarySheet.svelte";
+  import TrackedClassification from "./TrackedClassification.svelte";
+  import type {ClassificationPatch} from "./trackedAuthority.ts";
   import { t } from "./i18n.ts";
-  let {count,busy,onClose,batchDelete,batchCheckRelease,batchInstallOrUpdate,batchPin,batchUnpin,batchFavorite,batchUnfavorite}:{
+  let {count,busy,onClose,batchDelete,batchCheckRelease,batchInstallOrUpdate,batchPin,batchUnpin,batchFavorite,batchUnfavorite,batchClassify}:{
     count:number;busy:boolean;onClose:()=>void;
     batchDelete:()=>void;batchCheckRelease:()=>void;batchInstallOrUpdate:()=>void;
-    batchPin:()=>void;batchUnpin:()=>void;batchFavorite:()=>void;batchUnfavorite:()=>void;
+    batchPin:()=>void;batchUnpin:()=>void;batchFavorite:()=>void;batchUnfavorite:()=>void;batchClassify:(patch:ClassificationPatch)=>Promise<void>;
   }=$props();
 </script>
 
@@ -39,6 +41,7 @@
             <span>{t("cards.removeFavorite")}</span>
           </button>
         </div>
+        <details><summary>{t("localInventory.classify")}</summary><TrackedClassification disabled={busy||count>100} onApply={batchClassify}/></details>
 </LibrarySheet>
 
 <style>

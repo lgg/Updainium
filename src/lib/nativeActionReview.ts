@@ -1,3 +1,4 @@
+import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
 import {nativeActionSupported,nativeInstallAllowed,nativeMutationReady,nativeVersionBlocked,nativeVersionValid,packageIdentityKey,validNativeOptions,type NativeActionKind,type PackageIdentity,type NativeOptions} from "./packageIdentity.ts";
 
@@ -23,7 +24,7 @@ export type NativeActionReview={
 export function reviewNativeAction(source:TrackedSource,state:NativeObservationState,kind:NativeActionKind):NativeActionReview|undefined{
   const identity=source.packageIdentity;
   const installed=state.installed;
-  if(!identity||!state.enabled||!nativeActionSupported(identity,kind)||
+  if(!lifecycleAllowed(source)||!identity||!state.enabled||!nativeActionSupported(identity,kind)||
     !nativeMutationReady(kind,state.installedComplete,state.updatesComplete)||
     installed===undefined||(installed!==null&&!nativeVersionValid(installed))||
     (source.nativeOptions!==undefined&&!validNativeOptions(source.nativeOptions,identity)))return;

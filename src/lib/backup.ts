@@ -1,3 +1,4 @@
+import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import {sourceKey} from "./sourceIdentity.ts";
 import { t } from "./i18n.ts";
 import {normalizeAppearance,type PortableAppearance} from "./appearanceModel.ts";
@@ -35,6 +36,8 @@ export type BackupSource = {
   packageIdentity?: PackageIdentity;
   appIdentifier?: string;
   trackingOnly?: boolean;
+  installationOrigin?: Origin;
+  updateAuthority?: Authority;
   assetExtension?: string;
   assetArchitecture?: "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   assetPattern?: string;
@@ -131,6 +134,8 @@ export function parseBackup(text: string): Backup {
     urls.add(key);
     const result: BackupSource = { id: source.id, repo: source.repo, url: source.url };
     if (native) result.packageIdentity=packageIdentity(source.packageIdentity)!;
+    if(source.installationOrigin!==undefined){if(!validOrigin(source.installationOrigin))throw Error(t("backup.invalidApp"));result.installationOrigin=source.installationOrigin;}
+    if(source.updateAuthority!==undefined){if(!validAuthority(source.updateAuthority))throw Error(t("backup.invalidApp"));result.updateAuthority=source.updateAuthority;}
     if(source.trackingOnly!==undefined){if(typeof source.trackingOnly!=="boolean"||native&&source.trackingOnly)throw new Error(t("backup.invalidApp"));if(source.trackingOnly)result.trackingOnly=true;}
     if (source.privateProvider !== undefined) {
       if (!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
@@ -204,7 +209,7 @@ export function parseBackup(text: string): Backup {
 
 export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Backup {
   if(!Array.isArray(config.sources))throw new Error(t("backup.invalidCatalogExport"));
-  const fields=["id","repo","url","privateProvider","packageIdentity","appIdentifier","trackingOnly","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
+  const fields=["id","repo","url","privateProvider","packageIdentity","appIdentifier","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
   const sources=config.sources.map(source=>{
     if(!record(source))throw new Error(t("backup.invalidApp"));
     if(source.packageIdentity!==undefined&&!validPackageSource(source))throw new Error(t("backup.invalidApp"));
@@ -271,7 +276,8 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
         ...(local.versionExtractionSource==="asset"||source.versionExtractionSource==="asset"
           ? {versionExtractionSource:local.versionExtractionSource,versionExtractionPattern:local.versionExtractionPattern}: {})}
       : {};
-    result.push({ ...source, ...localOnly, ...privacy, ...binding, ...managedSelection, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    const classification=local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{};
+    result.push({ ...source, ...localOnly, ...privacy, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;

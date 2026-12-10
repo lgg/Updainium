@@ -1,3 +1,4 @@
+import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type { TrackedSource } from "./catalog.ts";
 import { privateArgs } from "./privateAccess.ts";
 import { t } from "./i18n.ts";
@@ -155,6 +156,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string }): Promise<DownloadResult> {
+    if(!lifecycleAllowed(source))return {source,ok:false,error:"Application updates are delegated; review its update authority first."};
     if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {

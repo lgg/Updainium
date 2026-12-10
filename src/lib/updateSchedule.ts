@@ -1,3 +1,4 @@
+import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type { TrackedSource } from "./catalog";
 
 export const updateCheckIntervals = ["disabled", "hourly", "daily", "weekly", "monthly"] as const;
@@ -55,7 +56,7 @@ export function newNotificationOffers(updates: TrackedSource[], previous: Record
 }
 
 export function needsVerifiedPrefetch(source: TrackedSource): boolean {
-  if(source.packageIdentity)return false;
+  if(source.packageIdentity||!lifecycleAllowed(source))return false;
   const digest=source.sha256?.toLowerCase();
   if(!digest || !/^[a-f0-9]{64}$/.test(digest) || !source.assetUrl || source.releaseCheckSucceeded!==true || source.verificationStatus==="failed" || source.hashVerified===false)return false;
   return !(source.downloadPath && source.hashVerified===true && source.downloadedSha256?.toLowerCase()===digest);
