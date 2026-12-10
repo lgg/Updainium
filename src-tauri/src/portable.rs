@@ -404,6 +404,7 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             use std::path::Path;
             if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
             crate::external::repository_url(&source_url)?;
+            ensure_not_current_directory(&directory)?;ensure_not_current_directory(&destination)?;
             let source=appimage::directory(&directory,false)?;
             let target=appimage::directory(&destination,false)?;
             let overlaps=|a:&Path,b:&Path|a==b||a.starts_with(b)||b.starts_with(a);

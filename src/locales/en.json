@@ -1198,7 +1198,7 @@
     "reconcile": "The ownership manifest was written at {directory}, but catalog save failed. No package files were changed. Reattach this existing managed folder for the same repository. {error}"
   },
   "relocation": {
-    "linuxHint": "Verified copy of unchanged managed packages within the local home filesystem. Original files remain protected. Additional user data, extended attributes and unknown recovery files block this operation. Existing login consent must be reviewed again after moving.",
+    "linuxHint": "Verified copy of unchanged managed packages below the local home directory, including supported fixed local mounts. Original files remain protected. Additional user data, extended attributes and unknown recovery files block this operation. Existing login consent must be reviewed again after moving.",
     "title": "Relocate managed portable app",
     "hint": "Copy the active installation, retained versions and protected recovery trees to a new local fixed-drive folder, verify every file, then switch the catalog path. Original copies are retained for recovery. Close the app first.",
     "destination": "New installation folder",

@@ -26,26 +26,62 @@ fn safe_owned_directory(path:&Path,uid:u32,dev:u64)->Result<(),String>{
     if !m.is_dir()||m.file_type().is_symlink()||m.uid()!=uid||m.dev()!=dev||m.mode()&0o022!=0{return Err("Unsafe, shared, or mounted installation directory.".into());}
     Ok(())
 }
-fn home()->Result<PathBuf,String>{
-    let home=std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Home directory unavailable.")?;
-    if fs::canonicalize(&home).map_err(|e|e.to_string())?!=home{return Err("Home directory must have a canonical, non-linked path.".into());}
-    let mut mountinfo=String::new();
-    fs::File::open("/proc/self/mountinfo").map_err(|_|"Mount inventory unavailable.")?.take(1024*1024+1).read_to_string(&mut mountinfo).map_err(|_|"Mount inventory unavailable.")?;
-    if mountinfo.len()>1024*1024{return Err("Mount inventory too large.".into());}
-    let mut best:Option<(usize,&str)>=None;
-    for line in mountinfo.lines(){let Some((left,right))=line.split_once(" - ")else{continue;};let Some(mount)=left.split_whitespace().nth(4)else{continue;};let mount=mount.replace("\\040"," ").replace("\\134","\\");let p=Path::new(&mount);
-        if home.starts_with(p)&&best.is_none_or(|(len,_)|mount.len()>len){if let Some(kind)=right.split_whitespace().next(){best=Some((mount.len(),kind));}}
+#[derive(Debug)]
+struct Mount{point:PathBuf,root:String,device:String,kind:String}
+fn mount_path(raw:&str)->Result<String,String>{
+    let mut bytes=Vec::new();let mut i=0;let raw=raw.as_bytes();
+    while i<raw.len(){
+        if raw[i]!=b'\\'{bytes.push(raw[i]);i+=1;continue}
+        let escape=raw.get(i+1..i+4).ok_or("Malformed mount path.")?;
+        bytes.push(match escape{b"040"=>b' ',b"011"=>b'\t',b"012"=>b'\n',b"134"=>b'\\',_=>return Err("Unknown mount escape.".into())});i+=4;
     }
-    if !best.is_some_and(|(_,kind)|matches!(kind,"ext2"|"ext3"|"ext4"|"xfs"|"btrfs"|"f2fs"|"zfs")){return Err("Only supported local home filesystems are eligible for managed AppImages.".into());}
-    Ok(home)
+    String::from_utf8(bytes).map_err(|_|"Non-Unicode mount inventory.".into())
+}
+fn parse_mounts(raw:&str)->Result<Vec<Mount>,String>{
+    let mut mounts=Vec::new();
+    for line in raw.lines(){
+        let (left,right)=line.split_once(" - ").ok_or("Malformed mount inventory.")?;
+        let fields=left.split_whitespace().collect::<Vec<_>>();
+        let kind=right.split_whitespace().next().ok_or("Missing filesystem type.")?;
+        if fields.len()<6||mounts.len()>=16384{return Err("Invalid mount inventory.".into());}
+        let point=PathBuf::from(mount_path(fields[4])?);
+        if !point.is_absolute(){return Err("Invalid mount point.".into());}
+        mounts.push(Mount{point,root:mount_path(fields[3])?,device:fields[2].into(),kind:kind.into()});
+    }
+    if mounts.is_empty(){return Err("Mount inventory unavailable.".into());}Ok(mounts)
+}
+fn local_kind(kind:&str)->bool{matches!(kind,"ext2"|"ext3"|"ext4"|"xfs"|"btrfs"|"f2fs"|"zfs")}
+fn fixed_mount(mount:&Mount)->bool{
+    if mount.root!="/"||!local_kind(&mount.kind){return false;}
+    let Some((major,minor))=mount.device.split_once(':')else{return false;};
+    if major.parse::<u32>().is_err()||minor.parse::<u32>().is_err(){return false;}
+    let Ok(device)=fs::canonicalize(Path::new("/sys/dev/block").join(&mount.device))else{return false;};
+    if !device.starts_with("/sys/devices")||device.components().any(|c|c.as_os_str().to_string_lossy().starts_with("usb")){return false;}
+    // Require a native block device with explicit non-removable evidence.
+    device.ancestors().take_while(|p|p.starts_with("/sys/devices")).find_map(|p|fs::read_to_string(p.join("removable")).ok()).is_some_and(|s|s.trim()=="0")
+}
+fn mount_inventory()->Result<Vec<Mount>,String>{
+    let mut raw=String::new();
+    fs::File::open("/proc/self/mountinfo").map_err(|_|"Mount inventory unavailable.")?.take(1024*1024+1).read_to_string(&mut raw).map_err(|_|"Mount inventory unavailable.")?;
+    if raw.len()>1024*1024{return Err("Mount inventory too large.".into());}parse_mounts(&raw)
+}
+fn covering_mount<'a>(mounts:&'a [Mount],path:&Path)->Result<&'a Mount,String>{
+    let mut candidates=mounts.iter().filter(|m|path.starts_with(&m.point)).collect::<Vec<_>>();
+    candidates.sort_by_key(|m|std::cmp::Reverse(m.point.components().count()));
+    let first=candidates.first().ok_or("No covering filesystem.")?;
+    if candidates.get(1).is_some_and(|m|m.point==first.point){return Err("Ambiguous stacked mount.".into());}Ok(*first)
 }
 pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
     let root=PathBuf::from(raw);
     if !root.is_absolute()||root.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid AppImage directory.".into());}
-    let home=home()?;
+    let home=std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Home directory unavailable.")?;
+    if fs::canonicalize(&home).map_err(|e|e.to_string())?!=home{return Err("Home directory must have a canonical, non-linked path.".into());}
     let suffix=root.strip_prefix(&home).map_err(|_|"Choose an app-specific directory below your home directory.")?;
     if suffix.components().count()<1{return Err("The home directory cannot be managed as an app.".into());}
-    let uid=user_id()?;let dev=fs::metadata(&home).map_err(|e|e.to_string())?.dev();safe_owned_directory(&home,uid,dev)?;
+    let mounts=mount_inventory()?;
+    let home_mount=covering_mount(&mounts,&home)?;
+    if !local_kind(&home_mount.kind){return Err("Home filesystem is not a supported local filesystem.".into());}
+    let uid=user_id()?;let mut dev=fs::metadata(&home).map_err(|e|e.to_string())?.dev();safe_owned_directory(&home,uid,dev)?;
     let mut path=home;
     for part in suffix.components(){
         if !matches!(part,Component::Normal(_)){return Err("Invalid directory component.".into());}
@@ -53,6 +89,12 @@ pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
         if name.starts_with(".updainium-"){return Err("Reserved managed package directory.".into());}
         if path.join(MARKER).exists()||path.join(super::unix_archive::MARKER).exists(){return Err("Choose a directory outside an existing managed application.".into());}
         path.push(part.as_os_str());
+        let exact=mounts.iter().filter(|m|m.point==path).collect::<Vec<_>>();
+        if !exact.is_empty(){
+            if exact.len()!=1||path==root||!fixed_mount(exact[0]){return Err("Only dedicated folders below supported fixed local mounts are eligible.".into());}
+            let next=fs::symlink_metadata(&path).map_err(|e|e.to_string())?.dev();
+            if next==dev{return Err("Bind or same-device mount traversal is not supported.".into());}dev=next;
+        }
         match fs::symlink_metadata(&path){
             Ok(_)=>safe_owned_directory(&path,uid,dev)?,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
@@ -61,6 +103,7 @@ pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
             Err(e)=>return Err(e.to_string()),
         }
     }
+    if mounts.iter().any(|m|m.point.starts_with(&path)){return Err("A managed installation cannot contain a mount point.".into());}
     Ok(path)
 }
 pub(super) fn validate_root(raw:&str)->Result<String,String>{
@@ -293,3 +336,14 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
 }
 #[test]fn rejects_unverified_package_shapes(){assert!(!header_valid(b"not an executable"));assert!(!digest_valid("../app"));assert!(digest_valid(&"a".repeat(64)));}
 }
+
+#[cfg(test)]mod mount_tests{use super::*;
+#[test]fn mount_inventory_parses_escaped_paths_and_chooses_specific_mount(){
+ let mounts=parse_mounts("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / /home/me/Apps\\040Disk rw - xfs /dev/sda2 rw\n").unwrap();
+ assert_eq!(covering_mount(&mounts,Path::new("/home/me/Apps Disk/app")).unwrap().device,"8:2");
+ assert_eq!(covering_mount(&mounts,Path::new("/home/me/Apps Disk2/app")).unwrap().device,"8:1");
+ assert!(mount_path("bad\\777").is_err());
+ let stacked=parse_mounts("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / / rw - xfs /dev/sda2 rw\n").unwrap();
+ assert!(covering_mount(&stacked,Path::new("/home")).is_err());
+ assert!(!local_kind("nfs"));
+}}

@@ -149,10 +149,12 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
     let parent=dest.parent().ok_or("Invalid relocation destination.")?;
     if root==dest||root.starts_with(&dest)||dest.starts_with(root)||fs::canonicalize(root).map_err(|e|e.to_string())?!=root||
        fs::canonicalize(parent).map_err(|e|e.to_string())?!=parent{return Err("Use non-overlapping canonical application paths and an existing destination parent.".into());}
-    let dev=fs::metadata(root).map_err(|e|e.to_string())?.dev();directory(parent,dev)?;
+    let source_dev=fs::metadata(root).map_err(|e|e.to_string())?.dev();
+    let dest_dev=fs::metadata(parent).map_err(|e|e.to_string())?.dev();
+    directory(parent,dest_dev)?;
     verify()?;
-    let original=read_bounded(&root.join(marker),dev,8*1024*1024)?;
-    let entries=source_entries(root,marker,store,allowed,dev,deadline)?;
+    let original=read_bounded(&root.join(marker),source_dev,8*1024*1024)?;
+    let entries=source_entries(root,marker,store,allowed,source_dev,deadline)?;
     let plan=Plan{schema:1,source:text(root)?.into(),destination:text(&dest)?.into(),source_url:url.into(),marker:marker.into(),store:store.into(),source_digest:hash(&original),target_digest:hash(target_manifest),entries};
     let raw=serde_json::to_vec(&plan).map_err(|e|e.to_string())?;
     if raw.len() as u64>MAX_PLAN{return Err("Relocation plan too large.".into());}
@@ -165,23 +167,23 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
         fs::DirBuilder::new().mode(0o700).create(&stage).map_err(|e|e.to_string())?;
         write_new(&journal,&raw)?;sync_dir(&stage)?;sync_dir(parent)?;
     }else{
-        directory(&stage,dev)?;
-        if read_bounded(&journal,dev,MAX_PLAN)?!=raw{return Err("A different relocation plan exists; review the protected stage.".into());}
+        directory(&stage,dest_dev)?;
+        if read_bounded(&journal,dest_dev,MAX_PLAN)?!=raw{return Err("A different relocation plan exists; review the protected stage.".into());}
     }
     let complete=|path:&Path|->Result<(),String>{
         let names_here=names(path,4)?;
         if names_here!=HashSet::from([marker.to_owned(),store.to_owned()]){return Err("Relocation destination contains unexpected data.".into());}
-        if read_bounded(&path.join(marker),dev,8*1024*1024)?!=target_manifest||inventory(path,store,dev,deadline)?!=plan.entries{return Err("Relocation destination does not match the reviewed plan.".into());}
+        if read_bounded(&path.join(marker),dest_dev,8*1024*1024)?!=target_manifest||inventory(path,store,dest_dev,deadline)?!=plan.entries{return Err("Relocation destination does not match the reviewed plan.".into());}
         Ok(())
     };
-    if !absent(&dest)?{complete(&dest)?;verify()?;if read_bounded(&root.join(marker),dev,8*1024*1024)?!=original{return Err("Original installation changed during relocation retry.".into());}return Ok(dest);}
-    mkdir(&payload,0o700,dev)?;mkdir(&scratch,0o700,dev)?;
+    if !absent(&dest)?{complete(&dest)?;verify()?;if read_bounded(&root.join(marker),source_dev,8*1024*1024)?!=original{return Err("Original installation changed during relocation retry.".into());}return Ok(dest);}
+    mkdir(&payload,0o700,dest_dev)?;mkdir(&scratch,0o700,dest_dev)?;
     let stage_items=names(&stage,5)?;
     if stage_items!=HashSet::from(["plan.json".to_owned(),"payload".to_owned(),"scratch".to_owned()]){return Err("Unknown relocation stage data is protected.".into());}
     // Bounded scratch inventory; no scratch item is reused or deleted.
     let scratch_items=names(&scratch,MAX_ENTRIES)?;
     if scratch_items.iter().any(|name|!name.starts_with("copy-")){return Err("Unknown relocation scratch data is protected.".into());}
-    let current=inventory(&payload,store,dev,deadline)?;
+    let current=inventory(&payload,store,dest_dev,deadline)?;
     if !subset(&current,&plan.entries)||!names(&payload,3)?.iter().all(|n|n==store||n==marker){return Err("Relocation stage contains changed data; review before retry.".into());}
     let have:HashSet<_>=current.iter().map(|e|e.path.as_str()).collect();
     let remaining=plan.entries.iter().filter(|e|!have.contains(e.path.as_str())).map(|e|e.bytes).sum::<u64>();
@@ -189,13 +191,13 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
     for e in &plan.entries{
         check(deadline)?;if have.contains(e.path.as_str()){continue;}
         let target=payload.join(&e.path);
-        if e.directory{mkdir(&target,e.mode,dev)?;sync_dir(target.parent().ok_or("Missing parent.")?)?;}
-        else{directory(target.parent().ok_or("Missing parent.")?,dev)?;copy_file(&root.join(&e.path),&target,&scratch,e,dev,deadline)?;}
+        if e.directory{mkdir(&target,e.mode,dest_dev)?;sync_dir(target.parent().ok_or("Missing parent.")?)?;}
+        else{directory(target.parent().ok_or("Missing parent.")?,dest_dev)?;copy_file(&root.join(&e.path),&target,&scratch,e,source_dev,deadline)?;}
     }
     let manifest=payload.join(marker);
     if absent(&manifest)?{write_new(&manifest,target_manifest)?;sync_dir(&payload)?;}
     complete(&payload)?;
-    if read_bounded(&root.join(marker),dev,8*1024*1024)?!=original||source_entries(root,marker,store,allowed,dev,deadline)?!=plan.entries{return Err("Original installation changed during relocation.".into());}
+    if read_bounded(&root.join(marker),source_dev,8*1024*1024)?!=original||source_entries(root,marker,store,allowed,source_dev,deadline)?!=plan.entries{return Err("Original installation changed during relocation.".into());}
     verify()?;check(deadline)?;
     publish(&payload,&dest)?;sync_dir(parent)?;sync_dir(&stage)?;
     complete(&dest)?;Ok(dest)
