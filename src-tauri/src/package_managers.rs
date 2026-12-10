@@ -12,6 +12,14 @@ static NEXT_QUERY:AtomicU64=AtomicU64::new(1);
 struct ActiveQuery {manager:String,flag:Arc<AtomicBool>}
 static QUERIES:OnceLock<Mutex<HashMap<String,ActiveQuery>>>=OnceLock::new();
 fn queries()->&'static Mutex<HashMap<String,ActiveQuery>>{QUERIES.get_or_init(||Mutex::new(HashMap::new()))}
+struct QueryLease{id:String,flag:Arc<AtomicBool>}
+impl Drop for QueryLease{
+    fn drop(&mut self){
+        if let Ok(mut active)=queries().lock(){
+            if active.get(&self.id).is_some_and(|query|Arc::ptr_eq(&query.flag,&self.flag)){active.remove(&self.id);}
+        }
+    }
+}
 
 fn cancel_disabled(active:&HashMap<String,ActiveQuery>,enabled:&[String]){
     for query in active.values(){
@@ -106,12 +114,13 @@ impl NativeCheckBatch {
         let key=(identity.manager.clone(),updates);
         let result=self.inventories.entry(key).or_insert_with(||query::query_until(&identity.manager,if updates{ManagerQuery::Updates}else{ManagerQuery::Installed},None,deadline));
         match result {
-            Ok(inventory) if inventory.truncated&&contract.exact_query=>{
-                if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
-                let exact=query::query_until(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates},None,deadline)?;
-                actions::observed(&exact,identity)
+            Ok(inventory)=>{
+                if contract.exact_query&&actions::needs_exact_observation(inventory,identity)?{
+                    if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
+                    let exact=query::query_until(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates},None,deadline)?;
+                    actions::observed_after_exact(inventory,&exact,identity)
+                }else{actions::observed(inventory,identity)}
             },
-            Ok(inventory)=>actions::observed(inventory,identity),
             Err(error)=>Err(error.clone()),
         }
     }
@@ -150,14 +159,16 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
         if active.contains_key(&id){return Err("Package query identifier is already active.".into());}
         active.insert(id.clone(),ActiveQuery{manager:manager.clone(),flag:flag.clone()});
     }
-    let result=tauri::async_runtime::spawn_blocking(move || {
+    // The blocking worker owns its registration until it actually settles,
+    // even if the awaiting IPC request is dropped or the worker unwinds.
+    let lease=QueryLease{id,flag:flag.clone()};
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease=lease;
         require_enabled(&directory,&manager)?;
         let result=query::query_with_cancel(&manager,request,Some(&flag))?;
         require_enabled(&directory,&manager)?;
         Ok(result)
-    }).await;
-    if let Ok(mut active)=queries().lock(){active.remove(&id);}
-    result.map_err(|_|"Package manager query failed.".to_owned())?
+    }).await.map_err(|_|"Package manager query failed.".to_owned())?
 }
 #[tauri::command]
 pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest)->Result<NativeActionResult,String>{
@@ -182,6 +193,17 @@ mod tests {
         assert!(one.load(Ordering::Acquire));assert!(!two.load(Ordering::Acquire));
         cancel_disabled(&active,&[]);
         assert!(two.load(Ordering::Acquire));
+    }
+    #[test]
+    fn query_registration_is_released_only_by_its_worker(){
+        let id="fixture-query-lease".to_owned();
+        let original=Arc::new(AtomicBool::new(false));
+        let replacement=Arc::new(AtomicBool::new(false));
+        queries().lock().unwrap().insert(id.clone(),ActiveQuery{manager:"winget".into(),flag:replacement.clone()});
+        drop(QueryLease{id:id.clone(),flag:original});
+        assert!(queries().lock().unwrap().contains_key(&id));
+        drop(QueryLease{id:id.clone(),flag:replacement});
+        assert!(!queries().lock().unwrap().contains_key(&id));
     }
     #[test]
     fn only_current_platform_is_probed_and_store_shares_winget() {

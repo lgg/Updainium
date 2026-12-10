@@ -38,7 +38,7 @@ fn valid_channel(value:&str)->bool{
 pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
 
 fn version_safe(value:&str)->bool{
-    !value.is_empty()&&value.len()<=256&&!value.starts_with('-')&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
+    !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
 }
 fn identity_eq(manager:&str,left:&str,right:&str)->bool{
     adapters::same_component(manager,left,right)
@@ -60,16 +60,32 @@ fn verify_ownership(result:&QueryResult,identity:&Identity)->Result<(),String>{
     if conflict{return Err("Native package ownership is ambiguous or has changed; review its source and installation scope.".into());}
     Ok(())
 }
-pub(super) fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+fn matching_row<'a>(result:&'a QueryResult,identity:&Identity)->Result<Option<&'a query::Package>,String>{
     if result.manager!=identity.manager{return Err("Package result belongs to another manager.".into());}
-    if result.truncated{return Err("Package inventory is incomplete; the requested operation cannot be verified.".into());}
     verify_ownership(result,identity)?;
     let mut matched=result.packages.iter().filter(|row|identity_eq(&identity.manager,&row.id,&identity.id)&&row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
-    let Some(row)=matched.next()else{
-        return Ok(None);
-    };
+    let row=matched.next();
     if matched.next().is_some(){return Err("Package identity is ambiguous.".into());}
-    row.version.clone().map(Some).ok_or("Package version is unavailable.".into())
+    Ok(row)
+}
+fn display_version(value:&str)->bool{
+    !value.is_empty()&&value.len()<=256&&value.trim()==value&&!value.chars().any(char::is_control)
+}
+pub(super) fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+    let row=matching_row(result,identity)?;
+    if result.truncated{return Err("Package inventory is incomplete; the requested operation cannot be verified.".into());}
+    let Some(row)=row else{return Ok(None);};
+    row.version.as_ref().filter(|version|display_version(version)).cloned().map(Some).ok_or("Package version is unavailable.".into())
+}
+pub(super) fn needs_exact_observation(result:&QueryResult,identity:&Identity)->Result<bool,String>{
+    let row=matching_row(result,identity)?;
+    Ok(result.truncated||row.is_some_and(|row|!row.version.as_deref().is_some_and(display_version)))
+}
+pub(super) fn observed_after_exact(inventory:&QueryResult,exact:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+    let was_present=matching_row(inventory,identity)?.is_some();
+    let version=observed(exact,identity)?;
+    if was_present&&version.is_none(){return Err("Exact query conflicts with the earlier matching inventory row; refresh again.".into());}
+    Ok(version)
 }
 fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
     let id=&request.identity;
@@ -266,6 +282,23 @@ mod tests{
         assert!(!install_policy_allows(&skipped,Some("2.0")));
         assert!(install_policy_allows(&skipped,Some("3.0")));
         assert!(install_policy_allows(&serde_json::json!({}),None));
+    }
+    #[test]fn exact_observation_cannot_turn_a_matching_unknown_or_partial_row_into_absence(){
+        let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
+        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None};
+        let inventory=|packages,truncated|QueryResult{manager:identity.manager.clone(),version:None,packages,truncated};
+        let missing=inventory(vec![],false);
+        for baseline in [inventory(vec![row(None)],false),inventory(vec![row(Some("1"))],true),inventory(vec![row(Some("2\n3"))],false)]{
+            assert!(needs_exact_observation(&baseline,&identity).unwrap());
+            assert!(observed_after_exact(&baseline,&missing,&identity).is_err());
+            assert_eq!(observed_after_exact(&baseline,&inventory(vec![row(Some("2"))],false),&identity).unwrap().as_deref(),Some("2"));
+        }
+        let partial=inventory(vec![],true);
+        assert!(needs_exact_observation(&partial,&identity).unwrap());
+        assert_eq!(observed_after_exact(&partial,&missing,&identity).unwrap(),None);
+        assert!(needs_exact_observation(&inventory(vec![row(None),row(None)],true),&identity).is_err());
+        assert_eq!(observed(&inventory(vec![row(Some("1.2,345"))],false),&identity).unwrap().as_deref(),Some("1.2,345"));
+        for invalid in ["","-2",".2","+2","2\n","2\n3"]{assert!(!version_safe(invalid));}
     }
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());

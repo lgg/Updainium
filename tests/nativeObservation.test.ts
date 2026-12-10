@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {observeNativePackage,type NativeObservationDependencies} from "../src/lib/nativeObservation.ts";
-import type {PackageIdentity,NativeQueryResult} from "../src/lib/packageIdentity.ts";
+import {nativeVersionValid,type PackageIdentity,type NativeQueryResult} from "../src/lib/packageIdentity.ts";
 const identity:PackageIdentity={manager:"winget",id:"Vendor.App",source:"winget",scope:"user"};
 const complete:NativeQueryResult={manager:"winget",packages:[{id:identity.id,source:identity.source,scope:identity.scope,version:"2"}],truncated:false};
 const partial:NativeQueryResult={...complete,packages:[],truncated:true};
@@ -49,4 +49,10 @@ test("an exact absence cannot contradict a matching installed row with an unknow
 test("valid native display versions are retained even if not valid command arguments",async()=>{
  const result={...complete,packages:[{...complete.packages[0],version:"1.2.3,456"}]};
  assert.deepEqual(await observeNativePackage(identity,"installed",deps({query:async()=>result})),{version:"1.2.3,456",complete:true});
+});
+
+
+test("native command versions reject trailing line breaks and punctuation prefixes",()=>{
+ for(const value of ["","-2",".2","+2","2\n","2\n3","1.2,345"])assert.equal(nativeVersionValid(value),false);
+ assert.equal(nativeVersionValid("2:1.0-1"),true);
 });
