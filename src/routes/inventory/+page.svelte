@@ -6,9 +6,9 @@
   import {t} from "#lib/i18n";
   import StoreInventory from "#lib/StoreInventory.svelte";
   import NativeInventoryPreview from "#lib/NativeInventoryPreview.svelte";
-  import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
+  import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,originName,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
   let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),page=$state(1);
-  let selection=$state<Set<string>>(new Set()),origin=$state<Origin|"">(""),authority=$state<Authority|"">("");
+  let selection=$state<Set<string>>(new Set()),origin=$state<Origin|"keep"|"">("keep"),authority=$state<Authority|"keep"|"">("keep");
   const filtered=$derived(inventory.entries.filter(row=>(!originFilter||originOf(row)===originFilter)&&(!authorityFilter||authorityOf(row)===authorityFilter)&&[row.name,row.nativeId,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)));
   $effect(()=>{query;originFilter;authorityFilter;page=1;selection=new Set();});
   onMount(async()=>{
@@ -27,16 +27,16 @@
   }
   async function add(items:InventoryCandidate[]){await change(current=>importObservations(current,items,Date.now(),()=>"local-"+crypto.randomUUID()));}
   function toggle(id:string){const next=new Set(selection);if(next.has(id))next.delete(id);else if(next.size<100)next.add(id);selection=next;}
-  async function classify(reset=false){const ids=[...selection];if(!ids.length)return;try{await change(current=>classifyEntries(current,ids,reset?undefined:origin||undefined,reset?undefined:authority||undefined));selection=new Set();}catch(e){error=String(e);}}
+  async function classify(reset=false){const ids=[...selection];if(!ids.length)return;try{await change(current=>classifyEntries(current,ids,reset?undefined:origin||undefined,reset?undefined:authority||undefined));selection=new Set();origin="keep";authority="keep";}catch(e){error=String(e);}}
   async function forget(){const ids=[...selection];if(!ids.length)return;try{if(!await confirm(t("localInventory.forgetConfirm",{count:ids.length}),{title:t("localInventory.title")}))return;await change(current=>forgetEntries(current,ids));selection=new Set();}catch(e){error=String(e);}}
-  const originLabel=(value:Origin)=>["unknown","manual","os","updainium"].includes(value)?t("localInventory.origins."+value):value;
+  const originLabel=(value:Origin)=>["unknown","manual","os","updainium"].includes(value)?t("localInventory.origins."+value):originName(value);
 </script>
 <main class="inventory-page">
   <header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("localInventory.title")}</h1><p>{t("localInventory.description")}</p></header>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if ready}
     <section class="discovery">
-      {#if platform==="windows"||platform==="macos"}<details><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
+      {#if platform==="windows"||platform==="macos"||platform==="linux"}<details><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
       <details><summary>{t("storeInventory.title")}</summary><StoreInventory onImport={add}/></details>
     </section>
     <section class="catalog">
@@ -49,8 +49,8 @@
       {#if selection.size}
         <div class="batch">
           <strong>{t("localInventory.selected",{count:selection.size})}</strong>
-          <div class="filters"><label>{t("localInventory.origin")}<select bind:value={origin}><option value="">{t("localInventory.detected")}</option>{#each originChoices as value}<option value={value}>{originLabel(value)}</option>{/each}</select></label><label>{t("localInventory.authority")}<select bind:value={authority}><option value="">{t("localInventory.detected")}</option>{#each authorityChoices as value}<option value={value}>{t("localInventory.authorities."+value)}</option>{/each}</select></label></div>
-          <div class="actions"><button type="button" disabled={busy} onclick={()=>classify()}>{t("localInventory.classify")}</button><button type="button" disabled={busy} onclick={()=>classify(true)}>{t("localInventory.reset")}</button><button type="button" disabled={busy} onclick={forget}>{t("localInventory.forget")}</button></div>
+          <div class="filters"><label>{t("localInventory.origin")}<select bind:value={origin}><option value="keep">{t("localInventory.keep")}</option><option value="">{t("localInventory.detected")}</option>{#each originChoices as value}<option value={value}>{originLabel(value)}</option>{/each}</select></label><label>{t("localInventory.authority")}<select bind:value={authority}><option value="keep">{t("localInventory.keep")}</option><option value="">{t("localInventory.detected")}</option>{#each authorityChoices as value}<option value={value}>{t("localInventory.authorities."+value)}</option>{/each}</select></label></div>
+          <div class="actions"><button type="button" disabled={busy||(origin==="keep"&&authority==="keep")} onclick={()=>classify()}>{t("localInventory.classify")}</button><button type="button" disabled={busy} onclick={()=>classify(true)}>{t("localInventory.reset")}</button><button type="button" disabled={busy} onclick={forget}>{t("localInventory.forget")}</button></div>
         </div>
       {/if}
       {#if !filtered.length}<p>{t("localInventory.empty")}</p>{/if}

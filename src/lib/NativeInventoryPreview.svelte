@@ -4,7 +4,7 @@
   import {t} from "./i18n.ts";
   import {candidate,candidateKey,type InventoryCandidate} from "./localInventory.ts";
   let {platform,onImport}:{platform:string;onImport:(rows:InventoryCandidate[])=>Promise<void>}=$props();
-  type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null};
+  type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;installLocation?:string|null};
   type Result={rows:NativeRow[];complete:boolean;cancelled:boolean;error?:string|null};
   let request=$state<string|null>(null),error=$state(""),result=$state<Result|null>(null),selected=$state<Set<string>>(new Set()),rows=$state<InventoryCandidate[]>([]),query=$state(""),page=$state(1),saving=$state(false);
   let disposed=false;
@@ -13,13 +13,15 @@
     if(request||saving)return;
     const id=crypto.randomUUID();request=id;error="";result=null;rows=[];selected=new Set();page=1;
     try{
-      const data=await invoke<Result>("installed_inventory",{requestId:id});
+      const data=await invoke<Result>("installed_inventory",{requestId:id,workspace:true});
       if(disposed||request!==id)return;
       result=data;
       const candidates=new Map<string,InventoryCandidate|null>();
       for(const row of data.rows){
         try{
-          const entry=candidate({adapter:platform==="windows"?"windows-registry":"macos-bundle",nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(row.path?{path:row.path}:{}),...(row.version?{build:row.version}:{})});
+          const adapter=platform==="linux"?"linux-desktop":platform==="windows"?(row.source==="msix"?"windows-msix":"windows-registry"):(row.source==="system-bundle"?"macos-system":"macos-bundle");
+          const path=row.source==="msix"?row.installLocation:row.path;
+          const entry=candidate({adapter,nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(path?{path}:{}),...(row.version?{build:row.version}:{})});
           const key=candidateKey(entry);
           candidates.set(key,candidates.has(key)?null:entry);
         }catch{/* Malformed native evidence stays outside the import selection. */}

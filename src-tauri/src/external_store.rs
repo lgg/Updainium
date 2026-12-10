@@ -289,17 +289,20 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
     if data.is_null(){return Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":[]}));}
     let rows=data["entries"].as_array().filter(|a|a.len()<=1000).ok_or("Invalid local inventory schema.")?;
     if data["version"]!=1{return Err("Invalid local inventory schema.".into());}
-    let origins=["unknown","manual","os","updainium","winget","msstore","scoop","chocolatey","homebrew","macports","apt","dnf","pacman","aur","flatpak","snap","mac-app-store","steam","epic","gog","ea","ubisoft","battle-net","xbox","riot","rockstar","itch","amazon-games","heroic","lutris","minecraft","roblox","wargaming","hoyoplay"];
-    let authorities=["unknown","manual","vendor","os","manager","store","launcher","updainium"];
+    let contract:Value=serde_json::from_str(include_str!("../../src/lib/inventoryContract.json")).map_err(|_|"Invalid inventory contract.")?;
+    if contract["version"]!=1{return Err("Unsupported inventory contract.".into());}
+    let origins=contract["origins"].as_object().ok_or("Invalid inventory contract.")?;
+    let authorities=contract["authorities"].as_object().ok_or("Invalid inventory contract.")?;
+    let adapters=contract["adapters"].as_object().ok_or("Invalid inventory contract.")?;
     let mut ids=std::collections::HashSet::new();let mut entries=Vec::new();
     for row in rows{
         let id=safe_text(&row["id"],42).filter(|v|v.starts_with("local-")&&v.len()==42&&v[6..].bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i){b==b'-'}else{b.is_ascii_digit()||matches!(b,b'a'..=b'f')})).ok_or("Invalid local inventory ID.")?;
         if !ids.insert(id.clone()){return Err("Ambiguous local inventory ID.".into());}
-        let adapter=row["adapter"].as_str().filter(|v|matches!(*v,"steam"|"epic"|"windows-registry"|"macos-bundle")).ok_or("Invalid inventory adapter.")?;
+        let adapter=row["adapter"].as_str().filter(|v|adapters.contains_key(*v)).ok_or("Invalid inventory adapter.")?;
         let name=safe_text(&row["name"],4096).ok_or("Invalid local inventory name.")?;
-        let detected=match adapter{"steam"=>"steam","epic"=>"epic",_=>"unknown"};
-        let origin=if row["originOverride"].is_null(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains(v)).ok_or("Invalid inventory origin.")?};
-        let authority=if row["authorityOverride"].is_null(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains(v)).ok_or("Invalid inventory authority.")?};
+        let detected=adapters.get(adapter).and_then(Value::as_str).filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory contract.")?;
+        let origin=if row["originOverride"].is_null(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory origin.")?};
+        let authority=if row["authorityOverride"].is_null(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
         let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now_ms().saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
         entries.push(json!({"id":id,"name":name,"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
     }
@@ -369,6 +372,18 @@ mod tests {
         assert_eq!(project(&source,STALE_MS+11).unwrap().update_state,"unknown");
         source["externalStatus"]["updateState"]=json!("unknown");
         assert_eq!(project(&source,11).unwrap().update_state,"unknown");
+    }
+    #[test]
+    fn local_inventory_projection_has_no_device_paths_or_execution_bindings(){
+        let dir=std::env::temp_dir().join(format!("updainium-inventory-projection-{}-{}",std::process::id(),now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let data=json!({"version":1,"sources":[],"plugins":{"localInventory":{"version":1,"entries":[{"id":"local-00000000-0000-4000-8000-000000000001","name":"Fixture","adapter":"steam","nativeId":"private-native-id","scope":"library","path":"/private/path","url":"https://private.example/a/b","command":"private-command","observedAt":now_ms(),"authorityOverride":"vendor"}]}}});
+        write_settings_atomic(&dir,&data.to_string()).unwrap();
+        let result=local_inventory(&dir).unwrap();
+        let row=&result["entries"][0];
+        assert_eq!(row["origin"],"steam");assert_eq!(row["authority"],"vendor");assert_eq!(row["installedState"],"unknown");assert_eq!(row["readOnly"],true);
+        assert!(!result.to_string().contains("private"));
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn native_projection_is_allowlisted_and_private_url_not_exported(){

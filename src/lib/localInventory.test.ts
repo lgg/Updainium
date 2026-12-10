@@ -28,3 +28,5 @@ test("observations ignore unrecognized executable or network fields",()=>{
  const state=importObservations(parseLocalInventory(undefined),[{...a,url:"https://example.test/a/b",command:"run"} as InventoryCandidate],now,()=>ids[0]);
  assert.equal(Object.hasOwn(state.entries[0],"url"),false);assert.equal(Object.hasOwn(state.entries[0],"command"),false);
 });
+
+test("changing only one classification preserves the other and OS evidence is independent",()=>{const state=importObservations(parseLocalInventory(undefined),[{...a,adapter:"macos-system"}],now,()=>ids[0]);assert.equal(originOf(state.entries[0]),"os");let changed=classifyEntries(state,[ids[0]],"manual","vendor");changed=classifyEntries(changed,[ids[0]],"keep","os");assert.equal(originOf(changed.entries[0]),"manual");assert.equal(authorityOf(changed.entries[0]),"os");changed=classifyEntries(changed,[ids[0]],undefined,"keep");assert.equal(originOf(changed.entries[0]),"os");assert.equal(authorityOf(changed.entries[0]),"os");});

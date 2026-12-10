@@ -914,6 +914,7 @@
     "origin": "Installation origin",
     "authority": "Update authority",
     "detected": "Evidence / default",
+    "keep": "Keep existing assignment",
     "assigned": "User assigned",
     "classify": "Apply classification",
     "reset": "Reset classification",

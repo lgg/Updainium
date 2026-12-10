@@ -1,10 +1,13 @@
 // Device-local observations only. Never convert these rows into executable catalog sources.
-export const inventoryAdapters=["windows-registry","macos-bundle","steam","epic"] as const;
-export type InventoryAdapter=typeof inventoryAdapters[number];
-export const originChoices=["unknown","manual","os","updainium","winget","msstore","scoop","chocolatey","homebrew","macports","apt","dnf","pacman","aur","flatpak","snap","mac-app-store","steam","epic","gog","ea","ubisoft","battle-net","xbox","riot","rockstar","itch","amazon-games","heroic","lutris","minecraft","roblox","wargaming","hoyoplay"] as const;
-export type Origin=typeof originChoices[number];
-export const authorityChoices=["unknown","manual","vendor","os","manager","store","launcher","updainium"] as const;
-export type Authority=typeof authorityChoices[number];
+import contract from "./inventoryContract.json" with {type:"json"};
+export const inventoryContractVersion=contract.version;
+export type InventoryAdapter=keyof typeof contract.adapters;
+export const inventoryAdapters=Object.keys(contract.adapters) as InventoryAdapter[];
+export type Origin=keyof typeof contract.origins;
+export const originChoices=Object.keys(contract.origins) as Origin[];
+export type Authority=keyof typeof contract.authorities;
+export const authorityChoices=Object.keys(contract.authorities) as Authority[];
+export const originName=(origin:Origin):string=>contract.origins[origin];
 export type InventoryCandidate={adapter:InventoryAdapter;nativeId:string;scope:string;name:string;path?:string;build?:string};
 export type LocalEntry=InventoryCandidate&{id:string;observedAt:number;originOverride?:Origin;authorityOverride?:Authority};
 export type LocalInventory={version:1;entries:LocalEntry[]};
@@ -57,18 +60,19 @@ export function importObservations(current:LocalInventory,items:readonly Invento
   return bounded([...entries.values()]);
 }
 export function detectedOrigin(row:InventoryCandidate):Origin{
-  return row.adapter==="steam"||row.adapter==="epic"?row.adapter:"unknown";
+  const origin=contract.adapters[row.adapter];return validOrigin(origin)?origin:"unknown";
 }
 export const originOf=(row:LocalEntry):Origin=>row.originOverride??detectedOrigin(row);
 export const authorityOf=(row:LocalEntry):Authority=>row.authorityOverride??"unknown";
-export function classifyEntries(current:LocalInventory,ids:readonly string[],origin:Origin|undefined,authority:Authority|undefined):LocalInventory{
-  if((origin!==undefined&&!validOrigin(origin))||(authority!==undefined&&!validAuthority(authority))||ids.length>100)throw Error("Invalid classification");
+export function classifyEntries(current:LocalInventory,ids:readonly string[],origin:Origin|"keep"|undefined,authority:Authority|"keep"|undefined):LocalInventory{
+  if((origin!==undefined&&origin!=="keep"&&!validOrigin(origin))||(authority!==undefined&&authority!=="keep"&&!validAuthority(authority))||ids.length>100)throw Error("Invalid classification");
   const selected=new Set(ids);
   if([...selected].some(id=>!current.entries.some(row=>row.id===id)))throw Error("Inventory selection changed");
   return bounded(current.entries.map(row=>{
     if(!selected.has(row.id))return row;
     const {originOverride:_o,authorityOverride:_a,...base}=row;
-    return {...base,...(origin!==undefined?{originOverride:origin}:{}),...(authority!==undefined?{authorityOverride:authority}:{})};
+    const nextOrigin=origin==="keep"?row.originOverride:origin,nextAuthority=authority==="keep"?row.authorityOverride:authority;
+    return {...base,...(nextOrigin!==undefined?{originOverride:nextOrigin}:{}),...(nextAuthority!==undefined?{authorityOverride:nextAuthority}:{})};
   }));
 }
 export function forgetEntries(current:LocalInventory,ids:readonly string[]):LocalInventory{

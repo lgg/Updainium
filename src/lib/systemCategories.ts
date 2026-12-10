@@ -5,7 +5,8 @@ export type ConfiguredRoute = {
   trackingOnly?: boolean;
 };
 export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number};
-const MANAGERS = ["winget","msstore","scoop","chocolatey","homebrew","macports","flatpak","snap","apt","dnf","pacman","aur"] as const;
+import managerContract from "./nativeManagerContract.json" with {type:"json"};
+const MANAGERS = Object.keys(managerContract.managers);
 const BASE = [
   ["unclassified","systemCategories.unclassified"],
   ["tracking-only","systemCategories.trackingOnly"],

@@ -2,6 +2,10 @@
 use serde::Serialize;
 use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}},time::{Instant,Duration},collections::BTreeMap};
 const MAX_ROWS:usize=4096;
+#[cfg(target_os="linux")]
+mod desktop;
+#[cfg(windows)]
+mod msix;
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct InstalledRow{id:String,name:String,scope:String,source:String,version:Option<String>,path:Option<String>,can_link:bool,reason:Option<String>,estimated_bytes:Option<u64>,install_location:Option<String>}
@@ -234,12 +238,42 @@ pub(crate) fn size_inventory(cancel:&AtomicBool,deadline:Instant)->Result<Vec<Si
     if !complete||cancel.load(Ordering::Acquire){return Err("Native size inventory incomplete.".into());}
     Ok(rows.into_iter().map(|row|SizeEvidence{id:row.id,bytes:row.estimated_bytes,location:row.install_location}).collect())
 }
+fn workspace_scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
+    #[cfg(target_os="linux")]
+    {return desktop::scan(ctx);}
+    #[cfg(windows)]
+    {
+        let (mut rows,mut complete)=scan(ctx)?;
+        match msix::scan(ctx){Ok((extra,ok))=>{complete&=ok;rows.extend(extra);},Err(_)=>complete=false}
+        if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);complete=false;}
+        return Ok((rows,complete));
+    }
+    #[cfg(target_os="macos")]
+    {
+        let (mut rows,mut complete)=scan(ctx)?;
+        let root=Path::new("/System/Applications");
+        match std::fs::read_dir(root){
+            Ok(entries)=>for (index,item) in entries.enumerate(){
+                if ctx.check().is_err()||rows.len()>=MAX_ROWS||index>=MAX_ROWS{complete=false;break;}
+                let Ok(item)=item else{complete=false;continue;};let path=item.path();
+                if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
+                let Ok((id,name,version))=bundle_evidence(&path)else{complete=false;continue;};
+                let Some(raw)=path.to_str()else{complete=false;continue;};
+                rows.push(InstalledRow{id,name,scope:"system".into(),source:"system-bundle".into(),version,path:Some(raw.into()),can_link:false,reason:Some("System application observation only.".into()),estimated_bytes:None,install_location:None});
+            },
+            Err(_)=>complete=false,
+        }
+        return Ok((rows,complete));
+    }
+    #[cfg(not(any(windows,target_os="macos",target_os="linux")))]
+    scan(ctx)
+}
 #[tauri::command]
-pub async fn installed_inventory(request_id:String)->Result<Inventory,String>{
+pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Result<Inventory,String>{
     let lease=Lease::acquire(request_id)?;
     tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
-        let (mut rows,complete,error)=match scan(&ctx){Ok((rows,complete))=>(rows,complete,None),Err(e)=>(vec![],false,Some(e))};
+        let (mut rows,complete,error)=match if workspace==Some(true){workspace_scan(&ctx)}else{scan(&ctx)}{Ok((rows,complete))=>(rows,complete,None),Err(e)=>(vec![],false,Some(e))};
         let cancelled=lease.flag.load(Ordering::Acquire);
         mark_ambiguity(&mut rows,complete&&!cancelled);
         rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)).then(a.scope.cmp(&b.scope)));
