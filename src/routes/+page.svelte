@@ -153,8 +153,8 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         const capability=await invoke<{kind:string;properties:string[];reason?:string}>("inspect_installer_location",{path,sha256});
         if(capability.properties.length===1){
           const property=capability.properties[0];
-          if(!await requestConfirm(t("installerLocation.confirm",{property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
-          await invoke("open_msi_with_location",{path,sha256,sourceId:source.id,property,location});
+          if(!await requestConfirm(t("installerLocation.confirm",{kind:capability.kind.toUpperCase(),property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
+          await invoke("open_installer_with_location",{path,sha256,sourceId:source.id,property,location});
           return;
         }
       }

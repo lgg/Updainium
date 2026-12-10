@@ -366,7 +366,7 @@ pub fn run() {
             shortcuts::leftover_scan,
             shortcuts::leftover_remove,
             installer_location::inspect_installer_location,
-            installer_location::open_msi_with_location,
+            installer_location::open_installer_with_location,
             startup::startup_inventory,
             startup::cancel_startup_inventory,
             startup::startup_review_entry,

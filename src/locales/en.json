@@ -1122,8 +1122,8 @@
   "installerLocation": {
     "title": "Preferred initial installer location",
     "placeholder": "Optional absolute Windows folder",
-    "hint": "Local preference. Only an MSI with one confirmed authored public directory property and a known absent app can receive this request. Existing installations and other installers use interactive setup after confirmation.",
-    "confirm": "Open interactive MSI setup requesting {property} = {location}? The installer may override this path. No relocation or silent installation is performed.",
+    "hint": "Local preference. A known absent app and verified MSI, Inno Setup or NSIS location capability are required. Existing installations and uncertain installers use ordinary interactive setup after confirmation.",
+    "confirm": "Open {kind} setup requesting {property} = {location}? The installer may override this path. Updainium does not request silent installation or relocation.",
     "fallback": "Cannot safely apply the preferred folder {location} for this package or installed state. Open the ordinary interactive installer instead?",
     "interactive": "Open interactive setup",
     "invalid": "Invalid preferred installer location."

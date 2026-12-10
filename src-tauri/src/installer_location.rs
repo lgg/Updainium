@@ -2,6 +2,8 @@
 use serde::Serialize;
 use tauri::Manager;
 use std::path::Path;
+#[cfg(any(windows,test))]
+mod exe_format;
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct LocationCapability{kind:String,properties:Vec<String>,reason:Option<String>}
@@ -55,8 +57,18 @@ mod windows{
     }
     pub(super) fn inspect(path:&Path)->Result<LocationCapability,String>{
         let path=dos_path(path)?;
-        if path.extension().and_then(|s|s.to_str()).is_none_or(|s|!s.eq_ignore_ascii_case("msi")){
-            return Ok(unsupported("unknown","EXE, Inno Setup and NSIS location switches are not inferred from filenames. Use the installer's own UI."));
+        let extension=path.extension().and_then(|s|s.to_str()).unwrap_or("");
+        if extension.eq_ignore_ascii_case("exe"){
+            let mut file=crate::open_regular_file(&path)?;
+            let detected=exe_format::detect(&mut file).map_err(|e|e.to_string())?;
+            return Ok(match detected{
+                Some(exe_format::Family::Inno)=>LocationCapability{kind:"inno".into(),properties:vec!["/DIR".into()],reason:None},
+                Some(exe_format::Family::Nsis)=>LocationCapability{kind:"nsis".into(),properties:vec!["/D".into()],reason:None},
+                None=>unsupported("unknown","No supported, unambiguous installer structure was verified. Use the installer's own UI."),
+            });
+        }
+        if !extension.eq_ignore_ascii_case("msi"){
+            return Ok(unsupported("unknown","Use the installer's own UI."));
         }
         let db=db(&path)?;
         let directory=column(&db,"SELECT `Directory` FROM `Directory`")?;
@@ -69,6 +81,15 @@ mod windows{
         if raw.len()>1024||raw.chars().any(|c|c.is_control()||c=='"'){return Err("Invalid installation location.".into());}
         let path=dos_path(Path::new(raw))?;
         if path.file_name().is_none()||path.components().any(|c|matches!(c,Component::CurDir|Component::ParentDir)){return Err("Choose an app-specific absolute location.".into());}
+        for c in path.components(){if let Component::Normal(part)=c{
+            let part=part.to_str().ok_or("Invalid location component.")?;
+            let stem=part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+            if part.ends_with(['.',' '])||part.chars().any(|c|c.is_control()||"<>:\"|?*".contains(c))||
+               matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$")||
+               ((stem.starts_with("COM")||stem.starts_with("LPT"))&&stem[3..].chars().count()==1&&stem[3..].chars().all(|c|c.is_ascii_digit()||"¹²³".contains(c))){
+                return Err("Invalid or reserved location component.".into());
+            }
+        }}
         let prefix=path.components().next().unwrap();let Component::Prefix(prefix)=prefix else{return Err("Local drive required.".into());};let Prefix::Disk(letter)=prefix.kind()else{return Err("Local drive required.".into());};
         let drive=wide(OsStr::new(&format!("{}:\\",letter as char)));
         if unsafe{windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr())}!=3{return Err("Only fixed local drives are supported.".into());}
@@ -87,9 +108,20 @@ mod windows{
         let path=dos_path(path)?;let location=validate_location(location)?;
         let capability=inspect(&path)?;
         if !capability.properties.iter().any(|p|p==property){return Err("Installer location capability changed; review again.".into());}
-        let exe=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?.join("System32").join("msiexec.exe");
+        use std::os::windows::process::CommandExt;
         let mut assignment=std::ffi::OsString::from(format!("{property}="));assignment.push(location.as_os_str());
-        let mut child=Command::new(exe).arg("/i").arg(path).arg(assignment).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+        let mut command=match (capability.kind.as_str(),property){
+            ("msi","INSTALLDIR"|"INSTALLFOLDER")=>{
+                let exe=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?.join("System32").join("msiexec.exe");
+                let mut c=Command::new(exe);c.arg("/i").arg(&path).arg(&assignment);c
+            },
+            ("inno","/DIR")=>{let mut c=Command::new(&path);c.arg(&assignment);c},
+            // NSIS requires its directory argument last, with no quotes even around spaces.
+            // validate_location rejects quotes/control characters and nonlocal paths.
+            ("nsis","/D")=>{let mut c=Command::new(&path);c.raw_arg(&assignment);c},
+            _=>return Err("Unsupported installer location request.".into()),
+        };
+        let mut child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|format!("Could not open installer with preferred location: {e}"))?;
         std::thread::spawn(move||{let _=child.wait();});Ok(())
     }
 }
@@ -103,10 +135,10 @@ pub async fn inspect_installer_location(app:tauri::AppHandle,path:String,sha256:
             windows::inspect(&path)
         }).await.map_err(|_|"Installer metadata worker failed.".to_owned())?
     }
-    #[cfg(not(windows))]{let _=(app,path,sha256);Ok(unsupported("unsupported","Installer location requests are available only for supported Windows MSI packages."))}
+    #[cfg(not(windows))]{let _=(app,path,sha256);Ok(unsupported("unsupported","Installer location requests are available only for supported Windows installer packages."))}
 }
 #[tauri::command]
-pub async fn open_msi_with_location(app:tauri::AppHandle,path:String,sha256:String,source_id:String,property:String,location:String)->Result<(),String>{
+pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha256:String,source_id:String,property:String,location:String)->Result<(),String>{
     #[cfg(windows)]{
         tauri::async_runtime::spawn_blocking(move||{
             let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
@@ -114,7 +146,10 @@ pub async fn open_msi_with_location(app:tauri::AppHandle,path:String,sha256:Stri
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
             let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
             let catalog:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-            let source=catalog["sources"].as_array().and_then(|rows|rows.iter().find(|row|row["id"].as_str()==Some(source_id.as_str()))).ok_or("Tracked source unavailable.")?;
+            let rows=catalog["sources"].as_array().ok_or("Catalog unavailable.")?;
+            let mut matches=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str()));
+            let source=matches.next().ok_or("Tracked source unavailable.")?;
+            if matches.next().is_some()||source["trackingOnly"].as_bool()==Some(true){return Err("Tracked source identity is ambiguous or tracking-only.".into());}
             if !source["packageIdentity"].is_null()||!source["portableDirectory"].is_null()||source["installerDirectory"].as_str()!=Some(location.as_str()){return Err("The requested installation location is not the saved direct-installer preference.".into());}
             let id=source["appIdentifier"].as_str().ok_or("An exact installed application identifier is required for initial install location requests.")?;
             crate::validate_identifier(id)?;
