@@ -23,6 +23,9 @@ pub fn config_dir() -> Result<PathBuf, String> {
         if path.is_absolute() { return Ok(path); }
         return Err("UPDAINIUM_CONFIG_DIR must be absolute.".into());
     }
+    device_config_dir()
+}
+pub(crate) fn device_config_dir()->Result<PathBuf,String>{
     #[cfg(target_os = "windows")]
     if let Some(directory) = std::env::current_exe().ok().as_deref().and_then(portable_config_dir) {
         return Ok(directory);

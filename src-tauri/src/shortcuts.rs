@@ -14,7 +14,7 @@ pub struct ShortcutLocation{id:String,label:String}
 pub struct ShortcutStatus{path:String,state:String,revision:Option<String>,reason:Option<String>}
 #[derive(Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>}
+struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]startup_directory:Option<String>}
 fn hash(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
 fn nonce()->Result<u128,String>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_nanos()).map_err(|_|"Clock unavailable.".into())}
 fn exists(path:&Path)->Result<bool,String>{match fs::symlink_metadata(path){Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())}}
@@ -42,16 +42,22 @@ fn write_record(path:&Path,record:&Record)->Result<(),String>{
 }
 fn config_records(app:&tauri::AppHandle,create:bool)->Result<PathBuf,String>{
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    safe_dir(&config)?;
+    config_records_at(&config,create)
+}
+fn config_records_at(config:&Path,create:bool)->Result<PathBuf,String>{
+    safe_dir(config)?;
     let records=config.join("managed-shortcuts");
     if !exists(&records)?&&create{fs::create_dir(&records).map_err(|e|e.to_string())?;}
     if exists(&records)?{safe_dir(&records)?;}
     Ok(records)
 }
 fn source(app:&tauri::AppHandle,id:&str,url:&str)->Result<Value,String>{
-    if !crate::external::valid_id(id){return Err("Invalid tracked application ID.".into());}
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+    source_at(&config,id,url)
+}
+fn source_at(config:&Path,id:&str,url:&str)->Result<Value,String>{
+    if !crate::external::valid_id(id){return Err("Invalid tracked application ID.".into());}
+    let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
     let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
     let mut matches=value["sources"].as_array().ok_or("Invalid catalog.")?.iter().filter(|s|s["id"].as_str()==Some(id));
     let row=matches.next().filter(|s|s["url"].as_str()==Some(url)).ok_or("Tracked source changed or is unavailable.")?;
@@ -83,6 +89,7 @@ fn root(location:&str,_create:bool)->Result<PathBuf,String>{
 #[cfg(target_os="linux")]
 fn root(location:&str,create:bool)->Result<PathBuf,String>{
     use std::os::unix::fs::MetadataExt;
+    if location=="startup"{return crate::startup::xdg_user_root(create);}
     if location!="applications"{return Err("Unsupported shortcut location.".into());}
     let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;safe_dir(&home)?;
     let root=std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||home.join(".local/share")).join("applications");
@@ -128,6 +135,11 @@ fn desktop_arg(raw:&str)->Result<String,String>{
     Ok(format!("\"{escaped}\""))
 }
 fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
+    create_file_with_args(path,name,uri,false)
+}
+fn create_file_with_args(path:&Path,name:&str,argument:&str,startup:bool)->Result<(),String>{
+    let uri=argument;
+    if startup&&!cfg!(target_os="linux"){return Err("Managed startup creation is unavailable on this platform.".into());}
     #[cfg(windows)]{
         let target=launcher()?;
         let data=serde_json::json!({"path":path.to_str().ok_or("Invalid shortcut path.")?,"target":target.to_str().ok_or("Invalid launcher path.")?,"uri":uri,"description":name});
@@ -137,9 +149,13 @@ fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
     }
     #[cfg(target_os="linux")]{
         let executable=launcher()?;let executable=desktop_arg(executable.to_str().ok_or("Invalid launcher path.")?)?;
-        let uri=desktop_arg(uri)?;
+        let args=if startup{
+            if !crate::external::valid_id(uri){return Err("Invalid managed startup identity.".into());}
+            format!("--internal-managed-startup {}",desktop_arg(uri)?)
+        }else{desktop_arg(uri)?};
         let name=name.replace('\\',"\\\\");
-        write_new(path,format!("[Desktop Entry]\nType=Application\nName=Updainium — {name}\nExec={executable} {uri}\nTerminal=false\nCategories=Utility;\n").as_bytes())
+        let extra=if startup{"X-Updainium-Managed-Startup=true\n"}else{"Categories=Utility;\n"};
+        write_new(path,format!("[Desktop Entry]\nType=Application\nName=Updainium — {name}\nExec={executable} {args}\nTerminal=false\n{extra}").as_bytes())
     }
     #[cfg(target_os="macos")]{
         let _=name;let uri=uri.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;");
@@ -147,13 +163,15 @@ fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(path,name,uri);Err("Shortcuts unavailable.".into())}
 }
-fn record_path(app:&tauri::AppHandle,id:&str,location:&str,create:bool)->Result<PathBuf,String>{Ok(config_records(app,create)?.join(format!("{}.json",hash(&format!("{id}\0{location}")))))}
+fn record_name(id:&str,location:&str)->String{format!("{}.json",hash(&format!("{id}\0{location}")))}
+fn record_path(app:&tauri::AppHandle,id:&str,location:&str,create:bool)->Result<PathBuf,String>{Ok(config_records(app,create)?.join(record_name(id,location)))}
 fn path_text(path:&Path)->Result<String,String>{path.to_str().map(str::to_owned).ok_or("Shortcut path is not valid Unicode.".into())}
 fn get_record(path:&Path,id:&str,location:&str)->Result<Option<Record>,String>{
     if !exists(path)?{return Ok(None);}
     let record:Record=serde_json::from_slice(&read(path)?).map_err(|_|"Invalid shortcut ownership record.")?;
     let valid=|s:&str|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit());
-    if record.schema!=1||record.id!=id||record.location!=location||!valid(&record.digest)||record.pending.as_ref().is_some_and(|v|!valid(v)){return Err("Invalid shortcut ownership record.".into());}Ok(Some(record))
+    if record.schema!=1||record.id!=id||record.location!=location||!valid(&record.digest)||record.pending.as_ref().is_some_and(|v|!valid(v))||
+        (location=="startup")!=record.startup_directory.is_some(){return Err("Invalid shortcut ownership record.".into());}Ok(Some(record))
 }
 fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<ShortcutStatus,String>{
     if !crate::external::valid_id(id){return Err("Invalid application ID.".into());}
@@ -167,14 +185,14 @@ fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<Shortcut
         (None,None)=>("absent",None,None),
         (Some(r),None) if r.path==path_text=>("missing",None,Some("Previously managed shortcut is absent.".into())),
         (Some(r),Some(d)) if r.path==path_text&&(r.digest==d||r.pending.as_deref()==Some(d.as_str()))=>{
-            ("owned",Some(d),if r.source_url!=url{Some("Catalog source changed; remove the previous shortcut before recreating it.".into())}else{None})
+            ("owned",Some(d),if r.source_url!=url{Some("Catalog source changed; remove the previous shortcut before recreating it.".into())}else if location=="startup"&&r.pending.is_some(){Some("Interrupted startup entry commit; remove and recreate after review.".into())}else{None})
         },
         _=>("conflict",None,Some("Unrecognized, moved or externally modified shortcut. No write or deletion is allowed.".into()))
     };Ok(ShortcutStatus{path:path_text,state:state.into(),revision,reason})
 }
 #[tauri::command]
 pub fn shortcut_locations()->Vec<ShortcutLocation>{
-    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu")]}else if cfg!(target_os="linux"){&[("applications","Applications menu")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)")]}else{&[]};
+    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu")]}else if cfg!(target_os="linux"){&[("applications","Applications menu"),("startup","Managed application at login")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)")]}else{&[]};
     choices.iter().map(|(id,label)|ShortcutLocation{id:(*id).into(),label:(*label).into()}).collect()
 }
 #[tauri::command]
@@ -271,15 +289,23 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
             remove_owned(&app,&source_id,&location,&before)?;
         }else if operation=="create"||operation=="refresh"{
             if operation=="create"&&!matches!(before.state.as_str(),"absent"|"missing")||operation=="refresh"&&(before.state!="owned"||before.reason.is_some()){return Err("Invalid shortcut operation for this state.".into());}
+            let startup_directory=if location=="startup"{
+                let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+                if config!=crate::external_store::device_config_dir()?{return Err("The startup helper cannot locate this catalog reliably.".into());}
+                let directory=startup_binding(&row)?;
+                crate::portable::check_startup_installation(directory,&source_id,&source_url)?;
+                Some(directory.to_owned())
+            }else{None};
             let folder=root(&location,true)?;
             if path.parent()!=Some(folder.as_path()){return Err("Shortcut location changed.".into());}
             let temp=folder.join(format!(".updainium-shortcut-{}-{}.{}",std::process::id(),nonce()?,extension()));
             let result=(||->Result<(),String>{
-                create_file(&temp,&label(&row),&action(&row,&source_id)?)?;
+                if startup_directory.is_some(){create_file_with_args(&temp,&label(&row),&source_id,true)?;}
+                else{create_file(&temp,&label(&row),&action(&row,&source_id)?)?;}
                 let next=digest(&temp)?;
                 let checked=status(&app,&source_id,&source_url,&location)?;
                 if checked.state=="conflict"||checked.revision!=expected_revision{return Err("Shortcut changed before commit.".into());}
-                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone())};
+                let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone()),startup_directory:startup_directory.clone()};
                 write_record(&rec,&record)?;
                 if expected_revision.is_some(){if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before replacement.".into());}crate::external_store::replace_file(&temp,&path).map_err(|e|e.to_string())?;}
                 else{fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;fs::remove_file(&temp).map_err(|e|e.to_string())?;}
@@ -295,3 +321,43 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
 #[cfg(test)]mod tests{use super::*;#[test]fn stable_id_not_package_path_selects_action(){let row=serde_json::json!({"portableDirectory":"C:\\Old","repo":"Owner/App"});let uri=action(&row,"app-id").unwrap();assert_eq!(uri,"updainium://action/launch?id=app-id");assert_eq!(uri,action(&serde_json::json!({"portableDirectory":"D:\\New"}),"app-id").unwrap());assert_eq!(action(&serde_json::json!({"trackingOnly":true,"appIdentifier":"abc"}),"app-id").unwrap(),"updainium://action/review?id=app-id");}}
 
 #[cfg(test)]mod leftover_tests{use super::*;#[test]fn cleanup_selection_rejects_protected_or_stale_rows(){let revision="a".repeat(64);let rows=vec![LeftoverRow{path:"owned".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some(revision.clone()),reason:None},LeftoverRow{path:"user data".into(),kind:"protected-data".into(),bytes:None,location:None,revision:None,reason:None}];let mut inv=LeftoverInventory{rows,complete:true,errors:vec![]};let select=|location:&str,revision:&str|LeftoverSelection{location:location.into(),revision:revision.into()};assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_ok());assert!(selected_rows(&inv,&[select("protected",&revision)]).is_err());assert!(selected_rows(&inv,&[select("desktop",&"b".repeat(64))]).is_err());assert!(selected_rows(&inv,&[select("desktop",&revision),select("desktop",&revision)]).is_err());inv.complete=false;assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());}}
+
+fn startup_binding(row:&Value)->Result<&str,String>{
+    if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||
+       ["launchArguments","launchEnvironment"].iter().any(|key|!row[*key].is_null()&&row[*key].as_str().is_none_or(|v|!v.trim().is_empty())){
+        return Err("Startup is supported only for managed portable applications without custom launch arguments or environment.".into());
+    }
+    row["portableDirectory"].as_str().filter(|v|!v.trim().is_empty()).ok_or("A managed installation is required.".into())
+}
+#[cfg(target_os="linux")]
+fn authorized_startup(config:&Path,id:&str)->Result<(String,String),String>{
+    if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
+    let record_path=config_records_at(config,false)?.join(record_name(id,"startup"));
+    let record=get_record(&record_path,id,"startup")?.ok_or("No device-local startup consent.")?;
+    let folder=root("startup",false)?;
+    let path=folder.join(format!("Updainium-{}.desktop",&hash(id)[..24]));
+    if record.pending.is_some()||record.path!=path_text(&path)?||!crate::startup::xdg_owned_file(&path)||digest(&path)?!=record.digest{
+        return Err("Managed startup entry is missing, disabled, changed or not fully committed.".into());
+    }
+    let row=source_at(config,id,&record.source_url)?;
+    let directory=startup_binding(&row)?;
+    if record.startup_directory.as_deref()!=Some(directory){return Err("Managed installation binding changed; review startup again.".into());}
+    Ok((record.source_url,directory.into()))
+}
+pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
+    #[cfg(target_os="linux")]{
+        let config=crate::external_store::device_config_dir()?;
+        let (url,directory)=authorized_startup(&config,id)?;
+        crate::portable::launch_startup_installation(&directory,id,&url,||{
+            if authorized_startup(&config,id)?!=(url.clone(),directory.clone()){return Err("Startup consent changed.".into());}Ok(())
+        })
+    }
+    #[cfg(not(target_os="linux"))]{let _=id;Err("Managed startup launch requires Linux.".into())}
+}
+#[cfg(test)]mod startup_tests{use super::*;
+#[test]fn startup_binding_never_accepts_tracking_native_or_custom_commands(){
+    let valid=serde_json::json!({"portableDirectory":"/home/me/app"});assert_eq!(startup_binding(&valid).unwrap(),"/home/me/app");
+    for (key,value) in [("trackingOnly",serde_json::json!(true)),("packageIdentity",serde_json::json!({"id":"a"})),("appIdentifier",serde_json::json!("another")),("launchArguments",serde_json::json!("--flag")),("launchEnvironment",serde_json::json!("TOKEN=value")),("launchArguments",serde_json::json!([1])),("portableDirectory",serde_json::json!(""))]{
+        let mut row=valid.clone();row[key]=value;assert!(startup_binding(&row).is_err(),"{key}");
+    }
+}}

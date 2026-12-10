@@ -2,6 +2,8 @@
 use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration}};
 mod xdg;
+pub(crate) fn xdg_user_root(create:bool)->Result<PathBuf,String>{xdg::writable_user_root(create)}
+pub(crate) fn xdg_owned_file(path:&Path)->bool{xdg::user_owned(path)}
 mod systemd;
 mod openrc;
 mod windows;

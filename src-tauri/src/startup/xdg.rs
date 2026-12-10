@@ -30,7 +30,7 @@ fn fields(text:&str)->Result<BTreeMap<String,String>,String>{
     if fields.get("Hidden").is_some_and(|v|v!="true"&&v!="false"){return Err("Invalid Hidden property.".into());}Ok(fields)
 }
 fn digest(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
-fn user_owned(path:&Path)->bool{
+pub(super) fn user_owned(path:&Path)->bool{
     #[cfg(target_os="linux")]{
         use std::os::unix::fs::MetadataExt;
         let Ok(uid)=fs::metadata("/proc/self").map(|m|m.uid())else{return false;};
@@ -70,7 +70,7 @@ fn override_matches(id:&str,text:&str)->Result<bool,String>{
     Ok(system_override(&original).is_ok_and(|generated|generated==text))
 }
 #[cfg(target_os="linux")]
-fn writable_user_root(create:bool)->Result<PathBuf,String>{
+pub(super) fn writable_user_root(create:bool)->Result<PathBuf,String>{
     use std::os::unix::fs::MetadataExt;
     let home=home().ok_or("Home unavailable.")?;
     let root=user_root().ok_or("User startup folder unavailable.")?;
@@ -93,7 +93,7 @@ fn writable_user_root(create:bool)->Result<PathBuf,String>{
     Ok(root)
 }
 #[cfg(not(target_os="linux"))]
-fn writable_user_root(_:bool)->Result<PathBuf,String>{Err("XDG overrides require Linux.".into())}
+pub(super) fn writable_user_root(_:bool)->Result<PathBuf,String>{Err("XDG overrides require Linux.".into())}
 fn row(id:&str,text:&str,user:bool)->Result<Entry,String>{
     let f=fields(text)?;
     let hidden=f.get("Hidden").is_some_and(|v|v=="true");
@@ -105,6 +105,9 @@ fn row(id:&str,text:&str,user:bool)->Result<Entry,String>{
     e.can_toggle=user&&!conditional&&f.get("Exec").is_some_and(|v|!v.is_empty());
     if f.contains_key(OVERRIDE_KEY){e.can_toggle=user&&hidden&&override_matches(id,text).unwrap_or(false);e.limitation=Some("The system entry changed or override was edited; use native settings.".into());}
     else if !user&&!conditional&&!hidden&&f.get("Exec").is_some_and(|v|!v.is_empty())&&writable_user_root(false).is_ok(){e.can_toggle=true;e.limitation=Some("Disable creates a reversible user override; the system file is untouched.".into());}
+    if f.contains_key("X-Updainium-Managed-Startup"){
+        e.can_toggle=false;e.revision=None;e.limitation=Some("Manage this dedicated startup entry in the tracked application's details; direct edits revoke its verified consent.".into());
+    }
     if e.can_toggle{e.revision=Some(digest(text));if user{e.limitation=None;}}
     Ok(e)
 }

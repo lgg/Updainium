@@ -29,6 +29,7 @@ mod installation_link;
 mod installed_inventory;
 mod adoption;
 mod shortcuts;
+pub fn launch_managed_startup(id:&str)->Result<(),String>{shortcuts::launch_managed_startup(id)}
 mod startup;
 mod storage;
 pub mod self_update;

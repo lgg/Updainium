@@ -1151,6 +1151,8 @@
     "reviewNative": "Review link"
   },
   "shortcuts": {
+    "startupConfirm": "Apply {operation} to the local login entry at {path}? Creating or refreshing it permits this verified managed app to launch at login without a separate prompt.",
+    "startupHint": "Linux only: explicit local login consent for this managed installation, without custom arguments or environment. Remove the entry to disable it. External edits or a changed directory revoke the verified binding.",
     "title": "Managed shortcuts",
     "hint": "Create shortcuts to this catalog entry. Launchable applications use the existing confirmed launch action; other entries open their detail view. App relocation does not change the catalog ID. Existing unrelated shortcuts are never overwritten.",
     "location": "Shortcut location",
