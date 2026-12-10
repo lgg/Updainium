@@ -38,7 +38,7 @@ export function parseSettings(input: unknown): Settings {
   if (input.version !== undefined && input.version !== 1) {
     throw new Error(t("settings.unsupportedVersion"));
   }
-  if (!Array.isArray(input.sources)) throw new Error(t("settings.invalid"));
+  if (!Array.isArray(input.sources)||input.sources.length>1000) throw new Error(t("settings.invalid"));
   const sources = input.sources.map(normalizeSavedSource);
   if (!sources.every(isValidTrackedSource)) throw new Error(t("settings.invalid"));
   if (new Set(sources.map((source) => source.id)).size !== sources.length) throw new Error(t("settings.invalid"));
@@ -88,6 +88,7 @@ export function removeTrackedSource(current:Settings,id:string,expectedUrl:strin
 
 /** Validate the current catalog at commit time, never silently overwrite an unrelated source. */
 export function saveTrackedSource(current:Settings,source:TrackedSource,expectedUrl?:string):Settings{
+  if(!isValidTrackedSource(source))throw Error(t("settings.invalid"));
   const previous=current.sources.find(item=>item.id===source.id);
   if(expectedUrl===undefined?!!previous:!previous||previous.url!==expectedUrl||!!previous.packageIdentity)throw new Error("The tracked source changed; reopen its details and try again.");
   if(source.packageIdentity)throw new Error("Use native package import to track a package.");

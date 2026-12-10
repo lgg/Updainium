@@ -34,7 +34,7 @@ Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings
 
 ## Features
 
-The library includes repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md), [native managers](docs/native-managers.md) and [verification guide](docs/verification-1.9.0.md) for supported operations and platform-specific checks.
+The library includes repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md), [native managers](docs/native-managers.md) and [verification guide](docs/verification-2.0.0.md) for supported operations and platform-specific checks.
 
 Top features:
 
@@ -180,7 +180,7 @@ Yes. Set a preferred extension per app. Updainium will filter release assets by 
 <details>
 <summary>Does Updainium work with private repositories?</summary>
 
-Public release pages are the supported workflow. A GitHub token can raise API rate limits and is used for Gist backups, but private-repository access is not a documented feature.
+Public release pages are the default workflow. Private GitHub, GitLab and Gitea/Forgejo release tracking is supported with explicit repository-scoped credentials; account tokens and local permissions are never included in portable backups. See the provider documentation for supported access and restrictions.
 
 </details>
 
@@ -272,7 +272,7 @@ In Add/Edit app, choose **Portable (ZIP, managed folder)**, then pick an empty a
 
 The manager stores installed versions and file hashes in a local manifest, stages each update on the same volume, retains the last intact previous version, and preserves files that were added or modified by the user. If a new package conflicts with modified data, installation stops rather than overwriting it. Close the application before installation, update, rollback or uninstall. Uninstall preserves user files and the previous version; removing a catalog entry does not delete its installation. Non-empty unmanaged folders and reparse points are rejected. Only local Windows drive paths and ZIP archives are supported; portable ZIP does not guarantee that the upstream application stores its settings locally. The feature uses Windows PowerShell 5.1 and .NET ZIP support. Ordinary installers retain their existing behavior.
 
-Machine-specific portable source paths and the global default root stay local to the device and are not restored from portable backups. Existing unmanaged portable installations cannot be adopted automatically: choose a new empty folder. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
+Machine-specific portable source paths and the global default root stay local to the device and are not restored from portable backups. Existing unmanaged portable installations require explicit verified adoption/import against the selected release and supported package format; otherwise keep tracking-only or choose a new empty folder. No ownership is inferred from filenames. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
 
 Portable ZIP management requires Windows PowerShell 5.1 and .NET Framework 4.7.2 or later. A managed directory can be reattached by adding the same repository and selecting the same folder. Source URL and directory ownership are checked, and interrupted swaps are recovered before the next operation. If the main executable is missing, the current package can be reinstalled. Portable installation cannot be paused or cancelled once the transactional file operation begins. Automatically selected ZIPs must be unambiguous; use a filename pattern for unusual releases. Bulk updates require a published checksum or already verified asset, and the downloaded archive is checked again from the same open stream before extraction.
 
@@ -282,7 +282,7 @@ The Windows installer and portable ZIP include `updainium-cli.exe`. Keep `updain
 
 ### Track Updainium itself
 
-In a portable ZIP built by this repository, open Add app and choose **Track this portable Updainium**. The build marker identifies the repository, the current executable supplies its installed version, and the form selects the running folder and matching portable ZIP. This special entry is excluded from batch installation and cannot uninstall, roll back or overwrite the running program. To update, download the ZIP, fully quit Updainium (including the tray), and replace the package files while keeping `app-data`. A published GitHub Release is required for update discovery; CI artifacts alone are not releases. Use an app-specific directory outside the running Updainium folder for other managed apps.
+In a portable ZIP built by this repository, open Add app and choose **Track this portable Updainium**. The build marker identifies the repository, the current executable supplies its installed version, and the form selects the running folder and matching portable ZIP. This special entry is excluded from batch installation and cannot uninstall, roll back or overwrite the running program. For an eligible official ZIP with a published checksum, review the verified self-update and restart. Otherwise download the ZIP, fully quit Updainium (including the tray), and replace the package files while keeping `app-data`. A published GitHub Release is required for update discovery; CI artifacts alone are not releases. Use an app-specific directory outside the running Updainium folder for other managed apps.
 
 If the catalog cannot be read or validated, automatic writes are blocked. Restore a backup with Replace in Settings to recover; the original readable bytes are preserved in a separate recovery file. An unreadable filesystem path must be repaired first.
 

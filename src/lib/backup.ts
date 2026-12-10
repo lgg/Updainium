@@ -1,3 +1,4 @@
+import {validSourceId} from "./sourceId.ts";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import {sourceKey} from "./sourceIdentity.ts";
 import { t } from "./i18n.ts";
@@ -118,7 +119,7 @@ export function parseBackup(text: string): Backup {
   const ids = new Set<string>();
   const urls = new Set<string>();
   const sources = value.sources.map((source: unknown): BackupSource => {
-    if (!record(source) || typeof source.id !== "string" || !source.id.trim() || source.id.length > 256 || /[\u0000-\u001f\u007f]/.test(source.id) || ["__proto__", "prototype", "constructor"].includes(source.id) ||
+    if (!record(source) || !validSourceId(source.id) ||
         typeof source.repo !== "string" || !source.repo.trim() || typeof source.url !== "string") {
       throw new Error(t("backup.invalidApp"));
     }
@@ -249,7 +250,7 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 
 export function restoreSources(backup: Backup, current: unknown, mode: "merge" | "replace") {
   if (!Array.isArray(current)) throw new Error(t("backup.invalidCatalog"));
-  if (!current.every((source) => record(source) && typeof source.id === "string" && typeof source.url === "string")) {
+  if (!current.every((source) => record(source) && validSourceId(source.id) && typeof source.url === "string")) {
     throw new Error(t("backup.invalidCatalogExport"));
   }
   const byUrl = new Map<string, Record<string,unknown>[]>();

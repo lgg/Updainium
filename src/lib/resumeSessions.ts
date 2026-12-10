@@ -1,3 +1,4 @@
+import {validSourceId} from "./sourceId.ts";
 export type ResumeSession = {
   wasRunning:boolean;
   sourceUrl:string;
@@ -15,7 +16,7 @@ export function parseResumeSessions(saved: string | null, now=Date.now()): Recor
   try { parsed = JSON.parse(saved); } catch { return result; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
   for (const [id, value] of Object.entries(parsed)) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || ["constructor","prototype","__proto__"].includes(id)) continue;
+    if (!validSourceId(id)) continue;
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const session = value as Partial<ResumeSession>;
     if (session.wasRunning !== true || typeof session.sourceUrl!=="string"||session.sourceUrl.length>4096||!session.sourceUrl.startsWith("https://")||

@@ -1,3 +1,4 @@
+import {validSourceId} from "./sourceId.ts";
 import type { Architecture, AssetPatternMode } from "./assets";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
@@ -157,7 +158,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const source = value as Record<string, unknown>;
   return (
-    typeof source.id === "string" &&
+    validSourceId(source.id) &&
     typeof source.repo === "string" &&
     typeof source.url === "string" &&
     (source.packageIdentity === undefined ? !source.url.startsWith("pkg:") && source.nativeOptions===undefined : validPackageSource(source)) &&

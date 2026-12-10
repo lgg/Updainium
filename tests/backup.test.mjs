@@ -164,7 +164,7 @@ test("replacement preserves matching local ownership and never reuses unrelated 
 });
 
 test("rejects prototype and control-character identities in imported backups", () => {
-  for (const id of ["__proto__","constructor","prototype","a\u0000b"]) {
+  for (const id of ["__proto__","constructor","prototype","a\u0000b","toString","hasOwnProperty","a/b","a".repeat(129)]) {
     assert.throws(()=>parseBackup(JSON.stringify({...fixture(),sources:[{...fixture().sources[0],id}]})));
   }
 });

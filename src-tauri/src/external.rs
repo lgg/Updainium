@@ -50,8 +50,9 @@ fn decode(value: &str, plus: bool) -> Result<String, String> {
 }
 
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 &&
-        id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    id.len()<=128&&id.as_bytes().first().is_some_and(|b|b.is_ascii_alphanumeric())&&
+        id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'))&&
+        !matches!(id,"constructor"|"prototype"|"toString"|"toLocaleString"|"valueOf"|"hasOwnProperty"|"isPrototypeOf"|"propertyIsEnumerable")
 }
 
 
@@ -238,6 +239,11 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_ids_match_shared_contract(){
+        let cases:Vec<(String,bool)>=serde_json::from_str(include_str!("../../tests/fixtures/source-ids.json")).unwrap();
+        for (id,expected) in cases{assert_eq!(valid_id(&id),expected,"{id:?}");}
+    }
     #[test]
     fn canonical_roundtrip_and_legacy_links() {
         for action in [
