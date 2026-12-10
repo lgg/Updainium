@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+use serde_json::Value;
 fn parse_disabled(raw:&str)->Result<BTreeMap<String,bool>,String>{
     let mut result=BTreeMap::new();let mut inside=false;let mut closed=false;
     for line in raw.lines().map(str::trim).filter(|s|!s.is_empty()){
@@ -42,12 +43,98 @@ fn scan(ctx:&Context<'_>,adapter:&str,roots:Vec<(PathBuf,&str)>)->Result<(Vec<En
             let trigger=if value.get("RunAtLoad").and_then(|v|v.as_bool())==Some(true){"load"}else{"native"};
             let configured=effective.as_ref().and_then(|map|map.get(label)).map(|disabled|if *disabled{"disabled"}else{"enabled"}).unwrap_or("unknown");
             let limitation=if configured=="unknown"{"No explicit launchd domain override confirmed; default load conditions and runtime remain unknown."}else{"Explicit launchd domain override only; actual runtime and background approval remain unknown. Use native settings for changes."};
-            rows.push(readonly(adapter,&format!("{scope}/{label}"),label,scope,"service",trigger,configured,"unknown",limitation));
+            let mut row=readonly(adapter,&format!("{scope}/{label}"),label,scope,"service",trigger,configured,"unknown",limitation);
+            if adapter=="macos-launchagents"&&scope=="user"&&configured!="unknown"&&simple_agent(&value).is_some(){
+                row.can_review=true;
+                row.limitation=Some("Review the exact user-owned definition and native domain before changing its explicit override.".into());
+            }
+            rows.push(row);
         }
     }Ok((rows,complete))
 }
 pub fn agents(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{let mut roots=Vec::new();if let Some(h)=home(){roots.push((h.join("Library/LaunchAgents"),"user"));}roots.push((PathBuf::from("/Library/LaunchAgents"),"system"));roots.push((PathBuf::from("/System/Library/LaunchAgents"),"os"));scan(ctx,"macos-launchagents",roots)}
 pub fn daemons(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{scan(ctx,"macos-launchdaemons",vec![(PathBuf::from("/Library/LaunchDaemons"),"system"),(PathBuf::from("/System/Library/LaunchDaemons"),"os")])}
+
+fn eligible_label(label:&str)->bool{
+    !label.is_empty()&&label.len()<=200&&!label.to_ascii_lowercase().starts_with("com.apple.")&&
+    label.as_bytes()[0].is_ascii_alphanumeric()&&label.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'))
+}
+fn simple_agent(value:&Value)->Option<&str>{
+    let obj=value.as_object()?;
+    let label=obj.get("Label")?.as_str()?;
+    if !eligible_label(label)||obj.get("RunAtLoad")?.as_bool()!=Some(true)||
+        !obj.keys().all(|key|matches!(key.as_str(),"Label"|"RunAtLoad"|"Program"|"ProgramArguments"|"Disabled")){return None;}
+    if obj.get("Disabled").is_some_and(|v|!v.is_boolean()){return None;}
+    let argv=obj.get("ProgramArguments").and_then(Value::as_array);
+    let program=match (obj.get("Program"),argv){
+        (Some(p),None)=>p.as_str()?,
+        (None,Some(a)) if a.len()==1=>a[0].as_str()?,
+        (Some(p),Some(a)) if a.len()==1&&a[0].as_str()==p.as_str()=>p.as_str()?,
+        _=>return None,
+    };
+    (clean(program)&&Path::new(program).is_absolute()).then_some(program)
+}
+#[cfg(target_os="macos")]
+fn owned_agent_file(path:&Path,executable:bool)->bool{
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent)=path.parent()else{return false;};
+    let Some(home)=home()else{return false;};
+    let uid=unsafe{libc::geteuid()};
+    path.starts_with(&home)&&path!=home&&safe_directory(parent)&&
+        fs_metadata_owned(&home,uid)&&
+        parent.ancestors().take_while(|p|p.starts_with(&home)).all(|p|fs_metadata_owned(p,uid))&&
+        std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.uid()==uid&&m.nlink()==1&&m.mode()&0o022==0&&(!executable||m.mode()&0o100!=0))
+}
+#[cfg(target_os="macos")]
+fn fs_metadata_owned(path:&Path,uid:u32)->bool{
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()&&m.uid()==uid&&m.mode()&0o022==0)
+}
+#[cfg(target_os="macos")]
+fn agent_evidence(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
+    use sha2::{Sha256,Digest};
+    use std::io::Read;
+    let label=id.strip_prefix("user/").filter(|s|eligible_label(s)).ok_or("Only eligible current-user launch agents can be reviewed.")?;
+    let (rows,complete)=agents(ctx)?;
+    if !complete{return Err("Launch agent inventory is incomplete.".into());}
+    let mut matching=rows.into_iter().filter(|row|row.name==label);
+    let mut row=matching.next().filter(|row|row.id==id&&row.can_review).ok_or("No eligible explicit current-user launch agent override.")?;
+    if matching.next().is_some(){return Err("The label has multiple definitions in the GUI domain.".into());}
+    let root=home().ok_or("Home unavailable.")?.join("Library/LaunchAgents");
+    let path=root.join(format!("{label}.plist"));
+    if !owned_agent_file(&path,false){return Err("Exact user-owned launch agent definition is unavailable.".into());}
+    let read=||->Result<Vec<u8>,String>{let mut raw=vec![];crate::open_regular_file(&path)?.take(128*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;if raw.len()>128*1024{return Err("Launch agent definition exceeds limit.".into());}Ok(raw)};
+    let bytes=read()?;
+    let value:Value=serde_json::from_str(&ctx.command(Path::new("/usr/bin/plutil"),&["-convert","json","-o","-",path.to_str().ok_or("Invalid plist path.")?])?).map_err(|_|"Invalid launch agent metadata.")?;
+    if value.get("Label").and_then(Value::as_str)!=Some(label){return Err("Launch agent identity changed.".into());}
+    let program=simple_agent(&value).ok_or("Complex or protected launch agent is read-only.")?;
+    if !owned_agent_file(Path::new(program),true){return Err("Executable is not a verified user-owned local file.".into());}
+    let disabled=overrides(ctx,"macos-launchagents").and_then(|map|map.get(label).copied()).ok_or("Native launchd override is unknown.")?;
+    let configured=if disabled{"disabled"}else{"enabled"};
+    if row.configured!=configured||read()?!=bytes||!owned_agent_file(&path,false){return Err("Launch agent changed during review.".into());}
+    let mut hash=Sha256::new();hash.update(&bytes);hash.update([0]);hash.update(configured.as_bytes());
+    row.revision=Some(format!("{:x}",hash.finalize()));row.can_review=false;row.can_toggle=true;row.target=Some(program.into());row.limitation=None;
+    Ok(row)
+}
+pub fn review_agent(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
+    #[cfg(target_os="macos")]{agent_evidence(ctx,id)}
+    #[cfg(not(target_os="macos"))]{let _=(ctx,id);Err("Launch agent review requires macOS.".into())}
+}
+pub fn toggle_agent(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{
+    #[cfg(target_os="macos")]{
+        let before=agent_evidence(ctx,id)?;
+        if before.revision.as_deref()!=Some(revision){return Err("Launch agent changed; review again.".into());}
+        let desired=if enabled{"enabled"}else{"disabled"};
+        if before.configured==desired{return Ok(before);}
+        let label=id.strip_prefix("user/").ok_or("Invalid user agent identity.")?;
+        let target=format!("gui/{}/{label}",unsafe{libc::geteuid()});
+        ctx.command(Path::new("/bin/launchctl"),&[if enabled{"enable"}else{"disable"},&target])?;
+        let after=agent_evidence(ctx,id).map_err(|e|format!("Launch agent change requires reconciliation: {e}"))?;
+        if after.configured!=desired||after.target!=before.target{return Err("Launch agent change requires reconciliation.".into());}
+        Ok(after)
+    }
+    #[cfg(not(target_os="macos"))]{let _=(ctx,id,revision,enabled);Err("Launch agent mutation requires macOS.".into())}
+}
 
 #[cfg(test)]mod tests{use super::*;
 #[test]fn parses_exact_domain_overrides_without_inventing_defaults(){
@@ -56,4 +143,13 @@ pub fn daemons(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{scan(ctx,"mac
  assert!(parse_disabled("disabled services = {\n \"x\" => unknown\n}").is_err());
  assert!(parse_disabled("disabled services = {\n \"x\" => true\n \"x\" => false\n}").is_err());
  assert!(parse_disabled("disabled services = {\n \"x\" => true").is_err());
+}}
+
+#[cfg(test)]mod agent_policy_tests{use super::*;
+#[test]fn only_simple_non_system_user_agent_is_eligible(){
+    let valid=serde_json::json!({"Label":"com.example.app","RunAtLoad":true,"ProgramArguments":["/Users/me/bin/app"]});
+    assert_eq!(simple_agent(&valid),Some("/Users/me/bin/app"));
+    for (key,value) in [("KeepAlive",serde_json::json!(true)),("WatchPaths",serde_json::json!(["/tmp"])),("ProgramArguments",serde_json::json!(["/bin/sh","-c","anything"])),("Label",serde_json::json!("com.apple.test")),("Label",serde_json::json!("../test")),("RunAtLoad",serde_json::json!(false))]{
+        let mut candidate=valid.clone();candidate[key]=value;assert!(simple_agent(&candidate).is_none());
+    }
 }}

@@ -50,7 +50,7 @@ const ADAPTERS:&[Adapter]=&[
     Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None,review:None,runtime:None},
     Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:Some(windows::toggle_task),review:Some(windows::review_task),runtime:None},
     Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None,review:None,runtime:None},
-    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:None,review:None,runtime:None},
+    Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:Some(macos::toggle_agent),review:Some(macos::review_agent),runtime:None},
     Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None,review:None,runtime:None},
 ];
 static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
@@ -169,7 +169,7 @@ fn readonly(adapter:&str,id:&str,name:&str,scope:&str,kind:&str,trigger:&str,con
 mod tests{
     use super::*;
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
-        let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
+        let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
     }
     #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }
