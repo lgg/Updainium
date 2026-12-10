@@ -721,7 +721,8 @@
       "cancelled": "Cancelled"
     },
     "queueMajorSkipped": "Major update not approved",
-    "queueIneligible": "Not eligible for this update batch"
+    "queueIneligible": "Not eligible for this update batch",
+    "externalQueueConfirm": "Apply “{action}” to {name} in the current update queue? Running native installers will not be forcibly interrupted."
   },
   "installAction": {
     "uninstalling": "Uninstalling…",

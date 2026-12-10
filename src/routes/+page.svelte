@@ -155,6 +155,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
   function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
   let queueExpanded=$state(false);
+  let migrationReviewId=$state<string|null>(null);
+  let migrationRoot:HTMLDetailsElement|undefined=$state();
   let queueRoot:HTMLElement|undefined=$state();
   function revealQueue(){showLibrary("",true);queueExpanded=true;void tick().then(()=>queueRoot?.scrollIntoView({block:"start"}));}
   let verifying = $state<string | null>(null);
@@ -1069,6 +1071,7 @@ const downloadStatusLabel = $derived(
     editingSourceId = null;
     selectedSourceId = null;
     historyRequest=null;
+    migrationReviewId=null;
     clearFilters();
     filter = query;
     primaryView = "all";
@@ -1085,6 +1088,28 @@ const downloadStatusLabel = $derived(
   async function applyExternalAction(action: ExternalAction): Promise<boolean> {
     if (!ready || pageDisposed || removeConfirmOpen || removeConfirmResolver) return false;
     if(action.kind==="queue-review"&&updateAllInProgress){revealQueue();return true;}
+    if(action.kind==="queue-pause"||action.kind==="queue-resume"||action.kind==="queue-cancel"||action.kind==="queue-skip"){
+      const manager=activeUpdateAll,progress=updateAllProgress;
+      if(!manager||!progress||updateAllCancelling){showSnackbar(t("updateAll.queueInactive"));return true;}
+      const id=action.payload??"";
+      const available=()=>manager===activeUpdateAll&&!updateAllCancelling&&!!updateAllProgress&&(
+        action.kind==="queue-pause"?!updateAllProgress.paused:
+        action.kind==="queue-resume"?!!updateAllProgress.paused:
+        action.kind==="queue-skip"?updateAllProgress.statuses?.[id]==="pending"&&!updateAllProgress.skipRequested?.includes(id):
+        Object.values(updateAllProgress.statuses??{}).some(status=>status==="pending"||status==="downloading")
+      );
+      if(!available()){showSnackbar(t("operations.notCompleted"));return true;}
+      revealQueue();
+      const label=action.kind==="queue-pause"?t("updateAll.queuePause"):action.kind==="queue-resume"?t("updateAll.queueResume"):action.kind==="queue-skip"?t("updateAll.queueSkip"):t("actions.cancel");
+      const name=action.kind==="queue-skip"?(sources.find(row=>row.id===id)?.repo??id):t("updateAll.queueDetails");
+      if(!await requestConfirm(t("updateAll.externalQueueConfirm",{action:label,name}),{title:t("updateAll.queueDetails"),actionLabel:label}))return true;
+      if(!available()){showSnackbar(t("operations.notCompleted"));return true;}
+      if(action.kind==="queue-pause")manager.pause();
+      else if(action.kind==="queue-resume")manager.resume();
+      else if(action.kind==="queue-skip")manager.skipPending(id);
+      else cancelUpdateAll();
+      return true;
+    }
     if (adding || batchBusy || scheduledCheckRunning || anyOperationInFlight() || launchingApp) return false;
     if (action.kind === "open") return true;
     if (!isSettingsFileValid()) {
@@ -1105,6 +1130,13 @@ const downloadStatusLabel = $derived(
           break;
         case "library": showLibrary(); break;
         case "queue-review": revealQueue();showSnackbar(t("updateAll.queueInactive"));break;
+        case "migration-review":{
+          if(!source?.appIdentifier||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("nativeManagers.migrationBlocked"));
+          showLibrary();selectedSourceId=source.id;migrationReviewId=source.id;
+          await tick();
+          if(migrationRoot){migrationRoot.open=true;migrationRoot.scrollIntoView({block:"start"});}
+          break;
+        }
         case "search": showLibrary(action.payload ?? ""); break;
         case "settings": await persistSources(); await goto("/settings"); break;
         case "refresh":
@@ -3678,7 +3710,7 @@ const downloadStatusLabel = $derived(
             </div>
           </div>
 
-          {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card"><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
+          {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
               <div class="detail-section-label">

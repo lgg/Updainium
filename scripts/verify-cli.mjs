@@ -11,6 +11,9 @@ try {
   assert.equal(run("--version"),JSON.parse(readFileSync("package.json","utf8")).version);
   const capabilities=JSON.parse(run("capabilities","--json"));assert.equal(capabilities.apiVersion,1);
   assert.ok(capabilities.readOnly.includes("managers"));assert.ok(capabilities.readOnly.includes("history"));assert.ok(capabilities.interactive.includes("release-history"));assert.ok(capabilities.interactive.includes("release-review"));
+  for(const action of ["queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review"])assert.ok(capabilities.interactive.includes(action),action);
+  for(const action of ["queue-pause","queue-resume","queue-cancel","queue-skip"])assert.ok(capabilities.requiresConfirmation.includes(action),action);
+  for(const args of [["queue-pause","--id","app"],["queue-skip"],["migration-review","--id","../bad"]])assert.equal(spawnSync(exe,args,{env,encoding:"utf8",timeout:10000}).status,2);
   const catalog=JSON.parse(run("list","--json"));assert.equal(catalog.state,"missing");assert.deepEqual(catalog.apps,[]);
   const managers=JSON.parse(run("managers","--json"));assert.equal(managers.managerContractVersion,1);assert.ok(Array.isArray(managers.managers));assert.ok(managers.managers.every(row=>row.enabled===false));
   const manager=managers.managers.find(row=>row.platformSupported);

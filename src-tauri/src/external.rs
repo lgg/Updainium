@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview, InstallTracked, Uninstall, Repair, VersionPolicy, QueueReview }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview, InstallTracked, Uninstall, Repair, VersionPolicy, QueueReview, QueuePause, QueueResume, QueueCancel, QueueSkip, MigrationReview }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +24,8 @@ fn kind(name: &str) -> Option<Kind> {
         "launch" => Kind::Launch, "remove" => Kind::Remove, "update"=>Kind::Update, "rollback"=>Kind::Rollback, "open-folder"=>Kind::OpenFolder,
         "release-history"=>Kind::ReleaseHistory, "release-review"=>Kind::ReleaseReview,
         "install-tracked"=>Kind::InstallTracked, "uninstall"=>Kind::Uninstall, "repair"=>Kind::Repair, "version-policy"=>Kind::VersionPolicy,
-        "queue-review"=>Kind::QueueReview,
+        "queue-review"=>Kind::QueueReview, "queue-pause"=>Kind::QueuePause, "queue-resume"=>Kind::QueueResume, "queue-cancel"=>Kind::QueueCancel, "queue-skip"=>Kind::QueueSkip,
+        "migration-review"=>Kind::MigrationReview,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
         "native-install"=>Kind::NativeInstall,"native-update"=>Kind::NativeUpdate,"native-uninstall"=>Kind::NativeUninstall,"native-track"=>Kind::NativeTrack,
         _ => return None,
@@ -112,7 +113,7 @@ impl Action {
             Kind::Refresh | Kind::Review => {
                 if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
             }
-            Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::InstallTracked | Kind::Uninstall | Kind::Repair | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
+            Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::InstallTracked | Kind::Uninstall | Kind::Repair | Kind::QueueSkip | Kind::MigrationReview | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
                 if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
             }
             Kind::ReleaseReview=>{release_review(p.ok_or("Missing release review.")?)?;}
@@ -137,7 +138,7 @@ impl Action {
     pub fn to_uri(&self) -> String {
         let (name, key) = match self.kind {
             Kind::Open => ("open", None), Kind::Library => ("library", None),
-            Kind::Settings => ("settings", None), Kind::QueueReview=>("queue-review",None), Kind::Add => ("add", Some("url")),
+            Kind::Settings => ("settings", None), Kind::QueueReview=>("queue-review",None), Kind::QueuePause=>("queue-pause",None), Kind::QueueResume=>("queue-resume",None), Kind::QueueCancel=>("queue-cancel",None), Kind::QueueSkip=>("queue-skip",Some("id")), Kind::MigrationReview=>("migration-review",Some("id")), Kind::Add => ("add", Some("url")),
             Kind::Search => ("search", Some("q")), Kind::Refresh => ("refresh", Some("id")),
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
             Kind::Remove => ("remove", Some("id")), Kind::Update=>("update",Some("id")), Kind::Rollback=>("rollback",Some("id")), Kind::OpenFolder=>("open-folder",Some("id")), Kind::App => ("app", Some("json")),
@@ -178,7 +179,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     let kind = kind(name).ok_or("Unknown deep-link action.")?;
     let key = match kind {
         Kind::Add => Some("url"), Kind::Search => Some("q"),
-        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::InstallTracked | Kind::Uninstall | Kind::Repair | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
+        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::InstallTracked | Kind::Uninstall | Kind::Repair | Kind::QueueSkip | Kind::MigrationReview | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
         Kind::NativeTrack|Kind::ReleaseReview|Kind::VersionPolicy=>Some("json"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
     };
@@ -249,7 +250,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "manager-search" if rest.len()==2 && valid_id(&rest[0]) => Ok(Cli::ManagerSearch(rest[0].clone(),rest[1].clone())),
         "protocol-status" if rest.is_empty() || rest == ["--json"] => Ok(Cli::ProtocolStatus),
         "register-protocol" if rest.is_empty() => Ok(Cli::RegisterProtocol),
-        "open" | "library" | "settings" | "queue-review" if rest.is_empty() =>
+        "open" | "library" | "settings" | "queue-review" | "queue-pause" | "queue-resume" | "queue-cancel" if rest.is_empty() =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), None)?)),
         "add" | "install" | "search" =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
@@ -266,7 +267,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
             Ok(Cli::Interactive(Action::new(Kind::VersionPolicy,Some(payload.to_string()))?))
         },
         "native-track" if rest.len()==1=>Ok(Cli::Interactive(Action::new(Kind::NativeTrack,Some(rest[0].clone()))?)),
-        "refresh" | "review" | "launch" | "remove" | "update" | "rollback" | "open-folder" | "release-history" | "install-tracked" | "uninstall" | "repair" | "native-install" | "native-update" | "native-uninstall" => {
+        "refresh" | "review" | "launch" | "remove" | "update" | "rollback" | "open-folder" | "release-history" | "install-tracked" | "uninstall" | "repair" | "queue-skip" | "migration-review" | "native-install" | "native-update" | "native-uninstall" => {
             let k = kind(verb).unwrap();
             let payload = match rest {
                 [] if matches!(k, Kind::Refresh | Kind::Review) => None,
@@ -346,6 +347,16 @@ mod tests {
         assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
         assert_eq!(parse_cli(&["queue-review".into()]).unwrap(),Cli::Interactive(action));
         assert!(parse_uri("updainium://action/queue-review?id=app").is_err());
+        for (verb,kind) in [("queue-pause",Kind::QueuePause),("queue-resume",Kind::QueueResume),("queue-cancel",Kind::QueueCancel)]{
+            let action=Action::new(kind,None).unwrap();assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
+            assert_eq!(parse_cli(&[verb.into()]).unwrap(),Cli::Interactive(action));
+            assert!(parse_uri(&format!("updainium://action/{verb}?id=app")).is_err());
+        }
+        for (verb,kind) in [("queue-skip",Kind::QueueSkip),("migration-review",Kind::MigrationReview)]{
+            let action=Action::new(kind,Some("app-1".into())).unwrap();assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
+            assert_eq!(parse_cli(&[verb.into(),"--id".into(),"app-1".into()]).unwrap(),Cli::Interactive(action));
+            assert!(parse_cli(&[verb.into()]).is_err());assert!(Action::new(kind,Some("../bad".into())).is_err());
+        }
     }
     #[test]
     fn cli_contract() {
