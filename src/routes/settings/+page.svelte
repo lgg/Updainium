@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
-  import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUpload, withManualSync } from "#lib/gistSync.svelte";
+  import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUploadLocked, withManualSync } from "#lib/gistSync.svelte";
   import { syncIntervals, syncAfterRestore, syncForSelection, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
@@ -369,6 +369,11 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function loadGists(): Promise<void> {
+    const attempt=githubAttempt;
+    await withManualSync(async()=>{if(attempt===githubAttempt)await loadGistsLocked();});
+  }
+
+  async function loadGistsLocked(): Promise<void> {
     connectionStatus = t("settingsPage.connectingAndLoading");
     const attempt = githubAttempt;
     const loaded = await invoke<Gist[]>("github_list_backups");
@@ -377,13 +382,17 @@ import { locale, locales, t } from "#lib/i18n";
     cacheGists(login, loaded);
     backupsLoaded = true;
     const remembered = getSettings().mainBackups[login.toLowerCase()] ?? "";
-    await selectMainBackup(chooseMainBackup(gists, remembered));
+    await selectMainBackupLocked(chooseMainBackup(gists, remembered));
   }
 
   async function selectMainBackup(id: string): Promise<void> {
+    const account=login.toLowerCase(),attempt=githubAttempt;
+    await withManualSync(async()=>{if(account===login.toLowerCase()&&attempt===githubAttempt)await selectMainBackupLocked(id);});
+  }
+
+  async function selectMainBackupLocked(id: string): Promise<void> {
     const account=login.toLowerCase();
-    await withManualSync(async()=>{
-    if(account!==login.toLowerCase())return;
+    if(!account)return;
     await updateSettings((current) => {
       const mainBackups = { ...current.mainBackups };
       if (id) mainBackups[account] = id;
@@ -398,7 +407,6 @@ import { locale, locales, t } from "#lib/i18n";
     showRestore = false;
     revisions = [];
     selectedRevision = "";
-    });
   }
 
   async function prepareUpdate(): Promise<void> {
@@ -489,7 +497,10 @@ import { locale, locales, t } from "#lib/i18n";
     await openUrl(`https://gist.github.com/${parseGistId(input)}`);
   }
 
-  async function uploadGist(id: string | null): Promise<void> {await withManualSync(()=>uploadGistLocked(id));}
+  async function uploadGist(id: string | null): Promise<void> {
+    const attempt=githubAttempt,account=login;
+    await withManualSync(async()=>{if(attempt===githubAttempt&&account===login)await uploadGistLocked(id);});
+  }
   async function uploadGistLocked(id: string | null): Promise<void> {
     const attempt = githubAttempt;
     connectionStatus = t("settingsPage.uploadingBackup");
@@ -498,11 +509,12 @@ import { locale, locales, t } from "#lib/i18n";
     const allowPrivateSources=uploadPrivateConsent;
     uploadPrivateConsent=false;
     const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
-    try{await acknowledgeManualUpload(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
+    if (attempt !== githubAttempt) return;
+    try{await acknowledgeManualUploadLocked(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
-    await selectMainBackup(gist.id);
-    await loadGists();
+    await selectMainBackupLocked(gist.id);
+    await loadGistsLocked();
     showSnackbar(t("settingsPage.backupSavedToGist", { visibility: gist.public ? "public" : "secret", url: `https://gist.github.com/${gist.id}` }));
   }
 
