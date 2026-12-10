@@ -1,10 +1,22 @@
 //! Atomic Gist updates through an explicitly leased Git branch; never check out remote files.
-use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering}}, time::{Duration,Instant}};
+use std::{fs::{self, File, OpenOptions}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering}}, time::{Duration,Instant}};
 
 const MAX_OUTPUT:u64=1024*1024;
 const MAX_REPOSITORY:u64=64*1024*1024;
 const LIMIT:Duration=Duration::from_secs(90);
 static NEXT:AtomicU64=AtomicU64::new(0);
+static WRITING:AtomicBool=AtomicBool::new(false);
+/// Shared by the async request and the native worker. Aborting the request
+/// cannot release the lease while a Git child can still change the remote.
+pub(crate) struct WriteLease;
+impl WriteLease{
+    pub(crate) fn acquire()->Result<Self,String>{
+        WRITING.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).map(|_|Self).map_err(|_|"A Gist write is still settling; refresh before retrying.".into())
+    }
+    pub(crate) fn busy()->bool{WRITING.load(Ordering::Acquire)}
+}
+impl Drop for WriteLease{fn drop(&mut self){WRITING.store(false,Ordering::Release);}}
+
 
 pub struct Cancel(Arc<AtomicBool>);
 impl Cancel {
@@ -89,30 +101,34 @@ fn basic_auth(token:&str)->String{
 }
 
 fn size_within(path:&Path,remaining:&mut u64,entries:&mut usize)->bool{
-    let Ok(items)=fs::read_dir(path)else{return false;};
-    for item in items{
-        let Ok(item)=item else{return false;};
-        if *entries==0{return false;}*entries-=1;
-        let Ok(meta)=item.path().symlink_metadata()else{return false;};
-        if meta.file_type().is_symlink(){return false;}
-        if meta.is_dir(){if !size_within(&item.path(),remaining,entries){return false;}}
-        else if meta.is_file(){if meta.len()>*remaining{return false;}*remaining-=meta.len();}
-        else{return false;}
+    let mut pending=vec![(path.to_path_buf(),0u8)];
+    while let Some((directory,depth))=pending.pop(){
+        if depth>32{return false;}
+        let Ok(items)=fs::read_dir(directory)else{return false;};
+        for item in items{
+            let Ok(item)=item else{return false;};
+            if *entries==0{return false;}*entries-=1;
+            let Ok(meta)=item.path().symlink_metadata()else{return false;};
+            if meta.file_type().is_symlink(){return false;}
+            #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return false;}}
+            if meta.is_dir(){pending.push((item.path(),depth+1));}
+            else if meta.is_file(){if meta.len()>*remaining{return false;}*remaining-=meta.len();}
+            else{return false;}
+        }
     }
     true
 }
 
 struct Git<'a>{
-    executable:PathBuf,workspace:&'a Workspace,authorization:String,deadline:Instant,cancel:Arc<AtomicBool>,step:u32,
+    executable:PathBuf,workspace:&'a Workspace,authorization:String,deadline:Instant,cancel:Arc<AtomicBool>,
 }
 impl Git<'_>{
     fn run(&mut self,args:&[&str],input:Option<File>)->Result<String,String>{
         if self.cancel.load(Ordering::Acquire)||Instant::now()>=self.deadline{return Err("Gist update cancelled or timed out; refresh the remote state.".into());}
-        self.step+=1;
-        let out_name=format!("stdout-{}",self.step);let err_name=format!("stderr-{}",self.step);
-        let stdout=self.workspace.file(&out_name)?;let stderr=self.workspace.file(&err_name)?;
+        use crate::package_managers::process::{Capture,run_contained};
+        let (stdout,out)=Capture::new()?;let (stderr,err)=Capture::new()?;
         let mut command=Command::new(&self.executable);
-        command.current_dir(&self.workspace.0).args(args).stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null)).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+        command.current_dir(&self.workspace.0).args(args).stdin(input.map(Stdio::from).unwrap_or_else(Stdio::null)).stdout(Stdio::from(out)).stderr(Stdio::from(err));
         for (key,_) in std::env::vars_os(){if key.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"){command.env_remove(key);}}
         let null=if cfg!(windows){"NUL"}else{"/dev/null"};
         command.env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL",null).env("GIT_TERMINAL_PROMPT","0")
@@ -125,34 +141,25 @@ impl Git<'_>{
             .env("GIT_AUTHOR_NAME","Updainium").env("GIT_AUTHOR_EMAIL","updainium@users.noreply.github.com")
             .env("GIT_COMMITTER_NAME","Updainium").env("GIT_COMMITTER_EMAIL","updainium@users.noreply.github.com");
         #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-        let mut child=command.spawn().map_err(|_|"Could not start Git.")?;
-        loop{
-            let status=child.try_wait();
+        let status=run_contained(command,self.deadline,Some(self.cancel.as_ref()),Duration::from_millis(100),||{
             let mut remaining=MAX_REPOSITORY;let mut entries=20000usize;
-            let bounded=size_within(&self.workspace.0,&mut remaining,&mut entries);
-            if self.cancel.load(Ordering::Acquire)||Instant::now()>=self.deadline||!bounded||status.is_err(){
-                let _=child.kill();let _=child.wait();
-                return Err("Gist Git operation cancelled, timed out or exceeded its limits; refresh remote state before retrying.".into());
+            if !size_within(&self.workspace.0,&mut remaining,&mut entries)||stdout.len()?.saturating_add(stderr.len()?)>MAX_OUTPUT{
+                return Err("Gist Git operation exceeded its resource limits.".into());
             }
-            if let Ok(Some(status))=status{
-                if !status.success(){return Err("Gist Git command failed or the reviewed revision changed; refresh remote state before retrying.".into());}
-                let mut bytes=Vec::new();
-                File::open(self.workspace.0.join(&out_name)).and_then(|file|file.take(MAX_OUTPUT+1).read_to_end(&mut bytes)).map_err(|_|"Could not read Git output.")?;
-                if bytes.len() as u64>MAX_OUTPUT{return Err("Git output exceeded its limit.".into());}
-                return String::from_utf8(bytes).map_err(|_|"Git returned invalid output.".into());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+            Ok(())
+        }).map_err(|_|"Gist Git operation cancelled, timed out or exceeded its limits; refresh remote state before retrying.")?;
+        if !status.success(){return Err("Gist Git command failed or the reviewed revision changed; refresh remote state before retrying.".into());}
+        stdout.read().map_err(|_|"Could not read Git output.".into())
     }
 }
 
-pub fn update(id:&str,expected:&str,token:&str,content:&str,cancel:Arc<AtomicBool>)->Result<String,String>{
+pub fn update(id:&str,expected:&str,token:&str,content:&str,cancel:Arc<AtomicBool>,authorize_push:impl FnOnce()->Result<(),String>)->Result<String,String>{
     if id.is_empty()||id.len()>64||!id.bytes().all(|b|b.is_ascii_hexdigit())||!valid_oid(expected)||token.is_empty()||token.chars().any(char::is_control){
         return Err("Invalid Gist identity, revision or credential.".into());
     }
     crate::backup::validate_backup_size(content)?;
     let workspace=Workspace::new()?;
-    let mut git=Git{executable:executable()?,workspace:&workspace,authorization:basic_auth(token),deadline:Instant::now()+LIMIT,cancel,step:0};
+    let mut git=Git{executable:executable()?,workspace:&workspace,authorization:basic_auth(token),deadline:Instant::now()+LIMIT,cancel};
     let remote=format!("https://gist.github.com/{id}.git");
     let branch=remote_head(&git.run(&["ls-remote","--symref",&remote,"HEAD"],None)?,expected)?;
     git.run(&["init","--bare","--template=","repo"],None)?;
@@ -172,6 +179,7 @@ pub fn update(id:&str,expected:&str,token:&str,content:&str,cancel:Arc<AtomicBoo
     if previous_tree.trim()==tree{return Ok(expected.into());}
     let commit=git.run(&["--git-dir=repo","commit-tree",tree,"-p",expected,"-m","Update Updainium backup"],None)?;
     let commit=commit.trim();if !valid_oid(commit){return Err("Git returned an invalid commit ID.".into());}
+    authorize_push()?;
     let lease=format!("--force-with-lease={branch}:{expected}");
     git.run(&["--git-dir=repo","push","--porcelain",&lease,&remote,&format!("{commit}:{branch}")],None)?;
     Ok(commit.into())
@@ -180,6 +188,13 @@ pub fn update(id:&str,expected:&str,token:&str,content:&str,cancel:Arc<AtomicBoo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn cancelled_request_cannot_release_an_active_worker_lease(){
+        let request=Arc::new(WriteLease::acquire().unwrap());
+        let worker=request.clone();drop(request);
+        assert!(WriteLease::busy());assert!(WriteLease::acquire().is_err());
+        drop(worker);assert!(!WriteLease::busy());
+        assert!(WriteLease::acquire().is_ok());
+    }
     #[test]fn validates_branch_and_revision(){
         let oid="a".repeat(40);
         let response=format!("ref: refs/heads/master\tHEAD\n{oid}\tHEAD\n");

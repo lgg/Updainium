@@ -117,6 +117,17 @@ fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBo
     let (stdout, out)=Capture::new()?;
     let (stderr, err)=Capture::new()?;
     command.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
+    let status=run_contained(command,deadline,cancel,Duration::from_millis(40),||{
+        if stdout.len()?.saturating_add(stderr.len()?)>MAX_OUTPUT{return Err("Package query output exceeded its size limit.".into());}
+        Ok(())
+    })?;
+    Ok((status,stdout,stderr))
+}
+/// Bounded helper execution, not for launching apps or interactive installers.
+pub(crate) fn run_contained(mut command:Command,deadline:Instant,cancel:Option<&AtomicBool>,poll:Duration,mut monitor:impl FnMut()->Result<(),String>)->Result<ExitStatus,String>{
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Native query cancelled.".into());}
+    if Instant::now()>=deadline{return Err("Native query timed out.".into());}
+    monitor()?;
     #[cfg(unix)]{
         use std::os::unix::process::CommandExt;
         command.process_group(0);
@@ -126,17 +137,13 @@ fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBo
     #[cfg(windows)]if let Err(error)=job.assign(&child){let _=child.kill();let _=child.wait();return Err(error);}
     let mut reaped=false;
     let outcome=loop{
-        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){break Err("Package query cancelled.");}
-        if Instant::now()>=deadline{break Err("Package query timed out.");}
-        match stdout.len().and_then(|a|stderr.len().map(|b|a.saturating_add(b))){
-            Ok(n) if n<=MAX_OUTPUT=>(),
-            Ok(_)=>break Err("Package query output exceeded its size limit."),
-            Err(_)=>break Err("Could not monitor package manager query."),
-        }
+        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){break Err("Package query cancelled.".to_owned());}
+        if Instant::now()>=deadline{break Err("Package query timed out.".to_owned());}
+        if let Err(error)=monitor(){break Err(error);}
         match exited(&mut child){
             Ok(Some(status))=>{reaped=true;break Ok(status);},
-            Ok(None)=>std::thread::sleep(Duration::from_millis(40)),
-            Err(_)=>break Err("Could not monitor package manager query."),
+            Ok(None)=>std::thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now()))),
+            Err(_)=>break Err("Could not monitor native helper.".to_owned()),
         }
     };
     #[cfg(windows)]drop(job);
@@ -147,8 +154,8 @@ fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBo
     let status=outcome?;
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
     if Instant::now()>=deadline{return Err("Package query timed out.".into());}
-    if stdout.len()?.saturating_add(stderr.len()?)>MAX_OUTPUT{return Err("Package query output exceeded its size limit.".into());}
-    Ok((status,stdout,stderr))
+    monitor()?;
+    Ok(status)
 }
 
 pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<String,String>{
