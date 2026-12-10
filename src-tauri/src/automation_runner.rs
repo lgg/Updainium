@@ -58,7 +58,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result
     if entries.len()>200{entries.drain(..entries.len()-200);}
     save(config,root)?;
     let transaction=(||->Result<(),String>{
-    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),false)?;
+    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),None)?;
     if actual.version.as_deref()!=Some(version)||actual.executable.is_none(){return Err("Managed installation needs reconciliation.".into());}
     let readback=portable::observed_state(directory,id,url)?;
     if readback.version.as_deref()!=Some(version)||readback.executable.is_none(){return Err("Managed installation read-back failed.".into());}

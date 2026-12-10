@@ -493,14 +493,29 @@ async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: Stri
 }
 
 // Every install route uses the same reviewed release and cache identity contract.
-fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:bool)->Result<(),String>{
+fn historical_proof(app:&tauri::AppHandle,config:&Path,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected:Option<String>,historical:bool)->Result<Option<release_native::HistoricalProof>,String>{
+    if !historical{return Ok(None);}
+    let row=tracked_authority::source(config,source_id)?;
+    if row["url"].as_str()!=Some(source_url)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Historical source binding changed.".into());}
+    let expected=normalize_expected_sha256(expected)?;
+    let cache=app.state::<provider_http::PageCache>();
+    let tokens=app.state::<github::ApiTokenState>();
+    let proof=tauri::async_runtime::block_on(async{
+        tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,asset_url,file_name,expected.as_deref(),cache.inner(),tokens.inner())).await
+    }).map_err(|_|"Historical release verification timed out.")??;
+    Ok(Some(proof))
+}
+fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
     let tag=version;
     if version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control)||
         !version_semantics::policy_allows(row,Some(tag),false){
         return Err("The reviewed release is blocked by the current version policy.".into());
     }
     parse_https_url(asset_url,"The reviewed asset requires HTTPS.")?;
-    if !historical || row["version"].as_str()==Some(version){
+    if let Some(proof)=historical{
+        if !proof.matches(row,version,asset_url,file_name,expected){return Err("Historical asset proof expired or the source binding changed.".into());}
+        if row["version"].as_str()==Some(version)&&row["assetUrl"].as_str()==Some(asset_url)&&(row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false)){return Err("The selected historical asset failed verification.".into());}
+    }else{
         if row["releaseCheckSucceeded"].as_bool()==Some(false)||row["version"].as_str()!=Some(version)||
             row["assetUrl"].as_str()!=Some(asset_url)||row["assetName"].as_str()!=Some(file_name)||
             normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?.as_deref()!=expected||
@@ -519,7 +534,7 @@ fn require_cached_asset_binding(cache:&Path,name:&str,source_id:&str,asset_url:&
     }
     Ok(())
 }
-fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str,historical:bool)->Result<(),String>{
+fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
     let row=tracked_authority::source(config,source_id)?;
     tracked_authority::direct(&row)?;
     if row["url"].as_str()!=Some(source_url){return Err("Reviewed repository binding changed.".into());}
@@ -534,9 +549,10 @@ fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,so
     let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
     let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached installer name.")?;
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,historical)?;
+    let proof=historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical)?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
     signature::require_not_invalid(&installer)?;
-    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,historical)?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
     #[cfg(unix)]
     if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
     #[cfg(target_os = "linux")]
@@ -1122,7 +1138,7 @@ fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,di
     if now.checked_sub(checked).is_none_or(|age|age>30*60*1000){return Err(refuse());}
     let version=row["version"].as_str().ok_or_else(refuse)?;
     let expected=normalize_expected_sha256(Some(digest.to_owned()))?.ok_or_else(refuse)?;
-    require_reviewed_release(row,version,url,file_name,Some(&expected),false)?;
+    require_reviewed_release(row,version,url,file_name,Some(&expected),None)?;
     let expected_access=release_native::access(row)?;
     match (&expected_access,provided){
         (None,None)=>(),
@@ -2055,15 +2071,17 @@ mod tests {
     #[test]
     fn current_and_historical_assets_require_current_version_policy_and_exact_cache_binding(){
         let digest="a".repeat(64);
-        let row=serde_json::json!({"version":"2","assetUrl":"https://example.com/app.zip","assetName":"app.zip","sha256":digest,"releaseCheckSucceeded":true});
-        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",Some(&digest),false).is_ok());
-        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,false).is_err());
-        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,true).is_ok());
-        assert!(require_reviewed_release(&row,"2","https://example.com/other.zip","app.zip",Some(&digest),false).is_err());
-        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",None,false).is_err());
+        let row=serde_json::json!({"id":"source-1","url":"https://github.com/a/b","version":"2","assetUrl":"https://example.com/app.zip","assetName":"app.zip","sha256":digest,"releaseCheckSucceeded":true});
+        let proof=release_native::prove_historical_payload(&row,&serde_json::json!({"tag_name":"1","assets":[{"name":"old.zip","browser_download_url":"https://example.com/old.zip"}]}),"1","https://example.com/old.zip","old.zip",None).unwrap();
+        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",Some(&digest),None).is_ok());
+        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,None).is_err());
+        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,Some(&proof)).is_ok());
+        assert!(require_reviewed_release(&row,"2","https://example.com/other.zip","app.zip",Some(&digest),None).is_err());
+        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",None,None).is_err());
+        assert!(require_reviewed_release(&row,"1","https://evil.example/old.zip","old.zip",None,Some(&proof)).is_err());
         for patch in [serde_json::json!({"pinnedVersion":"3"}),serde_json::json!({"skippedVersions":["1"]}),serde_json::json!({"skippedVersion":"v1.0"})]{
             let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
-            assert!(require_reviewed_release(&denied,"1","https://example.com/old.zip","old.zip",None,true).is_err());
+            assert!(require_reviewed_release(&denied,"1","https://example.com/old.zip","old.zip",None,Some(&proof)).is_err());
         }
         let directory=temporary_cache_directory("binding");
         let name=verified_cache_name("https://example.com/app.zip","app.zip",&digest,Some("source-1")).unwrap();

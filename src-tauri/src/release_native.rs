@@ -243,6 +243,51 @@ fn endpoints(source:&Value)->Result<(Vec<String>,Option<PrivateAccess>,Provider)
     }
     Ok((urls,access,provider))
 }
+fn historical_endpoints(source:&Value,tag:&str)->Result<(Vec<String>,Option<PrivateAccess>),String>{
+    if tag.trim().is_empty()||tag.len()>1024||matches!(tag,"."|"..")||tag.chars().any(char::is_control){return Err("Invalid exact release tag.".into());}
+    let (urls,access,provider)=endpoints(source)?;
+    let urls=urls.into_iter().map(|raw|{
+        let mut url=Url::parse(&raw).map_err(|_|"Invalid historical endpoint.")?;
+        url.set_query(None);
+        let gitlab=provider==Provider::Gitlab||url.path().starts_with("/api/v4/projects/");
+        let mut path=url.path_segments_mut().map_err(|_|"Invalid historical endpoint.")?;
+        if !gitlab{path.push("tags");}
+        path.push(tag);
+        drop(path);
+        Ok(url.to_string())
+    }).collect::<Result<Vec<_>,String>>()?;
+    Ok((urls,access))
+}
+fn historical_binding(source:&Value)->Value{
+    Value::Array(["id","url","privateProvider","appIdentifier","portableDirectory","portableExecutable","installerDirectory","trackingOnly","packageIdentity","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource"]
+        .iter().map(|key|source[*key].clone()).collect())
+}
+/// This proof is never deserialized from the webview or written to settings.
+pub(crate) struct HistoricalProof{
+    binding:Value,tag:String,asset_url:String,name:String,digest:Option<String>,reviewed:std::time::Instant
+}
+impl HistoricalProof{
+    pub(crate) fn matches(&self,source:&Value,tag:&str,url:&str,name:&str,digest:Option<&str>)->bool{
+        self.reviewed.elapsed()<=std::time::Duration::from_secs(300)&&self.binding==historical_binding(source)&&self.tag==tag&&self.asset_url==url&&self.name==name&&self.digest.as_deref()==digest
+    }
+}
+pub(crate) fn prove_historical_payload(source:&Value,payload:&Value,tag:&str,url:&str,name:&str,digest:Option<&str>)->Result<HistoricalProof,String>{
+    let refuse=||"The exact historical asset is no longer published or does not match the reviewed release.".to_owned();
+    if !source["id"].as_str().is_some_and(external::valid_id)||!version_semantics::policy_allows(source,Some(tag),false)||(!payload["draft"].is_null()&&!payload["draft"].is_boolean()){return Err(refuse());}
+    let release=normalize(payload).ok_or_else(refuse)?;
+    if release.tag_name.as_deref()!=Some(tag)||release.assets.len()>1000{return Err(refuse());}
+    let access=access(source)?;
+    let scope=access.as_ref().map(Scope::from_access).transpose()?;
+    let private_github=access.as_ref().is_some_and(|a|a.provider==Provider::Github);
+    let matching=safe_assets(&release,scope.as_ref(),private_github).into_iter().filter(|(asset,endpoint)|asset.name==name&&endpoint==url&&asset.sha256.as_deref()==digest).count();
+    if matching!=1{return Err(refuse());}
+    Ok(HistoricalProof{binding:historical_binding(source),tag:tag.into(),asset_url:url.into(),name:name.into(),digest:digest.map(str::to_owned),reviewed:std::time::Instant::now()})
+}
+pub(crate) async fn historical_proof(source:&Value,tag:&str,url:&str,name:&str,digest:Option<&str>,cache:&crate::provider_http::PageCache,tokens:&crate::github::ApiTokenState)->Result<HistoricalProof,String>{
+    let (urls,access)=historical_endpoints(source,tag)?;
+    let page=crate::provider_http::fetch_page(cache,tokens,urls,crate::provider_http::Mode::History,access).await?;
+    prove_historical_payload(source,&page.payload,tag,url,name,digest)
+}
 fn release_page(source:&Value,choice:&Choice,provider:Provider)->Option<String>{
     let tag=choice.release.tag_name.as_deref()?;
     if tag.is_empty()||tag=="."||tag==".."||tag.chars().any(char::is_control){return None;}
@@ -268,6 +313,27 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
 #[cfg(test)]mod tests{
     use super::*;
     fn app(name:&str)->Value{json!({"name":name,"browser_download_url":format!("https://example.com/{name}")})}
+    #[test]fn historical_tag_endpoint_and_asset_provenance(){
+        let source=json!({"id":"app","url":"https://github.com/a/b","assetExtension":".zip"});
+        let tag="release/v1+build";
+        let urls=historical_endpoints(&source,tag).unwrap().0;
+        assert_eq!(urls,vec!["https://api.github.com/repos/a/b/releases/tags/release%2Fv1+build"]);
+        let asset=app("app.zip");
+        let payload=json!({"tag_name":tag,"assets":[asset.clone()]});
+        let url="https://example.com/app.zip";
+        let proof=prove_historical_payload(&source,&payload,tag,url,"app.zip",None).unwrap();
+        assert!(proof.matches(&source,tag,url,"app.zip",None));
+        assert!(!proof.matches(&source,tag,"https://other.example/app.zip","app.zip",None));
+        let mut changed=source.clone();changed["privateProvider"]=json!("github");
+        assert!(!proof.matches(&changed,tag,url,"app.zip",None));
+        for bad in [json!({"tag_name":"v1","assets":[asset.clone()]}),json!({"tag_name":tag,"draft":true,"assets":[asset.clone()]}),json!({"tag_name":tag,"assets":[asset.clone(),asset.clone()]}),json!([payload.clone()])]{
+            assert!(prove_historical_payload(&source,&bad,tag,url,"app.zip",None).is_err());
+        }
+        assert!(prove_historical_payload(&source,&payload,tag,url,"app.zip",Some(&"a".repeat(64))).is_err());
+        assert!(historical_endpoints(&source,"..").is_err());
+        let gitlab=json!({"id":"app","url":"https://git.example/group/sub/app","privateProvider":"gitlab"});
+        assert_eq!(historical_endpoints(&gitlab,"v1").unwrap().0,vec!["https://git.example/api/v4/projects/group%2Fsub%2Fapp/releases/v1"]);
+    }
     #[test]fn shared_selection_fixtures(){
         let fixtures:Value=serde_json::from_str(include_str!("../../tests/fixtures/builtin-release-selection.json")).unwrap();
         for c in fixtures.as_array().unwrap(){

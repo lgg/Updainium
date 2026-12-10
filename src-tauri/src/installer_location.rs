@@ -168,9 +168,10 @@ pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha25
             if crate::installed_windows_version(id,None)?.is_some(){return Err("An installation already exists. Use ordinary interactive update, not relocation.".into());}
             let (installer,_verified)=crate::verify_cached_installer(&directory,Path::new(&path),&sha256)?;
             let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid installer filename.")?;
-            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,historical.unwrap_or(false))?;
+            let proof=crate::historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical.unwrap_or(false))?;
+            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
             crate::signature::require_not_invalid(&installer)?;
-            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,historical.unwrap_or(false))?;
+            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
             windows::open(&installer,&property,&location)
         }).await.map_err(|_|"Installer launch worker failed.".to_owned())?
     }

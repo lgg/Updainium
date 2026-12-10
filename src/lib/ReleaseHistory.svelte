@@ -15,7 +15,7 @@
     onInstall: (release: Release, asset: ReleaseAsset) => Promise<void>;
     initialRequest?: {tag?:string};
   } = $props();
-  let historyRoot:HTMLElement;
+  let historyRoot:HTMLElement|undefined=$state();
   let opened = $state(false);
   let installing = $state(false);
   let busy = $state(false);
@@ -42,7 +42,7 @@
     const request = ++generation;
     const original = identity;
     busy = true; error = "";
-    if(exact!==tag||tag!==undefined){result=undefined;selected={};}
+    if(exact!==tag||tag!==undefined||requestedPage!==page){result=undefined;selected={};}
     exact=tag;
     try {
       const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source)});
