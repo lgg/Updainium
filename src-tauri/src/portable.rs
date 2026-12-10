@@ -337,7 +337,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, asset_name:Option<String>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -373,18 +373,22 @@ pub async fn portable_install(
             let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing executable checksum.")?;
             if crate::file_digest(&archive)?!=digest{return Err("Standalone EXE checksum mismatch.".into());}
             let original=asset_name.as_deref().ok_or("Missing reviewed standalone asset name.")?;
+            let reviewed_url=asset_url.as_deref().ok_or("Missing reviewed standalone download endpoint.")?;
+            let parsed=reqwest::Url::parse(reviewed_url).map_err(|_|"Invalid reviewed standalone download endpoint.")?;
+            if parsed.scheme()!="https"||!parsed.username().is_empty()||parsed.password().is_some()||parsed.fragment().is_some(){return Err("Invalid reviewed standalone download endpoint.".into());}
+            let published=crate::normalize_expected_sha256(expected_sha256.clone())?;
+            if published.as_ref().is_some_and(|v|v!=&digest){return Err("Published standalone checksum changed.".into());}
             if row["version"].as_str()==Some(version.as_str()){
-                if row["assetName"].as_str()!=Some(original){return Err("Reviewed standalone asset changed.".into());}
-                let url=row["assetUrl"].as_str().ok_or("Missing reviewed standalone download endpoint.")?;
-                let expected_name=crate::verified_cache_name(url,original,&digest,Some(source_id.as_str()))?;
-                if archive.file_name().and_then(|v|v.to_str())!=Some(expected_name.as_str()){return Err("Standalone cache path does not match the reviewed release.".into());}
-                if let Some(published)=row["sha256"].as_str(){
-                    if crate::normalize_expected_sha256(Some(published.to_owned()))?.as_deref()!=Some(digest.as_str()){return Err("Published standalone checksum changed.".into());}
+                if row["assetName"].as_str()!=Some(original)||row["assetUrl"].as_str()!=Some(reviewed_url)||crate::normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?!=published{
+                    return Err("Reviewed standalone asset changed.".into());
                 }
             }
+            let expected_name=crate::verified_cache_name(reviewed_url,original,published.as_deref().unwrap_or("unverified"),Some(source_id.as_str()))?;
+            if archive.file_name().and_then(|v|v.to_str())!=Some(expected_name.as_str()){return Err("Standalone cache path does not match the reviewed release.".into());}
             crate::installer_location::validate_standalone_exe(&archive,original)?;
             crate::installer_location::validate_standalone_exe(&archive,name)?;
             if crate::signature::inspect(&archive).status==crate::signature::Status::Invalid{return Err("Standalone executable signature is invalid.".into());}
+            if crate::file_digest(&archive)?!=digest{return Err("Standalone executable changed during verification.".into());}
         }
         if let Some(from)=automatic_from.as_deref(){
             if repair==Some(true){return Err("Automatic repair is not authorized.".into());}

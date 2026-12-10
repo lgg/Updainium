@@ -33,7 +33,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let lower=asset.to_ascii_lowercase();
     let supported=if cfg!(windows){
         if row["assetExtension"].as_str()==Some(".exe"){req.executable.is_some()&&lower.ends_with(".exe")}else{lower.ends_with(".zip")}
-    }else if cfg!(target_os="linux"){[".zip",".tar.gz",".appimage"].iter().any(|suffix|lower.ends_with(suffix))}
+    }else if cfg!(target_os="linux"){[".zip",".tar.gz",".appimage"].iter().any(|suffix|lower.ends_with(*suffix))}
     else if cfg!(target_os="macos"){lower.ends_with(".zip")||lower.ends_with(".dmg")}else{false};
     if !supported{return Err(refuse());}
     let url=row["assetUrl"].as_str().ok_or_else(refuse)?;

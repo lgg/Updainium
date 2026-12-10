@@ -37,7 +37,7 @@ test("portable downloads use the install command, not the system archive opener"
   assert.equal(result.ok, true);
   assert.equal(manager.getState(source.id).status, "completed");
   assert.deepEqual(calls.map(c => c[0]), ["download_release_asset_resilient", "portable_install"]);
-  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe", assetName: source.assetName });
+  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe", assetName: source.assetName, assetUrl: source.assetUrl, expectedSha256: null });
 });
 
 test("portable install errors fail without retrying extraction or opening archive", async () => {

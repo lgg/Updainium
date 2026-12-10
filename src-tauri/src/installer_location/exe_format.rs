@@ -163,6 +163,7 @@ mod tests{
         assert!(validate_standalone(&mut Cursor::new(b"MZ"),"x86_64").is_err());
         let at=1024;put32(&mut b,at+4,0xdeadbeef);b[at+8..at+20].copy_from_slice(b"NullsoftInst");put32(&mut b,at+20,100);put32(&mut b,at+24,1024);let crc=crc32fast::hash(&b[512..2044]);put32(&mut b,2044,crc);
         assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
+        b[2044]^=1;assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
     }
     #[test]fn bare_signature_or_truncated_pe_is_not_evidence(){
         assert_eq!(detect(&mut Cursor::new(INNO_MAGIC)).unwrap(),None);
