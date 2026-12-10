@@ -63,6 +63,7 @@ import { locale, locales, t } from "#lib/i18n";
   let startOnLogin = $state(false);
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
   let notifyUpdates = $state(false);
+  let automaticUpdatesEnabled=$state(false);
   let prefetchUpdates = $state(false);
   let releaseNotesTranslationEnabled = $state(false);
   let releaseNotesTranslationLanguage = $state("en");
@@ -544,6 +545,7 @@ import { locale, locales, t } from "#lib/i18n";
     try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;
+    automaticUpdatesEnabled=getSetting("plugins.automaticUpdates.enabled")===true;
     prefetchUpdates=getSetting("plugins.updateChecks.prefetch")===true;
     releaseNotesTranslationEnabled = getSetting("plugins.releaseNotes.enabled") === true;
     releaseNotesTranslationLanguage = (getSetting("plugins.releaseNotes.language") as string) || "en";
@@ -711,6 +713,7 @@ import { locale, locales, t } from "#lib/i18n";
         <h2 id="update-checks-heading">{t("settingsPage.updateChecks")}</h2>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
         <div class="setting-row interval-row">
           <span class="setting-copy">
             <strong>{t("settingsPage.frequency")}: {updateCheckLabels[updateCheckInterval]}</strong>

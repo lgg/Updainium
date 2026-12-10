@@ -135,7 +135,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean } = {}): Promise<DownloadResult> {
+  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string } = {}): Promise<DownloadResult> {
     if (submitted.has(source.id)) return {source,ok:false,error:"An operation for this application is already queued or running."};
     submitted.add(source.id);
     const from = dependencies.installedVersion?.(source);
@@ -153,7 +153,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean }): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string }): Promise<DownloadResult> {
+    if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
@@ -302,6 +303,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               sha256: downloaded.sha256,
               executable: working.portableExecutable ?? null,
               ...(options.repair ? {repair:true} : {}),
+              ...(options.automaticFrom ? {automaticFrom:options.automaticFrom} : {}),
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
               ...(dependencies.portableRetentionBudget?{retentionBudgetGib:dependencies.portableRetentionBudget()}:{}),
             });

@@ -39,6 +39,7 @@ pub fn launch_managed_startup(id:&str)->Result<(),String>{shortcuts::launch_mana
 mod startup;
 mod storage;
 mod signature;
+mod automatic_updates;
 pub mod self_update;
 #[cfg(windows)]
 mod window_focus;

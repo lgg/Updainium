@@ -1,5 +1,6 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
+  import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -252,6 +253,18 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let launchingApp = $state<string | null>(null);
   let scheduledCheckRunning = $state(false);
   let prefetching = $state(false);
+  function automaticPreference(source:TrackedSource){return automaticConsent(getSettings().plugins.automaticUpdates,source);}
+  async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
+    if(anyOperationInFlight()||scheduledCheckRunning||!installedSourceIsCurrent(source))return;
+    if(enabled&&!await requestConfirm(t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm"),{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
+    try{
+      await updateSettings(current=>{
+        const item=current.sources.find(item=>item.id===source.id);
+        if(!item||installedSignature(item)!==installedSignature(source)||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
+        return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,allowUnsigned)}};
+      });
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
   function appPreference(id:string): AppUpdatePreference {
     const apps=getSetting("plugins.updateChecks.apps");
     return apps&&typeof apps==="object"&&Object.hasOwn(apps,id)?appUpdatePreference((apps as Record<string,unknown>)[id]):{};
@@ -1788,7 +1801,16 @@ const downloadStatusLabel = $derived(
         }catch(error){showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
       }
-      await persistSources();
+      await persistSources(true);
+      if(!options.notify){
+        for(const id of targetIds){
+          if(pageDisposed||anyOperationInFlight()||batchBusy)break;
+          const source=sources.find(item=>item.id===id);
+          const installed=source?installedVersions[id]:undefined;
+          if(!source||!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os))continue;
+          await downloadAndOpen(source,false,installed);
+        }
+      }
     } catch (error) {
       showSnackbar(t("errors.couldNotCompleteUpdateCheck", { error: messageOf(error) }), 6000, "error");
     } finally {
@@ -2349,7 +2371,8 @@ const downloadStatusLabel = $derived(
     if(!canRepairPortable(source))return;
     await downloadAndOpen(source,true);
   }
-  async function downloadAndOpen(source: TrackedSource,repair=false): Promise<boolean> {
+  async function downloadAndOpen(source: TrackedSource,repair=false,automaticFrom?:string): Promise<boolean> {
+    if(automaticFrom&&(!automaticCandidate(getSettings().plugins.automaticUpdates,source,automaticFrom,platform?.os)||installedVersions[source.id]!==automaticFrom||isSelfPortable(source)))return false;
     if(repair&&!canRepairPortable(source))return false;
     if(!repair&&!canInstallOrUpdate(source))return false;
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
@@ -2371,7 +2394,8 @@ const downloadStatusLabel = $derived(
         : item,
     );
     try {
-      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair });
+      if(automaticFrom)await persistSources(true);
+      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair,automaticFrom });
       sources = sources.map((item) =>
         sameReleaseAsset(item,source)
           ? {
@@ -2390,6 +2414,7 @@ const downloadStatusLabel = $derived(
         return false;
       }
       await checkInstalled(source);
+      if(automaticFrom&&(installedVersions[source.id]!==source.version||installedCheckErrors.includes(source.id))){await recordOperation(source,"update","reconciliation-required",automaticFrom,source.version);return false;}
       if (replaceSelf) {
         if(!result.source.hashVerified||!result.source.downloadPath||!source.sha256)throw new Error(t("portable.selfNeedsChecksum"));
         await invoke("start_portable_self_update",{sourceUrl:source.url,tag:source.releaseTag||source.version,assetName:source.assetName,path:result.source.downloadPath,sha256:source.sha256});
@@ -2913,6 +2938,11 @@ const downloadStatusLabel = $derived(
           </section>
           <section class="detail-card" aria-label={t("automation.title")}>
             <strong>{t("automation.title")}</strong>
+            {#if detailSource.portableDirectory&&!detailSource.trackingOnly&&!isSelfPortable(detailSource)}
+              <label class="filter-field"><span>{t("automatic.perApp")}</span><input type="checkbox" checked={!!automaticPreference(detailSource)} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,e.currentTarget.checked)} /></label>
+              {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("automatic.allowUnsigned")}</span><input type="checkbox" checked={automaticPreference(detailSource)?.allowUnsigned===true} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,true,e.currentTarget.checked)} /></label>{/if}
+              <div class="detail-extension">{t("automatic.scope")}</div>
+            {/if}
             <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(detailSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(detailSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
             {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
               <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>

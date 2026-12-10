@@ -330,7 +330,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -350,9 +350,27 @@ pub async fn portable_install(
         let path = archive.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
             .filter(|p| p.as_bytes().get(1) == Some(&b':'))
             .ok_or("The downloaded archive is not on a local Windows drive.")?.to_owned();
-        run(serde_json::json!({
+        let lock=directory_lock(&directory)?;
+        let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
+        crate::external::repository_url(&source_url)?;
+        if let Some(from)=automatic_from.as_deref(){
+            if repair==Some(true){return Err("Automatic repair is not authorized.".into());}
+            let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+            let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
+            let allow=crate::automatic_updates::authorize(&config,&req)?;
+            let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing published checksum.")?;
+            if crate::file_digest(&archive)?!=digest{return Err("Automatic package checksum mismatch.".into());}
+            let signature=crate::signature::inspect(&archive);
+            crate::automatic_updates::require_signature(allow,&signature)?;
+            let current=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
+            if current.version.as_deref()!=Some(from)||current.executable.is_none(){return Err("Installed version changed; manual review required.".into());}
+            // Re-read consent immediately before the native transaction.
+            let latest_allow=crate::automatic_updates::authorize(&config,&req)?;
+            crate::automatic_updates::require_signature(latest_allow,&signature)?;
+        }
+        run_locked(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
-            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false)
+            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from
         }))
     }).await.map_err(|e| e.to_string())?
 }

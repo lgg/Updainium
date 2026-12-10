@@ -370,6 +370,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     }
     if !matches!(op,"install"|"rollback"|"uninstall"){return Err("Unsupported managed AppImage operation.".into());}
     if let Some(digest)=m.current.as_deref(){if running(&package_path(&store,digest))?{return Err("Close the managed AppImage before changing its version.".into());}}
+    if let Some(from)=input["automaticFrom"].as_str(){let digest=m.current.as_deref().ok_or("No managed AppImage installed.")?;if !m.packages.iter().any(|p|p.digest==digest&&p.version==from)||!verified(&package_path(&store,digest),digest)?{return Err("Automatic update requires an unchanged intact managed AppImage.".into());}}
     let retention=validate_retention(input.get("retention").and_then(Value::as_u64).map(|v|u8::try_from(v).unwrap_or(0)))?;
     let budget_gib=validate_retention_budget(input.get("retentionBudgetGiB").and_then(Value::as_u64).map(|v|u16::try_from(v).unwrap_or(0)))?;
     cleanup(&root,&store,&mut m)?;

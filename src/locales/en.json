@@ -1280,5 +1280,14 @@
       "registered-executable": "Registered executable only"
     },
     "installedManagerUnsupported": "The installed package database does not establish a publisher signature. Inspect a supported downloaded package instead."
+  },
+  "automatic": {
+    "title": "Automatic managed updates",
+    "globalHint": "Off by default. Scheduled checks may update individually authorized managed apps while Updainium is running.",
+    "perApp": "Authorize automatic updates for this installation",
+    "allowUnsigned": "Allow checksum-verified unsigned or unsupported-signature packages",
+    "confirm": "Allow unattended same-major updates of this exact managed installation when it is stopped? Major and uncertain updates remain manual.",
+    "unsignedConfirm": "Allow unattended updates without a supported publisher signature only if the published SHA-256 is verified? This does not establish publisher trust.",
+    "scope": "Requires a scheduled check, an intact stopped managed installation and a published SHA-256. Major, interactive and unknown-trust updates remain manual."
   }
 }

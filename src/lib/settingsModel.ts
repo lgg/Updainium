@@ -73,6 +73,7 @@ export function removeTrackedSource(current:Settings,id:string,expectedUrl:strin
     if(Array.isArray(plugins[key]))plugins[key]=(plugins[key] as unknown[]).filter(value=>value!==id);
   }
   plugins.libraryOrganization=normalizeOrganization(plugins.libraryOrganization,sources.map(item=>item.id));
+  if(record(plugins.automaticUpdates)&&record(plugins.automaticUpdates.apps)){const apps={...plugins.automaticUpdates.apps};delete apps[id];plugins.automaticUpdates={...plugins.automaticUpdates,apps};}
   if(record(plugins.updateChecks)){
     const checks={...plugins.updateChecks};
     for(const key of ["apps","attempts","notified"]){

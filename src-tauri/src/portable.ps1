@@ -983,6 +983,7 @@ try {
         if ($inputData.operation -eq 'relocate') { Move-Managed $root $backup $old | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }
         Assert-Stopped $root
+        if ($inputData.automaticFrom -and (!$old -or $old.version -cne $inputData.automaticFrom -or !(Test-PackageIntact $root $old))) { Fail "Automatic update requires an unchanged intact managed installation." }
         if ($inputData.repair -and ($inputData.operation -ne 'install' -or !$old -or !$old.version -or $old.version -cne $inputData.version)) { Fail 'Repair requires the exact installed version.' }
         if ($old) { $null = @(Safe-Entries $root) }
         if ($previous) { $null = @(Safe-Entries $backup) }
