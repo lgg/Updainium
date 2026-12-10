@@ -546,9 +546,9 @@ fn require_cached_asset_binding(cache:&Path,name:&str,source_id:&str,asset_url:&
     let actual=normalize_expected_sha256(Some(actual_sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
     if expected.is_some_and(|digest|digest!=actual.as_str()){return Err("Published SHA-256 verification failed.".into());}
     let key=verified_cache_name(asset_url,file_name,expected.unwrap_or("unverified"),Some(source_id))?;
+    if key!=name{return Err("Cached installer belongs to a different release asset.".into());}
     let size=open_regular_file(&cache.join(name))?.metadata().map_err(|e|e.to_string())?.len();
-    if key!=name||!load_download_meta(cache,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==size&&m.sha256.as_deref().is_none_or(|v|v==actual)){
-
+    if !load_download_meta(cache,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==size&&m.sha256.as_deref().is_none_or(|v|v==actual.as_str())){
         return Err("Cached installer belongs to a different or unbound release asset. Download it again.".into());
     }
     Ok(())
@@ -1329,6 +1329,12 @@ fn remove_partial_meta(directory:&Path,name:&str){
     let path=partial_meta_path(directory,name);
     if check_regular_file(&path).is_ok(){let _=fs::remove_file(path);}
 }
+/// Invalidate an old validator/offset before truncating a partial. A crash
+/// between truncation and the first checkpoint cannot resurrect an old ETag.
+fn restart_partial(directory:&Path,name:&str,source:Option<&str>,etag:Option<String>,last_modified:Option<String>)->Result<fs::File,String>{
+    save_partial_meta(directory,name,&DownloadMeta{etag,last_modified,received:0,source_id:source.map(str::to_owned),sha256:None})?;
+    open_partial(&partial_path(directory,name),0,true)
+}
 fn save_download_meta(
     directory: &std::path::Path,
     safe_name: &str,
@@ -1529,12 +1535,10 @@ async fn download_release_asset_resilient(
 
     if let Some(meta) = load_partial_meta(&directory,&safe_name,source_id.as_deref()) {
         if meta.received > 0 && temporary.exists() {
-            received = fs::metadata(&temporary)
-                .map_err(|error| error.to_string())?
-                .len();
-            if received != meta.received {
-                received = received.min(meta.received);
-            }
+            received = open_regular_file(&temporary)?.metadata().map_err(|e|e.to_string())?.len();
+            // Extra bytes may be from an uncommitted checkpoint. A shorter
+            // file cannot prove that the saved prefix survived intact.
+            received=if received>=meta.received{meta.received}else{0};
         }
         etag = meta.etag.filter(|v|is_strong_etag(v));
         last_modified = meta.last_modified.filter(|v|httpdate::parse_http_date(v).is_ok());
@@ -1616,10 +1620,9 @@ async fn download_release_asset_resilient(
             match status {
                 reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
                     received = 0;
-                    drop(open_partial(&temporary,0,true)?);
+                    drop(restart_partial(&directory,&safe_name,source_id.as_deref(),None,None)?);
                     etag = None;
                     last_modified = None;
-                    remove_partial_meta(&directory,&safe_name);
                     continue;
                 }
                 _ => {
@@ -1663,7 +1666,7 @@ async fn download_release_asset_resilient(
             open_partial(&temporary,received,false)?
         } else {
             received = 0;
-            open_partial(&temporary,0,true)?
+            restart_partial(&directory,&safe_name,source_id.as_deref(),response_etag.clone(),response_last_modified.clone())?
         };
 
         let start_received = received;
@@ -2004,6 +2007,12 @@ mod tests {
         fs::remove_file(dir.join(&name)).unwrap();
         fs::write(partial_meta_path(&dir,&name),b"invalid").unwrap();
         assert!(load_partial_meta(&dir,&name,Some("app")).is_none());
+        // Old legacy metadata may still exist: an explicit restart journal
+        // invalidates it before any bytes are overwritten.
+        drop(restart_partial(&dir,&name,Some("app"),Some("\"v2\"".into()),None).unwrap());
+        let next=load_partial_meta(&dir,&name,Some("app")).unwrap();
+        assert_eq!(next.received,0);assert_eq!(next.etag.as_deref(),Some("\"v2\""));
+        assert_eq!(fs::metadata(partial_path(&dir,&name)).unwrap().len(),0);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
