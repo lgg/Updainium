@@ -15,7 +15,9 @@ export class TransferControls {
   private readonly attempts=new Map<string,TransferAttempt>();
   private readonly tails=new Map<string,Promise<void>>();
   private readonly delay:(ms:number)=>Promise<void>;
-  constructor(private readonly deps:Dependencies){
+  private readonly deps:Dependencies;
+  constructor(deps:Dependencies){
+    this.deps=deps;
     this.delay=deps.delay??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
   }
   begin(id:string,nativeId:string):TransferAttempt{
