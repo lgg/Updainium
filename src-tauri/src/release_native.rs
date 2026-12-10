@@ -168,6 +168,7 @@ fn skipped(source:&Value,tag:&str)->bool{
     source["skippedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(tag)))||
     source["skippedVersion"].as_str().is_some_and(|s|version_semantics::equivalent(s,tag))
 }
+#[cfg(test)]
 fn supported(source:&Value,os:&str,arch:&str)->bool{supported_policy(source,os,arch,false)}
 fn supported_policy(source:&Value,os:&str,arch:&str,templates:bool)->bool{
     let absent=|key:&str|source[key].is_null()||source[key].as_str()==Some("");
@@ -176,9 +177,9 @@ fn supported_policy(source:&Value,os:&str,arch:&str,templates:bool)->bool{
     !formats(os,false).is_empty()&&!aliases(arch).is_empty()&&
     absent("releaseTagPattern")&&extraction&&
     (absent("assetPattern")||source["assetPatternMode"].as_str()==Some("exact")&&source["assetPattern"].as_str().is_some_and(|s|s.is_ascii()&&!s.trim().is_empty()&&s.len()<=1024))&&
-    source["assetArchitecture"].as_str().map_or(true,|s|s=="auto"||!aliases(s).is_empty())&&
-    matches!(source["updateChannel"].as_str().unwrap_or("stable"),"stable"|"pre-release"|"alpha"|"beta"|"nightly")&&
-    source["assetExtension"].as_str().map_or(true,|s|s.is_ascii()&&s.len()<=64)
+    (source["assetArchitecture"].is_null()||source["assetArchitecture"].as_str().is_some_and(|s|s=="auto"||!aliases(s).is_empty()))&&
+    (source["updateChannel"].is_null()||matches!(source["updateChannel"].as_str(),Some("stable"|"pre-release"|"alpha"|"beta"|"nightly")))&&
+    (source["assetExtension"].is_null()||source["assetExtension"].as_str().is_some_and(|s|s.is_ascii()&&s.len()<=64))
 }
 pub(crate) fn select(payload:&Value,source:&Value,os:&str,arch:&str)->Result<Option<Choice>,String>{
     select_policy(payload,source,os,arch,false)
@@ -195,6 +196,7 @@ fn select_policy(payload:&Value,source:&Value,os:&str,arch:&str,templates:bool)-
     let mut releases:Vec<_>=match payload.as_array(){Some(a)=>a.iter().filter_map(normalize).collect(),None=>normalize(payload).into_iter().collect()};
     // Native ASCII filename boundaries match the shared GUI rules for this supported subset.
     if releases.len()>500||releases.iter().any(|r|r.assets.len()>1000||r.assets.iter().any(|a|!a.name.is_ascii()||a.name.len()>1024)){return Ok(None);}
+    if templates&&source["versionExtractionPattern"].as_str().is_some_and(|v|!v.is_empty())&&source["versionExtractionSource"].as_str()!=Some("asset")&&releases.iter().any(|r|!r.tag().is_ascii()||r.tag().len()>1024){return Ok(None);}
     let channel=source["updateChannel"].as_str().unwrap_or("stable");
     releases.retain(|r|channel_matches(r,channel));
     releases.sort_by(|a,b|{

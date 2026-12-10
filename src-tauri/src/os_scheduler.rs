@@ -32,16 +32,19 @@ pub(crate) fn authorized_cache(config:&Path)->Result<Option<PathBuf>,String>{
     let current=std::env::current_exe().and_then(fs::canonicalize).map_err(|_|"Cannot verify scheduler executable.")?;
     if current!=binding.executable||fs::canonicalize(config).ok().as_ref()!=Some(&binding.config)||fs::canonicalize(&binding.cache).ok().as_ref()!=Some(&binding.cache){return Err("Scheduler registration binding changed.".into());}
     crate::cache_permissions::validate_directory(&binding.cache)?;
-    #[cfg(unix)]crate::cache_permissions::tighten_private_directory(&binding.cache)?;
     Ok(Some(binding.cache))
 }
 
 #[derive(Serialize,Debug)]
 #[serde(rename_all="camelCase")]
 pub(crate) struct Status{backend:String,state:String,enabled:bool,available:bool,detail:String}
-pub(crate) fn require_registration(config:&Path)->Result<(),String>{
-    let binding=load(config)?.filter(|b|b.enabled&&b.backend==backend()).ok_or("OS scheduling is no longer authorized.")?;
-    if native::inspect(&binding)?!=Registration::Registered{return Err("Native scheduler registration is missing, inactive or changed.".into());}
+pub(crate) fn require_registration(config:&Path,expected_cache:&Path)->Result<(),String>{
+    if authorized_cache(config)?.as_deref()!=Some(expected_cache){return Err("OS scheduling is no longer authorized for this cache.".into());}
+    let binding=load(config)?.filter(|b|b.enabled&&b.backend==backend()&&b.cache==expected_cache).ok_or("OS scheduling is no longer authorized.")?;
+    let current=std::env::current_exe().and_then(fs::canonicalize).map_err(|_|"Cannot verify scheduler executable.")?;
+    if binding.executable!=current||native::inspect(&binding)?!=Registration::Registered{return Err("Native scheduler registration is missing, inactive or changed.".into());}
+    if !load(config)?.is_some_and(|latest|latest.enabled&&same_binding(&latest,&binding)){return Err("Scheduler registration changed during review.".into());}
+    #[cfg(unix)]crate::cache_permissions::tighten_private_directory(expected_cache)?;
     Ok(())
 }
 fn backend()->&'static str{
