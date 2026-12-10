@@ -1157,6 +1157,39 @@ const downloadStatusLabel = $derived(
           }
           break;
         }
+        case "install-tracked":
+        case "uninstall":
+        case "repair": {
+          if(!source)throw Error(t("external.unknownApp"));
+          if(source.trackingOnly||!lifecycleAllowed(source)||isSelfPortable(source))throw Error(t("external.rejected"));
+          showLibrary();selectedSourceId=source.id;
+          const binding=executionBinding(source),began=Date.now();
+          if(action.kind==="install-tracked"||action.kind==="repair"||source.packageIdentity)await refreshSource(source);
+          else await checkInstalled(source);
+          const current=sources.find(item=>item.id===source.id&&executionBinding(item)===binding);
+          if(!current||anyOperationInFlight()||scheduledCheckRunning||installedCheckErrors.includes(current.id)||(installedObservedAt[current.id]??0)<began)throw Error(t("external.rejected"));
+          if(current.packageIdentity){
+            if(action.kind==="repair")throw Error(t("external.rejected"));
+            const kind=action.kind==="install-tracked"?"install":"uninstall";
+            if(!canReviewNativeAction(current)||!reviewNativeAction(current,nativeObservationState(current),kind))throw Error(t("external.rejected"));
+            await performNativeAction(current,kind);
+          }else if(action.kind==="repair"){
+            if(!canRepairPortable(current)||!freshScheduledObservation(source,current,began))throw Error(t("external.rejected"));
+            await repairPortable(current);
+          }else if(action.kind==="uninstall"){
+            if(!canUninstall(current))throw Error(t("external.rejected"));
+            await uninstallApp(current);
+          }else{
+            // A missing installation identity is not evidence that an app is absent.
+            if(!current.portableDirectory&&!current.appIdentifier||installedVersions[current.id]!==null||!canInstallOrUpdate(current)||!freshScheduledObservation(source,current,began))throw Error(t("external.rejected"));
+            if(await requestConfirm(t("external.installConfirm",{name:appNameFor(current),version:current.version}))){
+              const latest=sources.find(item=>item.id===current.id&&executionBinding(item)===binding);
+              if(!latest||installedVersions[latest.id]!==null||!sameReleaseAsset(latest,current)||!canInstallOrUpdate(latest))throw Error(t("external.rejected"));
+              await downloadAndOpen(latest);
+            }
+          }
+          break;
+        }
         case "remove":
           if (!source) throw Error(t("external.unknownApp"));
           showLibrary(); selectedSourceId = source.id;

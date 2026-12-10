@@ -15,6 +15,9 @@ The Windows distribution includes the native console companion **updainium-cli.e
 .\updainium-cli.exe check --favorites --json
 .\updainium-cli.exe check --all --json
 .\updainium-cli.exe update --id <catalog-id>
+.\updainium-cli.exe install-tracked --id <catalog-id>
+.\updainium-cli.exe uninstall --id <catalog-id>
+.\updainium-cli.exe repair --id <catalog-id>
 .\updainium-cli.exe rollback --id <catalog-id>
 .\updainium-cli.exe open-folder --id <catalog-id>
 .\updainium-cli.exe release-history --id <catalog-id>
@@ -32,7 +35,7 @@ The Windows distribution includes the native console companion **updainium-cli.e
 .\updainium-cli.exe register-protocol
 ```
 
-install is an alias for add: it opens the form, never installs unattended. review --all opens the updates view, not Update All. launch and remove show a confirmation in the GUI; remove removes the catalog entry only. IDs are stable catalog IDs, not repository names or installed package IDs. Unknown IDs and invalid inputs do not mutate anything.
+install is an alias for add: it opens the form, never installs unattended. `install-tracked` requests installation of an existing catalog entry only after a fresh absence check and explicit confirmation. `uninstall` requests removal of the installed application, keeping its catalog entry; `repair` reviews a managed portable installation at its exact supported version. These actions use the existing GUI lifecycle, reject tracking-only and delegated routes, and do not silently substitute update or remove. Native packages support install-tracked and uninstall where the manager permits them. review --all opens the updates view, not Update All. launch and remove show a confirmation in the GUI; remove removes the catalog entry only. IDs are stable catalog IDs, not repository names or installed package IDs. Unknown IDs and invalid inputs do not mutate anything.
 
 Exit codes: 5 = partial live check; 6 = catalog writer busy (no changes made by this check); 0 = success (interactive requests were handed to the OS, not necessarily completed in the GUI); 2 = invalid arguments; 3 = dispatch/registration failure; 4 = unreadable, corrupt or incompatible local catalog. Diagnostics go to stderr. Read-only verbs output JSON only, even when no catalog exists. capabilities returns apiVersion and supported verbs.
 
@@ -52,6 +55,9 @@ updainium://action/review?id=CATALOG_ID
 updainium://action/launch?id=CATALOG_ID
 updainium://action/remove?id=CATALOG_ID
 updainium://action/update?id=CATALOG_ID
+updainium://action/install-tracked?id=CATALOG_ID
+updainium://action/uninstall?id=CATALOG_ID
+updainium://action/repair?id=CATALOG_ID
 updainium://action/rollback?id=CATALOG_ID
 updainium://action/open-folder?id=CATALOG_ID
 updainium://action/release-history?id=CATALOG_ID
