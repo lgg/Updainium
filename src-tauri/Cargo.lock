@@ -5244,6 +5244,7 @@ name = "updainium"
 version = "2.0.0"
 dependencies = [
  "crc32fast",
+ "flate2",
  "futures-util",
  "httpdate",
  "keyring",

@@ -1,5 +1,6 @@
 //! ZIP extraction into an empty transaction staging directory. Never applies archive
-//! permissions, links, or special-file metadata to the filesystem.
+//! links or special-file metadata to the filesystem. Unix managed packages may opt into
+//! owner-only executable permission; other archive permissions are never applied.
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -50,7 +51,7 @@ fn valid_component(name: &str) -> bool {
     if name.is_empty() || name == "." || name == ".." ||
         name.ends_with([' ', '.']) || name.encode_utf16().count() > 255 ||
         name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c) || c == '\u{fffd}') ||
-        name.eq_ignore_ascii_case(".updainium-portable.json") {
+        name.to_ascii_lowercase().starts_with(".updainium-") {
         return false;
     }
     let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_uppercase();
@@ -144,8 +145,8 @@ fn copy_checked(
 }
 
 #[cfg(test)]
-fn extract_into<R:Read+Seek>(reader:R,stage:&Path,max_entries:usize,limit:u64)->io::Result<()>{extract_into_control(reader,stage,max_entries,limit,&||Ok(()))}
-fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, limit: u64, check:&impl Fn()->io::Result<()>) -> io::Result<()> {
+fn extract_into<R:Read+Seek>(reader:R,stage:&Path,max_entries:usize,limit:u64)->io::Result<()>{extract_into_control(reader,stage,max_entries,limit,&||Ok(()),false)}
+fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: usize, limit: u64, check:&impl Fn()->io::Result<()>, unix_exec:bool) -> io::Result<()> {
     check()?;
     check_stage(stage)?;
     let mut zip = ZipArchive::new(reader).map_err(|e| failure(format!("Invalid ZIP archive: {e}")))?;
@@ -177,6 +178,7 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
         if size > limit.saturating_sub(total) || (directory && size != 0) {
             return Err(failure("ZIP exceeds the extraction size limit or has a nonempty directory entry."));
         }
+        if unix_exec&&name.contains('\\'){return Err(failure("Backslashes are not valid Unix package separators."));}
         let components = parts(&name, directory)?;
         if method == CompressionMethod::LZMA {
             let mut raw = zip.by_index_raw(index).map_err(|e| failure(e.to_string()))?;
@@ -206,6 +208,8 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
         };
         result.map_err(|e| failure(format!("Could not extract {name:?}: {e}")))?;
         output.flush()?;
+        drop(output);
+        #[cfg(unix)] if unix_exec&&!directory { set_unix_mode(&target, (attrs>>16)&0o111!=0)?; }
     }
     Ok(())
 }
@@ -233,9 +237,93 @@ pub(crate) fn extract_verified_control(archive: &Path, stage: &Path, expected_ha
         return Err(failure("Downloaded ZIP checksum changed."));
     }
     reader.seek(SeekFrom::Start(0))?;
-    extract_into_control(reader, stage, MAX_ENTRIES, MAX_BYTES,check)
+    extract_into_control(reader, stage, MAX_ENTRIES, MAX_BYTES,check,false)
 }
 
+#[cfg(unix)]
+fn set_unix_mode(path:&Path,executable:bool)->io::Result<()>{
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path,fs::Permissions::from_mode(if executable{0o700}else{0o600}))
+}
+#[cfg(unix)]
+fn tar_text(raw:&[u8])->io::Result<&str>{
+    let end=raw.iter().position(|b|*b==0).unwrap_or(raw.len());
+    if raw[end..].iter().any(|b|*b!=0){return Err(failure("Invalid TAR text padding."));}
+    std::str::from_utf8(&raw[..end]).map_err(|_|failure("Non-UTF-8 TAR name."))
+}
+#[cfg(unix)]
+fn tar_octal(raw:&[u8])->io::Result<u64>{
+    let text=std::str::from_utf8(raw).map_err(|_|failure("Invalid TAR numeric field."))?.trim_matches([' ','\0']);
+    if text.is_empty(){return Ok(0);}
+    if !text.bytes().all(|b|matches!(b,b'0'..=b'7')){return Err(failure("Unsupported TAR numeric encoding."));}
+    u64::from_str_radix(text,8).map_err(|_|failure("TAR numeric field overflow."))
+}
+#[cfg(unix)]
+fn extract_tar<R:Read>(mut reader:R,stage:&Path,check:&impl Fn()->io::Result<()>)->io::Result<()>{
+    check_stage(stage)?;
+    let mut paths=Paths::default();let mut total=0u64;let mut count=0usize;
+    loop{
+        check()?;
+        let mut h=[0u8;512];reader.read_exact(&mut h)?;
+        if h.iter().all(|b|*b==0){
+            reader.read_exact(&mut h)?;
+            if h.iter().any(|b|*b!=0){return Err(failure("Invalid TAR end marker."));}
+            let mut trailer=0usize;
+            loop{check()?;let n=reader.read(&mut h)?;if n==0{break;}trailer+=n;if trailer>1024*1024||h[..n].iter().any(|b|*b!=0){return Err(failure("Unexpected TAR trailer."));}}
+            return if count==0{Err(failure("Empty TAR archive."))}else{Ok(())};
+        }
+        count+=1;if count>MAX_ENTRIES{return Err(failure("TAR entry budget exceeded."));}
+        let checksum=h.iter().enumerate().map(|(i,b)|if (148..156).contains(&i){32}else{*b as u64}).sum::<u64>();
+        if tar_octal(&h[148..156])?!=checksum||!matches!(&h[257..263],b"ustar\0"|b"ustar "){return Err(failure("Unsupported or damaged TAR header."));}
+        let gnu=&h[257..263]==b"ustar ";
+        let name=tar_text(&h[..100])?;
+        let prefix=if gnu{""}else{tar_text(&h[345..500])?};
+        let name=if prefix.is_empty(){name.to_owned()}else{format!("{prefix}/{name}")};
+        let name=name.strip_prefix("./").unwrap_or(&name);
+        let mode=tar_octal(&h[100..108])?;
+        let size=tar_octal(&h[124..136])?;
+        let directory=h[156]==b'5';
+        if !matches!(h[156],0|b'0'|b'5')||h[157..257].iter().any(|b|*b!=0)||name.contains('\\')||size>MAX_BYTES.saturating_sub(total)||(directory&&size!=0){return Err(failure("TAR links, extensions, special files and oversized entries are unsupported."));}
+        if directory&&(name.is_empty()||name=="."){continue;}
+        let components=parts(name,directory)?;
+        let target=paths.create(stage,&components,directory)?;
+        if !directory{
+            let mut output=OpenOptions::new().write(true).create_new(true).open(&target)?;
+            let mut remaining=size;let mut buffer=[0u8;65536];
+            while remaining>0{
+                check()?;let n=remaining.min(buffer.len() as u64) as usize;reader.read_exact(&mut buffer[..n])?;
+                output.write_all(&buffer[..n])?;remaining-=n as u64;
+            }
+            output.sync_all()?;drop(output);set_unix_mode(&target,mode&0o111!=0)?;
+            total+=size;
+            let padding=((512-size%512)%512) as usize;
+            reader.read_exact(&mut h[..padding])?;
+            if h[..padding].iter().any(|b|*b!=0){return Err(failure("Invalid TAR entry padding."));}
+        }
+    }
+}
+#[cfg(unix)]
+pub(crate) fn extract_unix_verified(archive:&Path,stage:&Path,expected_hash:&str,format:&str,check:&impl Fn()->io::Result<()>)->io::Result<()>{
+    check()?;
+    if expected_hash.len()!=64||!expected_hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err(failure("Invalid archive checksum."));}
+    let metadata=fs::symlink_metadata(archive)?;
+    if !metadata.is_file()||metadata.file_type().is_symlink()||metadata.len()>MAX_BYTES{return Err(failure("Unsafe or oversized archive."));}
+    let mut reader=BufReader::new(File::open(archive)?);
+    let mut sha=Sha256::new();let mut buffer=[0u8;65536];let mut bytes=0u64;
+    loop{check()?;let n=reader.read(&mut buffer)?;if n==0{break;}bytes+=n as u64;if bytes>MAX_BYTES||bytes>metadata.len(){return Err(failure("Archive changed during verification."));}sha.update(&buffer[..n]);}
+    if bytes!=metadata.len()||!format!("{:x}",sha.finalize()).eq_ignore_ascii_case(expected_hash){return Err(failure("Archive checksum mismatch."));}
+    reader.seek(SeekFrom::Start(0))?;
+    match format{
+        "zip"=>extract_into_control(&mut reader,stage,MAX_ENTRIES,MAX_BYTES,check,true)?,
+        "tar.gz"=>extract_tar(flate2::read::MultiGzDecoder::new(&mut reader),stage,check)?,
+        _=>return Err(failure("Unsupported Unix archive format.")),
+    }
+    // A second digest of the same handle detects mutation during decompression.
+    reader.seek(SeekFrom::Start(0))?;let mut sha=Sha256::new();let mut reread=0u64;
+    loop{check()?;let n=reader.read(&mut buffer)?;if n==0{break;}reread+=n as u64;if reread>bytes{return Err(failure("Archive changed during extraction."));}sha.update(&buffer[..n]);}
+    if reread!=bytes||!format!("{:x}",sha.finalize()).eq_ignore_ascii_case(expected_hash){return Err(failure("Archive changed during extraction."));}
+    Ok(())
+}
 pub fn extract_from_environment() -> io::Result<()> {
     let archive = std::env::var_os("UPDAINIUM_ZIP_ARCHIVE").ok_or_else(|| failure("Missing ZIP archive."))?;
     let stage = std::env::var_os("UPDAINIUM_ZIP_STAGE").ok_or_else(|| failure("Missing ZIP staging directory."))?;
@@ -344,4 +432,22 @@ mod tests {
         extract_verified(&path,&stage.0,&format!("{:x}",Sha256::digest(&archive))).unwrap();
         assert_eq!(fs::read(stage.0.join("App.exe")).unwrap(),data);
     }
+}
+
+#[cfg(all(test,unix))]
+mod unix_tests{
+    use super::*;
+    fn header(name:&str,kind:u8,size:usize,mode:u32)->[u8;512]{
+        let mut h=[0u8;512];h[..name.len()].copy_from_slice(name.as_bytes());h[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());h[148..156].fill(b' ');h[156]=kind;h[257..263].copy_from_slice(b"ustar\0");h[263..265].copy_from_slice(b"00");
+        let sum=h.iter().map(|b|*b as u32).sum::<u32>();h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());h
+    }
+    #[test]fn tar_extracts_owner_executable_without_special_permissions(){
+        use std::os::unix::fs::PermissionsExt;
+        let stage=std::env::temp_dir().join(format!("updainium-tar-test-{}",std::process::id()));fs::create_dir(&stage).unwrap();
+        let stage=stage.canonicalize().unwrap();let mut tar=header("app",b'0',3,0o4755).to_vec();tar.extend(b"abc");tar.resize(1024,0);tar.resize(2048,0);
+        let result=extract_tar(&tar[..],&stage,&||Ok(()));
+        assert!(result.is_ok());assert_eq!(fs::read(stage.join("app")).unwrap(),b"abc");assert_eq!(fs::metadata(stage.join("app")).unwrap().permissions().mode()&0o7777,0o700);
+        fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn tar_numeric_and_link_headers_are_restricted(){assert!(tar_octal(b"0000009\0").is_err());assert!(tar_octal(b"\x80000000").is_err());assert_eq!(tar_octal(b"0000755\0").unwrap(),0o755);}
 }
