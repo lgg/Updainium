@@ -125,9 +125,6 @@
       "identifier": "fs:allow-write-text-file",
       "allow": [
         {
-          "path": "$APPCONFIG/settings.json"
-        },
-        {
           "path": "$APPCONFIG/keymap.json"
         },
         {

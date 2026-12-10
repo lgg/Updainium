@@ -75,6 +75,8 @@ let loaded = false;
 let settingsFileValid = true;
 let loadPromise: Promise<void> | undefined;
 let saveQueue: Promise<void> = Promise.resolve();
+let diskRevision:string|undefined;
+type SettingsSnapshot={content:string|null;revision:string;invalidUtf8:boolean};
 
 export function isSettingsLoaded(): boolean {
   return loaded;
@@ -93,12 +95,14 @@ export function loadSettings(): Promise<void> {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     try {
-      const text = await invoke<string | null>("read_settings");
-      if (text !== null) {
-        settings = parseSettings(JSON.parse(text));
+      const snapshot=await invoke<SettingsSnapshot>("read_settings_snapshot");
+      diskRevision=snapshot.revision;
+      if(snapshot.invalidUtf8)throw Error(t("settings.invalid"));
+      if (snapshot.content !== null) {
+        settings = parseSettings(JSON.parse(snapshot.content));
       } else {
         const migrated = migrateSettings();
-        await invoke("write_settings_atomic", { content: JSON.stringify(migrated, null, 2) });
+        diskRevision=await invoke<string>("write_settings_atomic", { content: JSON.stringify(migrated, null, 2),expectedRevision:diskRevision });
         settings = migrated;
         removeLegacyKeys();
       }
@@ -125,11 +129,11 @@ export function saveSettings(): Promise<void> {
 export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance): Promise<void> {
   await loadSettings();
   return enqueueSettingsWrite(async () => {
-    if (!settingsFileValid) throw new Error(t("external.invalidCatalog"));
+    if (!settingsFileValid||diskRevision===undefined) throw new Error(t("external.invalidCatalog"));
     const previous = JSON.parse(JSON.stringify(settings)) as Settings;
     const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
     const next = revokeChangedBindings(previous,proposed);
-    await invoke("write_settings_atomic", { content: JSON.stringify(next, null, 2),appearance });
+    diskRevision=await invoke<string>("write_settings_atomic", { content: JSON.stringify(next, null, 2),expectedRevision:diskRevision,appearance });
     settings = next;
   });
 }
@@ -138,9 +142,13 @@ export async function restoreInvalidSettings(next: Settings,appearance?:Portable
   await loadSettings();
   let recovery: string | null = null;
   await enqueueSettingsWrite(async () => {
-    if (settingsFileValid) throw new Error(t("settings.invalid"));
+    if (settingsFileValid||diskRevision===undefined) throw new Error(t("settings.invalid"));
     const validated = parseSettings(JSON.parse(JSON.stringify(next)));
-    recovery = await invoke<string | null>("recover_settings", { content: JSON.stringify(validated, null, 2),appearance });
+    const content=JSON.stringify(validated,null,2);
+    recovery = await invoke<string | null>("recover_settings", { content,expectedRevision:diskRevision,appearance });
+    const snapshot=await invoke<SettingsSnapshot>("read_settings_snapshot");
+    if(snapshot.invalidUtf8||snapshot.content!==content)throw Error("Recovered settings changed on disk. Restart Updainium and review the catalog.");
+    diskRevision=snapshot.revision;
     settings = validated;
     settingsFileValid = true;
   });

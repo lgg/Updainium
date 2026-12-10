@@ -142,7 +142,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
         if external_store::read_settings(directory).ok().flatten().as_deref()!=Some(original.as_str()){
             return response(6,"busy","catalog-changed");
         }
-        if external_store::write_settings_atomic(directory,&root.to_string()).is_err(){return response(4,"error","catalog-write");}
+        if external_store::write_settings_checked(directory,&root.to_string(),&external_store::content_revision(&original)).is_err(){return response(4,"error","catalog-write");}
     }
     (if partial{5}else{0},json!({"apiVersion":API_VERSION,"state":if partial{"partial"}else{"ready"},"apps":rows}))
 }

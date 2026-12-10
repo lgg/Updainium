@@ -1,4 +1,5 @@
 use serde::Serialize;
+use sha2::{Sha256,Digest};
 use serde_json::{json, Value};
 use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 use crate::external::{API_VERSION, repository_url, valid_id};
@@ -136,8 +137,43 @@ pub fn read_settings(directory: &Path) -> Result<Option<String>, String> {
         .map_err(|_| "Settings contain invalid UTF-8.".to_owned())).transpose()
 }
 
+/// Exact byte revision, including invalid UTF-8, and a distinct missing-file
+/// state. Never treat a read error as an absent catalog.
+fn revision(bytes:Option<&[u8]>)->String{
+    bytes.map(|value|format!("{:x}",Sha256::digest(value))).unwrap_or_else(||"missing".into())
+}
+pub(crate) fn content_revision(content:&str)->String{revision(Some(content.as_bytes()))}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct SettingsSnapshot{
+    content:Option<String>,
+    revision:String,
+    invalid_utf8:bool,
+}
+pub(crate) fn settings_snapshot(directory:&Path)->Result<SettingsSnapshot,String>{
+    let bytes=read_settings_bytes(directory)?;
+    let revision=revision(bytes.as_deref());
+    let (content,invalid_utf8)=match bytes{
+        None=>(None,false),
+        Some(bytes)=>match String::from_utf8(bytes){Ok(text)=>(Some(text),false),Err(_)=>(None,true)}
+    };
+    Ok(SettingsSnapshot{content,revision,invalid_utf8})
+}
+pub(crate) fn require_revision(directory:&Path,expected:&str)->Result<(),String>{
+    if revision(read_settings_bytes(directory)?.as_deref())!=expected{
+        return Err("Settings changed on disk. Restart Updainium and review the current catalog before saving again.".into());
+    }
+    Ok(())
+}
+#[cfg(test)]
 pub fn recover_settings(directory: &Path, content: &str) -> Result<Option<String>, String> {
-    let recovery = if let Some(bytes) = read_settings_bytes(directory)? {
+    let expected=settings_snapshot(directory)?.revision;
+    recover_settings_checked(directory,content,&expected)
+}
+pub(crate) fn recover_settings_checked(directory:&Path,content:&str,expected:&str)->Result<Option<String>,String>{
+    let bytes=read_settings_bytes(directory)?;
+    if revision(bytes.as_deref())!=expected{return Err("Settings changed before recovery. Restart and review the current catalog.".into());}
+    let recovery = if let Some(bytes) = bytes {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let filename = format!("settings-recovery-{}-{}-{}.json", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed));
@@ -153,11 +189,16 @@ pub fn recover_settings(directory: &Path, content: &str) -> Result<Option<String
         }
         Some(filename)
     } else { None };
-    write_settings_atomic(directory, content)?;
+    write_settings_checked(directory,content,expected)?;
     Ok(recovery)
 }
 
+#[cfg(test)]
 pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), String> {
+    let expected=settings_snapshot(directory)?.revision;
+    write_settings_checked(directory,content,&expected).map(|_|())
+}
+pub(crate) fn write_settings_checked(directory:&Path,content:&str,expected:&str)->Result<String,String>{
     if content.len() as u64 > MAX_SETTINGS { return Err("Settings exceed the size limit.".into()); }
     let value: Value = serde_json::from_str(content).map_err(|_| "Invalid settings JSON.")?;
     if value["version"] != 1 { return Err("Invalid settings schema.".into()); }
@@ -175,6 +216,7 @@ pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), Stri
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
         Err(e)=>return Err(format!("Cannot inspect settings: {e}")),
     }
+    require_revision(directory,expected)?;
     let _shortcut_guard=crate::shortcuts::guard_catalog_write(directory,&value)?;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -183,16 +225,20 @@ pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), Stri
     options.write(true).create_new(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
     let mut file = options.open(&temp).map_err(|e| e.to_string())?;
-    let result = (|| -> std::io::Result<()> {
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
+    let result = (|| -> Result<String,String> {
+        file.write_all(content.as_bytes()).map_err(|e|e.to_string())?;
+        file.sync_all().map_err(|e|e.to_string())?;
         drop(file);
-        replace_file(&temp, &directory.join("settings.json"))?;
-        #[cfg(unix)] { fs::File::open(directory)?.sync_all()?; }
-        Ok(())
+        // Recheck after staging as well as before any side effects. The
+        // process-wide CatalogLease serializes all cooperating app writers;
+        // arbitrary external editors do not participate in that lease.
+        require_revision(directory,expected)?;
+        replace_file(&temp,&path).map_err(|e|e.to_string())?;
+        #[cfg(unix)] { fs::File::open(directory).and_then(|file|file.sync_all()).map_err(|e|format!("Settings were replaced but directory durability could not be confirmed: {e}"))?; }
+        Ok(content_revision(content))
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); }
-    result.map_err(|e| e.to_string())
+    result
 }
 
 #[derive(Serialize, Debug)]
@@ -574,6 +620,29 @@ mod tests {
         assert!(write_settings_atomic(&dir,r#"{"version":1,"sources":[]}"#).is_err());
         assert_eq!(fs::read(&target).unwrap(),b"original");
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn exact_revision_protects_creation_save_and_recovery(){
+        let dir=std::env::temp_dir().join(format!("updainium-settings-revision-{}-{}",std::process::id(),now_ms()));
+        let _lease=CatalogLease::acquire(&dir).unwrap();
+        let initial=r#"{"version":1,"sources":[]}"#;
+        let next=r#"{"version":1,"sources":[],"plugins":{"changed":true}}"#;
+        let missing=settings_snapshot(&dir).unwrap();
+        assert_eq!(missing.revision,"missing");assert!(!missing.invalid_utf8);
+        let first=write_settings_checked(&dir,initial,&missing.revision).unwrap();
+        assert_eq!(first,content_revision(initial));
+        assert!(write_settings_checked(&dir,next,&missing.revision).is_err());
+        let next_rev=write_settings_checked(&dir,next,&first).unwrap();
+        assert!(write_settings_checked(&dir,initial,&first).is_err());
+        assert_eq!(settings_snapshot(&dir).unwrap().revision,next_rev);
+        fs::write(dir.join("settings.json"),b"broken\xff").unwrap();
+        let invalid=settings_snapshot(&dir).unwrap();
+        assert!(invalid.invalid_utf8&&invalid.content.is_none());
+        assert!(recover_settings_checked(&dir,initial,&next_rev).is_err());
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(),b"broken\xff");
+        let backup=recover_settings_checked(&dir,initial,&invalid.revision).unwrap().unwrap();
+        assert_eq!(fs::read(dir.join(backup)).unwrap(),b"broken\xff");
+        drop(_lease);fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn query_missing_corrupt_and_concurrent_atomic_writes() {

@@ -11,7 +11,7 @@ fn require_current(config:&Path,expected:&str)->Result<(),String>{
 fn save(config:&Path,root:&Value,expected:&mut String)->Result<(),String>{
     require_current(config,expected)?;
     let next=root.to_string();
-    external_store::write_settings_atomic(config,&next)?;
+    external_store::write_settings_checked(config,&next,&external_store::content_revision(expected))?;
     *expected=next;
     Ok(())
 }

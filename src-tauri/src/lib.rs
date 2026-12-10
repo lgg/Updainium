@@ -330,6 +330,7 @@ pub fn run() {
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,
             read_settings,
+            read_settings_snapshot,
             appearance::read_appearance_files,
             recover_settings,
             write_settings_atomic,
@@ -773,10 +774,16 @@ async fn read_settings(app: tauri::AppHandle) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
-async fn recover_settings(app: tauri::AppHandle, content: String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
+async fn read_settings_snapshot(app:tauri::AppHandle)->Result<external_store::SettingsSnapshot,String>{
+    let dir=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move||external_store::settings_snapshot(&dir)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn recover_settings(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings(&dir, &content));
+        external_store::require_revision(&dir,&expected_revision)?;
+        let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
@@ -784,10 +791,11 @@ async fn recover_settings(app: tauri::AppHandle, content: String,appearance:Opti
 }
 
 #[tauri::command]
-async fn write_settings_atomic(app: tauri::AppHandle, content: String,appearance:Option<appearance::Appearance>) -> Result<(), String> {
+async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_atomic(&dir, &content));
+        external_store::require_revision(&dir,&expected_revision)?;
+        let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
