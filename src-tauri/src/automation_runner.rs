@@ -45,7 +45,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result
     if state.version.as_deref()!=Some(from)||state.executable.is_none()||state.running==Some(true){return Err("Installed application must be stopped and intact.".into());}
     let tokens=crate::github::ApiTokenState::default();
     let access=release_native::access(&row)?;
-    let asset_result=tauri::async_runtime::block_on(async{tokio::time::timeout(std::time::Duration::from_secs(180),crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access)).await}).map_err(|_|"Automatic download deadline exceeded.")??;
+    let asset_result=tauri::async_runtime::block_on(crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access))?;
     let retention=root["portableRollbackRetention"].as_u64().and_then(|v|u8::try_from(v).ok());
     let budget=root["portableRollbackBudgetGiB"].as_u64().and_then(|v|u16::try_from(v).ok());
     // Persist an uncertain outcome before entering the native transaction. A crash

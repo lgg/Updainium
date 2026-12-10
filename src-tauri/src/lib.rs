@@ -1131,7 +1131,16 @@ fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,di
     }
     Ok(expected_access)
 }
+// Own only a temporary file successfully created by this transfer. Dropping
+// the async future on timeout must not leave a partial installer in the cache.
+struct PrefetchTemporary {path:std::path::PathBuf,owned:bool}
+impl Drop for PrefetchTemporary{
+    fn drop(&mut self){if self.owned{let _=fs::remove_file(&self.path);}}
+}
 async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
+    tokio::time::timeout(Duration::from_secs(180),prefetch_verified_inner(directory,tokens,url,file_name,expected_sha256,source_id,private_access)).await.map_err(|_|"Automatic download deadline exceeded.")?
+}
+async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
     const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
     const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
     let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
@@ -1139,53 +1148,55 @@ async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:Str
     let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(tokens).await?)}else{None};
     let digest=normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
     let name=verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
-    if let Some(asset) = cached_verified_asset(&directory,&name,&digest) {
-        ensure_verified_cache_binding(directory,&name,Some(&source_id))?;
-        return Ok(asset);
-    }
-    let mut used = 0u64;
-    for entry in fs::read_dir(&directory).map_err(|e|e.to_string())? {
-        let entry = entry.map_err(|e|e.to_string())?;
-        let meta = entry.metadata().map_err(|e|e.to_string())?;
-        if meta.is_file() { used = used.saturating_add(meta.len()); }
-    }
-    let limit = CACHE_LIMIT.saturating_sub(used).min(ASSET_LIMIT);
-    if limit == 0 { return Err("Automatic download cache budget is exhausted.".into()); }
-    let mut response = if let (Some(scope),Some(credential))=(&private_scope,&credential){
-        private_provider::download(scope,credential,parsed,None,None).await?
-    }else{https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium").send().await.map_err(|e|e.without_url().to_string())?}.error_for_status().map_err(|e|e.without_url().to_string())?;
-    if response.content_length().is_some_and(|size|size > limit) { return Err("Automatic download exceeds the cache budget.".into()); }
-    let destination = directory.join(&name);
-    let temporary = directory.join(format!(".{name}.download"));
-    for path in [&destination,&temporary,&meta_path_for(&directory,&name)] {
+    let destination=directory.join(&name);
+    let temporary=directory.join(format!(".{name}.download"));
+    for path in [&destination,&temporary,&meta_path_for(directory,&name)] {
         match fs::symlink_metadata(path) {
             Ok(_) => check_regular_file(path)?,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.to_string()),
         }
     }
-    if temporary.exists() { fs::remove_file(&temporary).map_err(|e|e.to_string())?; }
-    let result: Result<(),String> = async {
-        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temporary).map_err(|e|e.to_string())?;
-        let mut hash = Sha256::new();
-        let mut size = 0u64;
-        while let Some(chunk) = response.chunk().await.map_err(|e|e.without_url().to_string())? {
-            size = size.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
-            if size > limit { return Err("Automatic download exceeds the cache budget.".into()); }
-            file.write_all(&chunk).map_err(|e|e.to_string())?;
-            hash.update(&chunk);
-        }
-        if format!("{:x}",hash.finalize()) != digest { return Err("Automatic download failed published SHA-256 verification.".into()); }
-        file.sync_all().map_err(|e|e.to_string())?;
-        drop(file);
-        if destination.exists() { fs::remove_file(&destination).map_err(|e|e.to_string())?; }
-        fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
-        save_download_meta(&directory,&name,&DownloadMeta {etag:None,last_modified:None,received:size,source_id:Some(source_id.clone())})?;
-        Ok(())
-    }.await;
-    if result.is_err() { let _ = fs::remove_file(&temporary); }
-    result?;
-    Ok(DownloadedAsset {path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
+    // A previous process may have crashed. This exact key is exclusively
+    // reserved by the catalog/transfer lock; never delete other partials.
+    if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
+    if let Some(asset)=cached_verified_asset(directory,&name,&digest){
+        ensure_verified_cache_binding(directory,&name,Some(&source_id))?;
+        return Ok(asset);
+    }
+    let mut used=0u64;
+    for entry in fs::read_dir(directory).map_err(|e|e.to_string())?{
+        let entry=entry.map_err(|e|e.to_string())?;
+        let meta=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+        if meta.is_file(){used=used.saturating_add(meta.len());}
+    }
+    let limit=CACHE_LIMIT.saturating_sub(used).min(ASSET_LIMIT);
+    if limit==0{return Err("Automatic download cache budget is exhausted.".into());}
+    let mut response=if let (Some(scope),Some(credential))=(&private_scope,&credential){
+        private_provider::download(scope,credential,parsed,None,None).await?
+    }else{https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium").send().await.map_err(|e|e.without_url().to_string())?}.error_for_status().map_err(|e|e.without_url().to_string())?;
+    if response.content_length().is_some_and(|size|size>limit){return Err("Automatic download exceeds the cache budget.".into());}
+    let mut cleanup=PrefetchTemporary{path:temporary,owned:false};
+    let mut options=fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(&cleanup.path).map_err(|e|e.to_string())?;
+    cleanup.owned=true;
+    let mut hash=Sha256::new();
+    let mut size=0u64;
+    while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
+        size=size.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
+        if size>limit{return Err("Automatic download exceeds the cache budget.".into());}
+        file.write_all(&chunk).map_err(|e|e.to_string())?;
+        hash.update(&chunk);
+    }
+    if format!("{:x}",hash.finalize())!=digest{return Err("Automatic download failed published SHA-256 verification.".into());}
+    file.sync_all().map_err(|e|e.to_string())?;
+    drop(file);
+    external_store::replace_file(&cleanup.path,&destination).map_err(|e|e.to_string())?;
+    cleanup.owned=false;
+    save_download_meta(directory,&name,&DownloadMeta{etag:None,last_modified:None,received:size,source_id:Some(source_id)})?;
+    Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
 }
 
 #[tauri::command]
@@ -1902,6 +1913,17 @@ mod tests {
         assert_eq!(token_for_host(&github_url, None), None);
     }
 
+    #[test]
+    fn prefetch_cleanup_owns_only_its_created_partial(){
+        let dir=temporary_cache_directory("prefetch-drop");
+        let path=dir.join("partial");
+        fs::write(&path,b"existing").unwrap();
+        drop(PrefetchTemporary{path:path.clone(),owned:false});
+        assert_eq!(fs::read(&path).unwrap(),b"existing");
+        drop(PrefetchTemporary{path:path.clone(),owned:true});
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn temporary_cache_directory(label: &str) -> std::path::PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
