@@ -16,7 +16,7 @@ struct Downloads{client:Download}
 #[derive(Deserialize)]
 struct Download{size:u64,sha1:String,url:String}
 fn version_id(id:&str)->bool{
-    valid_text(id,128)&&id.as_bytes()[0].is_ascii_alphanumeric()&&id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))
+    valid_text(id,128)&&id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)&&id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))
 }
 fn parse(raw:&str,id:&str)->Result<Version,String>{
     let version:Version=serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_|"Unsupported Minecraft client metadata.")?;

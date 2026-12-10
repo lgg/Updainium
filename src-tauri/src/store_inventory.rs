@@ -389,6 +389,29 @@ mod tests{
         let result=inspect("battle-net",&wow,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
     }
     #[cfg(target_os="linux")]
+    #[test]fn scans_distinct_minecraft_versions_and_rejects_partial_cache(){
+        let root=std::env::temp_dir().join(format!("updainium-minecraft-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let versions=root.join("versions");
+        let sha="a".repeat(40);
+        for id in ["1.21.7","1.21.8","1.21.9"]{
+            let version=versions.join(id);fs::create_dir_all(&version).unwrap();
+            let manifest=serde_json::json!({"id":id,"type":"release","mainClass":"net.minecraft.client.main.Main","downloads":{"client":{"size":32,"sha1":sha,"url":format!("https://piston-data.mojang.com/v1/objects/{sha}/client.jar")}}});
+            fs::write(version.join(format!("{id}.json")),manifest.to_string()).unwrap();
+            fs::write(version.join(format!("{id}.jar")),vec![0u8;if id=="1.21.9"{31}else{32}]).unwrap();
+        }
+        let cancel=AtomicBool::new(false);
+        let result=inspect("minecraft-java",&versions,&cancel).unwrap();
+        assert_eq!(result.rows.len(),2);assert_eq!(result.rejected,1);assert!(!result.complete);
+        assert!(result.rows.iter().all(|row|row.product_id=="minecraft-java"));
+        assert_ne!(result.rows[0].path,result.rows[1].path);
+        fs::write(versions.join("1.21.9/1.21.9.jar"),[0u8;32]).unwrap();
+        let result=inspect("minecraft-java",&versions,&cancel).unwrap();
+        assert_eq!(result.rows.len(),3);assert!(result.complete);
+        assert!(!serde_json::to_string(&result).unwrap().contains("piston-data"));
+    }
+    #[cfg(target_os="linux")]
     #[test]fn scans_ea_and_amazon_with_exact_payloads(){
         let root=std::env::temp_dir().join(format!("updainium-launchers-ea-amazon-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&root).unwrap();struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
