@@ -128,6 +128,8 @@ pub(crate) fn run_contained(mut command:Command,deadline:Instant,cancel:Option<&
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Native query cancelled.".into());}
     if Instant::now()>=deadline{return Err("Native query timed out.".into());}
     monitor()?;
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Native query cancelled.".into());}
+    if Instant::now()>=deadline{return Err("Native query timed out.".into());}
     #[cfg(unix)]{
         use std::os::unix::process::CommandExt;
         command.process_group(0);
@@ -140,6 +142,8 @@ pub(crate) fn run_contained(mut command:Command,deadline:Instant,cancel:Option<&
         if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){break Err("Package query cancelled.".to_owned());}
         if Instant::now()>=deadline{break Err("Package query timed out.".to_owned());}
         if let Err(error)=monitor(){break Err(error);}
+        if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){break Err("Package query cancelled.".to_owned());}
+        if Instant::now()>=deadline{break Err("Package query timed out.".to_owned());}
         match exited(&mut child){
             Ok(Some(status))=>{reaped=true;break Ok(status);},
             Ok(None)=>std::thread::sleep(poll.min(deadline.saturating_duration_since(Instant::now()))),

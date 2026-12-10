@@ -104,11 +104,11 @@ fn size_within(path:&Path,remaining:&mut u64,entries:&mut usize)->bool{
     let mut pending=vec![(path.to_path_buf(),0u8)];
     while let Some((directory,depth))=pending.pop(){
         if depth>32{return false;}
-        let Ok(items)=fs::read_dir(directory)else{return false;};
+        let items=match fs::read_dir(directory){Ok(items)=>items,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>return false};
         for item in items{
             let Ok(item)=item else{return false;};
             if *entries==0{return false;}*entries-=1;
-            let Ok(meta)=item.path().symlink_metadata()else{return false;};
+            let meta=match item.path().symlink_metadata(){Ok(meta)=>meta,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>return false};
             if meta.file_type().is_symlink(){return false;}
             #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return false;}}
             if meta.is_dir(){pending.push((item.path(),depth+1));}

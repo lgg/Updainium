@@ -53,6 +53,9 @@ export async function runSync(force=false):Promise<void>{
   busy=true;
   const work=async()=>{
     await loadSettings();
+    const latest=current(identity,attempt);
+    if(!latest||!isSettingsFileValid()||(!force&&!syncDue(latest,Date.now())))return;
+    const config=latest;
     const changes=await syncCycle(config,{
       active:()=>!!current(identity,attempt)&&isSettingsFileValid(),
       now:Date.now,
