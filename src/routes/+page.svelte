@@ -198,6 +198,12 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
     invoke,
     openPath: openInstaller,
+    verifyArtifact: async(source,path,digest)=>{
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:digest});
+      if(!sources.some(item=>sameReleaseAsset(item,source)))throw new Error("Release changed during verification. Review the current release again.");
+      signatureReports[source.id]={source:{...source},path,digest,report};
+      if(report.status==="invalid")throw new Error(t("signature.invalid"));
+    },
     onProgress: (progress) => {
       downloadProgress = {
         downloadId: progress.downloadId,

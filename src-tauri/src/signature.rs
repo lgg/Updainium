@@ -90,7 +90,7 @@ fn native(path:&Path)->Report{
     let run=|exe:&str,args:Vec<String>|crate::package_managers::query::run_raw(Path::new(exe),&args,deadline);
     let Ok((code,out,err))=run("/usr/bin/codesign",vec!["--verify".into(),"--strict".into(),"--deep".into(),path.into()]) else{return unavailable();};
     if code!=Some(0){
-        let status=mac_failure(&format!("{out}\n{err}"));
+        let status=mac_failure(&format!("{out}\n{err}").replace(path,""));
         return report(status,METHOD,None,match status{
             Status::Unsigned=>"macOS reports that the code object is unsigned.",
             Status::Invalid=>"macOS reports that the signature or sealed contents are invalid.",
@@ -116,6 +116,8 @@ fn rpm_result(code:Option<i32>,output:&str)->Report{
     let mut valid=false;
     let mut unknown=false;
     let mut digest=false;
+    let mut digest_unknown=false;
+    let mut key_id=None;
     for line in output.lines().filter(|line|line.starts_with(char::is_whitespace)){
         let Some((kind,status))=line.trim().rsplit_once(':') else{continue;};
         let lower=kind.to_ascii_lowercase();
@@ -123,14 +125,24 @@ fn rpm_result(code:Option<i32>,output:&str)->Report{
         let hash=lower.contains("digest");
         if !sig&&!hash{continue;}
         let status=status.trim();
-        if matches!(status,"BAD"|"NOT OK") {
+        if status=="BAD" || (hash && status=="NOT OK") {
             return report(Status::Invalid,METHOD,None,"RPM reported an invalid package digest or signature.");
         }
-        if sig {signature=true;if status=="OK"{valid=true;}else{unknown=true;}}
-        if hash&&status=="OK"{digest=true;}
+        if sig {
+            signature=true;
+            if status=="OK"{
+                valid=true;
+                if let Some((_,id))=lower.rsplit_once("key id "){
+                    if matches!(id.len(),8|16|40|64)&&id.bytes().all(|b|b.is_ascii_hexdigit()){
+                        key_id=Some(format!("RPM key ID {}",id.to_ascii_uppercase()));
+                    }
+                }
+            }else{unknown=true;}
+        }
+        if hash {if status=="OK"{digest=true;}else{digest_unknown=true;}}
     }
     if signature&&unknown{return report(Status::TrustUnknown,METHOD,None,"RPM signature trust was not established by the local key database.");}
-    if code==Some(0)&&signature&&valid&&digest{return report(Status::Trusted,METHOD,None,"RPM verified the signature using its local trusted key database.");}
+    if code==Some(0)&&signature&&valid&&digest&&!digest_unknown{return report(Status::Trusted,METHOD,key_id,"RPM verified the signature using its local trusted key database.");}
     // No positive signature evidence is not proof of an unsigned package.
     report(Status::Unavailable,METHOD,None,"RPM did not establish complete signature and digest evidence.")
 }
@@ -139,7 +151,7 @@ fn native(path:&Path)->Report{
     if !path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("rpm")){return unsupported();}
     let unavailable=||report(Status::Unavailable,"rpmkeys",None,"Local RPM signature verification is unavailable.");
     let Some(path)=path.to_str() else{return unavailable();};
-    let Some(exe)=["/usr/bin/rpmkeys","/bin/rpmkeys"].iter().map(Path::new).find(|p|p.is_file()) else{return unavailable();};
+    let Some(exe)=["/usr/bin/rpmkeys","/bin/rpmkeys"].iter().map(|p|Path::new(*p)).find(|p|p.is_file()) else{return unavailable();};
     match crate::package_managers::query::run_raw(exe,&["--checksig".into(),"--verbose".into(),path.into()],Instant::now()+Duration::from_secs(30)){
         Ok((code,out,err))=>rpm_result(code,&format!("{out}\n{err}")),
         _=>unavailable()
@@ -149,7 +161,7 @@ fn native(path:&Path)->Report{
 fn native(_path:&Path)->Report{unsupported()}
 
 pub fn inspect(path:&Path)->Report{
-    if !path.is_absolute(){return report(Status::Unavailable,"none",None,"An absolute local artifact path is required.");}
+    if !path.is_absolute()||path.to_str().is_none_or(|value|value.chars().any(char::is_control)){return report(Status::Unavailable,"none",None,"An absolute local artifact path without control characters is required.");}
     native(path)
 }
 pub fn require_not_invalid(path:&Path)->Result<(),String>{
@@ -179,7 +191,9 @@ mod tests{
         assert_eq!(mac_signer("Authority=Developer ID Application: Example"),Some("Developer ID Application: Example".into()));
     }
     #[test]fn rpm_requires_positive_signature_and_digest_evidence(){
-        let signed="    Header V4 RSA/SHA256 Signature, key ID 1234: OK\n    Payload SHA256 digest: OK";
+        let signed="    Header V4 RSA/SHA256 Signature, key ID 1234abcd: OK\n    Payload SHA256 digest: OK";
+        assert_eq!(rpm_result(Some(0),signed).signer.as_deref(),Some("RPM key ID 1234ABCD"));
+        assert_ne!(rpm_result(Some(0),&format!("{signed}\n    Header SHA256 digest: UNKNOWN")).status,Status::Trusted);
         assert_eq!(rpm_result(Some(0),signed).status,Status::Trusted);
         assert_eq!(rpm_result(Some(0),"    Payload SHA256 digest: OK").status,Status::Unavailable);
         assert_eq!(rpm_result(Some(1),"    Header V4 RSA/SHA256 Signature, key ID 1234: NOKEY").status,Status::TrustUnknown);

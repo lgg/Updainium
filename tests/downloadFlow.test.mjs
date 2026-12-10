@@ -41,7 +41,7 @@ test("downloadAndOpenFlow downloads and opens the installer", async () => {
   assert.equal(calls.length, 1);
 });
 
-test("downloadAndOpenFlow prepares and quits a running app before downloading", async () => {
+test("downloadAndOpenFlow downloads and verifies before quitting a running app", async () => {
   const runningSource = { ...source, appIdentifier: "com.owner.app" };
   const commands = [];
 
@@ -61,10 +61,11 @@ test("downloadAndOpenFlow prepares and quits a running app before downloading", 
     },
     openPath: async () => {},
     saveResumeSession: () => {},
+    verifyArtifact: async()=>{commands.push("verifyArtifact");},
   });
 
   assert.equal(result.ok, true);
-  assert.deepEqual(commands, ["get_running_app_state", "quit_running_app", "download_release_asset_resilient"]);
+  assert.deepEqual(commands, ["download_release_asset_resilient", "verifyArtifact", "get_running_app_state", "quit_running_app"]);
 });
 
 test("downloadAndOpenFlow records a SHA-256 mismatch and does not open the installer", async () => {
@@ -91,6 +92,7 @@ test("downloadAndOpenFlow refuses to update Updainium itself automatically", asy
   const selfSource = { ...source, appIdentifier: "com.livrasand.updainium" };
   const result = await downloadAndOpenFlow(selfSource, {
     invoke: async (command) => {
+      if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};
       if (command === "get_running_app_state") {
         return { running: true, launchPath: null, isSelf: true };
       }
@@ -226,20 +228,23 @@ test("failed native pause, resume and cancel restore the prior state", async()=>
 });
 
 test("cancel during running-app detection does not close or install the app",async()=>{
-  let resolveState;
+  let resolveState,detectStarted;
+  const detected=new Promise(resolve=>{detectStarted=resolve;});
   const calls=[];
   const manager=createDownloadManager({invoke:async command=>{
     calls.push(command);
-    if(command==="get_running_app_state")return new Promise(resolve=>{resolveState=resolve;});
+    if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};
+    if(command==="get_running_app_state")return new Promise(resolve=>{resolveState=resolve;detectStarted();});
     if(command==="cancel_download")return;
     assert.fail("Unexpected command "+command);
   },openPath:async()=>assert.fail("Unexpected installer")});
   const pending=manager.downloadAndOpen({...source,appIdentifier:"com.owner.app"});
+  await detected;
   await manager.cancel(source.id);
   resolveState({running:true,isSelf:false});
   assert.equal((await pending).ok,false);
   assert.equal(manager.getState(source.id).status,"idle");
-  assert.deepEqual(calls,["get_running_app_state","cancel_download"]);
+  assert.deepEqual(calls,["download_release_asset_resilient","get_running_app_state","cancel_download"]);
 });
 
 test("an invalid backend integrity digest cannot open an unsigned installer",async()=>{
@@ -247,4 +252,16 @@ test("an invalid backend integrity digest cannot open an unsigned installer",asy
   const result=await manager.downloadAndOpen({...source,sha256:undefined});
   assert.equal(result.ok,false);
   assert.equal(result.source.verificationStatus,"failed");
+});
+
+test("a rejected artifact must never close a running application",async()=>{
+  const calls=[];
+  const manager=createDownloadManager({invoke:async command=>{
+    calls.push(command);
+    if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};
+    assert.fail("Unexpected native command "+command);
+  },verifyArtifact:async()=>{throw Error("Invalid signature");},openPath:async()=>assert.fail("Must not open")});
+  const result=await manager.downloadAndOpen({...source,appIdentifier:"com.owner.app"});
+  assert.equal(result.ok,false);
+  assert.deepEqual(calls,["download_release_asset_resilient"]);
 });

@@ -25,6 +25,7 @@ export type DownloadState = {
 export type DownloadDependencies = {
   invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   openPath: (path: string, sha256: string, source?:TrackedSource) => Promise<void>;
+  verifyArtifact?: (source:TrackedSource,path:string,digest:string)=>Promise<void>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
   saveResumeSession?: (source: TrackedSource, session: ResumeSession) => void;
@@ -105,6 +106,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           message: t("download.selfUpdateManual"),
         };
       }
+      while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
       if (getState(source.id).status === "cancelling") return { ok: false, message: t("download.cancelled") };
       if (!state.running) return { ok: true, session: null };
       const exited = await dependencies.invoke<boolean>("quit_running_app", {
@@ -179,23 +181,6 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     };
     dependencies.deleteResumeSession?.(source.id);
 
-    if (working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
-      try {
-        const prepared = await prepareUpdateSession(working);
-        if (!prepared.ok) {
-          setState(source.id, { status: prepared.message === t("download.cancelled") ? "idle" : "error", error: prepared.message });
-          return { source: { ...working, error: prepared.message }, ok: false, error: prepared.message };
-        }
-        if (prepared.session) {
-          dependencies.saveResumeSession?.(working, prepared.session);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const detail = `Could not check whether ${appNameFor(working)} is running: ${message}`;
-        setState(source.id, { status: "error", error: detail });
-        return { source: { ...working, error: detail }, ok: false, error: detail };
-      }
-    }
 
     dependencies.onProgress?.({
       downloadId: source.id,
@@ -272,6 +257,33 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           setState(source.id,{status:"idle",error:t("download.cancelled")});
           return {source:working,ok:false,error:t("download.cancelled")};
         }
+        // Verify the exact downloaded artifact before requesting a graceful shutdown.
+        if(!working.trackingOnly && !(options.downloadOnly&&options.stageOnly)){
+          await dependencies.verifyArtifact?.(working,downloaded.path,downloaded.sha256);
+        }
+        while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
+        if(getState(source.id).status==="cancelling"){
+          setState(source.id,{status:"idle",error:t("download.cancelled")});
+          return {source:working,ok:false,error:t("download.cancelled")};
+        }
+        if (working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
+          try {
+            const prepared = await prepareUpdateSession(working);
+            if (!prepared.ok) {
+              setState(source.id, { status: prepared.message === t("download.cancelled") ? "idle" : "error", error: prepared.message });
+              return { source: { ...working, error: prepared.message }, ok: false, error: prepared.message };
+            }
+            if (prepared.session) {
+              dependencies.saveResumeSession?.(working, prepared.session);
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            const detail = `Could not check whether ${appNameFor(working)} is running: ${message}`;
+            setState(source.id, { status: "error", error: detail });
+            return { source: { ...working, error: detail }, ok: false, error: detail };
+          }
+        }
+    
         if (working.portableDirectory) {
           setState(source.id, { status: "installing" });
           try {

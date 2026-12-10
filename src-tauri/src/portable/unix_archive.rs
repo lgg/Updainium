@@ -362,6 +362,8 @@ mod dmg{
     }
     pub(super) fn extract(archive:&Path,stage:&Path,payload:&Path,expected:&str,launch:&str,deadline:Instant)->Result<(),String>{
         if hash_file(archive,deadline)?!=expected{return Err("DMG checksum mismatch.".into());}
+        crate::signature::require_not_invalid(archive)?;
+        if hash_file(archive,deadline)?!=expected{return Err("DMG changed during signature verification.".into());}
         let mount=stage.join("mount");fs::DirBuilder::new().mode(0o700).create(&mount).map_err(|e|e.to_string())?;
         let host_dev=fs::metadata(stage).map_err(|e|e.to_string())?.dev();let mount_text=path_text(&mount)?.to_owned();
         let marker=stage.join("attach-request");write_atomic(&marker,mount_text.as_bytes())?;

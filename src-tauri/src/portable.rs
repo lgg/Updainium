@@ -325,8 +325,6 @@ pub async fn portable_install(
         if archive.parent()!=Some(cache.as_path()) || !archive.is_file() || !supported {
             return Err("Portable installation requires a supported downloaded package in the application cache.".into());
         }
-        // The managed lifecycle independently checks archive bytes and bundle signatures.
-        crate::signature::require_not_invalid(&archive)?;
         #[cfg(not(windows))]
         let path=archive.to_str().ok_or("Invalid cached package path.")?.to_owned();
         #[cfg(windows)]
