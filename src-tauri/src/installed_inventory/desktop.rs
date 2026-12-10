@@ -44,7 +44,7 @@ pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
             let Some(name)=desktop_name(&raw)else{continue;};
             let (Some(id),Some(path))=(path.file_name().and_then(|s|s.to_str()),path.to_str())else{complete=false;continue;};
             if !text(id)||!text(path){complete=false;continue;}
-            rows.push(InstalledRow{id:id.into(),name,scope:scope.into(),source:"desktop-entry".into(),version:None,path:Some(path.into()),can_link:false,reason:Some("Desktop entry observation; no native ownership or version evidence.".into()),estimated_bytes:None,install_location:None});
+            rows.push(InstalledRow{id:id.into(),name,scope:scope.into(),source:"desktop-entry".into(),version:None,path:Some(path.into()),can_link:false,reason:Some("Desktop entry observation; no native ownership or version evidence.".into()),estimated_bytes:None,install_location:None,evidence:None});
         }
     }
     Ok((rows,complete))

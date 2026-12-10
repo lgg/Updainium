@@ -2,9 +2,9 @@
   import {onDestroy} from "svelte";
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
-  import {candidate,candidateKey,type InventoryCandidate} from "./localInventory.ts";
+  import {candidate,candidateKey,evidenceName,validEvidence,type InventoryCandidate} from "./localInventory.ts";
   let {platform,onImport}:{platform:string;onImport:(rows:InventoryCandidate[])=>Promise<void>}=$props();
-  type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;installLocation?:string|null};
+  type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;installLocation?:string|null;evidence?:string|null};
   type Result={rows:NativeRow[];complete:boolean;cancelled:boolean;error?:string|null};
   let request=$state<string|null>(null),error=$state(""),result=$state<Result|null>(null),selected=$state<Set<string>>(new Set()),rows=$state<InventoryCandidate[]>([]),query=$state(""),page=$state(1),saving=$state(false);
   let disposed=false;
@@ -19,9 +19,9 @@
       const candidates=new Map<string,InventoryCandidate|null>();
       for(const row of data.rows){
         try{
-          const adapter=platform==="linux"?"linux-desktop":platform==="windows"?(row.source==="msix"?"windows-msix":"windows-registry"):(row.source==="system-bundle"?"macos-system":"macos-bundle");
+          const adapter=platform==="linux"?"linux-desktop":platform==="windows"?(row.source==="msix"?"windows-msix":row.source==="ubisoft"?"ubisoft":row.source==="gog-distribution"?"gog-distribution":"windows-registry"):(row.source==="system-bundle"?"macos-system":"macos-bundle");
           const path=row.source==="msix"?row.installLocation:row.path;
-          const entry=candidate({adapter,nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(path?{path}:{}),...(row.version?{build:row.version}:{})});
+          const entry=candidate({adapter,nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(path?{path}:{}),...(row.version?{build:row.version}:{}),...(validEvidence(row.evidence)?{evidence:row.evidence}:{})});
           const key=candidateKey(entry);
           candidates.set(key,candidates.has(key)?null:entry);
         }catch{/* Malformed native evidence stays outside the import selection. */}
@@ -47,7 +47,7 @@
     <label>{t("storeInventory.search")}<input type="search" bind:value={query} oninput={()=>page=1}/></label>
     <div class="controls"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.max(1,Math.ceil(filtered.length/50))}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>
     {#each filtered.slice((page-1)*50,page*50) as row (candidateKey(row))}
-      <label class="row"><input type="checkbox" checked={selected.has(candidateKey(row))} disabled={saving||(!selected.has(candidateKey(row))&&selected.size>=100)} onchange={()=>toggle(row)}/><span><strong>{row.name}</strong><small>{row.nativeId} · {row.scope}{row.build?" · "+row.build:""}</small>{#if row.path}<small>{row.path}</small>{/if}</span></label>
+      <label class="row"><input type="checkbox" checked={selected.has(candidateKey(row))} disabled={saving||(!selected.has(candidateKey(row))&&selected.size>=100)} onchange={()=>toggle(row)}/><span><strong>{row.name}</strong><small>{row.nativeId} · {row.scope}{row.build?" · "+row.build:""}</small>{#if row.path}<small>{row.path}</small>{/if}{#if row.evidence}<small>{evidenceName(row.evidence)}</small>{/if}</span></label>
     {/each}
   {/if}
 </section>

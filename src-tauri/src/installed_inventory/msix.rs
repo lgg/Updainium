@@ -26,7 +26,7 @@ fn parse(raw:&str)->Result<(Vec<InstalledRow>,bool),String>{
         let (Some(id),Some(name))=(field("id"),field("name"))else{complete=false;continue;};
         let version=field("version").filter(|v|v.len()<=256).map(str::to_owned);
         let location=field("location").filter(|v|std::path::Path::new(v).is_absolute()).map(str::to_owned);
-        output.push(InstalledRow{id:id.into(),name:name.into(),scope:"user".into(),source:"msix".into(),version,path:None,can_link:false,reason:Some("MSIX association only; Store ownership not established.".into()),estimated_bytes:None,install_location:location});
+        output.push(InstalledRow{id:id.into(),name:name.into(),scope:"user".into(),source:"msix".into(),version,path:None,can_link:false,reason:Some("MSIX association only; Store ownership not established.".into()),estimated_bytes:None,install_location:location,evidence:Some("msix-association".into())});
     }
     Ok((output,complete))
 }

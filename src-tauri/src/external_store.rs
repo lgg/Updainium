@@ -313,7 +313,8 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
         let origin=if row["originOverride"].is_null(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory origin.")?};
         let authority=if row["authorityOverride"].is_null(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
         let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now_ms().saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
-        entries.push(json!({"id":id,"name":name,"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
+        let evidence=row["evidence"].as_str().filter(|v|contract["evidence"].get(*v).is_some());
+        entries.push(json!({"evidence":evidence,"id":id,"name":name,"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
     }
     Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":entries}))
 }

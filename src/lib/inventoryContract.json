@@ -13,7 +13,8 @@
     "legendary": "legendary",
     "heroic-epic": "heroic",
     "heroic-gog": "heroic",
-    "itch": "itch"
+    "itch": "itch",
+    "ubisoft": "ubisoft"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -92,5 +93,10 @@
       "label": "itch.io (butler receipt)",
       "directory": "game installation"
     }
+  },
+  "evidence": {
+    "mac-app-store-receipt": "Mac App Store receipt present (not validated)",
+    "msix-association": "MSIX / AppX package association, store ownership unknown",
+    "launcher-registration": "Local launcher registry association, authority unknown"
   }
 }

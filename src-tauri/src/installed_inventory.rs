@@ -6,9 +6,11 @@ const MAX_ROWS:usize=4096;
 mod desktop;
 #[cfg(windows)]
 mod msix;
+#[cfg(windows)]
+mod launcher_registry;
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct InstalledRow{id:String,name:String,scope:String,source:String,version:Option<String>,path:Option<String>,can_link:bool,reason:Option<String>,estimated_bytes:Option<u64>,install_location:Option<String>}
+pub struct InstalledRow{id:String,name:String,scope:String,source:String,version:Option<String>,path:Option<String>,can_link:bool,reason:Option<String>,estimated_bytes:Option<u64>,install_location:Option<String>,#[serde(skip_serializing_if="Option::is_none")] evidence:Option<String>}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Inventory{rows:Vec<InstalledRow>,complete:bool,cancelled:bool,error:Option<String>}
@@ -124,7 +126,7 @@ ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4
         let path=field("icon").and_then(icon_path);
         let estimated_bytes=row["sizeKiB"].as_u64().filter(|v|*v>0&&*v<=i32::MAX as u64).and_then(|v|v.checked_mul(1024));
         let install_location=field("location").map(str::to_owned);
-        output.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:source.into(),version,path,can_link:true,reason:None,estimated_bytes,install_location});
+        output.push(InstalledRow{id:id.into(),name:name.into(),scope:scope.into(),source:source.into(),version,path,can_link:true,reason:None,estimated_bytes,install_location,evidence:None});
     }Ok((output,complete))
 }
 #[cfg(target_os="macos")]
@@ -151,6 +153,15 @@ pub(crate) fn bundle_evidence(path:&Path)->Result<(String,String,Option<String>)
     Ok((id.into(),name.into(),version))
 }
 #[cfg(target_os="macos")]
+fn mac_receipt_evidence(path:&Path)->Option<String>{
+    // Receipt presence is association only. Never read or decode account/receipt contents.
+    let directory=path.join("Contents").join("_MASReceipt");
+    if !std::fs::symlink_metadata(&directory).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){return None;}
+    let receipt=directory.join("receipt");
+    let metadata=std::fs::symlink_metadata(&receipt).ok()?;
+    if metadata.is_file()&&!metadata.file_type().is_symlink()&&metadata.len()>0&&metadata.len()<=1024*1024{Some("mac-app-store-receipt".into())}else{None}
+}
+#[cfg(target_os="macos")]
 fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let mut roots=vec![(PathBuf::from("/Applications"),"system")];
     if let Some(home)=std::env::var_os("HOME"){roots.push((PathBuf::from(home).join("Applications"),"user"));}
@@ -165,7 +176,7 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
             if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
             if !std::fs::symlink_metadata(&path).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){complete=false;continue;}
             let Ok((id,name,version))=bundle_evidence(&path)else{complete=false;continue;};
-            rows.push(InstalledRow{id,name,scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None,estimated_bytes:None,install_location:path.to_str().map(str::to_owned)});
+            rows.push(InstalledRow{id,name,scope:scope.into(),source:"bundle".into(),version,path:path.to_str().map(str::to_owned),can_link:true,reason:None,estimated_bytes:None,install_location:path.to_str().map(str::to_owned),evidence:mac_receipt_evidence(&path)});
         }
     }Ok((rows,complete))
 }
@@ -245,6 +256,7 @@ fn workspace_scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     {
         let (mut rows,mut complete)=scan(ctx)?;
         match msix::scan(ctx){Ok((extra,ok))=>{complete&=ok;rows.extend(extra);},Err(_)=>complete=false}
+        match launcher_registry::scan(ctx){Ok((extra,ok))=>{complete&=ok;rows.extend(extra);},Err(_)=>complete=false}
         if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);complete=false;}
         return Ok((rows,complete));
     }
@@ -259,7 +271,7 @@ fn workspace_scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
                 if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
                 let Ok((id,name,version))=bundle_evidence(&path)else{complete=false;continue;};
                 let Some(raw)=path.to_str()else{complete=false;continue;};
-                rows.push(InstalledRow{id,name,scope:"system".into(),source:"system-bundle".into(),version,path:Some(raw.into()),can_link:false,reason:Some("System application observation only.".into()),estimated_bytes:None,install_location:None});
+                rows.push(InstalledRow{id,name,scope:"system".into(),source:"system-bundle".into(),version,path:Some(raw.into()),can_link:false,reason:Some("System application observation only.".into()),estimated_bytes:None,install_location:None,evidence:None});
             },
             Err(_)=>complete=false,
         }
@@ -288,13 +300,13 @@ pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
 #[cfg(test)]mod tests{use super::*;
 #[test]fn parses_only_exact_executable_icons(){assert_eq!(icon_path(r#""C:\App Files\App.exe",0"#).as_deref(),Some(r"C:\App Files\App.exe"));assert_eq!(icon_path(r"C:\App.exe,-1").as_deref(),Some(r"C:\App.exe"));assert!(icon_path(r"%ProgramFiles%\App.exe").is_none());assert!(icon_path(r#""C:\App.exe" --run"#).is_none());}
 #[test]fn name_hints_never_collapse_duplicate_rows_or_ignore_an_ineligible_match(){
-    let row=InstalledRow{id:"Example.App".into(),name:"Example App".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None};
+    let row=InstalledRow{id:"Example.App".into(),name:"Example App".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None,evidence:None};
     assert_eq!(unique_named_row(&[row.clone()],"example-app").map(|v|v.id.clone()),Some("Example.App".into()));
     assert!(unique_named_row(&[row.clone(),row.clone()],"example-app").is_none());
     assert!(unique_named_row(&[row.clone(),InstalledRow{id:"other".into(),can_link:false,..row.clone()}],"example-app").is_none());
     assert!(unique_named_row(&[InstalledRow{can_link:false,..row.clone()}],"example-app").is_none());
 }
-#[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
+#[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None,evidence:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
 }
 
 #[cfg(all(test,target_os="macos"))]

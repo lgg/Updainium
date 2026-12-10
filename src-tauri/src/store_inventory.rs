@@ -30,6 +30,9 @@ pub struct StoreInventory {
     cancelled:bool,
     roots_inspected:usize,
 }
+pub(crate) fn valid_product_id(value:&str)->bool{gog::game_id(value)}
+pub(crate) fn validate_local_directory(path:&Path)->Result<(),String>{local_directory(path)}
+pub(crate) fn inspect_gog_product(path:&Path,id:&str,remaining:&mut u64)->Result<(String,Option<String>),String>{let row=gog::exact(path,id,remaining)?;Ok((row.name,row.build))}
 fn valid_text(value:&str,max:usize)->bool{
     !value.trim().is_empty()&&value.len()<=max&&!value.chars().any(char::is_control)
 }

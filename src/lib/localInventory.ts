@@ -8,7 +8,10 @@ export const originChoices=Object.keys(contract.origins) as Origin[];
 export type Authority=keyof typeof contract.authorities;
 export const authorityChoices=Object.keys(contract.authorities) as Authority[];
 export const originName=(origin:Origin):string=>contract.origins[origin];
-export type InventoryCandidate={adapter:InventoryAdapter;nativeId:string;scope:string;name:string;path?:string;build?:string};
+export type InventoryEvidence=keyof typeof contract.evidence;
+export const evidenceName=(value:InventoryEvidence):string=>contract.evidence[value];
+export const validEvidence=(value:unknown):value is InventoryEvidence=>typeof value==="string"&&Object.hasOwn(contract.evidence,value);
+export type InventoryCandidate={adapter:InventoryAdapter;nativeId:string;scope:string;name:string;path?:string;build?:string;evidence?:InventoryEvidence};
 export type LocalEntry=InventoryCandidate&{id:string;observedAt:number;originOverride?:Origin;authorityOverride?:Authority};
 export type LocalInventory={version:1;entries:LocalEntry[]};
 const MAX_ENTRIES=1000;
@@ -19,8 +22,8 @@ const validId=(v:unknown):v is string=>typeof v==="string"&&/^local-[0-9a-f]{8}-
 export const validOrigin=(v:unknown):v is Origin=>originChoices.some(x=>x===v);
 export const validAuthority=(v:unknown):v is Authority=>authorityChoices.some(x=>x===v);
 export function candidate(value:unknown):InventoryCandidate{
-  if(!record(value)||!inventoryAdapters.some(x=>x===value.adapter)||!text(value.nativeId,1024)||!text(value.scope,128)||!text(value.name,1024)||(value.path!==undefined&&!text(value.path,4096))||(value.build!==undefined&&!text(value.build,256)))throw Error("Invalid local inventory observation");
-  return {adapter:value.adapter as InventoryAdapter,nativeId:value.nativeId,scope:value.scope,name:value.name,...(typeof value.path==="string"?{path:value.path}:{}),...(typeof value.build==="string"?{build:value.build}:{})};
+  if(!record(value)||!inventoryAdapters.some(x=>x===value.adapter)||!text(value.nativeId,1024)||!text(value.scope,128)||!text(value.name,1024)||(value.path!==undefined&&!text(value.path,4096))||(value.build!==undefined&&!text(value.build,256))||(value.evidence!==undefined&&!validEvidence(value.evidence)))throw Error("Invalid local inventory observation");
+  return {adapter:value.adapter as InventoryAdapter,nativeId:value.nativeId,scope:value.scope,name:value.name,...(typeof value.path==="string"?{path:value.path}:{}),...(typeof value.build==="string"?{build:value.build}:{}),...(validEvidence(value.evidence)?{evidence:value.evidence}:{})};
 }
 // Include exact path and native scope, not name; distinct copies stay distinct.
 export function candidateKey(row:InventoryCandidate):string{
