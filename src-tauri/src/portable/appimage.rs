@@ -222,7 +222,11 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         let packages=m.packages.iter().chain(&m.retired).collect::<Vec<_>>();
         let names=packages.iter().map(|p|format!("{}.AppImage",p.digest)).collect::<HashSet<_>>();
         let deadline=Instant::now()+Duration::from_secs(180);
+        let expected_manifest=serde_json::to_vec(&m).map_err(|e|e.to_string())?;
         let verified_all=||->Result<(),String>{
+            if serde_json::to_vec(&read_manifest(&root,url)?).map_err(|e|e.to_string())?!=expected_manifest{
+                return Err("The original managed manifest changed.".into());
+            }
             for p in &packages{
                 if Instant::now()>=deadline{return Err("Relocation verification timed out.".into());}
                 let path=package_path(&store,&p.digest);

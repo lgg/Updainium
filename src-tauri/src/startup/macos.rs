@@ -65,7 +65,7 @@ fn simple_agent(value:&Value)->Option<&str>{
     if !eligible_label(label)||obj.get("RunAtLoad")?.as_bool()!=Some(true)||
         !obj.keys().all(|key|matches!(key.as_str(),"Label"|"RunAtLoad"|"Program"|"ProgramArguments"|"Disabled")){return None;}
     if obj.get("Disabled").is_some_and(|v|!v.is_boolean()){return None;}
-    let argv=obj.get("ProgramArguments").and_then(Value::as_array);
+    let argv=match obj.get("ProgramArguments"){Some(v)=>Some(v.as_array()?),None=>None};
     let program=match (obj.get("Program"),argv){
         (Some(p),None)=>p.as_str()?,
         (None,Some(a)) if a.len()==1=>a[0].as_str()?,
@@ -80,7 +80,8 @@ fn owned_agent_file(path:&Path,executable:bool)->bool{
     let Some(parent)=path.parent()else{return false;};
     let Some(home)=home()else{return false;};
     let uid=unsafe{libc::geteuid()};
-    path.starts_with(&home)&&path!=home&&safe_directory(parent)&&
+    path.starts_with(&home)&&path!=home&&path.components().all(|c|matches!(c,std::path::Component::RootDir|std::path::Component::Normal(_)))&&
+        std::fs::canonicalize(path).is_ok_and(|p|p==path)&&safe_directory(parent)&&
         fs_metadata_owned(&home,uid)&&
         parent.ancestors().take_while(|p|p.starts_with(&home)).all(|p|fs_metadata_owned(p,uid))&&
         std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.uid()==uid&&m.nlink()==1&&m.mode()&0o022==0&&(!executable||m.mode()&0o100!=0))
@@ -91,7 +92,7 @@ fn fs_metadata_owned(path:&Path,uid:u32)->bool{
     std::fs::symlink_metadata(path).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()&&m.uid()==uid&&m.mode()&0o022==0)
 }
 #[cfg(target_os="macos")]
-fn agent_evidence(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
+fn agent_evidence(ctx:&Context<'_>,id:&str)->Result<(Entry,String),String>{
     use sha2::{Sha256,Digest};
     use std::io::Read;
     let label=id.strip_prefix("user/").filter(|s|eligible_label(s)).ok_or("Only eligible current-user launch agents can be reviewed.")?;
@@ -112,25 +113,26 @@ fn agent_evidence(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     let disabled=overrides(ctx,"macos-launchagents").and_then(|map|map.get(label).copied()).ok_or("Native launchd override is unknown.")?;
     let configured=if disabled{"disabled"}else{"enabled"};
     if row.configured!=configured||read()?!=bytes||!owned_agent_file(&path,false){return Err("Launch agent changed during review.".into());}
+    let definition=format!("{:x}",Sha256::digest(&bytes));
     let mut hash=Sha256::new();hash.update(&bytes);hash.update([0]);hash.update(configured.as_bytes());
     row.revision=Some(format!("{:x}",hash.finalize()));row.can_review=false;row.can_toggle=true;row.target=Some(program.into());row.limitation=None;
-    Ok(row)
+    Ok((row,definition))
 }
 pub fn review_agent(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
-    #[cfg(target_os="macos")]{agent_evidence(ctx,id)}
+    #[cfg(target_os="macos")]{agent_evidence(ctx,id).map(|(row,_)|row)}
     #[cfg(not(target_os="macos"))]{let _=(ctx,id);Err("Launch agent review requires macOS.".into())}
 }
 pub fn toggle_agent(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{
     #[cfg(target_os="macos")]{
-        let before=agent_evidence(ctx,id)?;
+        let (before,definition)=agent_evidence(ctx,id)?;
         if before.revision.as_deref()!=Some(revision){return Err("Launch agent changed; review again.".into());}
         let desired=if enabled{"enabled"}else{"disabled"};
         if before.configured==desired{return Ok(before);}
         let label=id.strip_prefix("user/").ok_or("Invalid user agent identity.")?;
         let target=format!("gui/{}/{label}",unsafe{libc::geteuid()});
         ctx.command(Path::new("/bin/launchctl"),&[if enabled{"enable"}else{"disable"},&target])?;
-        let after=agent_evidence(ctx,id).map_err(|e|format!("Launch agent change requires reconciliation: {e}"))?;
-        if after.configured!=desired||after.target!=before.target{return Err("Launch agent change requires reconciliation.".into());}
+        let (after,observed_definition)=agent_evidence(ctx,id).map_err(|e|format!("Launch agent change requires reconciliation: {e}"))?;
+        if after.configured!=desired||after.target!=before.target||definition!=observed_definition{return Err("Launch agent change requires reconciliation.".into());}
         Ok(after)
     }
     #[cfg(not(target_os="macos"))]{let _=(ctx,id,revision,enabled);Err("Launch agent mutation requires macOS.".into())}
@@ -149,7 +151,7 @@ pub fn toggle_agent(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result
 #[test]fn only_simple_non_system_user_agent_is_eligible(){
     let valid=serde_json::json!({"Label":"com.example.app","RunAtLoad":true,"ProgramArguments":["/Users/me/bin/app"]});
     assert_eq!(simple_agent(&valid),Some("/Users/me/bin/app"));
-    for (key,value) in [("KeepAlive",serde_json::json!(true)),("WatchPaths",serde_json::json!(["/tmp"])),("ProgramArguments",serde_json::json!(["/bin/sh","-c","anything"])),("Label",serde_json::json!("com.apple.test")),("Label",serde_json::json!("../test")),("RunAtLoad",serde_json::json!(false))]{
+    for (key,value) in [("KeepAlive",serde_json::json!(true)),("WatchPaths",serde_json::json!(["/tmp"])),("ProgramArguments",serde_json::json!(["/bin/sh","-c","anything"])),("ProgramArguments",serde_json::json!("not an array")),("Label",serde_json::json!("com.apple.test")),("Label",serde_json::json!("../test")),("RunAtLoad",serde_json::json!(false))]{
         let mut candidate=valid.clone();candidate[key]=value;assert!(simple_agent(&candidate).is_none());
     }
 }}

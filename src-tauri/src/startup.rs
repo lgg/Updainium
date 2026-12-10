@@ -129,12 +129,14 @@ pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enable
     let lease=Lease::acquire("mutation".into())?;
     tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
-        let row=if let Some(review)=a.review{review(&ctx,&id)?}else{
+        if a.review.is_none(){
             let (rows,complete)=(a.scan)(&ctx)?;
             if !complete{return Err("Startup inventory is incomplete.".into());}
-            rows.into_iter().find(|e|e.id==id).ok_or("Startup entry no longer exists.")?
-        };
-        if !row.can_toggle||row.revision.as_deref()!=Some(revision.as_str()){return Err("Startup entry changed; refresh and review again.".into());}
+            let row=rows.into_iter().find(|e|e.id==id).ok_or("Startup entry no longer exists.")?;
+            if !row.can_toggle||row.revision.as_deref()!=Some(revision.as_str()){return Err("Startup entry changed; refresh and review again.".into());}
+        }
+        // Reviewed adapters re-read exact evidence inside their mutation function;
+        // scanning twice would waste the bounded native operation time.
         toggle(&ctx,&id,&revision,enabled)
     }).await.map_err(|_|"Startup mutation worker failed.".to_owned())?
 }

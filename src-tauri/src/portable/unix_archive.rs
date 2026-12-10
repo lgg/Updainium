@@ -467,7 +467,11 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         let raw=serde_json::to_vec(&target).map_err(|e|e.to_string())?;
         let packages=m.packages.iter().chain(&m.retired).collect::<Vec<_>>();
         let names=packages.iter().map(|p|p.digest.clone()).collect::<HashSet<_>>();
+        let expected_manifest=serde_json::to_vec(&m).map_err(|e|e.to_string())?;
         let verified_all=||->Result<(),String>{
+            if serde_json::to_vec(&read_manifest(&root,url)?).map_err(|e|e.to_string())?!=expected_manifest{
+                return Err("The original managed manifest changed.".into());
+            }
             for p in &packages{
                 check(deadline)?;let dir=package_dir(&store,&p.digest);
                 if running(&dir)?{return Err("Close all retained packages before relocation.".into());}

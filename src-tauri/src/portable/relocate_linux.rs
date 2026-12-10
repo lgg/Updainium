@@ -77,7 +77,11 @@ fn inventory(root:&Path,store:&str,dev:u64,deadline:Instant)->Result<Vec<Entry>,
             for item in fs::read_dir(&path).map_err(|e|e.to_string())?{
                 check(deadline)?;
                 let item=item.map_err(|e|e.to_string())?;
-                if path==folder&&item.file_name()=="lock"{continue;}
+                if path==folder&&item.file_name()=="lock"{
+                    let lock=meta(&item.path(),dev)?;
+                    if !lock.is_file()||lock.len()>4096{return Err("Unsafe managed operation lock.".into());}
+                    continue;
+                }
                 if pending.len()+out.len()>=MAX_ENTRIES{return Err("Relocation inventory budget exceeded.".into());}
                 pending.push(item.path());
             }
@@ -122,8 +126,8 @@ fn copy_file(source:&Path,target:&Path,scratch:&Path,e:&Entry,dev:u64,deadline:I
     let mut input=crate::open_regular_file(source)?;no_extra_metadata(&input,&m)?;
     let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
     let tmp=scratch.join(format!("copy-{}-{nonce}",std::process::id()));
+    let mut output=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
     let result=(||->Result<(),String>{
-        let mut output=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
         let mut buf=[0u8;65536];let mut bytes=0u64;let mut sha=Sha256::new();
         loop{check(deadline)?;let n=input.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}bytes+=n as u64;if bytes>e.bytes{return Err("Relocation file changed.".into());}sha.update(&buf[..n]);output.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
         if bytes!=e.bytes||e.digest.as_deref()!=Some(format!("{:x}",sha.finalize()).as_str()){return Err("Relocation copy digest mismatch.".into());}
@@ -132,10 +136,16 @@ fn copy_file(source:&Path,target:&Path,scratch:&Path,e:&Entry,dev:u64,deadline:I
         output.sync_all().map_err(|e|e.to_string())?;drop(output);
         publish(&tmp,target)?;sync_dir(target.parent().ok_or("Missing destination parent.")?)
     })();
-    if result.is_err(){let _=fs::remove_file(&tmp);}result
+    // Incomplete scratch files remain in the protected stage; retries only consume
+    // completely verified payload files, not scratch contents.
+    result
 }
 pub(super) fn relocate(root:&Path,destination:&str,url:&str,marker:&str,store:&str,target_manifest:&[u8],allowed:&HashSet<String>,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<PathBuf,String>{
     let dest=super::appimage::directory(destination,false)?;
+    relocate_verified(root,&dest,url,marker,store,target_manifest,allowed,deadline,verify)
+}
+fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,target_manifest:&[u8],allowed:&HashSet<String>,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<PathBuf,String>{
+    let dest=dest.to_path_buf();
     let parent=dest.parent().ok_or("Invalid relocation destination.")?;
     if root==dest||root.starts_with(&dest)||dest.starts_with(root)||fs::canonicalize(root).map_err(|e|e.to_string())?!=root||
        fs::canonicalize(parent).map_err(|e|e.to_string())?!=parent{return Err("Use non-overlapping canonical application paths and an existing destination parent.".into());}
@@ -159,13 +169,18 @@ pub(super) fn relocate(root:&Path,destination:&str,url:&str,marker:&str,store:&s
         if read_bounded(&journal,dev,MAX_PLAN)?!=raw{return Err("A different relocation plan exists; review the protected stage.".into());}
     }
     let complete=|path:&Path|->Result<(),String>{
-        let mut names_here=names(path,4)?;
+        let names_here=names(path,4)?;
         if names_here!=HashSet::from([marker.to_owned(),store.to_owned()]){return Err("Relocation destination contains unexpected data.".into());}
         if read_bounded(&path.join(marker),dev,8*1024*1024)?!=target_manifest||inventory(path,store,dev,deadline)?!=plan.entries{return Err("Relocation destination does not match the reviewed plan.".into());}
-        names_here.clear();Ok(())
+        Ok(())
     };
-    if !absent(&dest)?{complete(&dest)?;verify()?;return Ok(dest);}
+    if !absent(&dest)?{complete(&dest)?;verify()?;if read_bounded(&root.join(marker),dev,8*1024*1024)?!=original{return Err("Original installation changed during relocation retry.".into());}return Ok(dest);}
     mkdir(&payload,0o700,dev)?;mkdir(&scratch,0o700,dev)?;
+    let stage_items=names(&stage,5)?;
+    if stage_items!=HashSet::from(["plan.json".to_owned(),"payload".to_owned(),"scratch".to_owned()]){return Err("Unknown relocation stage data is protected.".into());}
+    // Bounded scratch inventory; no scratch item is reused or deleted.
+    let scratch_items=names(&scratch,MAX_ENTRIES)?;
+    if scratch_items.iter().any(|name|!name.starts_with("copy-")){return Err("Unknown relocation scratch data is protected.".into());}
     let current=inventory(&payload,store,dev,deadline)?;
     if !subset(&current,&plan.entries)||!names(&payload,3)?.iter().all(|n|n==store||n==marker){return Err("Relocation stage contains changed data; review before retry.".into());}
     let have:HashSet<_>=current.iter().map(|e|e.path.as_str()).collect();
@@ -194,3 +209,44 @@ pub(super) fn relocate(root:&Path,destination:&str,url:&str,marker:&str,store:&s
     assert!(subset(&[a.clone()],&[a.clone()]));
     assert!(!subset(&[b],&[a]));
 }}
+
+#[cfg(test)]mod transaction_tests{use super::*;use std::cell::Cell;
+    fn fixture()->PathBuf{
+        let root=std::env::temp_dir().join(format!("updainium-linux-move-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();root
+    }
+    #[test]fn verified_retry_preserves_original_and_never_replaces_destination(){
+        let base=fixture();let source=base.join("old");let target=base.join("new");
+        fs::create_dir(&source).unwrap();fs::create_dir(source.join("store")).unwrap();
+        fs::write(source.join("marker.json"),b"original manifest").unwrap();fs::write(source.join("store/app"),b"package bytes").unwrap();
+        fs::set_permissions(source.join("store/app"),fs::Permissions::from_mode(0o700)).unwrap();
+        let allowed=HashSet::from(["app".into()]);let checks=Cell::new(0);
+        let run=|verify:&dyn Fn()->Result<(),String>|relocate_verified(&source,&target,"https://github.com/a/b","marker.json","store",b"target manifest",&allowed,Instant::now()+Duration::from_secs(30),verify);
+        assert!(run(&||{checks.set(checks.get()+1);if checks.get()==2{Err("interrupted before publish".into())}else{Ok(())}}).is_err());
+        assert!(!target.exists());assert_eq!(fs::read(source.join("store/app")).unwrap(),b"package bytes");
+        assert_eq!(run(&||Ok(())).unwrap(),target);
+        assert_eq!(fs::read(target.join("store/app")).unwrap(),b"package bytes");
+        assert_eq!(fs::metadata(target.join("store/app")).unwrap().mode()&0o777,0o700);
+        assert_eq!(run(&||Ok(())).unwrap(),target);
+        fs::write(target.join("store/app"),b"externally changed").unwrap();
+        assert!(run(&||Ok(())).is_err());
+        assert_eq!(fs::read(target.join("store/app")).unwrap(),b"externally changed");
+        assert_eq!(fs::read(source.join("store/app")).unwrap(),b"package bytes");
+        fs::remove_dir_all(base).unwrap();
+    }
+    #[test]fn existing_destination_and_unowned_source_data_are_protected(){
+        let base=fixture();let source=base.join("old");let target=base.join("new");
+        fs::create_dir(&source).unwrap();fs::create_dir(source.join("store")).unwrap();
+        fs::write(source.join("marker.json"),b"original").unwrap();fs::write(source.join("store/app"),b"package").unwrap();
+        fs::create_dir(&target).unwrap();fs::write(target.join("user"),b"keep").unwrap();
+        let allowed=HashSet::from(["app".into()]);
+        let run=||relocate_verified(&source,&target,"https://github.com/a/b","marker.json","store",b"new",&allowed,Instant::now()+Duration::from_secs(30),||Ok(()));
+        assert!(run().is_err());assert_eq!(fs::read(target.join("user")).unwrap(),b"keep");
+        fs::remove_dir_all(&target).unwrap();fs::write(source.join("settings"),b"user data").unwrap();
+        assert!(run().is_err());assert!(!target.exists());assert_eq!(fs::read(source.join("settings")).unwrap(),b"user data");
+        fs::remove_file(source.join("settings")).unwrap();
+        std::os::unix::fs::symlink(source.join("store/app"),source.join("store/link")).unwrap();
+        assert!(run().is_err());assert!(!target.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+}
