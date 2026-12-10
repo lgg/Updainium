@@ -1282,7 +1282,19 @@
     "confirm": "Remove {count} unreferenced cached installers ({size})? Active and recovery-related files are excluded.",
     "cleaned": "Removed: {count} · Reclaimed: {size} · Failed: {failed}",
     "interruptedPrefetch": "Interrupted background download",
-    "selectionLimit": "{count} / {max} selected for this cleanup"
+    "selectionLimit": "{count} / {max} selected for this cleanup",
+    "cacheTotal": "Observed cache file size: {size}",
+    "cacheFilter": "Filter cached installers",
+    "clearSelection": "Clear selection",
+    "cacheUsage": {
+      "completedBytes": "Completed installer files",
+      "referencedBytes": "Referenced (included in completed)",
+      "resumableBytes": "Resumable partials",
+      "interruptedBytes": "Background partials",
+      "reclaimableBytes": "Eligible for selected cleanup",
+      "metadataBytes": "Installer metadata",
+      "unknownBytes": "Other files (not eligible)"
+    }
   },
   "installerLocation": {
     "title": "Preferred initial installer location",

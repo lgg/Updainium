@@ -3,7 +3,25 @@ export type StorageApp={sourceId:string;name:string;volume?:string|null;managed?
 export type StorageInventory={apps:StorageApp[];cancelled:boolean;complete:boolean};
 export const maxCacheCleanupSelection=256;
 export type CacheCandidate={fileName:string;bytes:number;revision:string;interruptedPrefetch?:boolean};
-export type CachePreview={entries:CacheCandidate[];protectedBytes:number;complete:boolean};
+export type CacheUsage={completedBytes:number;referencedBytes:number;resumableBytes:number;interruptedBytes:number;reclaimableBytes:number;metadataBytes:number;unknownBytes:number;knownFiles:number;unknownFiles:number};
+export type CachePreview={entries:CacheCandidate[];protectedBytes:number;complete:boolean;usage:CacheUsage};
+export function cacheTotalBytes(usage:CacheUsage):number{
+ return usage.completedBytes+usage.resumableBytes+usage.interruptedBytes+usage.metadataBytes+usage.unknownBytes;
+}
+export function cachePage(entries:readonly CacheCandidate[],query:string,page:number,size=100){
+ const needle=query.trim().toLocaleLowerCase();
+ const filtered=entries.filter(entry=>entry.fileName.toLocaleLowerCase().includes(needle));
+ const count=Math.max(1,Math.ceil(filtered.length/size));
+ const current=Math.min(count,Math.max(1,Math.trunc(page)||1));
+ return {entries:filtered.slice((current-1)*size,current*size),count,current,total:filtered.length};
+}
+export function reviewedCacheSelection(preview:CachePreview,selected:readonly string[]):CacheCandidate[]{
+ if(!preview.complete||selected.length===0||selected.length>maxCacheCleanupSelection||new Set(selected).size!==selected.length)throw Error("Cache selection is invalid or incomplete.");
+ const chosen=new Set(selected);
+ const matches=preview.entries.filter(entry=>chosen.has(entry.fileName));
+ if(matches.length!==selected.length||new Set(matches.map(entry=>entry.fileName)).size!==matches.length)throw Error("Cache selection changed; preview again.");
+ return matches.map(entry=>({...entry}));
+}
 export function storageTotals(apps:StorageApp[]){
  const volumes=new Map<string,{volume:string;managed:number;rollback:number;nativeMeasured:number;nativeEstimated:number;partial:boolean}>();let unknown=0,unassigned=0;
  for(const app of apps){

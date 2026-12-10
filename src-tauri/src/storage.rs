@@ -388,7 +388,16 @@ pub fn cancel_storage_inventory(request_id:String)->Result<bool,String>{
 pub struct CacheCandidate{file_name:String,bytes:u64,revision:String,#[serde(default)]interrupted_prefetch:bool}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete:bool}
+pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete:bool,usage:CacheUsage}
+#[derive(Serialize,Default)]
+#[serde(rename_all="camelCase")]
+struct CacheUsage{completed_bytes:u64,referenced_bytes:u64,resumable_bytes:u64,interrupted_bytes:u64,reclaimable_bytes:u64,metadata_bytes:u64,unknown_bytes:u64,known_files:usize,unknown_files:usize}
+fn protected_names(rows:&[Value])->HashSet<String>{
+    rows.iter().filter_map(|row|row["downloadPath"].as_str()).filter_map(|p|Path::new(p).file_name()?.to_str().map(|name|name.to_lowercase())).collect()
+}
+pub(crate) fn automatic_cleanup_allowed(config:&Path,name:&str)->bool{
+    settings(config).is_ok_and(|rows|!protected_names(&rows).contains(&name.to_lowercase()))
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct CleanupResult{removed:usize,freed_bytes:u64,failed:usize}
@@ -419,7 +428,8 @@ fn exists_or_uncertain(path:&Path)->bool{
 }
 // Require positive completed, source-bound metadata rather than recognizing a
 // filename alone. Both explicit and automatic cleanup use this same contract.
-pub(crate) fn completed_sidecar_revision(cache:&Path,name:&str,size:u64)->Option<String>{
+pub(crate) fn completed_sidecar_revision(cache:&Path,name:&str,size:u64)->Option<String>{completed_sidecar_revision_for_source(cache,name,size,None)}
+pub(crate) fn completed_sidecar_revision_for_source(cache:&Path,name:&str,size:u64,expected_source:Option<&str>)->Option<String>{
     if !owned_cache_name(name)||exists_or_uncertain(&cache.join(format!("{name}.download")))||exists_or_uncertain(&cache.join(format!(".{name}.download"))){return None;}
     let path=cache.join(format!("{name}.meta"));
     let meta=safe_meta(&path).ok().filter(|m|m.is_file()&&m.len()<=64*1024)?;
@@ -427,7 +437,7 @@ pub(crate) fn completed_sidecar_revision(cache:&Path,name:&str,size:u64)->Option
     crate::open_regular_file(&path).ok()?.take(64*1024+1).read_to_end(&mut raw).ok()?;
     if raw.len() as u64!=meta.len(){return None;}
     let binding:crate::DownloadMeta=serde_json::from_slice(&raw).ok()?;
-    if binding.received!=size||!binding.source_id.as_deref().is_some_and(crate::external::valid_id){return None;}
+    if binding.received!=size||!binding.source_id.as_deref().is_some_and(crate::external::valid_id)||expected_source.is_some_and(|id|binding.source_id.as_deref()!=Some(id)){return None;}
     let stamp=revision(&meta)?;
     if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()!=Some(stamp.as_str()){return None;}
     Some(format!("{:x}",Sha256::digest([stamp.as_bytes(),raw.as_slice()].concat())))
@@ -438,19 +448,32 @@ fn completed_revision(cache:&Path,name:&str,meta:&fs::Metadata)->Option<String>{
     Some(format!("{:x}",Sha256::digest([file.as_bytes(),sidecar.as_bytes()].concat())))
 }
 fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
-    let mut result=CachePreview{entries:vec![],protected_bytes:0,complete:true};
-    if !cache.exists(){return Ok(result);}
+    let mut result=CachePreview{entries:vec![],protected_bytes:0,complete:true,usage:CacheUsage::default()};
+    match fs::symlink_metadata(cache){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(result),Err(e)=>return Err(e.to_string()),Ok(_)=>{}}
     safe_dir(cache)?;
     let deadline=Instant::now()+TIMEOUT;
-    let protected:HashSet<String>=rows.iter().filter_map(|row|row.get("downloadPath").and_then(Value::as_str)).filter_map(|p|Path::new(p).file_name()?.to_str().map(|v|v.to_lowercase())).collect();
+    let protected=protected_names(rows);
     for (index,entry) in fs::read_dir(cache).map_err(|e|e.to_string())?.enumerate(){
         if index>=MAX_ENTRIES||Instant::now()>=deadline{result.complete=false;break;}
         let Ok(entry)=entry else{result.complete=false;continue;};
         let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
         let interrupted=prefetch_partial_name(&name);
         let foreground_partial=name.strip_suffix(".download").filter(|base|owned_cache_name(base));
-        if !owned_cache_name(&name)&&interrupted.is_none()&&foreground_partial.is_none(){continue;}
-        let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};if !meta.is_file(){continue;}
+        let completed=owned_cache_name(&name);
+        let sidecar=name.strip_suffix(".meta").is_some_and(owned_cache_name);
+        let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};
+        if !meta.is_file(){continue;}
+        let size=meta.len();
+        if sidecar{result.usage.metadata_bytes=result.usage.metadata_bytes.saturating_add(size);continue;}
+        if !completed&&interrupted.is_none()&&foreground_partial.is_none(){
+            result.usage.unknown_files+=1;result.usage.unknown_bytes=result.usage.unknown_bytes.saturating_add(size);continue;
+        }
+        result.usage.known_files+=1;
+        if completed{
+            result.usage.completed_bytes=result.usage.completed_bytes.saturating_add(size);
+            if protected.contains(&name.to_lowercase()){result.usage.referenced_bytes=result.usage.referenced_bytes.saturating_add(size);}
+        }else if foreground_partial.is_some(){result.usage.resumable_bytes=result.usage.resumable_bytes.saturating_add(size);}
+        else{result.usage.interrupted_bytes=result.usage.interrupted_bytes.saturating_add(size);}
         let blocked=protected.contains(&name.to_lowercase())||if let Some(base)=interrupted{
             protected.contains(&base.to_lowercase())||!stale_prefetch(&meta,std::time::SystemTime::now())
         }else{foreground_partial.is_some()};
@@ -458,7 +481,8 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         let rev=if interrupted.is_some(){revision(&meta)}else{completed_revision(cache,&name,&meta)};
         let Some(rev)=rev else{result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;};
         let interrupted_prefetch=interrupted.is_some();
-        result.entries.push(CacheCandidate{file_name:name,bytes:meta.len(),revision:rev,interrupted_prefetch});
+        result.usage.reclaimable_bytes=result.usage.reclaimable_bytes.saturating_add(size);
+        result.entries.push(CacheCandidate{file_name:name,bytes:size,revision:rev,interrupted_prefetch});
     }
     result.entries.sort_by(|a,b|b.bytes.cmp(&a.bytes).then(a.file_name.cmp(&b.file_name)));
     Ok(result)
@@ -550,4 +574,29 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]fn cancellation_is_checked_before_traversal(){let flag=AtomicBool::new(true);let mut b=Budget{deadline:Instant::now()+TIMEOUT,cancel:&flag,entries:0,hashed:0};assert!(b.entry().is_err());assert!(!measure(Path::new("not-used"),&mut b).complete);}
+}
+
+#[cfg(test)]
+#[test]
+fn cache_usage_separates_referenced_partial_and_unknown_bytes(){
+    let dir=std::env::temp_dir().join(format!("updainium-cache-usage-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let a=format!("asset-{}-a.zip","a".repeat(64));let b=format!("asset-{}-b.zip","b".repeat(64));
+    let p=format!("asset-{}-c.zip.download","c".repeat(64));
+    let h=format!(".asset-{}-d.zip.download","d".repeat(64));
+    for (name,data) in [(&a,"aaaa"),(&b,"bbbbbb"),(&p,"123"),(&h,"12")]{fs::write(dir.join(name),data).unwrap();}
+    fs::write(dir.join("unknown"),b"12345").unwrap();
+    let metadata=|id:&str,received:u64|serde_json::json!({"etag":null,"lastModified":null,"received":received,"sourceId":id}).to_string();
+    fs::write(dir.join(format!("{a}.meta")),metadata("one",4)).unwrap();
+    fs::write(dir.join(format!("{b}.meta")),metadata("two",6)).unwrap();
+    let rows=[serde_json::json!({"downloadPath":dir.join(&a).to_str().unwrap()})];
+    let result=cache_preview(&dir,&rows).unwrap();
+    assert!(result.complete);assert_eq!(result.entries.len(),1);assert_eq!(result.entries[0].file_name,b);
+    assert_eq!(result.usage.completed_bytes,10);assert_eq!(result.usage.referenced_bytes,4);
+    assert_eq!(result.usage.resumable_bytes,3);assert_eq!(result.usage.interrupted_bytes,2);
+    assert_eq!(result.usage.reclaimable_bytes,6);assert_eq!(result.usage.unknown_bytes,5);
+    assert_eq!(result.protected_bytes,9);assert!(result.usage.metadata_bytes>0);
+    assert!(completed_sidecar_revision_for_source(&dir,&b,6,Some("one")).is_none());
+    assert!(completed_sidecar_revision_for_source(&dir,&b,6,Some("two")).is_some());
+    fs::remove_dir_all(dir).unwrap();
 }

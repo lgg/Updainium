@@ -1426,8 +1426,11 @@ async fn download_release_asset_resilient(
             if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
             // History may be reviewed without replacing the current cached release.
             if !historical{
-                if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref()); }
-                if let Some(source_id) = source_id.as_deref() { cleanup_previous_installers_for_source(&directory,&safe_name,source_id); }
+                if let Ok(config)=app.path().app_config_dir(){
+                    let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
+                    if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
+                    if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                }
             }
             return Ok(asset);
         }
@@ -1683,11 +1686,10 @@ async fn download_release_asset_resilient(
         }
 
         if !historical{
-            if let Some(previous_path) = previous_path.as_deref() {
-                cleanup_previous_installer_path(&directory, previous_path, &safe_name,source_id.as_deref());
-            }
-            if let Some(source_id) = source_id.as_deref() {
-                cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
+            if let Ok(config)=app.path().app_config_dir(){
+                let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
+                if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
+                if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
             }
         }
 
@@ -1749,16 +1751,16 @@ struct RemovedInstaller {
     bytes: u64,
 }
 
-fn remove_cached_installer(directory: &Path, file_name: &str) -> RemovedInstaller {
+fn remove_cached_installer(directory: &Path, file_name: &str,source_id:&str,allowed:&impl Fn(&str)->bool) -> RemovedInstaller {
     if !storage::owned_cache_name(file_name){return RemovedInstaller{installer:false,bytes:0};}
     let installer_path = directory.join(file_name);
     if check_regular_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
     let installer_size = file_size(&installer_path);
-    let Some(review)=storage::completed_sidecar_revision(directory,file_name,installer_size)else{return RemovedInstaller{installer:false,bytes:0};};
-    if fs::remove_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
+    let Some(review)=storage::completed_sidecar_revision_for_source(directory,file_name,installer_size,Some(source_id))else{return RemovedInstaller{installer:false,bytes:0};};
+    if !allowed(file_name)||storage::completed_sidecar_revision_for_source(directory,file_name,installer_size,Some(source_id)).as_deref()!=Some(review.as_str())||fs::remove_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
     let mut bytes=installer_size;
     let sidecar=meta_path_for(directory,file_name);
-    if storage::completed_sidecar_revision(directory,file_name,installer_size).as_deref()==Some(review.as_str()){
+    if storage::completed_sidecar_revision_for_source(directory,file_name,installer_size,Some(source_id)).as_deref()==Some(review.as_str()){
         let size=file_size(&sidecar);
         if check_regular_file(&sidecar).is_ok()&&fs::remove_file(sidecar).is_ok(){bytes=bytes.saturating_add(size);}
     }
@@ -1770,6 +1772,7 @@ fn cleanup_previous_installer_path(
     previous_path: &str,
     current_name: &str,
     source_id:Option<&str>,
+    allowed:&impl Fn(&str)->bool,
 ) -> u64 {
     let Some(source_id)=source_id.filter(|id|crate::external::valid_id(id))else{return 0;};
     let previous = Path::new(previous_path);
@@ -1789,13 +1792,14 @@ fn cleanup_previous_installer_path(
     if !parent_is_cache||load_download_meta(directory,file_name).and_then(|m|m.source_id).as_deref()!=Some(source_id) {
         return 0;
     }
-    remove_cached_installer(directory, file_name).bytes
+    remove_cached_installer(directory, file_name,source_id,allowed).bytes
 }
 
 fn cleanup_previous_installers_for_source(
     directory: &Path,
     current_name: &str,
     source_id: &str,
+    allowed:&impl Fn(&str)->bool,
 ) -> u64 {
     if source_id.is_empty() {
         return 0;
@@ -1803,8 +1807,10 @@ fn cleanup_previous_installers_for_source(
     let Ok(entries) = fs::read_dir(directory) else {
         return 0;
     };
-    let mut freed_bytes = 0;
+    let mut freed_bytes=0u64;let mut reviewed=0usize;
+    let deadline=std::time::Instant::now()+Duration::from_secs(5);
     for entry in entries.take(100_000).flatten() {
+        if reviewed>=256||std::time::Instant::now()>=deadline{break;}
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(file_name) = name.strip_suffix(".meta") else {
             continue;
@@ -1818,7 +1824,8 @@ fn cleanup_previous_installers_for_source(
         if meta.source_id.as_deref() != Some(source_id) {
             continue;
         }
-        freed_bytes += remove_cached_installer(directory, file_name).bytes;
+        reviewed+=1;
+        freed_bytes=freed_bytes.saturating_add(remove_cached_installer(directory,file_name,source_id,allowed).bytes);
     }
     freed_bytes
 }
@@ -2133,14 +2140,16 @@ mod tests {
         fs::write(directory.join(&other), b"other").unwrap();
         write_download_meta(&directory, &other, "source-2");
 
-        assert_eq!(cleanup_previous_installer_path(&directory,directory.join(&other).to_str().unwrap(),&current,Some("source-1")),0);
+        assert_eq!(cleanup_previous_installer_path(&directory,directory.join(&other).to_str().unwrap(),&current,Some("source-1"),&|_|true),0);
         fs::write(directory.join("unrelated.txt"),b"keep").unwrap();
         write_download_meta(&directory,"unrelated.txt","source-1");
         let resumable=verified_cache_name("https://example.com/4","app.msi","unverified",Some("source-1")).unwrap();
         fs::write(directory.join(&resumable),b"old").unwrap();
         write_download_meta(&directory,&resumable,"source-1");
         fs::write(partial_path(&directory,&resumable),b"partial").unwrap();
-        let freed = cleanup_previous_installers_for_source(&directory, &current, "source-1");
+        assert_eq!(cleanup_previous_installers_for_source(&directory,&current,"source-1",&|_|false),0);
+        assert!(directory.join(&old).exists());
+        let freed = cleanup_previous_installers_for_source(&directory, &current, "source-1",&|_|true);
         assert!(directory.join(&resumable).exists());
         assert!(partial_path(&directory,&resumable).exists());
         assert!(meta_path_for(&directory,&resumable).exists());
@@ -2165,7 +2174,7 @@ mod tests {
         fs::write(&outside, b"keep").unwrap();
 
         let freed =
-            cleanup_previous_installer_path(&directory, outside.to_str().unwrap(), "app.msi",Some("source-1"));
+            cleanup_previous_installer_path(&directory, outside.to_str().unwrap(), "app.msi",Some("source-1"),&|_|true);
 
         assert_eq!(freed, 0);
         assert!(outside.exists());
