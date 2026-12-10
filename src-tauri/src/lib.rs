@@ -494,9 +494,7 @@ async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: Stri
 fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:bool)->Result<(),String>{
     let tag=version;
     if version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control)||
-        row["pinnedVersion"].as_str().is_some_and(|pin|pin!=tag)||
-        row["skippedVersion"].as_str().is_some_and(|skip|version_semantics::equivalent(skip,tag))||
-        row["skippedVersions"].as_array().is_some_and(|values|values.iter().any(|v|v.as_str()==Some(tag))){
+        !version_semantics::policy_allows(row,Some(tag),false){
         return Err("The reviewed release is blocked by the current version policy.".into());
     }
     parse_https_url(asset_url,"The reviewed asset requires HTTPS.")?;
@@ -1111,8 +1109,7 @@ fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,di
     if matched.next().is_some(){return Err(refuse());}
     tracked_authority::require(row)?;
     if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
-        row["ignoreIndefinitely"].as_bool()==Some(true)||(!row["ignoreIndefinitely"].is_null()&&!row["ignoreIndefinitely"].is_boolean())||
-        (!row["ignoredUntil"].is_null()&&row["ignoredUntil"].as_str().and_then(version_semantics::timestamp_ms).is_none_or(|until|until>now)){
+        version_semantics::policy_ignored(row,now){
         return Err(refuse());
     }
     let checks=&root["plugins"]["updateChecks"];

@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::path::Path;
 const BINDING_FIELDS:[&str;13]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority"];
-use crate::version_semantics::{same_major_upgrade,equivalent};
+use crate::version_semantics::{same_major_upgrade,policy_allows,policy_ignored};
 pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
 fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let refuse=||"Automatic update authorization or exact source identity is no longer valid.".to_owned();
@@ -19,7 +19,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key])||(*key=="updateAuthority"&&!binding.contains_key(*key)&&row[*key].is_null()))||
         row["url"].as_str()!=Some(req.url)||row["portableDirectory"].as_str()!=Some(req.directory)||row["portableExecutable"].as_str()!=req.executable||
         row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["pinnedVersion"].is_null()||
-        row["ignoreIndefinitely"].as_bool()==Some(true)||row["ignoredUntil"].as_str().is_some_and(|until|crate::version_semantics::timestamp_ms(until).is_none_or(|at|at>crate::external_store::now_ms()))||(!row["ignoredUntil"].is_null()&&!row["ignoredUntil"].is_string())||!row["versionExtractionPattern"].is_null()||
+        policy_ignored(row,crate::external_store::now_ms())||!row["versionExtractionPattern"].is_null()||
         row["releasePrerelease"].as_bool()==Some(true)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
         row["version"].as_str()!=Some(req.version)||row["sha256"].as_str().map(|v|v.eq_ignore_ascii_case(req.digest))!=Some(true)||
         row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false)||!same_major_upgrade(req.from,req.version){
@@ -31,7 +31,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let checked=row["checkedAt"].as_str().and_then(crate::version_semantics::timestamp_ms).ok_or_else(refuse)?;
     if checked>now||now-checked>30*60*1000{return Err("Automatic update requires a fresh release observation.".into());}
     let tag=row["releaseTag"].as_str().unwrap_or(req.version);
-    if row["skippedVersion"].as_str().is_some_and(|v|equivalent(v,tag))||row["skippedVersions"].as_array().is_some_and(|values|values.iter().any(|v|v.as_str()==Some(tag))){return Err(refuse());}
+    if !policy_allows(row,Some(tag),false){return Err(refuse());}
     let asset=row["assetName"].as_str().ok_or_else(refuse)?;
     let lower=asset.to_ascii_lowercase();
     let supported=if cfg!(windows){

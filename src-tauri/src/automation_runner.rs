@@ -24,7 +24,7 @@ fn history_source(row:&Value)->Option<String>{
     Some(name)
 }
 fn ignored(row:&Value,now:u64)->bool{
-    row["ignoreIndefinitely"].as_bool()==Some(true)||row["ignoredUntil"].as_str().and_then(crate::version_semantics::timestamp_ms).is_some_and(|until|until>now)
+    crate::version_semantics::policy_ignored(row,now)
 }
 fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result<(),String>{
     let row=root["sources"].as_array().and_then(|rows|rows.iter().find(|r|r["id"].as_str()==Some(id))).ok_or("Source disappeared.")?.clone();

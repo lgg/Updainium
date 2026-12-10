@@ -11,9 +11,7 @@ fn version(value:&str)->bool{
         !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
 }
 fn blocked(row:&Value,target:&str)->bool{
-    row["pinnedVersion"].as_str().is_some_and(|pin|pin!=target)||
-    row["skippedVersion"].as_str()==Some(target)||
-    row["skippedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(target)))
+    !version_semantics::policy_allows(row,Some(target),true)
 }
 fn select(root:&Value,scope:&CheckScope)->Result<Vec<usize>,&'static str>{
     if root["version"]!=1{return Err("invalid-catalog");}
@@ -91,9 +89,7 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     if !row["privateProvider"].is_null(){row.as_object_mut().expect("validated source").remove("iconUrl");}
     let latest=row["version"].as_str().unwrap_or("");
     let tag=row["releaseTag"].as_str().unwrap_or(latest);
-    let blocked=row["pinnedVersion"].as_str().is_some_and(|s|s!=tag)||
-        row["skippedVersion"].as_str().is_some_and(|s|version_semantics::equivalent(s,tag))||
-        row["skippedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(tag)));
+    let blocked=!version_semantics::policy_allows(row,Some(tag),false);
     let installed_ok=installed.is_ok()&&Instant::now()<deadline;
     let installed=installed.ok().flatten();
     let state=if !installed_ok||blocked{"unknown"}else if let Some(i)=installed.as_deref(){

@@ -98,25 +98,19 @@ fn inventory(identity:&Identity,updates:bool)->Result<QueryResult,String>{
     query::query(&identity.manager,request)
 }
 fn install_policy_allows(row:&serde_json::Value,requested:Option<&str>)->bool{
-    if row["pinnedVersion"].as_str().is_some_and(|pin|Some(pin)!=requested){return false;}
-    let skipped=row["skippedVersions"].as_array();
-    let legacy=row["skippedVersion"].as_str();
-    if let Some(version)=requested{
-        legacy!=Some(version)&&!skipped.is_some_and(|values|values.iter().any(|value|value.as_str()==Some(version)))
-    }else{
-        legacy.is_none()&&!skipped.is_some_and(|values|!values.is_empty())
-    }
+    crate::version_semantics::policy_allows(row,requested,true)
 }
 fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),String>{
     require_enabled(directory,&request.identity.manager)?;
     if !crate::external::valid_id(&request.source_id){return Err("Invalid catalog ID.".into());}
     let content=crate::external_store::read_settings(directory)?.ok_or("Library is unavailable.")?;
     let root:serde_json::Value=serde_json::from_str(&content).map_err(|_|"Library data is corrupt.")?;
-    let sources=root["sources"].as_array().ok_or("Library sources are missing.")?;
+    if root["version"]!=1{return Err("Unsupported catalog schema.".into());}
+    let sources=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid library sources.")?;
     let mut matched=sources.iter().filter(|row|row["id"].as_str()==Some(request.source_id.as_str()));
     let row=matched.next().ok_or("Native package is no longer tracked.")?;
     if matched.next().is_some(){return Err("Catalog ID is ambiguous.".into());}
-    crate::tracked_authority::require(row)?;
+    crate::tracked_authority::native(row)?;
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|same_identity(&identity,&other))){return Err("The same native installation is tracked more than once. Resolve the duplicate entries first.".into());}
@@ -126,7 +120,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     }
     if request.kind==Kind::Update{
         let target=request.target.as_deref().ok_or("Missing update version.")?;
-        if row["pinnedVersion"].as_str().is_some_and(|pin|pin!=target)||row["skippedVersion"].as_str()==Some(target)||row["skippedVersions"].as_array().is_some_and(|versions|versions.iter().any(|v|v.as_str()==Some(target))){return Err("The approved version is pinned or skipped. Review the catalog again.".into());}
+        if !crate::version_semantics::policy_allows(row,Some(target),true){return Err("The approved version is pinned or skipped. Review the catalog again.".into());}
     }
     Ok(())
 }

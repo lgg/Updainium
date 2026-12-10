@@ -25,6 +25,14 @@ pub(crate) fn source(config:&Path,id:&str)->Result<Value,String>{
     require(row)?;
     Ok(row.clone())
 }
+pub(crate) fn native(row:&Value)->Result<(),String>{
+    require(row)?;
+    if !row["packageIdentity"].is_object()||row["trackingOnly"].as_bool()==Some(true)||
+        ["privateProvider","appIdentifier","portableDirectory","portableExecutable","installerDirectory","launchArguments","launchEnvironment"].iter().any(|key|!row[*key].is_null()){
+        return Err("The tracked source is not authorized for native package operations.".into());
+    }
+    Ok(())
+}
 pub(crate) fn direct(row:&Value)->Result<(),String>{
     require(row)?;
     if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null(){
@@ -60,6 +68,14 @@ mod tests{
             let mut denied=row.clone();denied[key]=value;
             assert!(direct_identifier(&root(vec![denied]),"Example.App").is_err(),"{key}");
         }
+    }
+    #[test]fn native_route_rejects_tracking_only_and_conflicting_bindings(){
+        let row=json!({"id":"app","packageIdentity":{"manager":"winget"}});
+        assert!(native(&row).is_ok());
+        for (key,value) in [("trackingOnly",json!(true)),("trackingOnly",json!("false")),("portableDirectory",json!("C:/App")),("appIdentifier",json!("Example.App")),("privateProvider",json!("github")),("installerDirectory",json!("C:/App")),("launchArguments",json!("--flag")),("updateAuthority",json!("vendor"))]{
+            let mut denied=row.clone();denied[key]=value;assert!(native(&denied).is_err(),"{key}");
+        }
+        assert!(native(&json!({})).is_err());
     }
     #[test]fn authority_never_creates_a_route(){
         assert!(allowed(&json!({})));

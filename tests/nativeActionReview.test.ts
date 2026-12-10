@@ -28,3 +28,11 @@ test("initial installation must be explicitly absent and comply with policy",()=
   assert.equal(reviewNativeAction(source,state,"install"),undefined);
   assert.equal(reviewNativeAction(source,{...state,installed:undefined},"uninstall"),undefined);
 });
+
+test("native action review rejects tracking-only and conflicting direct or managed routes",()=>{
+  for(const patch of [{trackingOnly:true},{appIdentifier:"Vendor.App"},{portableDirectory:"C:/App"},{installerDirectory:"C:/App"},{privateProvider:"github" as const},{launchArguments:"--flag"},{updateAuthority:"vendor" as const}]){
+    for(const kind of ["update","uninstall"] as const)assert.equal(reviewNativeAction({...source,...patch},state,kind),undefined);
+    assert.equal(reviewNativeAction({...source,...patch},{...state,installed:null},"install"),undefined);
+  }
+  assert.notEqual(reviewNativeAction({...source,updateAuthority:"manager"},state,"update")?.key,reviewNativeAction(source,state,"update")?.key);
+});

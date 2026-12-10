@@ -209,6 +209,8 @@ struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     update_authority:Option<String>,
     lifecycle_allowed:bool,
+    policy_blocked:bool,
+    ignored:bool,
     installed_version: Option<String>,
     latest_version: Option<String>,
     update_state: &'static str,
@@ -268,9 +270,12 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let invalid_native = native_identity.is_none() && (!source["packageIdentity"].is_null() || source["url"].as_str().is_some_and(|url|url.starts_with("pkg:")));
     let confirmed_absence=native_identity.is_some()&&installed_fresh&&installed.is_none()&&state["updateState"]=="not-installed";
     let stale = invalid_native || !installed_fresh || (!release_fresh&&!confirmed_absence);
+    let tag=if native_identity.is_some(){latest.as_deref()}else{source["releaseTag"].as_str().or(latest.as_deref())};
+    let policy_blocked=tag.is_some()&&!crate::version_semantics::policy_allows(source,tag,native_identity.is_some());
+    let ignored=crate::version_semantics::policy_ignored(source,now);
     let update_state = if stale { "unknown" } else {
         match state["updateState"].as_str() {
-            Some("update-available") if installed.is_some() && latest.is_some() => "update-available",
+            Some("update-available") if installed.is_some() && latest.is_some()&&!policy_blocked&&!ignored => "update-available",
             Some("up-to-date") if installed.is_some() && latest.is_some() => "up-to-date",
             Some("not-installed") if installed.is_none() => "not-installed",
             _ => "unknown",
@@ -280,7 +285,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let installation_origin=source["installationOrigin"].as_str().filter(|v|provenance["origins"].get(*v).is_some()).map(str::to_owned);
     let update_authority=source["updateAuthority"].as_str().filter(|v|provenance["authorities"].get(*v).is_some()).map(str::to_owned);
     Some(Entry {
-        installation_origin,update_authority,lifecycle_allowed:crate::tracked_authority::allowed(source),
+        installation_origin,update_authority,policy_blocked,ignored,lifecycle_allowed:crate::tracked_authority::allowed(source)&&source["trackingOnly"].as_bool()!=Some(true),
         id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
         package_identity: native_identity,
         installed_version: installed, latest_version: latest,
@@ -415,6 +420,20 @@ mod tests {
         assert_eq!(project(&s, STALE_MS+11).unwrap().update_state, "unknown");
         assert!(safe_source_url(&json!("https://user:secret@github.com/a/b")).is_none());
         assert!(safe_source_url(&json!("https://example.com/a/b")).is_none());
+    }
+    #[test]
+    fn cached_offers_respect_current_policy_and_tracking_only_is_not_mutation_authority(){
+        let base=json!({"id":"app","repo":"github.com/a/b","url":"https://github.com/a/b","version":"v2","releaseTag":"v2",
+            "externalStatus":{"installedVersion":"v1","latestVersion":"v2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        assert_eq!(project(&base,11).unwrap().update_state,"update-available");
+        for (key,value) in [("pinnedVersion",json!("v1")),("skippedVersion",json!("2")),("skippedVersions",json!(["v2"])),("skippedVersions",json!("invalid"))]{
+            let mut row=base.clone();row[key]=value;let entry=project(&row,11).unwrap();
+            assert!(entry.policy_blocked);assert_eq!(entry.update_state,"unknown");
+        }
+        let mut row=base.clone();row["ignoreIndefinitely"]=json!(true);let entry=project(&row,11).unwrap();
+        assert!(entry.ignored);assert_eq!(entry.update_state,"unknown");
+        let mut row=base.clone();row["trackingOnly"]=json!(true);
+        assert!(!project(&row,11).unwrap().lifecycle_allowed);
     }
     #[test]
     fn native_absence_uses_fresh_inventory_without_a_release_offer(){

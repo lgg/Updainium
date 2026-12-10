@@ -24,7 +24,7 @@ export type NativeActionReview={
 export function reviewNativeAction(source:TrackedSource,state:NativeObservationState,kind:NativeActionKind):NativeActionReview|undefined{
   const identity=source.packageIdentity;
   const installed=state.installed;
-  if(!lifecycleAllowed(source)||!identity||!state.enabled||!nativeActionSupported(identity,kind)||
+  if(!lifecycleAllowed(source)||!identity||source.trackingOnly||source.privateProvider!==undefined||source.appIdentifier!==undefined||source.portableDirectory!==undefined||source.portableExecutable!==undefined||source.installerDirectory!==undefined||source.launchArguments!==undefined||source.launchEnvironment!==undefined||!state.enabled||!nativeActionSupported(identity,kind)||
     !nativeMutationReady(kind,state.installedComplete,state.updatesComplete)||
     installed===undefined||(installed!==null&&!nativeVersionValid(installed))||
     (source.nativeOptions!==undefined&&!validNativeOptions(source.nativeOptions,identity)))return;
@@ -34,7 +34,7 @@ export function reviewNativeAction(source:TrackedSource,state:NativeObservationS
   if(kind==="update"&&(!source.releaseCheckSucceeded||!nativeVersionValid(source.version)||source.version===installed||nativeVersionBlocked(source,source.version)))return;
   const target=kind==="update"?source.version:undefined;
   const options=source.nativeOptions?{...source.nativeOptions}:undefined;
-  const key=JSON.stringify([source.id,source.url,packageIdentityKey(identity),kind,installed,target,options??null,source.pinnedVersion??null,source.skippedVersion??null,source.skippedVersions??[]]);
+  const key=JSON.stringify([source.id,source.url,packageIdentityKey(identity),kind,installed,target,options??null,source.pinnedVersion??null,source.skippedVersion??null,source.skippedVersions??[],source.updateAuthority??null]);
   return {sourceId:source.id,identity:{...identity},kind,expectedInstalled:installed,target,options,key};
 }
 export function reviewNativeInstallOrUpdate(source:TrackedSource,state:NativeObservationState):NativeActionReview|undefined{

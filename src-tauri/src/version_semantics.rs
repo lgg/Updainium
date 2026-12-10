@@ -56,8 +56,71 @@ pub(crate) fn compare(a:&str,b:&str)->Option<Ordering>{
 pub(crate) fn equivalent(a:&str,b:&str)->bool{
     !a.trim().is_empty()&&!b.trim().is_empty()&&compare(a,b).map_or_else(||a.trim()==b.trim(),|order|order.is_eq())
 }
+/// Exact tags/native versions remain distinct; only the legacy direct single
+/// skip field used display-version equivalence. Malformed persisted policy
+/// cannot authorize a mutation or a confirmed update offer.
+fn valid_policy_identity(value:&str)->bool{
+    !value.trim().is_empty()&&value.encode_utf16().count()<=1024&&!value.chars().any(|c|c<='\u{1f}'||c=='\u{7f}')
+}
+pub(crate) fn policy_allows(row:&serde_json::Value,target:Option<&str>,native:bool)->bool{
+    if !row.is_object()||target.is_some_and(|tag|!valid_policy_identity(tag)){return false;}
+    let pin=match &row["pinnedVersion"]{
+        serde_json::Value::Null=>None,
+        serde_json::Value::String(value) if valid_policy_identity(value)=>Some(value.as_str()),
+        _=>return false,
+    };
+    if pin.is_some()&&pin!=target{return false;}
+    let legacy=match &row["skippedVersion"]{
+        serde_json::Value::Null=>None,
+        serde_json::Value::String(value) if value.is_empty()=>None,
+        serde_json::Value::String(value) if valid_policy_identity(value)=>Some(value.as_str()),
+        _=>return false,
+    };
+    if let Some(skip)=legacy{
+        if target.is_none_or(|tag|if native{skip==tag}else{equivalent(skip,tag)}){return false;}
+    }
+    let mut seen=std::collections::HashSet::new();
+    match &row["skippedVersions"]{
+        serde_json::Value::Null=>true,
+        serde_json::Value::Array(values) if values.len()<=1000=>values.iter().all(|value|{
+            value.as_str().is_some_and(|skip|valid_policy_identity(skip)&&seen.insert(skip)&&target.is_some_and(|tag|tag!=skip))
+        }),
+        _=>false,
+    }
+}
+/// An invalid ignore policy also suppresses unattended effects until repaired.
+pub(crate) fn policy_ignored(row:&serde_json::Value,now:u64)->bool{
+    match row["ignoreIndefinitely"].as_bool(){
+        Some(true)=>return true,
+        Some(false)=>(),
+        None if row["ignoreIndefinitely"].is_null()=>(),
+        None=>return true,
+    }
+    !row["ignoredUntil"].is_null()&&row["ignoredUntil"].as_str().and_then(timestamp_ms).is_none_or(|until|until>now)
+}
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn exact_version_policy_is_shared_and_fails_closed(){
+        use serde_json::json;
+        assert!(policy_allows(&json!({}),None,true));
+        assert!(policy_allows(&json!({"skippedVersions":[]}),None,true));
+        assert!(!policy_allows(&json!({"skippedVersions":["v1"]}),None,true));
+        assert!(!policy_allows(&json!({"pinnedVersion":"v1"}),Some("1"),false));
+        assert!(policy_allows(&json!({"skippedVersions":["v1"]}),Some("1"),false));
+        assert!(!policy_allows(&json!({"skippedVersion":"v1"}),Some("1"),false));
+        assert!(policy_allows(&json!({"skippedVersion":"v1"}),Some("1"),true));
+        assert!(!policy_allows(&json!({"skippedVersions":["2:1.0-3"]}),Some("2:1.0-3"),true));
+        assert!(policy_allows(&json!({"skippedVersions":["2:1.0-3"]}),Some("2:1.0-4"),true));
+        for row in [json!({"pinnedVersion":1}),json!({"pinnedVersion":""}),json!({"skippedVersions":"v1"}),json!({"skippedVersions":["x","x"]}),json!({"skippedVersions":[null]}),json!({"skippedVersion":false})]{
+            assert!(!policy_allows(&row,Some("v1"),false),"{row}");
+        }
+        let now=timestamp_ms("2026-12-10T00:00:00Z").unwrap();
+        assert!(!policy_ignored(&json!({}),now));
+        assert!(policy_ignored(&json!({"ignoreIndefinitely":"false"}),now));
+        assert!(policy_ignored(&json!({"ignoredUntil":"invalid"}),now));
+        assert!(!policy_ignored(&json!({"ignoredUntil":"2026-12-09"}),now));
+        assert!(policy_ignored(&json!({"ignoredUntil":"2026-12-11"}),now));
+    }
     #[test]fn numeric_precision_and_unknown(){
         assert_eq!(compare("4.0.0.8","4.0.0.9"),Some(Ordering::Less));
         assert_eq!(compare("V7","7.0.0.0"),Some(Ordering::Equal));
