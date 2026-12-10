@@ -53,3 +53,31 @@ test("registration retry budget restores reviewed state instead of claiming acce
  let count=0;const f=fixture(async()=>{count++;return false;});const a=f.controls.begin("app","native-a");a.transferring=true;
  await f.controls.request("app","pause");assert.equal(count,40);assert.equal(f.status,"downloading");assert.match(f.error??"",/not registered/);
 });
+
+test("seal drains queued intent and refuses late cancellation after the irreversible boundary",async()=>{
+ const pause=deferred<boolean>(),entered=deferred<void>(),calls:string[]=[];
+ const f=fixture(async(action)=>{calls.push(action);if(action==="pause"){entered.resolve();return pause.promise;}return true;});
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ const first=f.controls.request("app","pause");await entered.promise;
+ const seal=f.controls.seal("app");
+ const cancel=f.controls.request("app","cancel");
+ pause.resolve(true);
+ await Promise.all([first,cancel]);
+ assert.equal(await seal,false);
+ assert.equal(f.status,"cancelling");
+ f.controls.finish("app",a);f.reset();
+ f.controls.begin("app","native-b");
+ assert.equal(await f.controls.seal("app"),true);
+ await f.controls.request("app","cancel");
+ assert.equal(f.status,"installing");assert.deepEqual(calls,["pause","cancel"]);
+});
+test("a sealed old attempt cannot authorize a replacement",async()=>{
+ const pause=deferred<boolean>(),entered=deferred<void>();
+ const f=fixture(async()=>{entered.resolve();return pause.promise;});
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ const pending=f.controls.request("app","pause");await entered.promise;
+ const seal=f.controls.seal("app");
+ f.controls.finish("app",a);f.reset();f.controls.begin("app","native-b");
+ pause.resolve(true);await pending;
+ assert.equal(await seal,false);assert.equal(f.status,"downloading");
+});

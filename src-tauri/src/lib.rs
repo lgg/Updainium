@@ -1262,8 +1262,8 @@ fn load_download_meta(directory: &std::path::Path, safe_name: &str) -> Option<Do
 // Recreate missing sidecar metadata only after the caller verifies that cache key and content.
 fn ensure_verified_cache_binding(directory:&Path,name:&str,source_id:Option<&str>)->Result<(),String>{
     let Some(source_id)=source_id else{return Ok(());};
-    if load_download_meta(directory,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)){return Ok(());}
-    let received=fs::metadata(directory.join(name)).map_err(|e|e.to_string())?.len();
+    let received=open_regular_file(&directory.join(name))?.metadata().map_err(|e|e.to_string())?.len();
+    if load_download_meta(directory,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==received){return Ok(());}
     save_download_meta(directory,name,&DownloadMeta{etag:None,last_modified:None,received,source_id:Some(source_id.to_owned())})
 }
 fn save_download_meta(
@@ -1385,7 +1385,7 @@ async fn download_release_asset_resilient(
         }
         if historical{
             let version=reviewed_version.as_deref().ok_or("Missing exact historical tag.")?;
-            let proof=tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner())).await.map_err(|_|"Historical release verification timed out.")??;
+            let proof=transfer_or_cancel(&control,tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner()))).await.ok_or("Download cancelled")?.map_err(|_|"Historical release verification timed out.")??;
             let latest=tracked_authority::source(&config,id)?;
             require_reviewed_release(&latest,version,&url,&file_name,expected_sha256.as_deref(),Some(&proof))?;
         }else{
@@ -1410,7 +1410,7 @@ async fn download_release_asset_resilient(
     };
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     let private_scope=access.as_ref().map(private_provider::Scope::from_access).transpose()?;
-    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(scope.credential(app.state::<github::ApiTokenState>().inner()).await?)}else{None};
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(transfer_or_cancel(&control,scope.credential(app.state::<github::ApiTokenState>().inner())).await.ok_or("Download cancelled")??)}else{None};
     while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(200)).await;}
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     if let Some(expected) = expected_sha256.as_deref() {

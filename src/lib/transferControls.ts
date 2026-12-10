@@ -34,14 +34,34 @@ export class TransferControls {
   sourceFor(nativeId:string):string|undefined{
     for(const [id,attempt] of this.attempts)if(attempt.transferring&&attempt.nativeId===nativeId)return id;
   }
+  current(id:string):TransferAttempt|undefined{return this.attempts.get(id);}
   async wait(id:string):Promise<void>{
     // Observe queued intent before entering any irreversible operation.
-    for(;;){
+    const attempt=this.attempts.get(id);
+    for(;attempt&&this.attempts.get(id)===attempt;){
       const pending=this.tails.get(id);
       if(pending){await pending;continue;}
       if(this.deps.status(id)!=="paused"||this.deps.cancelled(id))return;
       await this.delay(100);
     }
+  }
+  /** Wait and seal the reversible phase in a single synchronous continuation.
+   * A queued control cannot slip between a successful wait and the irreversible
+   * phase transition, and a later attempt can never inherit this authorization. */
+  async seal(id:string):Promise<boolean>{
+    const attempt=this.attempts.get(id);
+    while(attempt&&this.attempts.get(id)===attempt){
+      const pending=this.tails.get(id);
+      if(pending){await pending;continue;}
+      if(this.deps.cancelled(id))return false;
+      const status=this.deps.status(id);
+      if(status==="paused"){await this.delay(100);continue;}
+      if(status==="installing")return true;
+      if(status!=="downloading")return false;
+      this.deps.update(id,"installing");
+      return true;
+    }
+    return false;
   }
   request(id:string,action:TransferAction):Promise<void>{
     const attempt=this.attempts.get(id);

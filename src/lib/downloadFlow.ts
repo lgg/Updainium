@@ -88,6 +88,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     const next: DownloadState = { ...current, ...partial };
     states.set(downloadId, next);
     if (partial.status) {
+      try{dependencies.onStatusChange?.(downloadId,next.status);}catch(error){console.error("Download status observer failed",error instanceof Error?error.name:"Error");}
       for(const listener of listeners){try{listener(downloadId,next.status);}catch(error){console.error("Download status observer failed",error instanceof Error?error.name:"Error");}}
     }
   }
@@ -100,6 +101,15 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   function cancellationRequested(id:string):boolean{return getState(id).status==="cancelling"||dependencies.shouldCancel?.(id)===true;}
   const waitForControls=(id:string)=>controls.wait(id);
   const nativeProgressSource=(nativeId:string)=>controls.sourceFor(nativeId);
+  function acceptNativeProgress(progress:DownloadProgress):string|undefined{
+    const id=nativeProgressSource(progress.downloadId);
+    if(!id||!["downloading","paused","cancelling"].includes(getState(id).status)||
+       !["downloading","verifying","paused"].includes(progress.phase)||
+       !Number.isSafeInteger(progress.received)||progress.received<0||
+       progress.total!==null&&(!Number.isSafeInteger(progress.total)||progress.total<progress.received))return;
+    setState(id,{received:progress.received,total:progress.total});
+    return id;
+  }
 
   async function prepareUpdateSession(source: TrackedSource,historical:boolean): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
     const appName = appNameFor(source);
@@ -114,7 +124,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       await waitForControls(source.id);
       if(cancellationRequested(source.id))return {ok:false,message:t("download.cancelled")};
       if(!dependencies.confirmManualClose)return {ok:false,message:reason};
-      setState(source.id,{status:"installing"});
+      if(!await controls.seal(source.id))return {ok:false,message:t("download.cancelled")};
       const confirmed=await dependencies.confirmManualClose(source,reason);
       return confirmed&&!cancellationRequested(source.id)?{ok:true,session:null}:{ok:false,message:t("download.cancelled")};
     };
@@ -139,8 +149,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       await dependencies.validateBeforeMutation?.(source,historical);
       await waitForControls(source.id);
       if(cancellationRequested(source.id))return {ok:false,message:t("download.cancelled")};
-      // Shutdown is a mutation; do not allow cancellation to race the close request.
-      setState(source.id,{status:"installing"});
+      // Shutdown is a mutation; seal controls before entering the close request.
+      if(!await controls.seal(source.id))return {ok:false,message:t("download.cancelled")};
       dependencies.onProgress?.({downloadId:source.id,phase:"closing",received:0,total:null});
       let exited:boolean;
       try{
@@ -355,8 +365,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           await waitForControls(source.id);
           if(cancellationRequested(source.id))throw Error(t("download.cancelled"));
         }
+        if(!await controls.seal(source.id))throw Error(t("download.cancelled"));
         if (working.portableDirectory) {
-          setState(source.id, { status: "installing" });
           try {
             if (!options.downloadOnly) {
               const result=await dependencies.invoke<{version?:string|null;executable?:string|null}>("portable_install", {
@@ -387,12 +397,11 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
             return { source: { ...working, error: message }, ok: false, error: message,reconciliationRequired:!options.downloadOnly };
           }
         } else if(!working.trackingOnly&&!options.downloadOnly) {
-          setState(source.id,{status:"installing"});
           directMutationEntered=true;
           await dependencies.openPath(downloaded.path, downloaded.sha256,working,options.historical===true);
         }
         const completedState = getState(source.id);
-        setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });
+        setState(source.id, { status: "completed", received: completedState.total ?? completedState.received, total: completedState.total });
         return { source: working, ok: true };
       } catch (error) {
         let message = error instanceof Error ? error.message : String(error);
@@ -453,6 +462,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     getState,
     getAllStates,
     nativeProgressSource,
+    acceptNativeProgress,
+    activeAttempt:(id:string)=>controls.current(id),
     setState,
     onStatusChange,
     downloadAndOpen,

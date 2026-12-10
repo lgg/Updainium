@@ -66,7 +66,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerExternalHandler, notifyExternalReady, externalImportUrls, externalReleaseReview,externalVersionPolicy,applyExactVersionPolicy,versionPolicySignature, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
-  import { createDownloadManager, type DownloadResult } from "#lib/downloadFlow";
+  import { createDownloadManager, type DownloadResult, type DownloadStatus } from "#lib/downloadFlow";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
@@ -193,8 +193,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   let uninstalling = $state<string | null>(null);
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
-  let downloadPaused = $state(false);
-  let downloadCancelling = $state(false);
+  let downloadStatus = $state<DownloadStatus>("idle");
   async function validateDownloadMutation(source:TrackedSource,historical=false):Promise<void>{
     const matches=(row:TrackedSource|undefined)=>!!row&&lifecycleAllowed(row)&&executionBinding(row)===executionBinding(source)&&releaseSignature(row)===releaseSignature(source)&&(!historical?sameReleaseAsset(row,source)&&row.releaseCheckSucceeded!==false&&!isReleaseBlocked(row):!isReleaseBlocked(source));
     if(pageDisposed||!matches(sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
@@ -296,7 +295,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     verifyArtifact:verifyDownloadArtifact,
     validateBeforeMutation:validateDownloadMutation,
     confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
+    onStatusChange:(id,status)=>{if(!pageDisposed&&downloading===id)downloadStatus=status;},
     onProgress: (progress) => {
+      if(pageDisposed||downloading!==progress.downloadId)return;
       downloadProgress = {
         downloadId: progress.downloadId,
         phase: progress.phase as DownloadProgressEvent["phase"],
@@ -765,6 +766,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     return null;
   });
 const downloadStatusLabel = $derived(
+    downloadStatus==="cancelling"?t("download.cancelling"):
+    downloadStatus==="paused"?t("download.paused"):
     downloadProgress?.phase === "closing"
       ? t("detail.downloadStatusClosing")
       : downloadProgress?.phase === "verifying"
@@ -1422,8 +1425,8 @@ const downloadStatusLabel = $derived(
     let disposed = false;
     void listen("download-progress", (event) => {
       const progress = event.payload as DownloadProgressEvent;
-      const sourceId=downloadManager.nativeProgressSource(progress.downloadId);
-      if (!sourceId||sourceId !== downloading || downloadManager.getState(sourceId).status === "installing") return;
+      const sourceId=downloadManager.acceptNativeProgress(progress);
+      if (disposed||!sourceId||sourceId !== downloading) return;
       downloadProgress = {...progress,downloadId:sourceId};
     }).then((stopListening) => {
       if (disposed) stopListening();
@@ -2805,7 +2808,7 @@ const downloadStatusLabel = $derived(
     const target = historicalSource(current,release,asset,platform);
     if (!target || isSelfPortable(current)) return;
     installWatches.delete(target.id);
-    downloading = target.id; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
+    downloading = target.id; downloadStatus = "idle"; downloadProgress = null;
     try {
       const result = await downloadManager.downloadAndOpen(target,{historical:true});
       if (!result.ok) {
@@ -2823,7 +2826,7 @@ const downloadStatusLabel = $derived(
         void watchForInstallCompletion({...target,appIdentifier:current.appIdentifier});
       }
     } finally {
-      downloading = null; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
+      downloading = null; downloadStatus = "idle"; downloadProgress = null;
       await persistSources();
       const tracked=sources.find(item=>item.id===source.id);
       if(tracked)await maybeResumeApp(tracked);
@@ -2858,8 +2861,7 @@ const downloadStatusLabel = $derived(
         installedSignature(item) === installedSignature(source) && releaseSignature(item)===releaseSignature(source) && sameReleaseAsset(item,source) && item.releaseCheckSucceeded!==false && !isReleaseBlocked(item))) return false;
     installWatches.delete(source.id);
     downloading = source.id;
-    downloadPaused = false;
-    downloadCancelling = false;
+    downloadStatus = "idle";
     downloadProgress = null;
     sources = sources.map((item) =>
       item.id === source.id
@@ -2913,8 +2915,7 @@ const downloadStatusLabel = $derived(
       return false;
     } finally {
       downloading = null;
-      downloadPaused = false;
-      downloadCancelling = false;
+      downloadStatus = "idle";
       downloadProgress = null;
       const tracked=sources.find(item=>item.id===source.id);
       if(tracked)await maybeResumeApp(tracked);
@@ -2956,29 +2957,16 @@ const downloadStatusLabel = $derived(
     } finally { if(installWatches.get(source.id)===token)installWatches.delete(source.id); }
   }
 
-  async function pauseDownload(source: TrackedSource): Promise<void> {
-    if (downloadCancelling || downloadManager.getState(source.id).status !== "downloading") return;
-    await downloadManager.pause(source.id);
-    const state = downloadManager.getState(source.id);
-    downloadPaused = state.status === "paused";
-    if(state.error)showSnackbar(state.error,6000,"error");
-  }
-
-  async function resumeDownload(source: TrackedSource): Promise<void> {
-    if (downloadCancelling || downloadManager.getState(source.id).status !== "paused") return;
-    await downloadManager.resume(source.id);
-    const state = downloadManager.getState(source.id);
-    downloadPaused = state.status === "paused";
-    if(state.error)showSnackbar(state.error,6000,"error");
-  }
-
-  async function cancelDownload(source: TrackedSource): Promise<void> {
-    if (downloadCancelling || !["downloading", "paused"].includes(downloadManager.getState(source.id).status)) return;
-    downloadCancelling = true;
-    await downloadManager.cancel(source.id);
-    const state = downloadManager.getState(source.id);
-    downloadPaused = state.status === "paused";
-    if(state.error && state.status !== "idle" && state.status !== "cancelling"){downloadCancelling=false;showSnackbar(state.error,6000,"error");}
+  async function requestDownloadControl(source:TrackedSource,action:"pause"|"resume"|"cancel"):Promise<void>{
+    if(pageDisposed||downloading!==source.id)return;
+    const attempt=downloadManager.activeAttempt(source.id);
+    if(!attempt)return;
+    const before=downloadManager.getState(source.id).status;
+    if(action==="pause"?before!=="downloading":action==="resume"?before!=="paused":before!=="downloading"&&before!=="paused")return;
+    await downloadManager[action](source.id);
+    if(pageDisposed||downloading!==source.id||downloadManager.activeAttempt(source.id)!==attempt)return;
+    const state=downloadManager.getState(source.id);
+    if(state.error&&["downloading","paused"].includes(state.status))showSnackbar(state.error,6000,"error");
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
@@ -4046,15 +4034,15 @@ const downloadStatusLabel = $derived(
                   {/if}
                 </div>
               {/if}
-              {#if downloading === selectedSource.id && downloadProgress && downloadProgress.phase !== "installing" && downloadProgress.phase !== "opening"}
+              {#if downloading === selectedSource.id && ["downloading","paused","cancelling"].includes(downloadStatus)}
                 <div class="download-controls">
-                  {#if downloadPaused}
+                  {#if downloadStatus==="paused"}
                     <Button
                       class="detail-download"
                       variant="text"
                       type="button"
-                      onclick={() => resumeDownload(selectedSource)}
-                      disabled={uninstalling !== null || downloadCancelling}
+                      onclick={() => requestDownloadControl(selectedSource,"resume")}
+                      disabled={uninstalling !== null || downloadStatus==="cancelling"}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M8,19V5l11,7L8,19Zm2-7Zm0,3.35L15.25,12L10,8.65v6.7Z"/></svg>
                       {t("actions.resume")}
@@ -4064,8 +4052,8 @@ const downloadStatusLabel = $derived(
                       class="detail-download"
                       variant="text"
                       type="button"
-                      onclick={() => pauseDownload(selectedSource)}
-                      disabled={uninstalling !== null || downloadCancelling}
+                      onclick={() => requestDownloadControl(selectedSource,"pause")}
+                      disabled={uninstalling !== null || downloadStatus==="cancelling"}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M13,19V5h6V19H13ZM5,19V5h6V19H5Zm10-2h2V7H15V17ZM7,17H9V7H7V17ZM7,7V17V7Zm8,0V17V7Z"/></svg>
                       {t("actions.pause")}
@@ -4075,8 +4063,8 @@ const downloadStatusLabel = $derived(
                     class="detail-download"
                     variant="text"
                     type="button"
-                    onclick={() => cancelDownload(selectedSource)}
-                    disabled={uninstalling !== null || downloadCancelling}
+                    onclick={() => requestDownloadControl(selectedSource,"cancel")}
+                    disabled={uninstalling !== null || downloadStatus==="cancelling"}
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#b00020" aria-hidden="true"><path d="M8,8v8V8ZM6,18V6H18V18H6Zm2-2h8V8H8v8Z"/></svg>
                     {t("actions.cancel")}

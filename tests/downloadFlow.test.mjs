@@ -491,3 +491,21 @@ test("unexpected progress observer failure does not strand a source as busy",asy
  assert.equal(manager.getState(source.id).status,"error");
  fail=false;assert.equal((await manager.downloadAndOpen(source)).ok,true);
 });
+
+test("status dependency receives real phases and native progress belongs to the exact attempt",async()=>{
+ let nativeId,finish,started;const ready=new Promise(resolve=>{started=resolve;});
+ const states=[];
+ const manager=createDownloadManager({onStatusChange:(id,status)=>states.push([id,status]),invoke:async(command,args)=>{
+   if(command==="download_release_asset_resilient"){nativeId=args.downloadId;started();return new Promise(resolve=>{finish=resolve;});}
+   assert.fail(command);
+ },openPath:async()=>{}});
+ const work=manager.downloadAndOpen(source);await ready;
+ assert.equal(manager.acceptNativeProgress({downloadId:"old",phase:"downloading",received:5,total:10}),undefined);
+ assert.equal(manager.acceptNativeProgress({downloadId:nativeId,phase:"downloading",received:10,total:5}),undefined);
+ assert.equal(manager.acceptNativeProgress({downloadId:nativeId,phase:"downloading",received:10,total:null}),source.id);
+ finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+ assert.equal((await work).ok,true);
+ assert.equal(manager.getState(source.id).received,10);
+ assert.deepEqual(states.map(row=>row[1]),["downloading","installing","completed"]);
+ assert.equal(manager.acceptNativeProgress({downloadId:nativeId,phase:"downloading",received:2,total:null}),undefined);
+});

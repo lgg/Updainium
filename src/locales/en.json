@@ -829,7 +829,9 @@
     "manualCloseAction": "App closed — continue",
     "selfUpdateManual": "Updating Updainium itself stays manual: close Updainium before completing the installer.",
     "noAsset": "This app has no downloadable release asset.",
-    "cancelled": "Download cancelled"
+    "cancelled": "Download cancelled",
+    "paused": "Download paused",
+    "cancelling": "Cancelling download…"
   },
   "batch": {
     "app": "app",
