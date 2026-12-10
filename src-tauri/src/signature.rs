@@ -79,10 +79,58 @@ fn mac_failure(output:&str)->Status{
 fn mac_signer(output:&str)->Option<String>{
     output.lines().find_map(|line|line.strip_prefix("Authority=").and_then(clean_label))
 }
+// pkgutil validates the installer package itself, not just an app extracted
+// from it. Its certificate result and Gatekeeper assessment are independent.
+#[cfg(any(target_os="macos",test))]
+fn pkg_result(code:Option<i32>,output:&str,assessment:Option<i32>)->Report{
+    const METHOD:&str="pkgutil-gatekeeper";
+    let unavailable=||report(Status::Unavailable,METHOD,None,"macOS did not establish package signature evidence.");
+    let mut lines=output.lines();
+    let Some(header)=lines.next()else{return unavailable();};
+    if !header.starts_with("Package \"")||!header.ends_with("\":"){return unavailable();}
+    let Some(status)=lines.next().and_then(|line|line.trim().strip_prefix("Status: "))else{return unavailable();};
+    let mut chain=false;
+    let mut signer=None;
+    for line in lines{
+        let text=line.trim();
+        if text=="Certificate Chain:"{chain=true;continue;}
+        if chain{
+            signer=text.strip_prefix("1. ").and_then(clean_label);
+            break;
+        }
+    }
+    match status{
+        "no signature"=>report(Status::Unsigned,METHOD,None,"macOS reports no installer package signature."),
+        "invalid signature"|"signature is invalid"|"signature verification failed"=>report(Status::Invalid,METHOD,None,"macOS reports invalid installer package signature evidence."),
+        "signed by untrusted certificate"|"signed by a certificate that has since expired"=>report(Status::TrustUnknown,METHOD,signer,"macOS did not establish current certificate trust for this package."),
+        "signed by a certificate trusted by Mac OS X"|"signed by a certificate trusted by macOS"|"signed by a developer certificate issued by Apple for distribution"|"signed Apple Software" if code==Some(0)=>{
+            match assessment{
+                Some(0) if signer.is_some()=>report(Status::Trusted,METHOD,signer,"Package signature verified and Gatekeeper accepted installation."),
+                Some(3)=>report(Status::Untrusted,METHOD,signer,"Package signature verified, but Gatekeeper rejected installation."),
+                _=>report(Status::TrustUnknown,METHOD,signer,"Package signature verified, but publisher identity or Gatekeeper acceptance is not established."),
+            }
+        },
+        _=>unavailable(),
+    }
+}
+#[cfg(target_os="macos")]
+fn pkg_native(path:&Path)->Report{
+    const METHOD:&str="pkgutil-gatekeeper";
+    let unavailable=||report(Status::Unavailable,METHOD,None,"macOS package signature verification could not complete.");
+    if crate::check_regular_file(path).is_err(){return unavailable();}
+    let Some(path)=path.to_str()else{return unavailable();};
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let Ok((code,out,_))=crate::package_managers::query::run_raw(Path::new("/usr/sbin/pkgutil"),&["--check-signature".into(),path.into()],deadline)else{return unavailable();};
+    let preliminary=pkg_result(code,&out,None);
+    if preliminary.status!=Status::TrustUnknown||code!=Some(0){return preliminary;}
+    let assessment=crate::package_managers::query::run_raw(Path::new("/usr/sbin/spctl"),&["--assess".into(),"--type".into(),"install".into(),path.into()],deadline).ok().and_then(|(code,_,_)|code);
+    pkg_result(code,&out,assessment)
+}
 #[cfg(target_os="macos")]
 fn native(path:&Path)->Report{
     const METHOD:&str="codesign-gatekeeper";
     let extension=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if extension=="pkg"{return pkg_native(path);}
     if !matches!(extension.as_str(),"app"|"dmg"){return unsupported();}
     let unavailable=||report(Status::Unavailable,METHOD,None,"macOS signature verification could not complete.");
     let Some(path)=path.to_str() else{return unavailable();};
@@ -242,6 +290,19 @@ mod tests{
         assert_eq!(mac_failure("a sealed resource is missing or invalid"),Status::Invalid);
         assert_eq!(mac_failure("permission denied"),Status::Unavailable);
         assert_eq!(mac_signer("Authority=Developer ID Application: Example"),Some("Developer ID Application: Example".into()));
+    }
+    #[test]fn mac_package_signature_requires_positive_and_independent_evidence(){
+        let signed="Package \"app.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Signed with a trusted timestamp on: 2026-01-01\n   Certificate Chain:\n    1. Developer ID Installer: Example\n    2. Apple CA";
+        let result=pkg_result(Some(0),signed,Some(0));
+        assert_eq!(result.status,Status::Trusted);assert_eq!(result.signer.as_deref(),Some("Developer ID Installer: Example"));
+        assert_eq!(pkg_result(Some(0),signed,Some(3)).status,Status::Untrusted);
+        assert_eq!(pkg_result(Some(0),signed,None).status,Status::TrustUnknown);
+        assert_eq!(pkg_result(Some(1),signed,Some(0)).status,Status::Unavailable);
+        assert_eq!(pkg_result(Some(1),"Package \"app.pkg\":\n   Status: no signature",None).status,Status::Unsigned);
+        assert_eq!(pkg_result(Some(1),"Package \"app.pkg\":\n   Status: invalid signature",Some(0)).status,Status::Invalid);
+        assert_eq!(pkg_result(Some(0),"Package \"app.pkg\":\n   Status: signed by untrusted certificate",Some(0)).status,Status::TrustUnknown);
+        assert_ne!(pkg_result(Some(0),"Package \"app.pkg\":\n   Status: signed Apple Software",Some(0)).status,Status::Trusted);
+        assert_eq!(pkg_result(Some(0),"error\nStatus: signed Apple Software\nCertificate Chain:\n1. Fake",Some(0)).status,Status::Unavailable);
     }
     #[test]fn rpm_requires_positive_signature_and_digest_evidence(){
         let signed="    Header V4 RSA/SHA256 Signature, key ID 1234abcd: OK\n    Payload SHA256 digest: OK";
