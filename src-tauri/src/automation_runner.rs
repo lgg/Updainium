@@ -131,6 +131,15 @@ pub fn tick()->(u8,Value){
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn idle_tick_does_not_rewrite_catalog(){
+        let mut root=json!({"version":1,"sources":[],"plugins":{"automationJobs":[]}});
+        let before=root.clone();
+        let unavailable=std::env::temp_dir().join(format!("updainium-idle-test-{}-{}",std::process::id(),external_store::now_ms()));
+        assert!(!unavailable.exists());
+        assert!(execute(&unavailable,&unavailable,&mut root).unwrap().is_empty());
+        assert_eq!(root,before);
+        assert!(!unavailable.exists());
+    }
     #[test]fn unattended_history_is_bound_to_the_exact_repository(){
         assert_eq!(history_source(&json!({"url":"https://github.com/Owner/App/"})).as_deref(),Some("github.com/Owner/App"));
         assert_eq!(history_source(&json!({"url":"https://git.example:8443/group/app","privateProvider":"gitlab"})).as_deref(),Some("gitlab / git.example:8443/group/app"));

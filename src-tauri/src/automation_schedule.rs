@@ -79,13 +79,13 @@ pub(crate) fn plan_weekly_job(raw:Value,id:String,run_id:String,now:u64,manual:b
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn one_claim_per_slot_and_recovery(){
-        let now=Local::now();let ms=now.timestamp_millis() as u64;
+        let now=Local.with_ymd_and_hms(2026,1,7,12,0,0).single().unwrap();let ms=now.timestamp_millis() as u64;
         let mut job=Job{id:"j".into(),source_id:"a".into(),url:"https://github.com/a/b".into(),enabled:true,weekday:now.weekday().num_days_from_sunday(),hour:now.hour(),minute:now.minute(),missed:"skip".into(),install:false,created_at:ms-86_400_000,last_slot:None,last_run:None};
         assert!(claim(&mut job,"r",ms,false));assert!(!claim(&mut job,"r2",ms,false));
         recover(std::slice::from_mut(&mut job));assert_eq!(job.last_run.as_ref().unwrap().outcome,"interrupted");assert!(!claim(&mut job,"r3",ms,false));
     }
     #[test]fn deadline_selection_is_stable_and_prefers_expiring_slots(){
-        let now=Local::now();
+        let now=Local.with_ymd_and_hms(2026,1,7,12,0,0).single().unwrap();
         let ms=now.timestamp_millis() as u64;
         let short=Job{id:"short".into(),source_id:"s".into(),url:"https://github.com/a/b".into(),enabled:true,weekday:now.weekday().num_days_from_sunday(),hour:now.hour(),minute:now.minute(),missed:"skip".into(),install:false,created_at:ms-86_400_000,last_slot:None,last_run:None};
         let long=Job{id:"long".into(),source_id:"l".into(),missed:"within-day".into(),..short.clone()};
