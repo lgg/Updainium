@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {startupRows,canToggleStartup,startupFilterOptions,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
+import {startupRows,canToggleStartup,startupFilterOptions,startupSourceFilter,startupSourceUrl,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
 const base:StartupEntry={id:"app",adapter:"xdg",name:"App",scope:"user",kind:"application",trigger:"login",configured:"enabled",runtime:"unknown",canToggle:true,revision:"a".repeat(64)};
 test("startup rows keep scope and source and gate partial inventories",()=>{const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",entries:[base],complete:true},{adapter:"other",entries:[{...base,adapter:"other",scope:"system",kind:"service"}],complete:false}]};assert.equal(startupRows(inv,"all","").length,2);assert.equal(startupRows(inv,"service","system")[0].canToggle,false);assert.equal(canToggleStartup(startupRows(inv,"application","user")[0]),true);assert.equal(canToggleStartup(startupRows({...inv,cancelled:true},"application","")[0]),false);assert.equal(startupRows({...inv,contractVersion:2},"all","").length,0);});
 
@@ -43,4 +43,12 @@ test("a malformed row disables review for the whole adapter and stale trigger ca
  assert.throws(()=>replaceStartupEntry(inv,good,{...good,configured:"disabled"}));
  const current={...inv,adapters:[{...inv.adapters[0],entries:[good]}]};
  assert.throws(()=>replaceStartupEntry(current,{...good,trigger:"boot"},{...good,configured:"disabled"}));
+});
+
+test("tracked-app startup focus uses exact stable ID, not text matches",()=>{
+ const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[{...base,id:"first",trackedSourceId:"app-1"},{...base,id:"second",trackedSourceId:"app-10"},{...base,id:"app-1",name:"app-1"}]}]};
+ assert.deepEqual(startupRows(inv,"all","",{sourceId:"app-1"}).map(row=>row.id),["first"]);
+ assert.equal(startupSourceUrl("app-1"),"/startup?source=app-1");
+ for(const bad of ["../app","a/b","x?x=1",".hidden","constructor","",null])assert.equal(startupSourceFilter(bad),"");
+ assert.throws(()=>startupSourceUrl("../app"));
 });

@@ -2,13 +2,21 @@ export const startupContractVersion=1;
 export type StartupEntry={adapter:string;id:string;name:string;scope:string;kind:string;trigger:string;configured:string;runtime:string;target?:string|null;revision?:string|null;canToggle:boolean;canReview?:boolean;runtimeActions?:string[];limitation?:string|null;trackedSourceId?:string|null;trackedSourceName?:string|null};
 export type StartupAdapter={adapter:string;entries:StartupEntry[];complete:boolean;error?:string|null};
 export type StartupInventory={contractVersion:number;adapters:StartupAdapter[];cancelled:boolean};
-export type StartupFilters={adapter?:string;scope?:string;trigger?:string;configured?:string;runtime?:string;ownership?:"tracked"|"unmatched"|""};
+export type StartupFilters={adapter?:string;scope?:string;trigger?:string;configured?:string;runtime?:string;ownership?:"tracked"|"unmatched"|"";sourceId?:string};
 export const startupFilterFields=["adapter","scope","trigger","configured","runtime"] as const;
 export type StartupFilterField=typeof startupFilterFields[number];
 export function startupFilterOptions(rows:readonly StartupEntry[],field:StartupFilterField):string[]{
  return [...new Set(rows.map(row=>row[field]).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
 }
 const entryKey=(row:StartupEntry)=>JSON.stringify([row.adapter,row.id]);
+export function startupSourceFilter(raw:string|null):string{
+ return raw&&raw.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(raw)&&!["constructor","prototype","toString","toLocaleString","valueOf","hasOwnProperty","isPrototypeOf","propertyIsEnumerable"].includes(raw)?raw:"";
+}
+export function startupSourceUrl(id:string):string{
+ const valid=startupSourceFilter(id);
+ if(!valid)throw Error("Invalid tracked application identity.");
+ return "/startup?source="+encodeURIComponent(valid);
+}
 export function startupRows(inventory:StartupInventory|null,section:"all"|"application"|"service",query:string,filters:StartupFilters={}):StartupEntry[]{
  if(!inventory||inventory.contractVersion!==startupContractVersion)return [];
  const needle=query.trim().toLocaleLowerCase();
@@ -31,6 +39,7 @@ export function startupRows(inventory:StartupInventory|null,section:"all"|"appli
  return rows.filter(e=>(section==="all"||(section==="service"?e.kind!=="application":e.kind==="application"))&&
   startupFilterFields.every(field=>!filters[field]||filters[field]===e[field])&&
   (!filters.ownership||(filters.ownership==="tracked"?!!e.trackedSourceId:!e.trackedSourceId))&&
+  (!filters.sourceId||e.trackedSourceId===filters.sourceId)&&
   [e.name,e.id,e.adapter,e.scope,e.configured,e.runtime,e.trigger,e.target??"",e.trackedSourceId??"",e.trackedSourceName??""].some(v=>v.toLocaleLowerCase().includes(needle)));
 }
 /** XDG override creation/removal deliberately changes the effective scope.

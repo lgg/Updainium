@@ -1225,6 +1225,9 @@
   "startup": {
     "trackedApp": "Confirmed tracked application: {name}",
     "title": "Startup and services",
+    "viewForApp": "View associated startup entries",
+    "sourceFocus": "Showing exact associations for application {id}",
+    "clearSourceFocus": "Show all applications",
     "description": "Inspect native startup sources on demand. Startup configuration and observed runtime state are independent. Unsupported or incomplete sources are read-only.",
     "scan": "Detect startup entries",
     "filter": "Filter entries, scope, trigger or state",
