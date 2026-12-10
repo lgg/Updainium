@@ -1159,7 +1159,7 @@
   },
   "shortcuts": {
     "startupConfirm": "Apply {operation} to the local login entry at {path}? Creating or refreshing it permits this verified managed app to launch at login without a separate prompt.",
-    "startupHint": "Windows and Linux: explicit local login consent for this managed installation, without custom arguments or environment. Remove the entry to revoke consent. Windows native Startup approval is separate and may require Settings. External edits or a changed directory revoke the verified binding.",
+    "startupHint": "Explicit device-local login consent for a verified managed installation, without custom arguments or environment. Remove the entry to revoke consent. Windows and macOS native approval remains separate; on macOS, install Updainium in Applications first. External edits or a changed directory revoke the verified binding.",
     "title": "Managed shortcuts",
     "hint": "Create shortcuts to this catalog entry. Launchable applications use the existing confirmed launch action; other entries open their detail view. App relocation does not change the catalog ID. Existing unrelated shortcuts are never overwritten.",
     "location": "Shortcut location",

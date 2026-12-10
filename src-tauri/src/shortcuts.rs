@@ -140,7 +140,7 @@ fn xml_text(value:&str)->Result<String,String>{
     Ok(value.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"))
 }
 fn launch_agent_xml(id:&str,executable:&str)->Result<String,String>{
-    if !crate::external::valid_id(id)||!Path::new(executable).is_absolute(){return Err("Invalid managed startup identity or launcher.".into());}
+    if !crate::external::valid_id(id)||!executable.starts_with('/')||executable.split('/').any(|p|matches!(p,"."|"..")){return Err("Invalid managed startup identity or launcher.".into());}
     let executable=xml_text(executable)?;
     let id_xml=xml_text(id)?;
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array><string>{executable}</string><string>--internal-managed-startup</string><string>{id_xml}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",startup_label(id)))
@@ -231,7 +231,12 @@ fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<Shortcut
         (None,None)=>("absent",None,None),
         (Some(r),None) if r.path==path_text=>("missing",None,Some("Previously managed shortcut is absent.".into())),
         (Some(r),Some(d)) if r.path==path_text&&(r.digest==d||r.pending.as_deref()==Some(d.as_str()))=>{
-            ("owned",Some(d),if r.source_url!=url{Some("Catalog source changed; remove the previous shortcut before recreating it.".into())}else if location=="startup"&&r.pending.is_some(){Some("Interrupted startup entry commit; remove and recreate after review.".into())}else{None})
+            ("owned",Some(d),if r.source_url!=url{Some("Catalog source changed; remove the previous shortcut before recreating it.".into())}else if location=="startup"&&r.pending.is_some(){Some("Interrupted startup entry commit; remove and recreate after review.".into())}else if location=="startup"{
+                match source(app,id,url).and_then(|row|check_startup_binding(&r,&row)){
+                    Ok(_)=>None,
+                    Err(_)=>Some("Startup consent no longer matches this managed installation; remove and recreate after review.".into()),
+                }
+            }else{None})
         },
         _=>("conflict",None,Some("Unrecognized, moved or externally modified shortcut. No write or deletion is allowed.".into()))
     };Ok(ShortcutStatus{path:path_text,state:state.into(),revision,reason})

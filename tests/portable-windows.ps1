@@ -24,14 +24,14 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '') {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false) {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified } | ConvertTo-Json -Compress
     $old = $ErrorActionPreference
     $oldEncoding = $OutputEncoding
     $ErrorActionPreference = 'Continue'
@@ -62,6 +62,14 @@ try {
     $launchState = Run-Operation launch
     Assert (!$launchState.running -and @($launchState.processIds).Count -eq 0) 'Stopped app must not report a running process'
     Assert ((Get-Content (Join-Path $directory 'App.exe') -Raw) -eq 'version 1') 'Wrapper folder was not flattened'
+    $verified = Run-Operation launch '' '' $directory $false '' 'App.exe' '' 1 '' '' $true
+    Assert ($verified.version -eq 'v1') 'Unchanged startup package was rejected'
+    $exePath = Join-Path $directory 'App.exe'
+    $originalBytes = [IO.File]::ReadAllBytes($exePath)
+    try {
+        [IO.File]::WriteAllText($exePath, 'modified executable')
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+    } finally { [IO.File]::WriteAllBytes($exePath, $originalBytes) }
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
     $state = Run-Operation install $v2 'v2'
     Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'

@@ -7,13 +7,16 @@
  type Status={path:string;state:"absent"|"missing"|"owned"|"conflict";revision?:string|null;reason?:string|null};
  let {source,disabled,beforeAction}:{source:TrackedSource;disabled:boolean;beforeAction:()=>Promise<void>}=$props();
  let locations=$state<Location[]>([]),location=$state(""),status=$state<Status|null>(null),busy=$state(false),error=$state(""),loaded=$state(false);
+ function binding(){return JSON.stringify([source.id,source.url,source.portableDirectory,source.trackingOnly,source.packageIdentity,source.appIdentifier,source.launchArguments,source.launchEnvironment,location]);}
+ let inspected=$state("");
+ const current=$derived(status!==null&&inspected===binding());
  async function inspect(){
   if(disabled||busy)return;busy=true;status=null;error="";
-  try{await beforeAction();if(!loaded){locations=(await invoke<Location[]>("shortcut_locations")).filter(item=>item.id!=="startup"||!!source.portableDirectory&&!source.trackingOnly);loaded=true;location=locations[0]?.id??"";}if(location)status=await invoke<Status>("shortcut_status",{sourceId:source.id,sourceUrl:source.url,location});}catch(e){error=String(e);}finally{busy=false;}
+  try{await beforeAction();if(!loaded){locations=(await invoke<Location[]>("shortcut_locations")).filter(item=>item.id!=="startup"||!!source.portableDirectory&&!source.trackingOnly);loaded=true;location=locations[0]?.id??"";}if(location){const key=binding();const result=await invoke<Status>("shortcut_status",{sourceId:source.id,sourceUrl:source.url,location});if(key===binding()){status=result;inspected=key;}}}catch(e){error=String(e);}finally{busy=false;}
  }
  async function mutate(operation:string){
-  if(disabled||busy||!status)return;const before=status;const selected=location;busy=true;error="";
-  try{if(!await confirm(t(selected==="startup"?"shortcuts.startupConfirm":"shortcuts.confirm",{operation,path:before.path}),{title:t("shortcuts.title")}))return;await beforeAction();status=await invoke<Status>("shortcut_apply",{sourceId:source.id,sourceUrl:source.url,location:selected,operation,expectedRevision:before.revision??null});}
+  if(disabled||busy||!status||!current)return;const before=status;const selected=location;const key=binding();busy=true;error="";
+  try{if(!await confirm(t(selected==="startup"?"shortcuts.startupConfirm":"shortcuts.confirm",{operation,path:before.path}),{title:t("shortcuts.title")}))return;await beforeAction();if(key!==binding()){status=null;return;}const result=await invoke<Status>("shortcut_apply",{sourceId:source.id,sourceUrl:source.url,location:selected,operation,expectedRevision:before.revision??null});if(key===binding()){status=result;inspected=key;}}
   catch(e){error=String(e);status=null;}finally{busy=false;}
  }
 </script>
@@ -21,7 +24,7 @@
  <div class="actions">{#if loaded&&locations.length}<select bind:value={location} disabled={busy||disabled} aria-label={t("shortcuts.location")} onchange={()=>{status=null;}}>{#each locations as item}<option value={item.id}>{item.label}</option>{/each}</select>{/if}<button type="button" disabled={busy||disabled} onclick={inspect}>{t("shortcuts.inspect")}</button></div>
  {#if loaded&&!locations.length}<p>{t("shortcuts.unavailable")}</p>{/if}
  {#if location==="startup"}<p>{t("shortcuts.startupHint")}</p>{/if}
- {#if status}<p>{status.path}</p><p>{t("shortcuts.state."+status.state)} {status.reason??""}</p><div class="actions">{#if status.state==="absent"||status.state==="missing"}<button type="button" disabled={busy||disabled} onclick={()=>mutate("create")}>{t("shortcuts.create")}</button>{/if}{#if status.state==="owned"&&!status.reason}<button type="button" disabled={busy||disabled} onclick={()=>mutate("refresh")}>{t("shortcuts.refresh")}</button>{/if}{#if status.state==="owned"||status.state==="missing"}<button type="button" disabled={busy||disabled} onclick={()=>mutate("remove")}>{t("shortcuts.remove")}</button>{/if}</div>{/if}
+ {#if status&&current}<p>{status.path}</p><p>{t("shortcuts.state."+status.state)} {status.reason??""}</p><div class="actions">{#if status.state==="absent"||status.state==="missing"}<button type="button" disabled={busy||disabled} onclick={()=>mutate("create")}>{t("shortcuts.create")}</button>{/if}{#if status.state==="owned"&&!status.reason}<button type="button" disabled={busy||disabled} onclick={()=>mutate("refresh")}>{t("shortcuts.refresh")}</button>{/if}{#if status.state==="owned"||status.state==="missing"}<button type="button" disabled={busy||disabled} onclick={()=>mutate("remove")}>{t("shortcuts.remove")}</button>{/if}</div>{/if}
  {#if error}<p role="alert">{error}</p>{/if}
 </section>
 <style>.shortcut-card{padding:12px;border:1px solid var(--border);border-radius:10px;display:grid;gap:8px;overflow-wrap:anywhere}p{margin:0}.actions{display:flex;flex-wrap:wrap;gap:6px}button,select{font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}button:disabled{opacity:.5}</style>

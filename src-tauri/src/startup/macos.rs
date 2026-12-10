@@ -48,6 +48,9 @@ fn scan(ctx:&Context<'_>,adapter:&str,roots:Vec<(PathBuf,&str)>)->Result<(Vec<En
                 row.can_review=true;
                 row.limitation=Some("Review the exact user-owned definition and native domain before changing its explicit override.".into());
             }
+            if adapter=="macos-launchagents"&&scope=="user"&&label.starts_with("com.updainium.managed.")&&trigger=="load"{
+                row.kind="application".into();row.trigger="login".into();row.can_review=false;
+            }
             rows.push(row);
         }
     }Ok((rows,complete))
