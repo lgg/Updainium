@@ -6,7 +6,9 @@ fn parse(files:&str,units:&str,scope:&str)->(Vec<Entry>,bool){
     for line in units.lines().filter(|l|!l.trim().is_empty()){
         let parts:Vec<_>=line.split_whitespace().collect();
         if parts.len()<4{partial=true;continue;}
-        runtime.insert(parts[0],parts[2]);
+        if !clean(parts[0])||![".service",".timer",".socket",".path"].iter().any(|suffix|parts[0].ends_with(suffix)){partial=true;continue;}
+        if runtime.insert(parts[0],parts[2]).is_some(){partial=true;}
+        if runtime.len()>MAX_ROWS{return(vec![],false);}
     }
     let mut entries=Vec::new();
     for line in files.lines().filter(|l|!l.trim().is_empty()){
@@ -18,7 +20,7 @@ fn parse(files:&str,units:&str,scope:&str)->(Vec<Entry>,bool){
         entries.push(row);
         if entries.len()>=MAX_ROWS{return(entries,false);}
     }
-    for (id,state) in runtime{if clean(id){let kind=if id.ends_with(".service"){"service"}else{"activation"};entries.push(readonly(adapter,id,id,scope,kind,"native","unknown",state,"Runtime-only unit; configuration not confirmed."));}}
+    for (id,state) in runtime{if entries.len()>=MAX_ROWS{return(entries,false);}let kind=if id.ends_with(".service"){"service"}else{"activation"};entries.push(readonly(adapter,id,id,scope,kind,"native","unknown",state,"Runtime-only unit; configuration not confirmed."));}
     (entries,!partial)
 }
 fn scan(ctx:&Context<'_>,scope:&str)->Result<(Vec<Entry>,bool),String>{
@@ -155,3 +157,10 @@ pub fn runtime_action(ctx:&Context<'_>,id:&str,revision:&str,expected_runtime:&s
 #[cfg(test)]mod tests{use super::*;#[test]fn configuration_is_separate_from_runtime(){let (r,c)=parse("a.service disabled enabled\nb.service static -\nc.timer enabled enabled\n","a.service loaded active running A\nb.service loaded inactive dead B\n","user");assert!(c);assert_eq!((&r[0].configured[..],&r[0].runtime[..]),("disabled","active"));assert_eq!(r[1].configured,"static");assert_eq!(r[2].kind,"activation");assert!(r.iter().all(|e|!e.can_toggle));}}
 
 #[cfg(test)]mod review_tests{use super::*;#[test]fn only_single_user_session_target_is_eligible(){assert_eq!(install_target("[Unit]\nDescription=Test\n[Install]\nWantedBy=default.target\n").unwrap(),"default.target");for value in ["[Install]\nWantedBy=multi-user.target","[Install]\nWantedBy=default.target\nAlso=other.service","[Install]\nWantedBy=default.target graphical-session.target"]{assert!(install_target(value).is_err());}assert!(!unit_name("--help.service"));assert!(!unit_name("test@foo.service"));assert!(unit_name("my-app.service"));}}
+
+#[cfg(test)]
+#[test]
+fn runtime_inventory_duplicate_identity_and_invalid_type_are_partial(){
+ let (rows,complete)=parse("a.service enabled","a.service loaded active running\na.service loaded inactive dead\nother.target loaded active active","user");
+ assert!(!complete);assert_eq!(rows.len(),1);
+}

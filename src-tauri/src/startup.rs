@@ -87,7 +87,7 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
                 entries.retain(|e|e.adapter==a.id&&clean(&e.id)&&clean(&e.name)&&ids.insert(e.id.clone()));
                 let mut complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
                 entries.truncate(MAX_ROWS);
-                let mut error=None;
+                let mut error=if complete{None}else{Some("Startup evidence is incomplete, ambiguous or exceeds its bound.".into())};
                 if let (Some(app),Some(prefix))=(app.filter(|_|complete),a.association_prefix){
                     let candidates=entries.iter().filter(|row|row.scope=="user"&&row.id.starts_with(prefix)).map(|row|row.id.clone()).collect();
                     match crate::shortcuts::startup_associations(app,&candidates,||ctx.check()){
@@ -95,6 +95,8 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
                         Err(reason)=>{complete=false;error=Some(reason);}
                     }
                 }
+                complete=complete&&ctx.check().is_ok();
+                if !complete&&error.is_none(){error=Some("Startup observation exceeded its deadline or was cancelled.".into());}
                 for row in &mut entries{if !complete||a.toggle.is_none(){row.can_toggle=false;}if !complete||a.review.is_none(){row.can_review=false;}if !complete||a.runtime.is_none(){row.runtime_actions.clear();}}
                 AdapterResult{adapter:a.id.into(),entries,complete,error}
             },
@@ -102,12 +104,40 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
         };
         adapters.push(result);
     }
-    Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled:cancel.load(Ordering::Acquire)}
+    let cancelled=cancel.load(Ordering::Acquire);
+    if cancelled{for result in &mut adapters{result.complete=false;for row in &mut result.entries{row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();}}}
+    Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled}
+}
+fn unique_entry(rows:Vec<Entry>,adapter:&str,id:&str)->Result<Entry,String>{
+    let mut matched=rows.into_iter().filter(|row|row.id==id);
+    let row=matched.next().ok_or("Startup entry no longer exists.")?;
+    if matched.next().is_some()||row.adapter!=adapter{return Err("Startup identity is ambiguous; refresh and review again.".into());}
+    Ok(row)
+}
+async fn reviewed_worker(lease:Lease,work:impl FnOnce(&Context<'_>)->Result<Entry,String>+Send+'static,mutation:bool)->Result<Entry,String>{
+    let flag=lease.flag.clone();
+    let worker=tauri::async_runtime::spawn_blocking(move||{
+        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
+        let result=work(&ctx)?;
+        ctx.check().map_err(|_|if mutation{"Native operation requires reconciliation; scan again before retrying."}else{"Startup review expired; scan again."})?;
+        Ok(result)
+    });
+    match tokio::time::timeout(TIMEOUT+Duration::from_secs(2),worker).await{
+        Ok(result)=>result.map_err(|_|if mutation{"Native worker failed; scan again before retrying."}else{"Startup review worker failed."}.to_owned())?,
+        Err(_)=>{flag.store(true,Ordering::Release);Err(if mutation{"Native operation timed out; its outcome requires reconciliation. Previous worker must finish before retrying."}else{"Startup review timed out; previous worker must finish before retrying."}.into())}
+    }
 }
 #[tauri::command]
 pub async fn startup_inventory(app:tauri::AppHandle,request_id:String,include_diagnostics:Option<bool>)->Result<Inventory,String>{
+    let diagnostic=include_diagnostics.unwrap_or(false);
     let lease=Lease::acquire(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app),include_diagnostics.unwrap_or(false))).await.map_err(|_|"Startup inventory worker failed.".into())
+    let flag=lease.flag.clone();
+    let worker=tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app),diagnostic));
+    let timeout=TIMEOUT+Duration::from_secs(if diagnostic{17}else{2});
+    match tokio::time::timeout(timeout,worker).await{
+        Ok(result)=>result.map_err(|_|"Startup inventory worker failed.".into()),
+        Err(_)=>{flag.store(true,Ordering::Release);Err("Startup inventory timed out; the previous worker must finish before retrying.".into())}
+    }
 }
 #[tauri::command]
 pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
@@ -120,10 +150,7 @@ pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
     let review=a.review.ok_or("This startup source does not support additional review.")?;
     let lease=Lease::acquire("review".into())?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
-        review(&ctx,&id)
-    }).await.map_err(|_|"Startup review worker failed.".to_owned())?
+    reviewed_worker(lease,move|ctx|review(ctx,&id),false).await
 }
 #[tauri::command]
 pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
@@ -131,18 +158,20 @@ pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enable
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
     let toggle=a.toggle.ok_or("This startup source is read-only.")?;
     let lease=Lease::acquire("mutation".into())?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
+    reviewed_worker(lease,move|ctx|{
         if a.review.is_none(){
-            let (rows,complete)=(a.scan)(&ctx)?;
+            let (rows,complete)=(a.scan)(ctx)?;
             if !complete{return Err("Startup inventory is incomplete.".into());}
-            let row=rows.into_iter().find(|e|e.id==id).ok_or("Startup entry no longer exists.")?;
+            let row=unique_entry(rows,a.id,&id)?;
             if !row.can_toggle||row.revision.as_deref()!=Some(revision.as_str()){return Err("Startup entry changed; refresh and review again.".into());}
         }
         // Reviewed adapters re-read exact evidence inside their mutation function;
         // scanning twice would waste the bounded native operation time.
-        toggle(&ctx,&id,&revision,enabled)
-    }).await.map_err(|_|"Startup mutation worker failed.".to_owned())?
+        ctx.check()?;
+        let updated=toggle(ctx,&id,&revision,enabled)?;
+        if updated.adapter!=a.id||updated.id!=id||updated.configured!=if enabled{"enabled"}else{"disabled"}{return Err("Native configuration requires reconciliation.".into());}
+        Ok(updated)
+    },true).await
 }
 #[tauri::command]
 pub async fn startup_runtime_action(adapter:String,id:String,revision:String,expected_runtime:String,action:String)->Result<Entry,String>{
@@ -150,10 +179,7 @@ pub async fn startup_runtime_action(adapter:String,id:String,revision:String,exp
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported service source.")?;
     let run=a.runtime.ok_or("Runtime control is unavailable for this source.")?;
     let lease=Lease::acquire("runtime-action".into())?;
-    tauri::async_runtime::spawn_blocking(move||{
-        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
-        run(&ctx,&id,&revision,&expected_runtime,&action)
-    }).await.map_err(|_|"Service action worker failed.".to_owned())?
+    reviewed_worker(lease,move|ctx|run(ctx,&id,&revision,&expected_runtime,&action),true).await
 }
 #[tauri::command]
 pub async fn startup_open_native_settings()->Result<(),String>{
@@ -188,6 +214,12 @@ mod tests{
     use super::*;
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
         let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
+    }
+    #[test]fn exact_mutation_identity_rejects_duplicates_and_mismatched_adapter(){
+        let row=readonly("xdg","app.desktop","App","user","application","login","enabled","unknown","");
+        assert!(unique_entry(vec![row.clone(),row.clone()],"xdg","app.desktop").is_err());
+        assert!(unique_entry(vec![row.clone()],"systemd-user","app.desktop").is_err());
+        assert_eq!(unique_entry(vec![row.clone()],"xdg","app.desktop").unwrap(),row);
     }
     #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag,None,true);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }

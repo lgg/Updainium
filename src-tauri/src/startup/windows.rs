@@ -26,9 +26,11 @@ fn parse_rows(adapter:&str,raw:&str)->Result<(Vec<Entry>,bool),String>{
 }
 pub fn folders(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-startup-folder",r#"
 foreach($s in @('Startup','CommonStartup')){
-  $path=[Environment]::GetFolderPath($s); if(!$path){continue}
+  $path=[Environment]::GetFolderPath($s); if(!$path){@{partial=$true};continue}
   $scope=if($s -eq 'Startup'){'user'}else{'system'}
-  foreach($entry in @(Get-ChildItem -LiteralPath $path -File -Force | Select-Object -First 4096)){
+  $items=@(Get-ChildItem -LiteralPath $path -File -Force | Select-Object -First 4097)
+  if($items.Count -gt 4096){@{partial=$true}}
+  foreach($entry in @($items | Select-Object -First 4096)){
     if($entry.Name -ieq 'desktop.ini'){continue}
     @{id=$scope+'/'+$entry.Name;name=$entry.Name;scope=$scope;kind='application';trigger='login';configured='unknown';runtime='unknown'}
   }
@@ -44,7 +46,8 @@ foreach($h in @('CurrentUser','LocalMachine')){
       foreach($kind in @('Run','RunOnce')){
         $key=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\'+$kind)
         if(!$key){continue}
-        try{foreach($name in $key.GetValueNames()){
+        try{$names=@($key.GetValueNames());if($names.Count -gt 4096){@{partial=$true}}
+        foreach($name in @($names | Select-Object -First 4096)){
           if(!$name){continue}; $trigger=if($kind -eq 'RunOnce'){'login-once'}else{'login'}
           @{id=$scope+'/'+$view+'/'+$kind+'/'+$name;name=$name;scope=$scope;kind='application';trigger=$trigger;configured='unknown';runtime='unknown'}
         }}finally{$key.Dispose()}
@@ -116,8 +119,9 @@ if($null -ne $d.revision){
 Task-Row $task $true
 "#);
     let(rows,complete)=ps(ctx,"windows-tasks",&script)?;
+    if !complete||rows.len()!=1{return Err("Task evidence incomplete or ambiguous.".into());}
     let row=rows.into_iter().next().filter(|r|r.id==id&&r.can_toggle).ok_or("Task review did not return exact writable evidence.")?;
-    if !complete{return Err("Task evidence incomplete.".into());}Ok(row)
+    Ok(row)
 }
 pub fn review_task(ctx:&Context<'_>,id:&str)->Result<Entry,String>{task_action(ctx,id,None)}
 pub fn toggle_task(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{task_action(ctx,id,Some((revision,enabled)))}

@@ -348,7 +348,8 @@ fn native_size(row:&Value,evidence:&[crate::installed_inventory::SizeEvidence],b
 pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_files:bool)->Result<StorageInventory,String>{
     let lease=Lease::acquire(request_id.clone())?;
     let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-    tauri::async_runtime::spawn_blocking(move||{
+    let flag=lease.flag.clone();
+    let worker=tauri::async_runtime::spawn_blocking(move||{
         let mut rows=settings(&dir)?;
         // Managed roots take priority over potentially overlapping native metadata.
         rows.sort_by_key(|r|!r["portableDirectory"].is_string());
@@ -371,7 +372,11 @@ pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_fil
         let cancelled=lease.flag.load(Ordering::Acquire);
         let complete=!cancelled&&budget.check().is_ok()&&apps.len()==count&&apps.iter().all(|a|a.error.is_none()&&a.managed.as_ref().is_none_or(|s|s.complete)&&a.rollback.as_ref().is_none_or(|s|s.complete)&&a.native_measured.as_ref().is_none_or(|s|s.complete)&&a.integrity.as_ref().is_none_or(|s|s.complete));
         Ok(StorageInventory{apps,cancelled,complete})
-    }).await.map_err(|_|"Storage worker failed.".to_owned())?
+    });
+    match tokio::time::timeout(TIMEOUT+Duration::from_secs(2),worker).await{
+        Ok(result)=>result.map_err(|_|"Storage worker failed.".to_owned())?,
+        Err(_)=>{flag.store(true,Ordering::Release);Err("Storage scan timed out; the previous worker must finish before retrying.".into())}
+    }
 }
 #[tauri::command]
 pub fn cancel_storage_inventory(request_id:String)->Result<bool,String>{

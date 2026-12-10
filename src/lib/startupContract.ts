@@ -12,16 +12,20 @@ const entryKey=(row:StartupEntry)=>JSON.stringify([row.adapter,row.id]);
 export function startupRows(inventory:StartupInventory|null,section:"all"|"application"|"service",query:string,filters:StartupFilters={}):StartupEntry[]{
  if(!inventory||inventory.contractVersion!==startupContractVersion)return [];
  const needle=query.trim().toLocaleLowerCase();
- const counts=new Map<string,number>(),adapters=new Map<string,number>();
+ const counts=new Map<string,number>(),adapters=new Map<string,number>(),invalidAdapters=new Set<string>();
  for(const adapter of inventory.adapters){
   adapters.set(adapter.adapter,(adapters.get(adapter.adapter)??0)+1);
-  for(const row of adapter.entries)counts.set(entryKey(row),(counts.get(entryKey(row))??0)+1);
+  for(const row of adapter.entries){
+   if(row.adapter!==adapter.adapter)invalidAdapters.add(adapter.adapter);
+   const key=entryKey(row);const count=(counts.get(key)??0)+1;counts.set(key,count);
+   if(count>1)invalidAdapters.add(adapter.adapter);
+  }
  }
  const rows:StartupEntry[]=[];
  for(const adapter of inventory.adapters)for(const row of adapter.entries){
   // Do not select an arbitrary duplicate or use contradictory source identity.
   if(row.adapter!==adapter.adapter||counts.get(entryKey(row))!==1)continue;
-  const reviewable=adapter.complete&&!inventory.cancelled&&adapters.get(adapter.adapter)===1;
+  const reviewable=adapter.complete&&!inventory.cancelled&&adapters.get(adapter.adapter)===1&&!invalidAdapters.has(adapter.adapter);
   rows.push({...row,canToggle:row.canToggle&&reviewable,canReview:row.canReview&&reviewable,runtimeActions:reviewable?(row.runtimeActions??[]).filter(v=>["start","stop","restart"].includes(v)):[]});
  }
  return rows.filter(e=>(section==="all"||(section==="service"?e.kind!=="application":e.kind==="application"))&&
@@ -38,8 +42,11 @@ export function replaceStartupEntry(inventory:StartupInventory,reviewed:StartupE
  if(updated.adapter!==reviewed.adapter||updated.id!==reviewed.id||updated.kind!==reviewed.kind||updated.scope!==reviewed.scope&&!xdgOverride)throw Error("Startup entry identity changed; scan again.");
  const matchingAdapters=inventory.adapters.filter(a=>a.adapter===reviewed.adapter);
  const matches=matchingAdapters.flatMap(a=>a.entries.filter(row=>row.adapter===reviewed.adapter&&row.id===reviewed.id));
- if(matches.length!==1||matches[0].revision!==reviewed.revision||matches[0].configured!==reviewed.configured||matches[0].runtime!==reviewed.runtime||
+ const identities=new Set(matchingAdapters[0]?.entries.map(entryKey));
+ if(matchingAdapters.some(a=>a.entries.some(row=>row.adapter!==a.adapter))||identities.size!==matchingAdapters[0]?.entries.length)throw Error("Startup adapter evidence is ambiguous; scan again.");
+ if(matches.length!==1||matches[0].revision!==reviewed.revision||matches[0].configured!==reviewed.configured||matches[0].runtime!==reviewed.runtime||matches[0].scope!==reviewed.scope||matches[0].kind!==reviewed.kind||matches[0].trigger!==reviewed.trigger||
   inventory.cancelled||matchingAdapters.length!==1||!matchingAdapters[0].complete)throw Error("Startup review is no longer current; scan again.");
+ // The adapter response is a new observation, not evidence that an old catalog association still holds.
  return {...inventory,adapters:inventory.adapters.map(a=>a.adapter===reviewed.adapter?{...a,entries:a.entries.map(row=>row.id===reviewed.id?updated:row)}:a)};
 }
 export function canToggleStartup(row:StartupEntry):boolean{return row.canToggle&&!!row.revision&&/^[a-f0-9]{64}$/i.test(row.revision)&&["enabled","disabled"].includes(row.configured);}

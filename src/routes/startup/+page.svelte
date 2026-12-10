@@ -27,7 +27,7 @@
  onDestroy(()=>{disposed=true;void cancel();});
  async function review(row:StartupEntry){
   if(request||mutating||!row.canReview)return;mutating=true;error="";
-  try{const updated=await invoke<StartupEntry>("startup_review_entry",{adapter:row.adapter,id:row.id});if(!disposed&&result)result=replaceStartupEntry(result,row,updated);}
+  try{const updated=await invoke<StartupEntry>("startup_review_entry",{adapter:row.adapter,id:row.id});if(!disposed&&result){if(!updated.canToggle&&!updated.runtimeActions?.length)throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}}
   catch(e){if(!disposed){error=String(e);result=null;}}finally{mutating=false;}
  }
  async function runtimeAction(row:StartupEntry,action:string){
@@ -37,7 +37,7 @@
    if(!await confirm(t("startup.runtimeConfirm",{name:row.name,action:t("startup.runtimeActions."+action)}),{title:t("startup.title")}))return;
    if(disposed)return;
    const updated=await invoke<StartupEntry>("startup_runtime_action",{adapter:row.adapter,id:row.id,revision:row.revision,expectedRuntime:row.runtime,action});
-   if(!disposed&&result)result=replaceStartupEntry(result,row,updated);
+   if(!disposed&&result){if(updated.configured!==row.configured||updated.runtime!==(action==="stop"?"inactive":"active"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}
   }catch(e){if(!disposed){error=String(e);result=null;}}
   finally{mutating=false;}
  }
@@ -48,7 +48,7 @@
    if(!await confirm(t("startup.confirm",{name:row.name,from:row.configured,to:enabled?"enabled":"disabled"}),{title:t("startup.title")}))return;
    if(disposed)return;
    const updated=await invoke<StartupEntry>("startup_set_enabled",{adapter:row.adapter,id:row.id,revision:row.revision,enabled});
-   if(!disposed&&result)result=replaceStartupEntry(result,row,updated,true);
+   if(!disposed&&result){if(updated.configured!==(enabled?"enabled":"disabled"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated,true);}
   }catch(e){if(!disposed){error=String(e);result=null;}}
   finally{mutating=false;}
  }

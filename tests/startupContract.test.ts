@@ -35,3 +35,12 @@ test("startup response preserves reviewed identity except explicit XDG override 
  assert.equal(disabled.adapters[0].entries[0].scope,"user");
  assert.equal(replaceStartupEntry(disabled,updated,system,true).adapters[0].entries[0].scope,"system");
 });
+
+test("a malformed row disables review for the whole adapter and stale trigger cannot mutate",()=>{
+ const good={...base,id:"good"};
+ const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[good,{...base},{...base}]}]};
+ assert.equal(canToggleStartup(startupRows(inv,"all","")[0]),false);
+ assert.throws(()=>replaceStartupEntry(inv,good,{...good,configured:"disabled"}));
+ const current={...inv,adapters:[{...inv.adapters[0],entries:[good]}]};
+ assert.throws(()=>replaceStartupEntry(current,{...good,trigger:"boot"},{...good,configured:"disabled"}));
+});
