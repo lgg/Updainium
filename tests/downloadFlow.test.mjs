@@ -439,7 +439,7 @@ test("overlapping controls execute in order and failed pause cannot undo a later
  const ready=new Promise(resolve=>{started=resolve;}),paused=new Promise(resolve=>{enteredPause=resolve;});
  const calls=[];
  const manager=createDownloadManager({invoke:async(command,args)=>{
-   calls.push([command,args.downloadId]);
+   calls.push([command,args.downloadId,args.sequence]);
    if(command==="download_release_asset_resilient"){started();return new Promise(resolve=>{finish=resolve;});}
    if(command==="pause_download"){enteredPause();return new Promise((_,reject)=>{releasePause=()=>reject(Error("late pause failure"));});}
    if(command==="cancel_download")return true;
@@ -455,6 +455,7 @@ test("overlapping controls execute in order and failed pause cannot undo a later
  await Promise.all([pause,cancel]);
  assert.equal(manager.getState(source.id).status,"cancelling");
  assert.deepEqual(calls.map(row=>row[0]),["download_release_asset_resilient","pause_download","download_control_state","cancel_download"]);assert.ok(calls.every(row=>row[1]===calls[0][1]));assert.notEqual(calls[0][1],source.id);
+ assert.deepEqual(calls.map(row=>row[2]),[undefined,1,1,2]);
  finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
  assert.equal((await work).ok,false);
  assert.equal(manager.nativeProgressSource(calls[0][1]),undefined);

@@ -1,15 +1,22 @@
 export type TransferStatus="idle"|"downloading"|"paused"|"cancelling"|"control-unknown"|"installing"|"completed"|"error";
 export type TransferAction="pause"|"resume"|"cancel";
 export type NativeTransferState="running"|"paused"|"cancelled"|"missing";
-export type TransferAttempt={nativeId:string;transferring:boolean;uncertain?:TransferAction};
+export type TransferAttempt={nativeId:string;transferring:boolean;sequence:number;uncertain?:TransferAction};
 type Dependencies={
   status:(id:string)=>TransferStatus;
   update:(id:string,status:TransferStatus,error?:string)=>void;
-  invoke:(action:TransferAction,nativeId:string)=>Promise<boolean>;
-  observe:(nativeId:string)=>Promise<NativeTransferState>;
+  invoke:(action:TransferAction,nativeId:string,sequence:number)=>Promise<boolean>;
+  observe:(nativeId:string,sequence:number)=>Promise<NativeTransferState>;
+  timeoutMs?:number;
   cancelled:(id:string)=>boolean;
   delay?:(ms:number)=>Promise<void>;
 };
+
+function bounded<T>(call:()=>Promise<T>,ms:number):Promise<T>{
+  let timer:ReturnType<typeof setTimeout>;
+  const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("Native download control response timed out.")),Math.max(1,ms));});
+  return Promise.race([Promise.resolve().then(call),timeout]).finally(()=>clearTimeout(timer));
+}
 
 /** Per-attempt native identity and serialized control acknowledgements.
  * A frontend-only phase never sends an IPC to an unregistered transfer. */
@@ -24,7 +31,7 @@ export class TransferControls {
   }
   begin(id:string,nativeId:string):TransferAttempt{
     if(this.attempts.has(id))throw Error("Transfer attempt already active.");
-    const attempt={nativeId,transferring:false};
+    const attempt={nativeId,transferring:false,sequence:0};
     this.attempts.set(id,attempt);
     return attempt;
   }
@@ -82,11 +89,16 @@ export class TransferControls {
       const previous=this.deps.status(id);
       if(previous!=="control-unknown"&&(action==="pause"?previous!=="downloading":action==="resume"?previous!=="paused":previous!=="downloading"&&previous!=="paused"))return;
       const next=action==="pause"?"paused":action==="resume"?"downloading":"cancelling";
+      const sequence=++attempt.sequence;
+      const timeout=Math.max(1,this.deps.timeoutMs??3000);
+      const deadline=Date.now()+timeout;
       attempt.uncertain=undefined;
       this.deps.update(id,next);
       try{
         for(let retry=0;attempt.transferring&&current();retry++){
-          const accepted=await this.deps.invoke(action,attempt.nativeId);
+          const remaining=deadline-Date.now();
+          if(remaining<=0)throw Error("Native download control response timed out.");
+          const accepted=await bounded(()=>this.deps.invoke(action,attempt.nativeId,sequence),remaining);
           if(accepted!==false||!attempt.transferring||!current())return;
           if(retry>=39){
             // A negative acknowledgement is not proof of the previous state
@@ -103,7 +115,9 @@ export class TransferControls {
         if(!attempt.transferring)return; // The requested intent is now local.
         attempt.uncertain=action;
         let observed:NativeTransferState|undefined;
-        try{observed=await this.deps.observe(attempt.nativeId);}catch{/* An uncertain acknowledgement cannot grant mutation consent. */}
+        // Native read-back fences this exact sequence: an outstanding older
+        // command can no longer mutate after a successful observation.
+        try{observed=await bounded(()=>this.deps.observe(attempt.nativeId,sequence),timeout);}catch{/* An uncertain acknowledgement cannot grant mutation consent. */}
         if(!current()||!attempt.transferring)return;
         if(observed==="running"||observed==="paused"||observed==="cancelled"){
           attempt.uncertain=undefined;

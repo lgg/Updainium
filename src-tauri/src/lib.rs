@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     path::Path,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::Arc,
     time::Duration,
 };
@@ -109,6 +109,7 @@ struct DownloadProgress {
 struct DownloadControl {
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    sequence:Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -1369,50 +1370,32 @@ fn write_download_meta_file(path:&Path,meta:&DownloadMeta)->Result<(),String>{
     result
 }
 
-#[tauri::command]
-async fn cancel_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
-    let state = app.state::<DownloadsState>();
-    let downloads = state.downloads.lock().await;
-    if let Some(control) = downloads.get(&download_id) {
-        control.cancelled.store(true, Ordering::SeqCst);
-        control.paused.store(false, Ordering::SeqCst);
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-#[tauri::command]
-async fn pause_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
-    let state = app.state::<DownloadsState>();
-    let downloads = state.downloads.lock().await;
-    if let Some(control) = downloads.get(&download_id) {
-        if control.cancelled.load(Ordering::SeqCst){return Ok(false);}
-        control.paused.store(true, Ordering::SeqCst);
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-#[tauri::command]
-async fn download_control_state(app:tauri::AppHandle,download_id:String)->Result<&'static str,String>{
+// All sequenced state changes and read-back fences run under the registry lock.
+async fn set_download_control(app:&tauri::AppHandle,id:&str,sequence:Option<u64>,action:download_control::ControlAction)->Result<bool,String>{
     let state=app.state::<DownloadsState>();
     let downloads=state.downloads.lock().await;
-    Ok(match downloads.get(&download_id){
-        Some(control) if control.cancelled.load(Ordering::SeqCst)=>"cancelled",
-        Some(control) if control.paused.load(Ordering::SeqCst)=>"paused",
-        Some(_)=>"running",None=>"missing",
-    })
+    if let Some(control)=downloads.get(id){control.apply(sequence,action)}else{Ok(false)}
 }
 #[tauri::command]
-async fn resume_download(app: tauri::AppHandle, download_id: String) -> Result<bool, String> {
-    let state = app.state::<DownloadsState>();
-    let downloads = state.downloads.lock().await;
-    if let Some(control) = downloads.get(&download_id) {
-        if control.cancelled.load(Ordering::SeqCst){return Ok(false);}
-        control.paused.store(false, Ordering::SeqCst);
-        return Ok(true);
-    }
-    Ok(false)
+async fn cancel_download(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<bool,String>{
+    set_download_control(&app,&download_id,sequence,download_control::ControlAction::Cancel).await
+}
+#[tauri::command]
+async fn pause_download(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<bool,String>{
+    set_download_control(&app,&download_id,sequence,download_control::ControlAction::Pause).await
+}
+#[tauri::command]
+async fn resume_download(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<bool,String>{
+    set_download_control(&app,&download_id,sequence,download_control::ControlAction::Resume).await
+}
+#[tauri::command]
+async fn download_control_state(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<&'static str,String>{
+    let state=app.state::<DownloadsState>();
+    let downloads=state.downloads.lock().await;
+    if let Some(control)=downloads.get(&download_id){
+        control.fence(sequence)?;
+        Ok(control.observed())
+    }else{Ok("missing")}
 }
 
 #[tauri::command]
@@ -1447,6 +1430,7 @@ async fn download_release_asset_resilient(
         let new_control = DownloadControl {
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+            sequence:Arc::new(AtomicU64::new(0)),
         };
         downloads.clear();
         downloads.insert(download_id.clone(), new_control.clone());

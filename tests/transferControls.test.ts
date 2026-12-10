@@ -6,9 +6,9 @@ function deferred<T>(){
   const promise=new Promise<T>((a,b)=>{resolve=a;reject=b;});
   return {promise,resolve,reject};
 }
-function fixture(invoke:(action:TransferAction,id:string)=>Promise<boolean>,observe:()=>Promise<NativeTransferState>=async()=>"running"){
+function fixture(invoke:(action:TransferAction,id:string,sequence:number)=>Promise<boolean>,observe:(id:string,sequence:number)=>Promise<NativeTransferState>=async()=>"running",timeoutMs?:number){
   let status:TransferStatus="downloading",error:string|undefined;
-  const controls=new TransferControls({status:()=>status,update:(_id,next,detail)=>{status=next;error=detail;},invoke,observe,cancelled:()=>status==="cancelling",delay:async()=>{}});
+  const controls=new TransferControls({status:()=>status,update:(_id,next,detail)=>{status=next;error=detail;},invoke,observe,timeoutMs,cancelled:()=>status==="cancelling",delay:async()=>{}});
   return {controls,get status(){return status;},get error(){return error;},reset:()=>{status="downloading";error=undefined;}};
 }
 test("preflight and inactive controls never send native IPC",async()=>{
@@ -109,4 +109,25 @@ test("a replacement control can resolve an uncertain state",async()=>{
  fail=false;await f.controls.request("app","resume");assert.equal(f.status,"downloading");
  f.controls.endTransfer("app",a);
  assert.equal(await f.controls.seal("app"),true);
+});
+
+test("a hung control response is bounded and subsequent intent receives a newer native sequence",async()=>{
+ const late=deferred<boolean>();
+ const sent:number[]=[],fenced:number[]=[];
+ const f=fixture(async(action,_id,seq)=>{sent.push(seq);return action==="pause"?late.promise:true;},async(_id,seq)=>{fenced.push(seq);return "running";},20);
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ await f.controls.request("app","pause");
+ assert.equal(f.status,"downloading");assert.match(f.error??"",/timed out/);
+ await f.controls.request("app","cancel");
+ assert.equal(f.status,"cancelling");
+ late.resolve(true);await Promise.resolve();
+ assert.equal(f.status,"cancelling");assert.deepEqual(sent,[1,2]);assert.deepEqual(fenced,[1]);
+});
+test("hung control and readback cannot strand the mutation gate after native completion",async()=>{
+ const never=()=>new Promise<never>(()=>{});
+ const f=fixture(never,never,15);
+ const a=f.controls.begin("app","native-a");a.transferring=true;
+ await f.controls.request("app","cancel");assert.equal(f.status,"control-unknown");
+ f.controls.endTransfer("app",a);
+ assert.equal(await f.controls.seal("app"),false);
 });

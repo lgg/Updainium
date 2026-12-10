@@ -4,6 +4,39 @@ use futures_util::future::{select,Either};
 use sha2::{Digest,Sha256};
 use std::{fs,future::Future,io::{Read,Seek,SeekFrom},path::Path,sync::atomic::Ordering,time::Duration};
 
+#[derive(Clone,Copy)]
+pub(super) enum ControlAction{Pause,Resume,Cancel}
+impl DownloadControl{
+    fn checked_sequence(value:u64)->Result<u64,String>{
+        if value==0||value>9_007_199_254_740_991{return Err("Invalid download control sequence.".into());}Ok(value)
+    }
+    pub(super) fn observed(&self)->&'static str{
+        if self.cancelled.load(Ordering::SeqCst){"cancelled"}else if self.paused.load(Ordering::SeqCst){"paused"}else{"running"}
+    }
+    // Callers hold the same registry mutex for both methods. A successful
+    // readback retires a delayed command even if it has not started yet.
+    pub(super) fn fence(&self,sequence:Option<u64>)->Result<(),String>{
+        if let Some(sequence)=sequence{self.sequence.fetch_max(Self::checked_sequence(sequence)?,Ordering::SeqCst);}
+        Ok(())
+    }
+    pub(super) fn apply(&self,sequence:Option<u64>,action:ControlAction)->Result<bool,String>{
+        let current=self.sequence.load(Ordering::SeqCst);
+        let desired=match action{ControlAction::Pause=>"paused",ControlAction::Resume=>"running",ControlAction::Cancel=>"cancelled"};
+        if let Some(sequence)=sequence{
+            let sequence=Self::checked_sequence(sequence)?;
+            if sequence<=current{return Ok(sequence==current&&self.observed()==desired);}
+            self.sequence.store(sequence,Ordering::SeqCst);
+        }else if current!=0{return Ok(false);}
+        if self.observed()=="cancelled"{return Ok(matches!(action,ControlAction::Cancel));}
+        match action{
+            ControlAction::Pause=>self.paused.store(true,Ordering::SeqCst),
+            ControlAction::Resume=>self.paused.store(false,Ordering::SeqCst),
+            ControlAction::Cancel=>{self.cancelled.store(true,Ordering::SeqCst);self.paused.store(false,Ordering::SeqCst);}
+        }
+        Ok(true)
+    }
+}
+
 pub(super) async fn transfer_or_cancel<T>(control:&DownloadControl,future:impl Future<Output=T>)->Option<T>{
     if control.cancelled.load(Ordering::SeqCst){return None;}
     let cancelled=async{while !control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(100)).await;}};
@@ -147,8 +180,25 @@ fn resume_range_checks_full_response_bounds(){
 #[cfg(test)]
 mod tests{
     use super::*;
-    use std::{fs,sync::{Arc,atomic::AtomicBool}};
-    fn control()->DownloadControl{DownloadControl{cancelled:Arc::new(AtomicBool::new(false)),paused:Arc::new(AtomicBool::new(false))}}
+    use std::{fs,sync::{Arc,atomic::{AtomicBool,AtomicU64}}};
+    fn control()->DownloadControl{DownloadControl{cancelled:Arc::new(AtomicBool::new(false)),paused:Arc::new(AtomicBool::new(false)),sequence:Arc::new(AtomicU64::new(0))}}
+    #[test]
+    fn readback_fence_prevents_delayed_commands_from_mutating(){
+        let c=control();
+        assert!(c.apply(None,ControlAction::Pause).unwrap());
+        assert!(c.apply(Some(1),ControlAction::Resume).unwrap());
+        c.fence(Some(2)).unwrap();
+        assert!(!c.apply(Some(2),ControlAction::Pause).unwrap());
+        assert!(!c.apply(Some(1),ControlAction::Pause).unwrap());
+        assert!(!c.apply(None,ControlAction::Pause).unwrap());
+        assert_eq!(c.observed(),"running");
+        assert!(c.apply(Some(3),ControlAction::Cancel).unwrap());
+        assert!(c.apply(Some(3),ControlAction::Cancel).unwrap());
+        assert!(!c.apply(Some(4),ControlAction::Resume).unwrap());
+        assert_eq!(c.observed(),"cancelled");
+        assert!(c.apply(Some(0),ControlAction::Resume).is_err());
+        assert!(c.fence(Some(u64::MAX)).is_err());
+    }
     #[test]
     fn controlled_hash_requires_exact_length_and_honors_cancel(){
         let dir=std::env::temp_dir().join(format!("updainium-controlled-hash-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

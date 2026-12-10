@@ -63,8 +63,8 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   const controls=new TransferControls({
     status:id=>getState(id).status,
     update:(id,status,error)=>setState(id,{status,error}),
-    invoke:(action,nativeId)=>dependencies.invoke<boolean>(action+"_download",{downloadId:nativeId}),
-    observe:nativeId=>dependencies.invoke<NativeTransferState>("download_control_state",{downloadId:nativeId}),
+    invoke:(action,nativeId,sequence)=>dependencies.invoke<boolean>(action+"_download",{downloadId:nativeId,sequence}),
+    observe:(nativeId,sequence)=>dependencies.invoke<NativeTransferState>("download_control_state",{downloadId:nativeId,sequence}),
     cancelled:id=>cancellationRequested(id),
   });
   const listeners = new Set<(downloadId: string, status: DownloadStatus) => void>();
