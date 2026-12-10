@@ -71,5 +71,8 @@ pub(crate) fn equivalent(a:&str,b:&str)->bool{
 
 pub(crate) fn timestamp_ms(value:&str)->Option<u64>{
     if let Ok(date)=chrono::DateTime::parse_from_rfc3339(value){return u64::try_from(date.timestamp_millis()).ok();}
+    if let Ok(date)=chrono::NaiveDate::parse_from_str(value,"%Y-%m-%d"){
+        return u64::try_from(date.and_hms_opt(0,0,0)?.and_utc().timestamp_millis()).ok();
+    }
     httpdate::parse_http_date(value).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis().try_into().ok()
 }
