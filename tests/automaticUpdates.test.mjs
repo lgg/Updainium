@@ -9,3 +9,5 @@ test("shared native/GUI numeric gate fixture",async()=>{
  const cases=JSON.parse(readFileSync(new URL("./fixtures/numeric-version-gate.json",import.meta.url),"utf8"));
  for(const [from,to,allowed] of cases)assert.equal(sameMajorUpgrade(from,to),allowed,`${from} -> ${to}`);
 });
+
+test("numeric automation does not accept trailing newline",()=>{assert.equal(sameMajorUpgrade("1.2\n","1.3"),false);assert.equal(sameMajorUpgrade("1.2","1.3\n"),false);});

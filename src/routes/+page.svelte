@@ -15,7 +15,7 @@
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import { comparableInstalledVersion, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
+  import { comparableInstalledVersion, compareVersions, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { collectReleaseObservation, selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
@@ -1433,7 +1433,7 @@ const downloadStatusLabel = $derived(
   }
 
   function releaseSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity, source.portableDirectory, source.assetExtension,
+    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity, source.portableDirectory, source.portableExecutable, source.assetExtension,
       source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
       source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource,source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
   }
@@ -2316,6 +2316,13 @@ const downloadStatusLabel = $derived(
     return catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
+  function needsManualVersionReview(source:TrackedSource):boolean{
+    if(source.packageIdentity||source.trackingOnly||isSelfPortable(source)||!source.version||source.releaseCheckSucceeded!==true||isReleaseBlocked(source)||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
+    const installed=installedVersionForComparison(source);
+    if(!installed||versionsEqual(installed,source.version))return false;
+    const normalized=comparableInstalledVersion(source,installed);
+    return !normalized||Number.isNaN(compareVersions(normalized,source.normalizedVersion??source.version));
+  }
   function installActionLabel(source: TrackedSource): string {
     if(source.trackingOnly)return t("actions.downloadAsset");
     if (uninstalling === source.id) return t("installAction.uninstalling");
@@ -2324,6 +2331,7 @@ const downloadStatusLabel = $derived(
     if (source.portableDirectory && installedVersions[source.id] === undefined && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
     if (downloading === source.id) return hasUpdate(source) ? t("installAction.updating") : t("installAction.installing");
+    if(needsManualVersionReview(source))return t("history.reviewUnknown");
     if (installedCheckErrors.includes(source.id)) {
       if (hasUpdate(source)) return t("actions.update");
       return isInstalled(source) ? t("actions.uninstall") : t("actions.install");
@@ -2343,7 +2351,7 @@ const downloadStatusLabel = $derived(
     if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)))return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return canRepairPortable(source)||hasUpdate(source);
-    return !(isInstalled(source) && !hasUpdate(source));
+    return !(isInstalled(source) && !hasUpdate(source) && !needsManualVersionReview(source));
   }
 
   function canUninstall(source: TrackedSource): boolean {
@@ -2362,6 +2370,8 @@ const downloadStatusLabel = $derived(
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) {
       if(canRepairPortable(source))await repairPortable(source);
       else if(hasUpdate(source)&&canInstallOrUpdate(source))await downloadAndOpen(source);
+    } else if(needsManualVersionReview(source)&&canInstallOrUpdate(source)){
+      await downloadAndOpen(source);
     } else if (isInstalled(source) && !hasUpdate(source)) {
       await uninstallApp(source);
     } else if (canInstallOrUpdate(source)) {
@@ -2494,6 +2504,11 @@ const downloadStatusLabel = $derived(
     if(!repair&&!canInstallOrUpdate(source))return false;
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
+    if(!repair&&!automaticFrom&&needsManualVersionReview(source)){
+      if(!await requestConfirm(t("history.unknownConfirm",{installed:installedVersionForComparison(source)??"",version:source.version}),{title:t("history.reviewUnknown"),actionLabel:t("history.install")}))return false;
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||!needsManualVersionReview(current)||!canInstallOrUpdate(current)||!sameReleaseAsset(current,source)||installedSignature(current)!==installedSignature(source))return false;
+    }
     const wasInstalled = Boolean(installedVersionForComparison(source));
     const selfUpdate = isSelfPortable(source);
     const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));

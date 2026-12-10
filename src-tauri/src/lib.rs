@@ -20,6 +20,7 @@ mod deep_link;
 pub mod external;
 pub mod external_store;
 pub mod headless_check;
+mod version_semantics;
 pub mod package_managers;
 mod github;
 mod gist_git;

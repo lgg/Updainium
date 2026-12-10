@@ -317,6 +317,13 @@ pub(crate) fn installed_signature(directory:&str,id:&str,url:&str)->Result<crate
     }
     Ok(crate::signature::InstalledReport{version,scope:if cfg!(target_os="macos"){"bundle"}else{"executable"},report})
 }
+pub(crate) fn installed_version(directory:&str,id:&str,url:&str)->Result<Option<String>,String>{
+    let state=if let Some(state)=current_portable_state(directory,url)?{state}else{
+        run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))?
+    };
+    if state.version.is_some()&&state.executable.is_none(){return Err("Managed installation requires reconciliation.".into());}
+    Ok(state.version)
+}
 #[tauri::command]
 pub async fn portable_state(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {

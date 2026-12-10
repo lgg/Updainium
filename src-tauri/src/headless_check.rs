@@ -53,7 +53,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
             else if sources.iter().enumerate().any(|(i,s)|i!=index&&package_managers::duplicate_identity(&identity,&s["packageIdentity"])){"duplicate-identity"}
             else if Instant::now()>=deadline{"deadline"}
             else {""};
-        if !reason.is_empty(){partial=true;rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}
+        if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}
         let result=batch.check(directory,&identity,deadline);
         let row=&mut sources[index];
         let now=external_store::now_ms();

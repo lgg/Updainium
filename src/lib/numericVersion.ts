@@ -14,7 +14,7 @@ export function compareNumericCore(a:readonly string[],b:readonly string[]):numb
 }
 export function sameMajorUpgrade(from:string|null|undefined,to:string):boolean{
   // Leading zeros may identify an alternative scheme; allow manual comparison but not unattended changes.
-  const unambiguous=(raw:string|null|undefined)=>!!raw&&/^[vV]?(?:0|[1-9]\d{0,31})(?:\.(?:0|[1-9]\d{0,31})){0,7}$/.test(raw);
+  const unambiguous=(raw:string|null|undefined)=>!!raw&&raw===raw.trim()&&/^[vV]?(?:0|[1-9]\d{0,31})(?:\.(?:0|[1-9]\d{0,31})){0,7}$/.test(raw);
   if(!unambiguous(from)||!unambiguous(to))return false;
   const a=numericCore(from),b=numericCore(to);
   return !!a&&!!b&&a[0]===b[0]&&compareNumericCore(b,a)>0;

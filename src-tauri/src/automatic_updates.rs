@@ -3,22 +3,7 @@
 use serde_json::Value;
 use std::path::Path;
 const BINDING_FIELDS:[&str;12]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource"];
-fn numeric(raw:&str)->Option<Vec<&str>>{
-    let raw=raw.strip_prefix('v').or_else(||raw.strip_prefix('V')).unwrap_or(raw);
-    let parts:Vec<_>=raw.split('.').collect();
-    if parts.is_empty()||parts.len()>8||parts.iter().any(|text|text.is_empty()||text.len()>32||!text.bytes().all(|b|b.is_ascii_digit())||text.len()>1&&text.starts_with('0')){return None;}
-    Some(parts)
-}
-fn compare_decimal(a:&str,b:&str)->std::cmp::Ordering{a.len().cmp(&b.len()).then_with(||a.cmp(b))}
-fn compare_numeric(a:&[&str],b:&[&str])->std::cmp::Ordering{
-    for i in 0..a.len().max(b.len()){
-        let order=compare_decimal(a.get(i).copied().unwrap_or("0"),b.get(i).copied().unwrap_or("0"));
-        if !order.is_eq(){return order;}
-    }std::cmp::Ordering::Equal
-}
-fn same_major_upgrade(from:&str,to:&str)->bool{
-    match (numeric(from),numeric(to)){(Some(a),Some(b))=>a[0]==b[0]&&compare_numeric(&b,&a).is_gt(),_=>false}
-}
+use crate::version_semantics::{same_major_upgrade,equivalent};
 pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
 fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let refuse=||"Automatic update authorization or exact source identity is no longer valid.".to_owned();
@@ -38,8 +23,12 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
         row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false)||!same_major_upgrade(req.from,req.version){
         return Err(refuse());
     }
+    // A cached result alone is not consent for an unattended operation.
+    let now=crate::external_store::now_ms();
+    let checked=row["checkedAt"].as_str().and_then(crate::version_semantics::timestamp_ms).ok_or_else(refuse)?;
+    if checked>now||now-checked>30*60*1000{return Err("Automatic update requires a fresh release observation.".into());}
     let tag=row["releaseTag"].as_str().unwrap_or(req.version);
-    if row["skippedVersion"].as_str()==Some(tag)||row["skippedVersions"].as_array().is_some_and(|values|values.iter().any(|v|v.as_str()==Some(tag))){return Err(refuse());}
+    if row["skippedVersion"].as_str().is_some_and(|v|equivalent(v,tag))||row["skippedVersions"].as_array().is_some_and(|values|values.iter().any(|v|v.as_str()==Some(tag))){return Err(refuse());}
     let asset=row["assetName"].as_str().ok_or_else(refuse)?;
     if cfg!(windows)&&asset.to_ascii_lowercase().ends_with(".exe")&&(row["assetExtension"].as_str()!=Some(".exe")||req.executable.is_none()){return Err(refuse());}
     let url=row["assetUrl"].as_str().ok_or_else(refuse)?;

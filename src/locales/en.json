@@ -865,6 +865,8 @@
     "asset": "Compatible asset",
     "install": "Install selected release",
     "noCompatibleAssets": "No compatible download on this release.",
+    "reviewUnknown": "Review release",
+    "unknownConfirm": "Version order is unknown: installed {installed}, selected {version}. Install this exact release only if you have reviewed its compatibility; it may be a downgrade.",
     "confirmPortable": "Install {version} from {asset}? This replaces the managed portable package using its existing transaction and backup; it is not the local rollback action.",
     "confirmInstaller": "Download {asset} for {version} and open its installer? The installer determines whether a downgrade is supported; opening it does not confirm installation.",
     "verifyFailed": "The requested portable version could not be verified after installation.",
