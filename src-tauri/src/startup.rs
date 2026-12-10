@@ -7,6 +7,7 @@ pub(crate) fn xdg_owned_file(path:&Path)->bool{xdg::user_owned(path)}
 mod systemd;
 mod openrc;
 mod windows;
+mod windows_services;
 mod macos;
 const CONTRACT_VERSION:u32=1;
 const MAX_ROWS:usize=4096;
@@ -53,7 +54,7 @@ const ADAPTERS:&[Adapter]=&[
     Adapter{id:"windows-startup-folder",platform:"windows",scan:windows::folders,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:Some("user/Updainium-")},
     Adapter{id:"windows-registry",platform:"windows",scan:windows::registry,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
     Adapter{id:"windows-tasks",platform:"windows",scan:windows::tasks,toggle:Some(windows::toggle_task),review:Some(windows::review_task),runtime:None,diagnostic:false,association_prefix:None},
-    Adapter{id:"windows-services",platform:"windows",scan:windows::services,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
+    Adapter{id:"windows-services",platform:"windows",scan:windows_services::scan,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
     Adapter{id:"macos-launchagents",platform:"macos",scan:macos::agents,toggle:Some(macos::toggle_agent),review:Some(macos::review_agent),runtime:None,diagnostic:false,association_prefix:Some("user/com.updainium.managed.")},
     Adapter{id:"macos-launchdaemons",platform:"macos",scan:macos::daemons,toggle:None,review:None,runtime:None,diagnostic:false,association_prefix:None},
     Adapter{id:"windows-packaged-startup",platform:"windows",scan:windows::packaged,toggle:None,review:None,runtime:None,diagnostic:true,association_prefix:None},

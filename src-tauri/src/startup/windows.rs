@@ -126,17 +126,6 @@ Task-Row $task $true
 pub fn review_task(ctx:&Context<'_>,id:&str)->Result<Entry,String>{task_action(ctx,id,None)}
 pub fn toggle_task(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry,String>{task_action(ctx,id,Some((revision,enabled)))}
 #[cfg(test)]mod tests{use super::*;#[test]fn task_identity_rejects_wildcards_and_protected_paths(){assert_eq!(task_identity(r"\Personal\My App").unwrap(),(r"\Personal\","My App"));for id in [r"\Microsoft\Windows\Task",r"\Personal\*",r"\..\Task",r"\Personal\","Task"]{assert!(task_identity(id).is_err());}}}
-pub fn services(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-services",r#"
-Get-Service | Select-Object -First 4096 | ForEach-Object {
-  $state=$_.StartType.ToString().ToLowerInvariant()
-  if($state -eq 'automatic'){
-    $value=Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\'+$_.Name) -Name DelayedAutoStart -ErrorAction SilentlyContinue
-    if($value.DelayedAutoStart -eq 1){$state='automatic-delayed'}
-  }
-  @{id=$_.Name;name=$_.DisplayName;scope='system';kind='service';trigger='native';configured=$state;runtime=$_.Status.ToString().ToLowerInvariant()}
-}
-"#)}
-
 pub fn packaged(ctx:&Context<'_>)->Result<(Vec<Entry>,bool),String>{ps(ctx,"windows-packaged-startup",r#"
 $packages=@(Get-AppxPackage | Select-Object -First 513)
 if($packages.Count -gt 512){@{partial=$true}}
