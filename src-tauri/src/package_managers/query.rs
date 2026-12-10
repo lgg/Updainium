@@ -218,14 +218,22 @@ pub(super) fn valid_resolve_id(manager:&str,id:&str)->bool{
 }
 pub fn query(manager: &str, request: ManagerQuery) -> Result<QueryResult,String> {query_with_cancel(manager,request,None)}
 pub(super) fn query_with_cancel(manager:&str,request:ManagerQuery,cancel:Option<&AtomicBool>)->Result<QueryResult,String>{
+    query_until(manager,request,cancel,Instant::now()+TIMEOUT)
+}
+pub(super) fn query_until(manager:&str,request:ManagerQuery,cancel:Option<&AtomicBool>,deadline:Instant)->Result<QueryResult,String>{
+    let deadline=deadline.min(Instant::now()+TIMEOUT);
+    if Instant::now()>=deadline{return Err("Package query deadline exceeded.".into());}
+    if cancel.is_some_and(|flag|flag.load(std::sync::atomic::Ordering::Acquire)){return Err("Package query cancelled.".into());}
     let descriptor=adapters::contracts().get(manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let primary=descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?;
-    let deadline=Instant::now()+TIMEOUT;
-    query_with_runner(manager,&primary,request,|name,args,empty_exit_one|{
+    let result=query_with_runner(manager,&primary,request,|name,args,empty_exit_one|{
         let exe=find_executable(name,&dirs)?;
         run(&exe,args,deadline,empty_exit_one,cancel)
-    })
+    })?;
+    if Instant::now()>=deadline{return Err("Package query deadline exceeded.".into());}
+    if cancel.is_some_and(|flag|flag.load(std::sync::atomic::Ordering::Acquire)){return Err("Package query cancelled.".into());}
+    Ok(result)
 }
 fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:impl FnMut(&str,&[String],bool)->Result<String,String>)->Result<QueryResult,String>{
     let name=primary.file_name().and_then(|v|v.to_str()).ok_or("Invalid manager executable name.")?;
@@ -431,4 +439,13 @@ mod tests {
         let rows=parse("extra/firefox 120 [installed]\n    description\ncore/curl 8.1",&plan);
         assert_eq!(rows.len(),2);assert_eq!(rows[0].source.as_deref(),Some("extra"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn expired_or_cancelled_batch_query_never_discovers_or_launches_a_manager(){
+    let now=Instant::now();
+    assert!(query_until("not-a-manager",ManagerQuery::Installed,None,now).err().unwrap().contains("deadline"));
+    let flag=AtomicBool::new(true);
+    assert!(query_until("not-a-manager",ManagerQuery::Installed,Some(&flag),now+std::time::Duration::from_secs(10)).err().unwrap().contains("cancelled"));
 }

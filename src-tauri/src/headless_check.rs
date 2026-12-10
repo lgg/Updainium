@@ -19,6 +19,18 @@ fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:b
 fn blocked(row:&Value,target:&str)->bool{
     !version_semantics::policy_allows(row,Some(target),true)
 }
+/// The native manager is authoritative about available updates, not the
+/// direct-release comparator. An absent package cannot have an observed upgrade.
+fn native_state(row:&Value,installed:Option<&str>,available:Option<&str>)->&'static str{
+    match (installed,available){
+        (None,None)=>"not-installed",
+        (None,Some(_))=>"unknown",
+        (Some(_),None)=>"up-to-date",
+        (Some(current),Some(target)) if current==target=>"up-to-date",
+        (Some(_),Some(target)) if blocked(row,target)=>"unknown",
+        (Some(_),Some(_))=>"update-available",
+    }
+}
 fn select(root:&Value,scope:&CheckScope)->Result<Vec<usize>,&'static str>{
     if root["version"]!=1{return Err("invalid-catalog");}
     let sources=root["sources"].as_array().ok_or("invalid-catalog")?;
@@ -154,7 +166,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         let row=&mut sources[index];
         let now=external_store::now_ms();
         let (installed,available)=match result {
-            Ok((i,a)) if i.as_deref().map_or(true,version)&&a.as_deref().map_or(true,version)=>(i,a),
+            Ok((i,a)) if Instant::now()<deadline&&i.as_deref().map_or(true,version)&&a.as_deref().map_or(true,version)=>(i,a),
             _=>{
                 partial=true;changed=true;
                 row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
@@ -163,10 +175,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
             }
         };
         let latest=available.as_deref().or(installed.as_deref());
-        let state=if installed.is_none(){"not-installed"}
-            else if latest==installed.as_deref(){"up-to-date"}
-            else if latest.is_some_and(|v|blocked(row,v)){"unknown"}
-            else{"update-available"};
+        let state=native_state(row,installed.as_deref(),available.as_deref());
         partial|=state=="unknown";
         row["version"]=json!(latest.unwrap_or_default());
         if let Some(value)=installed.as_deref(){
@@ -209,6 +218,14 @@ mod tests{
         assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),false),(false,None));
         assert_eq!(confirmed_installed(Ok(Some("ghp_secret".into())),true),(false,None));
         assert_eq!(confirmed_installed(Err("native unavailable".into()),true),(false,None));
+    }
+    #[test]fn native_update_evidence_is_not_guessed_or_compared_as_semver(){
+        let row=json!({});
+        assert_eq!(native_state(&row,None,None),"not-installed");
+        assert_eq!(native_state(&row,None,Some("2")),"unknown");
+        assert_eq!(native_state(&row,Some("2:1.0-1"),Some("2:1.0-2")),"update-available");
+        assert_eq!(native_state(&row,Some("2:1.0-1"),None),"up-to-date");
+        assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2")),"unknown");
     }
     #[test]fn writer_lease_is_exclusive_and_released(){
         let path=std::env::temp_dir().join(format!("updainium-writer-{}-{}",std::process::id(),external_store::now_ms()));

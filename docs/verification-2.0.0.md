@@ -215,3 +215,7 @@ Transfer control state is now a standalone tested contract; no native controls a
 - Windows SCM inventory uses query-only native APIs with bounded buffers/paging. Configured start type, delayed automatic, trigger registration, independent runtime, and known launch protection are separate; unavailable evidence is partial. Tracked-app details open the Startup view with exact catalog-ID focus, not name matching or automatic scanning.
 - Storage cache preview now shows disjoint observed file categories and referenced/reclaimable subsets, with filter, paging, and immutable confirmed selection. Automatic prior-installer cleanup requires current durable catalog non-reference and exact source-bound metadata, and is bounded. Previously referenced installers stay protected until the catalog records the replacement.
 - Deterministic contract, filesystem and native fixtures added. Full Svelte/Rust compilation and native acceptance remain required.
+
+### Headless native manager deadline parity
+
+The headless check's shared deadline now flows through each native manager query, including every subprocess in a multi-step plan and exact-query fallbacks. Late/cancelled completion cannot publish fresh package evidence. Native available-version evidence is authoritative; inconsistent absent/install offers are unknown rather than successful. Added deterministic deadline and native-state fixtures. Native build/test execution remains pending.

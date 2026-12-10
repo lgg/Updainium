@@ -75,6 +75,8 @@ fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBo
         let status=child.try_wait();
         match (exceeded,status) {
             (Ok(false),Ok(Some(status))) => {
+                if Instant::now()>=deadline{return Err("Package query timed out.".into());}
+                if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
                 return Ok((status,stdout,stderr));
             }
             (Ok(false),Ok(None)) if Instant::now()<deadline => std::thread::sleep(Duration::from_millis(40)),

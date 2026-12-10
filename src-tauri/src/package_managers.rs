@@ -104,11 +104,11 @@ impl NativeCheckBatch {
         let contract=adapters::contracts().get(&identity.manager).ok_or("Unknown manager.")?;
         if !contract.queries.iter().any(|q|q==if updates{"updates"}else{"installed"}){return Err("Manager query unsupported.".into());}
         let key=(identity.manager.clone(),updates);
-        let result=self.inventories.entry(key).or_insert_with(||query(&identity.manager,if updates{ManagerQuery::Updates}else{ManagerQuery::Installed}));
+        let result=self.inventories.entry(key).or_insert_with(||query::query_until(&identity.manager,if updates{ManagerQuery::Updates}else{ManagerQuery::Installed},None,deadline));
         match result {
             Ok(inventory) if inventory.truncated&&contract.exact_query=>{
                 if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
-                let exact=query(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates})?;
+                let exact=query::query_until(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates},None,deadline)?;
                 actions::observed(&exact,identity)
             },
             Ok(inventory)=>actions::observed(inventory,identity),
@@ -122,6 +122,7 @@ impl NativeCheckBatch {
         let installed=self.observe(&identity,false,deadline)?;
         let available=if installed.is_some(){self.observe(&identity,true,deadline)?}else{None};
         require_enabled(directory,&identity.manager)?;
+        if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         Ok((installed,available))
     }
 }
