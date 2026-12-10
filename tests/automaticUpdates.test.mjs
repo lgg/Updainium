@@ -3,3 +3,9 @@ import {automaticCandidate,automaticConsent,setAutomaticConsent,sameMajorUpgrade
 const app={id:"app",url:"https://github.com/a/b",portableDirectory:"C:/apps/a",version:"1.3.0",assetName:"a.zip",assetUrl:"https://github.com/a/b/releases/download/1.3.0/a.zip",sha256:"a".repeat(64),releaseCheckSucceeded:true};
 test("global and exact local consent are required",()=>{const allowed=setAutomaticConsent({enabled:true},app,true);assert.equal(automaticCandidate(allowed,app,"1.2.3","windows"),true);assert.equal(automaticCandidate({...allowed,enabled:false},app,"1.2.3","windows"),false);assert.equal(automaticCandidate(allowed,{...app,portableDirectory:"C:/other"},"1.2.3","windows"),false);assert.equal(automaticCandidate(allowed,{...app,pinnedVersion:"1.2.3"},"1.2.3","windows"),false);assert.equal(automaticCandidate(allowed,app,"0.9.0","windows"),false);assert.equal(automaticCandidate(allowed,app,"1.2.3","android"),false);});
 test("unsigned permission is separate and unknown trust remains manual",()=>{const a=automaticConsent(setAutomaticConsent({},app,true,true),app);assert.ok(a);assert.equal(automaticSignatureAllowed(a,"unsigned"),true);assert.equal(automaticSignatureAllowed(a,"unsupported"),true);assert.equal(automaticSignatureAllowed(a,"trust-unknown"),false);assert.equal(automaticSignatureAllowed(a,"invalid"),false);assert.equal(sameMajorUpgrade("1.2.3","1.3.0-beta"),false);});
+
+test("shared native/GUI numeric gate fixture",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const cases=JSON.parse(readFileSync(new URL("./fixtures/numeric-version-gate.json",import.meta.url),"utf8"));
+ for(const [from,to,allowed] of cases)assert.equal(sameMajorUpgrade(from,to),allowed,`${from} -> ${to}`);
+});

@@ -3,18 +3,21 @@
 use serde_json::Value;
 use std::path::Path;
 const BINDING_FIELDS:[&str;12]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource"];
-fn numeric(raw:&str)->Option<[u32;3]>{
-    let raw=raw.strip_prefix('v').unwrap_or(raw);
-    let mut result=[0;3];let mut parts=raw.split('.');
-    for part in &mut result{
-        let text=parts.next()?;
-        if text.is_empty()||text.len()>9||!text.bytes().all(|b|b.is_ascii_digit())||text.len()>1&&text.starts_with('0'){return None;}
-        *part=text.parse().ok()?;
-    }
-    if parts.next().is_some(){None}else{Some(result)}
+fn numeric(raw:&str)->Option<Vec<&str>>{
+    let raw=raw.strip_prefix('v').or_else(||raw.strip_prefix('V')).unwrap_or(raw);
+    let parts:Vec<_>=raw.split('.').collect();
+    if parts.is_empty()||parts.len()>8||parts.iter().any(|text|text.is_empty()||text.len()>32||!text.bytes().all(|b|b.is_ascii_digit())||text.len()>1&&text.starts_with('0')){return None;}
+    Some(parts)
+}
+fn compare_decimal(a:&str,b:&str)->std::cmp::Ordering{a.len().cmp(&b.len()).then_with(||a.cmp(b))}
+fn compare_numeric(a:&[&str],b:&[&str])->std::cmp::Ordering{
+    for i in 0..a.len().max(b.len()){
+        let order=compare_decimal(a.get(i).copied().unwrap_or("0"),b.get(i).copied().unwrap_or("0"));
+        if !order.is_eq(){return order;}
+    }std::cmp::Ordering::Equal
 }
 fn same_major_upgrade(from:&str,to:&str)->bool{
-    match (numeric(from),numeric(to)){(Some(a),Some(b))=>a[0]==b[0]&&b>a,_=>false}
+    match (numeric(from),numeric(to)){(Some(a),Some(b))=>a[0]==b[0]&&compare_numeric(&b,&a).is_gt(),_=>false}
 }
 pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
 fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
@@ -57,6 +60,8 @@ pub(crate) fn require_signature(allow_unsigned:bool,report:&crate::signature::Re
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn conservative_version_gate(){
+        let cases:Vec<(String,String,bool)>=serde_json::from_str(include_str!("../../tests/fixtures/numeric-version-gate.json")).unwrap();
+        for (from,to,allowed) in cases{assert_eq!(same_major_upgrade(&from,&to),allowed,"{from} -> {to}");}
         assert!(same_major_upgrade("v1.2.3","1.3.0"));
         for (a,b) in [("1.2.3","2.0.0"),("1.2.3","1.2.2"),("1.2.3","1.2.3"),("1.2.3","1.3.0-beta"),("latest","1.3.0"),("01.2.3","1.3.0")]{assert!(!same_major_upgrade(a,b));}
     }

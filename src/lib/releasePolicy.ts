@@ -10,8 +10,8 @@ export type ReleasePreferences = {
   versionExtractionSource?: VersionExtractionSource;
 };
 export const extractionTemplates = [
-  { id: "semver", pattern: String.raw`(v?\d+(?:\.\d+){1,7}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)` },
-  { id: "numeric", pattern: String.raw`(\d+(?:\.\d+){1,7})` },
+  { id: "semver", pattern: String.raw`([vV]?\d+(?:\.\d+){0,7}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)` },
+  { id: "numeric", pattern: String.raw`(\d+(?:\.\d+){0,7})` },
 ] as const;
 export function isUpdateChannel(value: unknown): value is UpdateChannel {
   return typeof value === "string" && (updateChannels as readonly string[]).includes(value);
@@ -47,8 +47,8 @@ export function validReleasePreferences(source: ReleasePreferences): boolean {
 export function comparableVersion(value: string | null | undefined): boolean {
   if (!value) return false;
   const text = value.trim();
-  return text.length <= 128 &&
-    /^v?\d{1,15}(?:\.\d{1,15}){0,7}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/i.test(text);
+  return text.length <= 512 &&
+    /^v?\d{1,32}(?:\.\d{1,32}){0,7}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/i.test(text);
 }
 export function normalizedReleaseVersion(source: ReleasePreferences, tag: string, assetName: string): string | undefined {
   const pattern = source.versionExtractionPattern?.trim();

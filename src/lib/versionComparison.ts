@@ -1,3 +1,4 @@
+import { numericCore, compareNumericCore, compareDecimal } from "./numericVersion.ts";
 import { comparableVersion, normalizedReleaseVersion, releaseMatchesPreferences, type ReleasePreferences } from "./releasePolicy.ts";
 
 export type InstalledVersionSource = "detected" | "manual";
@@ -53,21 +54,13 @@ export function isStableReleaseVersion(value: string | null | undefined): boolea
   return versionChannel(value) === "stable";
 }
 
-function parseCore(value: string | null | undefined): number[] {
-  const match = String(value ?? "").trim().match(/^v?(\d+(?:\.\d+)*)/i);
-  if (!match) return extractVersionNumbers(value) ?? [];
-  return match[1].split(".").map((part) => Number(part));
-}
-
-function splitPrerelease(value: string | null | undefined): { core: number[]; prerelease: string } {
-  const text = String(value ?? "").trim().split("+", 1)[0];
-  const match = text.match(/^v?(\d+(?:\.\d+)*)(.*)$/i);
-  if (!match) {
-    return { core: extractVersionNumbers(text) ?? [], prerelease: "" };
-  }
-  let prerelease = match[2].trim();
-  if (prerelease.startsWith("-")) prerelease = prerelease.slice(1);
-  return { core: match[1].split(".").map((part) => Number(part)), prerelease };
+function splitPrerelease(value: string | null | undefined): { core: string[]; prerelease: string } | null {
+  if(!comparableVersion(value))return null;
+  const text = value!.trim().split("+", 1)[0];
+  const match = text.match(/^([vV]?\d+(?:\.\d+)*)(?:-(.+))?$/);
+  if(!match)return null;
+  const core=numericCore(match[1]);
+  return core?{core,prerelease:match[2]??""}:null;
 }
 
 function comparePrereleaseIdentifiers(left: string, right: string): number {
@@ -107,12 +100,9 @@ export function compareVersions(
 ): number {
   const leftParsed = splitPrerelease(left);
   const rightParsed = splitPrerelease(right);
-  const length = Math.max(leftParsed.core.length, rightParsed.core.length);
-  for (let index = 0; index < length; index += 1) {
-    const leftPart = leftParsed.core[index] ?? 0;
-    const rightPart = rightParsed.core[index] ?? 0;
-    if (leftPart !== rightPart) return leftPart < rightPart ? -1 : 1;
-  }
+  if(!leftParsed||!rightParsed)return Number.NaN;
+  const coreOrder=compareNumericCore(leftParsed.core,rightParsed.core);
+  if(coreOrder)return coreOrder;
   const leftHasPrerelease = Boolean(leftParsed.prerelease);
   const rightHasPrerelease = Boolean(rightParsed.prerelease);
   if (!leftHasPrerelease && !rightHasPrerelease) return 0;
@@ -180,10 +170,10 @@ export function isMajorVersionChange(
   installedVersion: string | null | undefined,
   latestVersion: string | null | undefined,
 ): boolean {
-  const installedParts = extractVersionNumbers(installedVersion ?? "");
-  const latestParts = extractVersionNumbers(latestVersion ?? "");
+  const installedParts = splitPrerelease(installedVersion);
+  const latestParts = splitPrerelease(latestVersion);
   if (!installedParts || !latestParts) return false;
-  return (latestParts[0] ?? 0) > (installedParts[0] ?? 0);
+  return compareDecimal(latestParts.core[0],installedParts.core[0])>0;
 }
 
 export const isMajorUpdate = isMajorVersionChange;

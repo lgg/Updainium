@@ -91,3 +91,13 @@ test("large numeric prerelease identifiers are not rounded into equality",()=>{
   assert.equal(versionsEqual(left,right),false);
   assert.equal(hasTrackedVersionUpdate({version:right,updateChannel:"beta"},left),true);
 });
+
+test("numeric core comparison preserves arbitrary precision, trailing zeros and unknown order",()=>{
+  assert.equal(compareVersions("4.0.0.8","4.0.0.9"),-1);
+  assert.equal(compareVersions("V7","7.0.0"),0);
+  assert.equal(compareVersions("1.9007199254740992","1.9007199254740993"),-1);
+  assert.equal(compareVersions("1.2.3.4.5","1.2.3.4.6"),-1);
+  assert.ok(Number.isNaN(compareVersions("build-123","build-124")));
+  assert.equal(hasUpdate("nightly","1.2"),false);
+  assert.equal(versionsEqual("nightly","nightly"),true);
+});
