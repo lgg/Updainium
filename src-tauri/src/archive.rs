@@ -72,7 +72,7 @@ fn parts(name: &str, directory: bool) -> io::Result<Vec<String>> {
     let normalized = name.replace('\\', "/");
     let path = if directory { normalized.strip_suffix('/').unwrap_or(&normalized) } else { &normalized };
     let components: Vec<String> = path.split('/').map(str::to_owned).collect();
-    if components.len() > MAX_PATH_DEPTH || !components.iter().all(|part| valid_component(part)) {
+    if path.len()>4096 || components.len() > MAX_PATH_DEPTH || !components.iter().all(|part| valid_component(part)) {
         return Err(failure(format!("Unsafe Windows ZIP path: {name:?}")));
     }
     Ok(components)
@@ -103,6 +103,7 @@ impl Paths {
                 }
                 check_directory(&path)?;
             } else {
+                if self.nodes.len()>=MAX_ENTRIES{return Err(failure("Archive path-node limit exceeded."));}
                 if dir {
                     // Create rather than silently accepting an existing directory (including 8.3 aliases).
                     fs::create_dir(&path)?;

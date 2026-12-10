@@ -32,13 +32,14 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
     $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination } | ConvertTo-Json -Compress
-    $env:UPDAINIUM_PORTABLE_SCRIPT = $script
     $old = $ErrorActionPreference
+    $oldEncoding = $OutputEncoding
     $ErrorActionPreference = 'Continue'
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
     try {
-        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))' 2>&1
+        $output = $script | & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))' 2>&1
         $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $old }
+    } finally { $ErrorActionPreference = $old; $OutputEncoding = $oldEncoding }
     if ($shouldFail) {
         Assert ($code -ne 0) "Expected $operation to fail"
         if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure: $output" }
@@ -211,6 +212,5 @@ try {
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
     Remove-Item Env:UPDAINIUM_PORTABLE_INPUT -ErrorAction SilentlyContinue
-    Remove-Item Env:UPDAINIUM_PORTABLE_SCRIPT -ErrorAction SilentlyContinue
 }
 exit 0

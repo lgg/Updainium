@@ -269,6 +269,7 @@ mod dmg{
         if hash_file(archive,deadline)?!=expected{return Err("DMG checksum mismatch.".into());}
         let mount=stage.join("mount");fs::DirBuilder::new().mode(0o700).create(&mount).map_err(|e|e.to_string())?;
         let host_dev=fs::metadata(stage).map_err(|e|e.to_string())?.dev();let mount_text=path_text(&mount)?.to_owned();
+        let marker=stage.join("attach-request");write_atomic(&marker,mount_text.as_bytes())?;
         let mut devices=Vec::<String>::new();
         let result=(||->Result<(),String>{
             let raw=native(&["attach".into(),"-readonly".into(),"-nobrowse".into(),"-noautoopen".into(),"-mountpoint".into(),mount_text.clone(),"-plist".into(),path_text(archive)?.into()],deadline)?;
@@ -300,6 +301,7 @@ mod dmg{
         let mount_state=||match fs::symlink_metadata(&mount){Ok(m)=>Ok(m.dev()!=host_dev),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())};
         let detach_deadline=Instant::now()+Duration::from_secs(20);
         let mut detach_error=false;
+        if result.is_err()&&devices.is_empty()&&!mount_state()?{return Err("Disk image attachment could not be established; staging retained for manual verification.".into());}
         if !devices.is_empty(){
             for device in devices{if native(&["detach".into(),device],detach_deadline).is_err(){detach_error=true;}}
         }else if mount_state()?{
@@ -307,6 +309,7 @@ mod dmg{
         }
         if detach_error||mount_state()?{return Err("Disk image could not be detached completely; the stage is protected for manual recovery.".into());}
         match fs::remove_dir(&mount){Ok(())=>(),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),Err(e)=>return Err(e.to_string())}
+        fs::remove_file(marker).map_err(|e|e.to_string())?;
         result
     }
 }
@@ -334,7 +337,7 @@ fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,
     })();
     if result.is_err(){
         #[cfg(target_os="macos")]
-        if format=="dmg"&&(fs::symlink_metadata(stage.join("mount")).is_ok()||stage.join("attach.plist").exists()){return result;}
+        if format=="dmg"&&(fs::symlink_metadata(stage.join("mount")).is_ok()||stage.join("attach.plist").exists()||stage.join("attach-request").exists()){return result;}
         let _=fs::remove_dir_all(&stage);
     }result
 }
@@ -410,6 +413,9 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
     promote(m,p.package,p.retention,p.budget);write_manifest(root,m)
 }
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
+    // Bundle xattrs/resource forks are not represented by the byte manifest.
+    // Keep retired macOS bundles protected rather than discard unverified metadata.
+    if cfg!(target_os="macos"){return write_manifest(root,m);}
     for p in m.retired.clone().into_iter().take(2){
         if Instant::now()>=deadline{break;}
         let dir=package_dir(store,&p.digest);
@@ -510,5 +516,31 @@ mod tests{
     use super::*;
     fn p(c:&str,bytes:u64)->Package{Package{digest:c.repeat(64),version:c.into(),format:"zip".into(),launch:if cfg!(target_os="macos"){"App.app".into()}else{"app".into()},tree_digest:"a".repeat(64),bytes}}
     #[test]fn retention_keeps_newest_rollback_even_over_budget(){let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:"/home/user/app".into(),current:None,packages:vec![],retired:vec![],pending:None};promote(&mut m,p("a",2<<30),2,1);promote(&mut m,p("b",2<<30),2,1);promote(&mut m,p("c",2<<30),2,1);assert_eq!(m.packages.len(),2);assert_eq!(m.retired[0].digest,"a".repeat(64));}
+    #[cfg(target_os="linux")]
+    #[test]
+    fn archive_install_recover_and_repair_preserve_user_data(){
+        struct Temp(PathBuf);
+        impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp=Temp(std::env::temp_dir().join(format!("updainium-archive-{}-{nonce}",std::process::id())));
+        fs::DirBuilder::new().mode(0o700).create(&temp.0).unwrap();
+        let root=temp.0.canonicalize().unwrap();let store=root.join("store");fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        let archive=root.join("fixture.tar.gz");
+        let mut tar=vec![];
+        for (name,data,mode) in [("app",b"#!/bin/sh\nexit 0\n".as_slice(),0o755u32),("data",b"original".as_slice(),0o644)]{
+            let mut h=[0u8;512];h[..name.len()].copy_from_slice(name.as_bytes());h[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());h[124..136].copy_from_slice(format!("{:011o}\0",data.len()).as_bytes());h[148..156].fill(b' ');h[156]=b'0';h[257..263].copy_from_slice(b"ustar\0");h[263..265].copy_from_slice(b"00");
+            let sum=h.iter().map(|b|*b as u32).sum::<u32>();h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());tar.extend(h);tar.extend(data);tar.resize((tar.len()+511)/512*512,0);
+        }
+        tar.extend([0u8;1024]);let mut zip=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());zip.write_all(&tar).unwrap();let raw=zip.finish().unwrap();fs::write(&archive,&raw).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let package=prepare(&store,&archive,&digest(&raw),"v1","tar.gz","app",deadline).unwrap();
+        let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:path_text(&root).unwrap().into(),current:None,packages:vec![],retired:vec![],pending:Some(Pending{package:package.clone(),retention:1,budget:1})};
+        write_manifest(&root,&m).unwrap();recover(&root,&store,&mut m,deadline).unwrap();
+        assert_eq!(m.current.as_deref(),Some(package.digest.as_str()));assert!(m.pending.is_none());
+        let payload=package_dir(&store,&package.digest).join("payload");fs::write(payload.join("user"),b"keep").unwrap();fs::remove_file(payload.join("data")).unwrap();
+        restore_missing(&store,&package,&archive,deadline).unwrap();assert_eq!(fs::read(payload.join("data")).unwrap(),b"original");assert_eq!(fs::read(payload.join("user")).unwrap(),b"keep");
+        fs::write(payload.join("data"),b"modified").unwrap();fs::remove_file(payload.join("app")).unwrap();
+        assert!(restore_missing(&store,&package,&archive,deadline).is_err());assert!(!payload.join("app").exists());assert_eq!(fs::read(payload.join("data")).unwrap(),b"modified");
+    }
     #[test]fn launch_path_rejects_escape_and_internal_state(){for s in ["../app","/app","a//b","a/../b","a\\b",".updainium-archive.json"]{assert!(relative(s).is_err());}assert!(relative("wrapper/app").is_ok());}
 }

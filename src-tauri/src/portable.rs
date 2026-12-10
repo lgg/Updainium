@@ -205,17 +205,21 @@ fn run(input: serde_json::Value) -> Result<PortableState, String> {
 
 #[cfg(target_os = "windows")]
 fn run_locked(input: serde_json::Value) -> Result<PortableState, String> {
-    use std::{os::windows::process::CommandExt, process::Command};
+    use std::{io::Write,os::windows::process::CommandExt,process::{Command,Stdio}};
     let system_root = std::env::var_os("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
     let powershell = std::path::PathBuf::from(system_root)
         .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
-    let output = Command::new(powershell)
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))"])
-        .env("UPDAINIUM_PORTABLE_SCRIPT", include_str!("portable.ps1"))
+    // Stream the compiled script instead of exceeding Windows' environment-variable limit.
+    let mut child = Command::new(powershell)
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .env("UPDAINIUM_EXTRACTOR", std::env::current_exe().map_err(|error| error.to_string())?)
         .env("UPDAINIUM_PORTABLE_INPUT", input.to_string())
         .creation_flags(0x08000000)
-        .output().map_err(|error| error.to_string())?;
+        .spawn().map_err(|error| error.to_string())?;
+    let sent=child.stdin.take().ok_or_else(||std::io::Error::other("PowerShell stdin unavailable")).and_then(|mut pipe|pipe.write_all(include_bytes!("portable.ps1")));
+    if let Err(e)=sent{let _=child.kill();let _=child.wait();return Err(format!("Could not send portable worker: {e}"));}
+    let output=child.wait_with_output().map_err(|e|e.to_string())?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if message.is_empty() { format!("Portable operation exited with {}", output.status) } else { message });
