@@ -46,7 +46,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
-  import { removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
+  import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
+  import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
   import { registerExternalHandler, notifyExternalReady, externalImportUrls, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
@@ -847,7 +848,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function applyExternalAction(action: ExternalAction): Promise<boolean> {
-    if (!ready || pageDisposed || adding || removeConfirmOpen || anyOperationInFlight() || launchingApp) return false;
+    if (!ready || pageDisposed || adding || batchBusy || scheduledCheckRunning || removeConfirmOpen || anyOperationInFlight() || launchingApp) return false;
     if (action.kind === "open") return true;
     if (!isSettingsFileValid()) {
       showSnackbar(t("external.invalidCatalog"), 6000, "error");
@@ -860,7 +861,7 @@ const downloadStatusLabel = $derived(
         case "add":
           if (action.payload) {
             const reference = resolveProvider(action.payload).reference;
-            const existing = sources.find((item) => item.url.toLowerCase() === reference.url.toLowerCase());
+            const existing = sources.find((item) => sameSourceUrl(item.url,reference.url));
             if (existing) { showLibrary(); selectedSourceId = existing.id; break; }
             startAdd(reference.url);
           } else startAdd();
@@ -923,17 +924,22 @@ const downloadStatusLabel = $derived(
         case "app":
         case "apps": {
           const references = externalImportUrls(action).map((url) => resolveProvider(url).reference);
-          const unique = [...new Map(references.map((ref) => [ref.url.toLowerCase(), ref])).values()]
-            .filter((ref) => !sources.some((item) => item.url.toLowerCase() === ref.url.toLowerCase()));
+          const unique = [...new Map(references.map((ref) => [sourceKey(ref.url), ref])).values()]
+            .filter((ref) => !sources.some((item) => sameSourceUrl(item.url,ref.url)));
           if (!unique.length) { showSnackbar(t("external.noNewApps")); break; }
           if (!(await requestConfirm(t("external.importConfirm", { count: unique.length }), { actionLabel: t("external.import") }))) break;
-          const imported: TrackedSource[] = unique.filter((ref) => !sources.some((item) => item.url.toLowerCase() === ref.url.toLowerCase()))
-            .map((ref) => ({ id: crypto.randomUUID(), repo: ref.repo, url: ref.url, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" }));
-          sources = [...imported, ...sources];
+          const candidates:TrackedSource[]=unique.map(ref=>({id:crypto.randomUUID(),repo:ref.repo,url:ref.url,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""}));
+          let imported:TrackedSource[]=[];
+          await withCatalogMutation(async()=>{
+            await updateSettings(current=>{
+              const result=appendRepositorySources(current,candidates);
+              imported=result.added;
+              return result.settings;
+            });
+            sources=[...imported,...sources];
+          });
           showLibrary();
-          await persistSources();
-          // Import adds catalog entries only; users configure installation in the existing form.
-          await Promise.all(imported.map((item) => refreshSource(item)));
+          await checkInBatches(imported,refreshSource);
           break;
         }
       }
@@ -960,7 +966,7 @@ const downloadStatusLabel = $derived(
   });
 
   $effect(() => {
-    if (ready && !adding && !removeConfirmOpen && !anyOperationInFlight() && !launchingApp) notifyExternalReady();
+    if (ready && !adding && !batchBusy && !scheduledCheckRunning && !removeConfirmOpen && !anyOperationInFlight() && !launchingApp) notifyExternalReady();
   });
 
   onMount(() => {
@@ -1577,7 +1583,7 @@ const downloadStatusLabel = $derived(
       if (
         sources.some(
           (source) =>
-            source.id !== editingSourceId && source.url.toLowerCase() === repo.url.toLowerCase(),
+            source.id !== editingSourceId && sameSourceUrl(source.url,repo.url),
         )
       ) {
         throw new Error(t("errors.repoAlreadyInCatalog"));
