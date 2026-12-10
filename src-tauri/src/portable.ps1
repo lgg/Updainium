@@ -649,6 +649,195 @@ function Reclaim-Metadata([string]$path,[bool]$directory) {
 function Reclaim-CompareMetadata([string]$source,[string]$target,[bool]$directory) {
     if((Reclaim-Metadata $source $directory) -cne (Reclaim-Metadata $target $directory)){Fail 'Source and destination metadata differ; original remains protected.'}
 }
+function Reclaim-Write([string]$path,[string]$data) {
+    $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$bytes=[Text.UTF8Encoding]::new($false).GetBytes($data);$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+}
+function Reclaim-Read([string]$path,[long]$limit) {
+    $item=Check-Item $path
+    if(!$item -or $item.PSIsContainer -or $item.Length -gt $limit){Fail 'Invalid recovery journal or catalog.'}
+    return Get-Content -LiteralPath $path -Raw -Encoding UTF8
+}
+function Reclaim-Manifest([string]$target,[string]$destKey) {
+    $key=$destKey
+    return Read-Manifest $target
+}
+function Reclaim-ValidatePlan($planned,[string]$root,[string]$backup,[string]$dest,[string]$destKey) {
+    if($planned.Count -lt 1 -or $planned.Count -gt 32){Fail 'Invalid relocation recovery tree count.'}
+    $seen=@{};$targets=@{};$count=0;$bytes=0L
+    $destParent=[IO.Path]::GetDirectoryName($dest)
+    for($i=0;$i -lt $planned.Count;$i++){
+        $item=$planned[$i]
+        if($item.index -ne $i -or $seen.ContainsKey([string]$item.from) -or $targets.ContainsKey([string]$item.target)){Fail 'Ambiguous recovery tree identity.'}
+        $seen[[string]$item.from]=$true;$targets[[string]$item.target]=$true
+        if($i -eq 0){
+            if($item.from -cne $root -or $item.target -cne $dest){Fail 'Original or destination identity changed.'}
+        }elseif($item.from -ceq $backup){
+            if($item.target -cne (Join-Path $destParent ('.updainium-previous-'+$destKey))){Fail 'Backup identity changed.'}
+        }else{
+            $name=[IO.Path]::GetFileName([string]$item.from)
+            $pattern='^\.updainium-(snapshot|preserved)-'+[regex]::Escape($key)+'-([0-9]{19}-[a-f0-9]{32})$'
+            if($name -cmatch $pattern){
+                $targetName='.updainium-'+$Matches[1]+'-'+$destKey+'-'+$Matches[2]
+            }else{Fail 'Unrecognized original recovery path.'}
+            if($item.from -cne (Join-Path $parent $name) -or $item.target -cne (Join-Path $destParent $targetName)){Fail 'Unrecognized recovery path.'}
+        }
+        Check-Ancestors $item.target
+        $m=Reclaim-Manifest $item.target $destKey
+        if(!$m -or ($i -eq 0 -and !$m.version) -or $m.directoryKey -cne $destKey -or !$m.sourceUrl){Fail 'Destination manifest no longer matches the relocation.'}
+        $owned=@{};$dirs=@{}
+        foreach($file in $m.files){
+            $rel=Relative-Path ([string]$file.path)
+            $owned[$rel]=[string]$file.sha256
+            $d=[IO.Path]::GetDirectoryName($rel)
+            while($d){$dirs[$d]=$true;$d=[IO.Path]::GetDirectoryName($d)}
+        }
+        $entries=@{};$fileCount=0;$markerSeen=$false
+        foreach($entry in $item.entries){
+            $count++
+            if($count -gt 100000 -or $moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Recovery plan exceeds its budget.'}
+            $rel=[string]$entry.path
+            if($rel.Length -gt 4096 -or $rel.Split('\').Count -gt 32 -or $entries.ContainsKey($rel)){Fail 'Invalid or duplicate recovery path.'}
+            foreach($part in $rel.Split('\')){Check-Name $part}
+            $entries[$rel]=$entry
+            if($entry.kind -eq 'directory'){
+                if(!$dirs.ContainsKey($rel) -or $entry.bytes -ne 0 -or $entry.hash){Fail 'Unowned or empty directories remain protected.'}
+            }elseif($entry.kind -eq 'file'){
+                if($entry.bytes -lt 0 -or $entry.hash -notmatch '^[A-Fa-f0-9]{64}$'){Fail 'Invalid file evidence.'}
+                $bytes += [long]$entry.bytes
+                if($bytes -gt 16GB){Fail 'Recovery plan exceeds its byte budget.'}
+                if($rel -ieq $marker){$markerSeen=$true}
+                else{
+                    if(!$owned.ContainsKey($rel) -or $entry.hash -ine $owned[$rel]){Fail 'User data or modified package files remain protected.'}
+                    $fileCount++
+                }
+            }else{Fail 'Unknown recovery path type.'}
+        }
+        if(!$markerSeen -or $fileCount -ne $owned.Count){Fail 'Incomplete package ownership evidence.'}
+        Move-Verify $item.target $item
+        Assert-Stopped $item.target
+    }
+}
+function Reclaim-Subset([string]$folder,$item,[bool]$partial) {
+    Check-Ancestors $folder
+    Reclaim-CompareMetadata $folder $item.target $true
+    $expected=@{};foreach($e in $item.entries){$expected[$e.path]=$e}
+    $actual=@(Move-Inventory $folder)
+    if(!$partial -and $actual.Count -ne $expected.Count){Fail 'Original recovery tree changed.'}
+    if($partial -and $actual.Count -gt 0 -and !(@($actual|Where-Object {$_.path -ieq $marker}).Count)){Fail 'Original ownership marker disappeared before cleanup finished.'}
+    foreach($e in $actual){
+        if(!$expected.ContainsKey($e.path)){Fail 'Additional data remains protected.'}
+        $old=$expected[$e.path]
+        if($e.kind -cne $old.kind -or $e.bytes -ne $old.bytes -or $e.hash -cne $old.hash){Fail 'Original recovery data changed.'}
+        Reclaim-CompareMetadata (Join-Path $folder $e.path) (Join-Path $item.target $e.path) ($e.kind -eq 'directory')
+    }
+    return $actual
+}
+function Reclaim-CheckCatalog([string]$root,[string]$dest){
+    $path=[string]$inputData.catalogPath
+    if(!$path -or [IO.Path]::GetFileName($path) -cne 'settings.json'){Fail 'Missing trusted catalog path.'}
+    Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+    $catalog=(Reclaim-Read $path 64MB)|ConvertFrom-Json
+    $rows=@($catalog.sources)
+    $found=@($rows|Where-Object {$_.id -ceq $inputData.sourceId})
+    if($catalog.version -ne 1 -or $found.Count -ne 1 -or $found[0].url -cne $inputData.sourceUrl -or !$found[0].portableDirectory -or ([string]$found[0].portableDirectory).Replace('/','\').TrimEnd('\') -ine $dest -or $found[0].trackingOnly -eq $true -or $found[0].packageIdentity){Fail 'Current catalog binding changed.'}
+    foreach($row in $rows){
+        if($row.id -ceq $inputData.sourceId -or !$row.portableDirectory){continue}
+        $other=([string]$row.portableDirectory).Replace('/','\').TrimEnd('\')
+        foreach($path in @($root,$dest)){
+            if($other -ieq $path -or $other.StartsWith($path+'\',[StringComparison]::OrdinalIgnoreCase) -or $path.StartsWith($other+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Another tracked installation overlaps recovery paths.'}
+        }
+    }
+}
+function Reclaim-Managed([string]$root,[string]$backup){
+    $moveClock=[Diagnostics.Stopwatch]::StartNew()
+    $dest=[IO.Path]::GetFullPath([string]$inputData.destination).TrimEnd('\')
+    $destParent=[IO.Path]::GetDirectoryName($dest)
+    $destKey=Move-TextHash $dest.ToUpperInvariant()
+    if($dest -ieq $root -or $dest.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -or $root.StartsWith($dest+'\',[StringComparison]::OrdinalIgnoreCase)){Fail 'Recovery paths overlap.'}
+    if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($root)).DriveType -ne 'Fixed' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($dest)).DriveType -ne 'Fixed'){Fail 'Fixed local drives required.'}
+    foreach($part in $dest.Substring(3).Split('\')){Check-Name $part;if($part -like '.updainium-*'){Fail 'Reserved recovery destination.'}}
+    Check-Ancestors $dest
+    $destMutex=[Threading.Mutex]::new($false,"Local\UpdainiumPortable-$destKey")
+    $destLocked=$false
+    try{
+        try{$destLocked=$destMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$destLocked=$true}
+        if(!$destLocked){Fail 'Destination is busy.'}
+        if((Check-Item $txn) -or (Check-Item $legacyBackup) -or (Check-Item (Join-Path $destParent ('.updainium-txn-'+$destKey)))){Fail 'Pending or legacy portable transaction requires recovery.'}
+        Reclaim-CheckCatalog $root $dest
+        $stage=Join-Path $destParent ('.updainium-move-'+$destKey)
+        Check-Ancestors $stage
+        $record=(Reclaim-Read (Join-Path $stage 'plan.json') 16384)|ConvertFrom-Json
+        if($record.schema -ne 1 -or $record.source -cne $root -or $record.destination -cne $dest -or $record.id -cne $inputData.sourceId -or $record.url -cne $inputData.sourceUrl -or $record.revision -notmatch '^[A-F0-9]{64}$'){Fail 'No exact relocation journal exists.'}
+        $pending=Join-Path $stage 'reclaim.pending'
+        $done=Join-Path $stage 'reclaim.done'
+        if(Check-Item $done){Fail 'Original relocation copy already reclaimed.'}
+        $recovering=[bool](Check-Item $pending)
+        if($recovering){$planned=@((Reclaim-Read $pending 32MB)|ConvertFrom-Json)}
+        else{
+            if(!(Check-Item $root)){Fail 'Original relocation copy is missing.'}
+            $planned=@(Move-Plan $root $backup $dest $destKey)
+        }
+        $raw=Move-Json $planned
+        if((Move-TextHash $raw) -cne $record.revision -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 32MB){Fail 'Original relocation plan changed.'}
+        Initialize-ReclaimMetadata
+        Reclaim-ValidatePlan $planned $root $backup $dest $destKey
+        $bytes=0L;$files=0
+        foreach($item in $planned){
+            $quarantine=Join-Path $parent ('.updainium-reclaim-'+$key+'-'+$destKey+'-'+$item.index)
+            $exists=[bool](Check-Item $item.from);$held=[bool](Check-Item $quarantine)
+            if(($exists -and $held) -or ($held -and !$recovering) -or (!$exists -and !$held -and !$recovering)){Fail 'Ambiguous original recovery tree.'}
+            if($exists -or $held){
+                $folder=if($exists){$item.from}else{$quarantine}
+                Assert-Stopped $folder
+                foreach($e in @(Reclaim-Subset $folder $item $held)){if($e.kind -eq 'file'){$bytes += [long]$e.bytes;$files++}}
+            }
+        }
+        $preview=@{originalPath=$root;bytes=$bytes;files=$files;revision=[string]$record.revision;recovering=$recovering}
+        if($inputData.operation -eq 'reclaim-preview'){return $preview}
+        if($inputData.revision -cne $record.revision){Fail 'Recovery review changed; inspect again.'}
+        Reclaim-CheckCatalog $root $dest
+        if(!$recovering){Reclaim-Write $pending $raw}
+        foreach($item in $planned){
+            $quarantine=Join-Path $parent ('.updainium-reclaim-'+$key+'-'+$destKey+'-'+$item.index)
+            Reclaim-CheckCatalog $root $dest
+            Move-Verify $item.target $item;Assert-Stopped $item.target
+            if(Check-Item $item.from){
+                if(Check-Item $quarantine){Fail 'Recovery quarantine already exists.'}
+                $null=@(Reclaim-Subset $item.from $item $false);Assert-Stopped $item.from
+                [IO.Directory]::Move($item.from,$quarantine)
+            }
+            if(!(Check-Item $quarantine)){continue}
+            Assert-Stopped $quarantine
+            $entries=@(Reclaim-Subset $quarantine $item $true)
+            # Exact files first; only empty directories; ownership marker last.
+            foreach($e in @($entries|Where-Object {$_.kind -eq 'file' -and $_.path -ine $marker})){
+                if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Recovery cleanup time limit exceeded.'}
+                $path=Join-Path $quarantine $e.path
+                Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+                Reclaim-CompareMetadata $path (Join-Path $item.target $e.path) $false
+                if((Move-Hash $path) -cne $e.hash){Fail 'Reviewed recovery file changed.'}
+                [IO.File]::Delete($path)
+            }
+            foreach($e in @($entries|Where-Object {$_.kind -eq 'directory'}|Sort-Object {$_.path.Length} -Descending)){
+                $path=Join-Path $quarantine $e.path
+                Check-Ancestors $path
+                Reclaim-CompareMetadata $path (Join-Path $item.target $e.path) $true
+                [IO.Directory]::Delete($path,$false)
+            }
+            $markerPath=Join-Path $quarantine $marker
+            if(Check-Item $markerPath){
+                $expected=@($item.entries|Where-Object {$_.path -ieq $marker})[0]
+                Reclaim-CompareMetadata $markerPath (Join-Path $item.target $marker) $false
+                if((Move-Hash $markerPath) -cne $expected.hash){Fail 'Original ownership marker changed.'}
+                [IO.File]::Delete($markerPath)
+            }
+            [IO.Directory]::Delete($quarantine,$false)
+        }
+        Reclaim-Write $done ([string]$record.revision)
+        return $preview
+    }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}
+}
 function Verify-StartupPackage([string]$root,$manifest) {
     if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { return $false }
     $moveClock=[Diagnostics.Stopwatch]::StartNew()
@@ -702,6 +891,10 @@ try {
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { Fail 'Another portable operation is in progress.' }
+        if ($inputData.operation -in @('reclaim-preview','reclaim-commit')) {
+            Reclaim-Managed $root $backup | ConvertTo-Json -Depth 5 -Compress
+            exit 0
+        }
         if ($inputData.operation -eq 'open-folder') {
             if (Check-Item $txn) { Fail 'A portable transaction requires recovery before opening the folder.' }
             $owned = Read-Manifest $root

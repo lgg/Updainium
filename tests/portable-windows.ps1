@@ -24,14 +24,14 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false) {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; catalogPath = $catalogPath; revision = $revision } | ConvertTo-Json -Compress
     $old = $ErrorActionPreference
     $oldEncoding = $OutputEncoding
     $ErrorActionPreference = 'Continue'
@@ -231,6 +231,21 @@ try {
     Set-Content -LiteralPath (Join-Path $collision 'unrelated.txt') -Value 'do not touch'
     Run-Operation relocate '' '' $snapDir $true '' 'App.exe' 'Destination or recovery path already exists' 1 '' $collision
     Assert ((Get-Content -LiteralPath (Join-Path $collision 'unrelated.txt')) -eq 'do not touch') 'Relocation overwrote unrelated destination'
+    # Reclamation is an explicit, journal-bound action. Unique data is never removed.
+    $sourceUrl='https://github.com/example/reclaim-test';$sourceId='reclaim-test'
+    $oldClean=Join-Path $root 'CleanOld';$newClean=Join-Path $root 'CleanNew'
+    $null=Run-Operation install $v2 'v2' $oldClean
+    $null=Run-Operation relocate '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean
+    $catalogPath=Join-Path $root 'settings.json'
+    @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newClean})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
+    $review=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
+    Assert ($review.files -ge 2 -and $review.bytes -gt 0) 'Exact original recovery review failed'
+    Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Recovery review changed' 1 '' $newClean $false $catalogPath ('A'*64)
+    Assert (Test-Path -LiteralPath $oldClean) 'Stale review deleted original'
+    $null=Run-Operation reclaim-commit '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath $review.revision
+    Assert (!(Test-Path -LiteralPath $oldClean)) 'Verified original was not reclaimed'
+    Assert ((Run-Operation status '' '' $newClean).version -eq 'v2') 'Reclamation modified current installation'
+    Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'already reclaimed' 1 '' $newClean $false $catalogPath
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
