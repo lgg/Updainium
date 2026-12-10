@@ -1,6 +1,7 @@
 <script lang="ts">
  import {open,confirm} from "@tauri-apps/plugin-dialog";
- import {onDestroy} from "svelte";
+ import {onMount,onDestroy} from "svelte";
+ import {listen} from "@tauri-apps/api/event";
  import {releaseReviewKey,type PortableDiscovery} from "./portableAdoption";
  import {invoke} from "@tauri-apps/api/core";
  import type {TrackedSource} from "./catalog";
@@ -16,16 +17,18 @@
  let disposed=false;
  let discovered=$state<PortableDiscovery|null>(null),filename=$state(""),depth=$state(2),limit=$state(2500),discoveryRequest=$state<string|null>(null);
  let cancelled=$state(false);
+ let progress=$state({visited:0,limit:0,candidates:0});
+ onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(e.payload.requestId===discoveryRequest)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>stop?.();});
  function binding(){return releaseReviewKey(source,"existing-link");}
  let reviewed=$state("");
  const current=$derived(preview!==null&&reviewed===binding());
  async function searchPortable(){
   if(disabled||busy||request||discoveryRequest||!filename.trim())return;
   const id=crypto.randomUUID(),key=binding(),name=filename.trim(),maxDepth=depth,maxEntries=limit;
-  discoveryRequest=id;cancelled=false;discovered=null;preview=null;error="";
+  discoveryRequest=id;cancelled=false;discovered=null;preview=null;error="";progress={visited:0,limit:maxEntries,candidates:0};
   try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;
    const data=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:name,depth:maxDepth,limit:maxEntries});
-   if(!disposed&&!cancelled&&key===binding())discovered=data;
+   if(!disposed&&discoveryRequest===id&&key===binding())discovered=data;
   }catch(e){if(!disposed)error=String(e);}finally{if(discoveryRequest===id)discoveryRequest=null;}
  }
  async function cancelDiscovery(){cancelled=true;const id=discoveryRequest;if(id)await invoke("cancel_portable_adoption",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
@@ -37,7 +40,7 @@
  onDestroy(()=>{disposed=true;void cancel();void cancelDiscovery();});
  async function browse(){
   if(disabled||busy||request||discoveryRequest)return;const id=crypto.randomUUID();request=id;inventory=null;error="";page=1;
-  try{const data=await invoke<Inventory>("installed_inventory",{requestId:id});if(!disposed)inventory=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
+  try{const data=await invoke<Inventory>("installed_inventory",{requestId:id});if(!disposed&&request===id)inventory=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
  async function selectNative(row:NativeRow){
   if(disabled||busy||request||discoveryRequest||!row.canLink||!row.path)return;busy=true;preview=null;manual="";error="";const key=binding();
@@ -63,7 +66,7 @@
  <label>{t("adoption.executableName")}<input bind:value={filename} placeholder={platform==="macos"?"Example.app":"Example.AppImage"} maxlength="255" disabled={!!discoveryRequest||disabled}/></label>
  <div class="actions"><label>{t("adoption.discoveryDepth")}<select bind:value={depth} disabled={!!discoveryRequest||disabled}>{#each [1,2,3,4] as n}<option value={n}>{n}</option>{/each}</select></label><label>{t("adoption.discoveryBudget")}<select bind:value={limit} disabled={!!discoveryRequest||disabled}>{#each [500,2500,5000,10000] as n}<option value={n}>{n}</option>{/each}</select></label></div>
  <button type="button" disabled={disabled||busy||!!request||!!discoveryRequest||!filename.trim()} onclick={searchPortable}>{t("adoption.discoveryRoot")}</button>
- {#if discoveryRequest}<button type="button" onclick={cancelDiscovery}>{t("actions.cancel")}</button><p role="status">{t("installationLink.scanning")}</p>{/if}
+ {#if discoveryRequest}<button type="button" onclick={cancelDiscovery}>{t("actions.cancel")}</button><p role="status">{t("installationLink.scanning")} · {progress.visited}/{progress.limit} · {progress.candidates}</p>{/if}
  {#if discovered}<p role="status">{t(discovered.complete?"startup.complete":"startup.partial")} · {t("adoption.discoveryResult",{count:discovered.candidates.length,visited:discovered.visited})}</p>{#if discovered.reason}<p>{discovered.reason}</p>{/if}{#each discovered.candidates as candidate (candidate.executable)}<div class="preview"><p>{candidate.executable}</p><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspectCandidate(candidate.executable)}>{t("installationLink.reviewNative")}</button></div>{/each}{/if}</details>
  {/if}
  {#if preview&&current}<div class="preview"><p>{preview.path}</p><p>{t("installationLink.repository")}: {source.url}</p><p>{t("installationLink.asset")}: {source.assetName||"—"}</p>{#if preview.identifier}<p>{t("installationLink.identifier")}: {preview.identifier} · {preview.version}</p>{:else}<p>{preview.reason}</p><label>{t("installationLink.manual")}<input bind:value={manual} maxlength="256" /></label>{/if}<button type="button" disabled={busy||disabled||!validVersionIdentity(preview.version??manual.trim())} onclick={link}>{t("installationLink.link")}</button></div>{/if}

@@ -1,6 +1,6 @@
 # Features
 
-Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `2.0.0` (development candidate) (GPL-3.0-only).
+Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `2.0.0` (development candidate, GPL-3.0-only).
 
 ## Release tracking
 
@@ -151,7 +151,7 @@ Filename regex and release-tag regex use a bounded, linear-time RE2 engine rathe
 
 ### Portable lifecycle, organization and automation
 
-Settings lets Windows users choose a validated default managed portable root. Existing applications are not moved. Per-app paths remain local. The rollback count defaults to one and can be set to five; archived snapshots are additionally limited to 16 GiB, excluding the immediate previous package. Snapshots are checked before restore and live user data is preserved. In application details, repository attribution and exact release versions open provider pages in the system browser; the portable folder button requires an existing managed directory and valid ownership.
+Settings provides a validated default managed portable root. Existing applications are never moved by changing that setting. Per-app paths remain local. The rollback count defaults to one and can be set to five; the storage budget is configurable, with protected recovery copies retained. Snapshots are checked before restore and live user data is preserved. See [storage management](storage-management.md) and [portable adoption](portable-adoption.md) for supported operations and exclusions. In application details, repository attribution and exact release versions open provider pages in the system browser; the portable folder button requires an existing managed directory and valid ownership.
 
 Categories, multiple tags, favorites and combined filters are managed locally. History keeps the most recent 200 operation records and categorical errors, never raw request URLs or tokens. External installers are recorded as opened, not verified until installed-version detection confirms the target. Native download retry is bounded; install, rollback and uninstall are not automatically repeated.
 

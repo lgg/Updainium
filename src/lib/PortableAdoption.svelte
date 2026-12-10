@@ -21,7 +21,7 @@
  onDestroy(()=>{disposed=true;if(!committing)void cancel();});
  async function discover(){
   if(disabled||request||!ready||!filename.trim())return;const id=crypto.randomUUID(),key=binding();request=id;cancelled=false;discovery=null;preview=null;error="";progress={visited:0,limit,candidates:0};
-  try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;const result=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:filename.trim(),depth,limit});if(!disposed&&!cancelled&&request===id&&key===binding())discovery=result;}
+  try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;const result=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:filename.trim(),depth,limit});if(!disposed&&request===id&&key===binding())discovery=result;}
   catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
  async function inspect(candidate?:string){

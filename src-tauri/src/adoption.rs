@@ -179,6 +179,7 @@ mod windows{
         let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or("A downloaded, verified ZIP release is required.");
         let version=field("version")?;
         if version.len()>256||version.chars().any(char::is_control)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||row["hashVerified"].as_bool()!=Some(true){return Err("A downloaded release with confirmed published checksum is required.".into());}
+        let identity=reviewed_release_identity(&row)?;
         let asset=field("assetName")?;
         if !asset.to_ascii_lowercase().ends_with(".zip"){return Err("Windows adoption requires a compatible ZIP release.".into());}
         let checksum=crate::normalize_expected_sha256(Some(field("sha256")?.to_owned()))?.ok_or("Missing published checksum.")?;
@@ -204,7 +205,7 @@ mod windows{
         }
         if executables.is_empty()||executables.len()>100{return Err("Package executable list is missing or ambiguous.".into());}
         let extra:Vec<_>=actual.iter().filter(|(key,_)|!files.contains_key(*key)).map(|(_,f)|(&f.relative,f.size,f.modified)).collect();
-        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,&root_text,version,&checksum,&owned,&extra)).map_err(|e|e.to_string())?));
+        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,&root_text,version,identity,field("assetUrl")?,asset,&checksum,&owned,&extra)).map_err(|e|e.to_string())?));
         if let Some((expected_revision,executable))=expected{
             if revision!=expected_revision||!executables.iter().any(|v|v==executable){return Err("Installation or release changed; review again.".into());}
             if catalog(app,id,url,&root)?!=row{return Err("Catalog changed during adoption; review again.".into());}
@@ -330,6 +331,12 @@ pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,sou
     #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory,revision,executable);Err("Managed ZIP adoption is currently Windows-only.".into())}
 }
 
+fn reviewed_release_identity(row:&serde_json::Value)->Result<&str,String>{
+    let version=row["version"].as_str().filter(|v|!v.is_empty()).ok_or("Missing release version.")?;
+    let identity=row["releaseTag"].as_str().filter(|v|!v.is_empty()).unwrap_or(version);
+    if identity.len()>256||identity.chars().any(char::is_control)||row["pinnedVersion"].as_str().is_some_and(|v|!v.is_empty()&&v!=identity)||row["skippedVersion"].as_str()==Some(identity)||row["skippedVersions"].as_array().is_some_and(|rows|rows.iter().any(|v|v.as_str()==Some(identity))){return Err("Release is blocked by its identity or saved version policy.".into());}
+    Ok(identity)
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ImportPreview{
@@ -400,6 +407,7 @@ mod unix_import{
         let field=|key:&str|row.get(key).and_then(Value::as_str).filter(|v|!v.is_empty()).ok_or("A downloaded release with published SHA-256 is required.");
         let version=field("version")?;
         if version.len()>256||version.chars().any(char::is_control)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||row["hashVerified"].as_bool()!=Some(true){return Err("A successful release check and verified published checksum are required.".into());}
+        let identity=reviewed_release_identity(&row)?;
         let asset=field("assetName")?;
         let lower=asset.to_ascii_lowercase();
         let format=if cfg!(target_os="linux")&&lower.ends_with(".appimage"){"appimage"}else if lower.ends_with(".zip"){"zip"}else if cfg!(target_os="linux")&&lower.ends_with(".tar.gz"){"tar.gz"}else if cfg!(target_os="macos")&&lower.ends_with(".dmg"){"dmg"}else{return Err("Unsupported managed import format.".into());};
@@ -418,7 +426,7 @@ mod unix_import{
             _=>crate::portable::unix_archive::review_import(&original,&archive,&cache,&checksum,version,format,launch.ok_or("Missing archive launch path.")?,deadline,&check)?,
         };
         check()?;
-        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,text(&original)?,text(&dest)?,version,field("assetUrl")?,asset,&checksum,launch,&evidence.fingerprint)).map_err(|e|e.to_string())?));
+        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,text(&original)?,text(&dest)?,version,identity,field("assetUrl")?,asset,&checksum,launch,&evidence.fingerprint)).map_err(|e|e.to_string())?));
         if let Some(expected)=expected{
             if revision!=expected{return Err("Original installation or selected release changed; review again.".into());}
             if catalog(app,id,url,&original,&dest)?!=row{return Err("Catalog changed during import; review again.".into());}
@@ -446,6 +454,12 @@ pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,sourc
 }
 #[cfg(test)]mod discovery_tests{
     use super::*;
+    #[test]fn adoption_respects_exact_release_policy(){
+        let mut row=serde_json::json!({"version":"1","releaseTag":"v1"});
+        assert_eq!(reviewed_release_identity(&row).unwrap(),"v1");
+        row["pinnedVersion"]=serde_json::json!("v2");assert!(reviewed_release_identity(&row).is_err());
+        row["pinnedVersion"]=serde_json::json!("v1");row["skippedVersions"]=serde_json::json!(["v1"]);assert!(reviewed_release_identity(&row).is_err());
+    }
     #[test]fn targeted_discovery_uses_exact_filename_and_excludes_shared_roots(){
         assert!(valid_executable_name("Example App.EXE"));
         for bad in ["*.exe","a/b.exe","..\\app.exe",".exe"," a.exe","x.exe\n","x.exe "] {assert!(!valid_executable_name(bad));}

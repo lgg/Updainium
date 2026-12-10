@@ -19,7 +19,7 @@ fn inspect(path:&Path)->Result<ExistingInstallation,String>{
     #[cfg(windows)]
     if metadata.is_file(){
         if let Ok((id,version))=crate::installed_inventory::resolve_windows_path(path){
-            if crate::get_installed_app_version(id.clone(),None).ok().flatten().as_deref()==Some(version.as_str()){
+            if crate::get_installed_app_version_inner(id.clone(),None).ok().flatten().as_deref()==Some(version.as_str()){
                 result.identifier=Some(id);result.version=Some(version);result.reason=None;
             }
         }
@@ -33,9 +33,9 @@ fn inspect(path:&Path)->Result<ExistingInstallation,String>{
     }
     #[cfg(target_os="linux")]
     if metadata.is_file(){
-        if let Ok(id)=crate::identify_app_identifier_from_path(path_text){
+        if let Ok(id)=crate::identify_app_identifier_from_path_inner(path_text){
             if crate::validate_identifier(&id).is_ok(){
-                if let Ok(Some(version))=crate::get_installed_app_version(id.clone(),None){
+                if let Ok(Some(version))=crate::get_installed_app_version_inner(id.clone(),None){
                     if !version.trim().is_empty()&&version.len()<=256&&!version.chars().any(char::is_control){
                         result.identifier=Some(id);result.version=Some(version);result.reason=None;
                     }

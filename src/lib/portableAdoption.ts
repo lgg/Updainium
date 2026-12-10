@@ -3,12 +3,14 @@ export type PortableDiscovery={candidates:{directory:string;executable:string}[]
 
 import {managedReviewKey,type ManagedSourceBinding} from "./managedReview.ts";
 export type ImportPreview={originalPath:string;directory:string;version:string;assetExtension:string;executable?:string|null;ownedCount:number;extraCount:number;ownedSample:string[];extraSample:string[];revision:string};
-type ReleaseBinding=ManagedSourceBinding & {assetName:string;assetUrl:string;version:string;downloadPath?:string;sha256?:string;hashVerified?:boolean;releaseCheckSucceeded?:boolean};
+type ReleaseBinding=ManagedSourceBinding & {assetName:string;assetUrl:string;version:string;downloadPath?:string;sha256?:string;hashVerified?:boolean;releaseCheckSucceeded?:boolean;releaseTag?:string;pinnedVersion?:string;skippedVersions?:string[];skippedVersion?:string;privateProvider?:unknown};
 export function releaseReviewKey(source:ReleaseBinding,target:string):string{
- return JSON.stringify([managedReviewKey(source,target),source.version,source.assetName,source.assetUrl,source.downloadPath??null,source.sha256??null,source.hashVerified===true,source.releaseCheckSucceeded===true]);
+ return JSON.stringify([managedReviewKey(source,target),source.version,source.releaseTag??null,source.privateProvider??null,source.pinnedVersion??null,source.skippedVersions??[],source.skippedVersion??null,source.assetName,source.assetUrl,source.downloadPath??null,source.sha256??null,source.hashVerified===true,source.releaseCheckSucceeded===true]);
 }
 export function verifiedImportFormat(source:ReleaseBinding,platform:string):string|null{
  if(!source.trackingOnly||source.packageIdentity||source.portableDirectory||source.appIdentifier||!source.downloadPath||!source.hashVerified||!source.releaseCheckSucceeded||!source.version||!source.assetUrl||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))return null;
+ const identity=source.releaseTag||source.version;
+ if((source.pinnedVersion&&source.pinnedVersion!==identity)||source.skippedVersions?.includes(identity)||source.skippedVersion===identity)return null;
  const name=source.assetName.toLowerCase();
  const formats=platform==="linux"?[".appimage",".tar.gz",".zip"]:platform==="macos"?[".dmg",".zip"]:platform==="windows"?[".zip"]:[];
  return formats.find(ext=>name.endsWith(ext))??null;

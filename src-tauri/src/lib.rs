@@ -775,7 +775,10 @@ fn identify_installed_app_identifier(app_name: String) -> Result<Option<String>,
 }
 
 #[tauri::command]
-fn identify_app_identifier_from_path(path: String) -> Result<String, String> {
+async fn identify_app_identifier_from_path(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move||identify_app_identifier_from_path_inner(path)).await.map_err(|_|"Native identification worker failed.".to_owned())?
+}
+fn identify_app_identifier_from_path_inner(path:String)->Result<String,String>{
     let path = std::path::Path::new(&path);
     if !path.exists() {
         return Err("The selected app file does not exist.".into());
@@ -981,7 +984,10 @@ fn identify_linux_app_identifier(app_name: &str) -> Result<Option<String>, Strin
 }
 
 #[tauri::command]
-fn get_installed_app_version(identifier: String, expected_scope: Option<String>) -> Result<Option<String>, String> {
+async fn get_installed_app_version(identifier: String, expected_scope: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move||get_installed_app_version_inner(identifier,expected_scope)).await.map_err(|_|"Native version worker failed.".to_owned())?
+}
+fn get_installed_app_version_inner(identifier:String,expected_scope:Option<String>)->Result<Option<String>,String>{
     validate_identifier(&identifier)?;
 
     #[cfg(target_os = "macos")]
