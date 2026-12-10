@@ -16,14 +16,16 @@ export function normalizeJobs(raw:unknown):WeeklyJob[]{
   if(!Array.isArray(raw)||raw.length>MAX_JOBS)return [];
   const ids=new Set<string>(),targets=new Set<string>(),jobs:WeeklyJob[]=[];
   for(const entry of raw){
-    if(!object(entry)||!draft(entry)||!token(entry.id)||!token(entry.sourceId)||typeof entry.url!=="string"||entry.url.length>2048||!timestamp(entry.createdAt)||ids.has(entry.id)||targets.has(entry.sourceId))continue;
+    if(!object(entry)||!draft(entry)||!token(entry.id)||!token(entry.sourceId)||typeof entry.url!=="string"||entry.url.length>2048||!timestamp(entry.createdAt))continue;
+    // Ambiguous persisted identities cannot authorize any scheduled execution.
+    if(ids.has(entry.id)||targets.has(entry.sourceId))return [];
+    ids.add(entry.id);targets.add(entry.sourceId);
     const run=entry.lastRun;
     let lastRun:WeeklyJob["lastRun"];
     if(object(run)&&token(run.id)&&timestamp(run.at)&&jobOutcomes.includes(run.outcome as JobOutcome))lastRun={id:run.id,at:run.at,outcome:run.outcome as JobOutcome};
     // Invalid journal metadata must not turn a previously claimed job into an unclaimed one.
     if(entry.lastRun!==undefined&&!lastRun||entry.lastSlot!==undefined&&!timestamp(entry.lastSlot))continue;
     jobs.push({id:entry.id,sourceId:entry.sourceId,url:entry.url,enabled:entry.enabled,weekday:entry.weekday,hour:entry.hour,minute:entry.minute,missed:entry.missed,install:entry.install,createdAt:entry.createdAt,lastSlot:timestamp(entry.lastSlot)?entry.lastSlot:undefined,lastRun});
-    ids.add(entry.id);targets.add(entry.sourceId);
   }
   return jobs;
 }

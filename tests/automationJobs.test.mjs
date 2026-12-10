@@ -30,3 +30,11 @@ test("a DST gap does not permanently shift the weekly wall-clock time",()=>{
     assert.equal(next.getDate(),15);assert.equal(next.getHours(),2);assert.equal(next.getMinutes(),30);
   }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });
+
+test("ambiguous schedule identities fail closed even with a malformed journal",()=>{
+  const [job]=jobs();
+  for(const duplicate of [job,{...job,id:"another"},{...job,sourceId:"another"},{...job,lastSlot:"invalid"}]){
+    const raw=[job,duplicate];assert.deepEqual(normalizeJobs(raw),[]);
+    assert.equal(claimJob(raw,job.id,"run",monday),undefined);
+  }
+});
