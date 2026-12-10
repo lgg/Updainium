@@ -4,6 +4,17 @@ use tauri::Manager;
 use std::path::Path;
 #[cfg(any(windows,test))]
 mod exe_format;
+#[cfg(windows)]
+pub(crate) fn validate_standalone_exe(path:&Path,filename:&str)->Result<(),String>{
+    let lower=filename.to_ascii_lowercase();
+    let stem=lower.strip_suffix(".exe").ok_or("A standalone EXE filename is required.")?;
+    if stem.is_empty()||filename.len()>255||filename.trim()!=filename||filename.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))||
+       stem.split(|c:char|!c.is_ascii_alphanumeric()).any(|part|matches!(part,"setup"|"installer"|"uninstall"|"uninstaller")||part.starts_with("unins")&&part[5..].bytes().all(|b|b.is_ascii_digit())){
+        return Err("Choose a safe standalone executable filename, not a setup filename.".into());
+    }
+    let mut file=crate::open_regular_file(path)?;
+    exe_format::validate_standalone(&mut file,std::env::consts::ARCH).map_err(|e|e.to_string())
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct LocationCapability{kind:String,properties:Vec<String>,reason:Option<String>}

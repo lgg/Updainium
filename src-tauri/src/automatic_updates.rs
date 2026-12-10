@@ -41,6 +41,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let tag=row["releaseTag"].as_str().unwrap_or(req.version);
     if row["skippedVersion"].as_str()==Some(tag)||row["skippedVersions"].as_array().is_some_and(|values|values.iter().any(|v|v.as_str()==Some(tag))){return Err(refuse());}
     let asset=row["assetName"].as_str().ok_or_else(refuse)?;
+    if cfg!(windows)&&asset.to_ascii_lowercase().ends_with(".exe")&&(row["assetExtension"].as_str()!=Some(".exe")||req.executable.is_none()){return Err(refuse());}
     let url=row["assetUrl"].as_str().ok_or_else(refuse)?;
     let digest=crate::normalize_expected_sha256(Some(req.digest.into()))?.ok_or_else(refuse)?;
     let name=crate::verified_cache_name(url,asset,&digest,Some(req.id))?;

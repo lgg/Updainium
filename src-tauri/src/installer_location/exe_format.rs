@@ -76,6 +76,20 @@ fn nsis_crc<R:Read+Seek>(f:&mut R,end:u64)->io::Result<bool>{
     let mut expected=[0u8;4];f.read_exact(&mut expected)?;
     Ok(hash.finalize()==u32::from_le_bytes(expected))
 }
+pub(super) fn validate_standalone<R:Read+Seek>(f:&mut R,arch:&str)->io::Result<()>{
+    let invalid=|message:&str|io::Error::new(io::ErrorKind::InvalidData,message.to_owned());
+    let length=f.seek(SeekFrom::End(0))?;
+    f.seek(SeekFrom::Start(0))?;
+    let mut prefix=vec![0;length.min(PREFIX_LIMIT) as usize];f.read_exact(&mut prefix)?;
+    let _=pe_overlay(&prefix,length).ok_or_else(||invalid("Invalid or unsupported PE executable."))?;
+    let pe=u32_at(&prefix,0x3c).ok_or_else(||invalid("Invalid PE header."))? as usize;
+    let machine=u16_at(&prefix,pe+4).ok_or_else(||invalid("Missing PE architecture."))?;
+    let magic=u16_at(&prefix,pe+24).ok_or_else(||invalid("Missing PE optional header."))?;
+    let compatible=matches!((arch,machine,magic),("x86",0x14c,0x10b)|("x86_64",0x14c,0x10b)|("x86_64",0x8664,0x20b)|("aarch64",0xaa64,0x20b)|("aarch64",0x14c,0x10b));
+    if !compatible{return Err(invalid("Executable architecture is not supported on this Updainium build."));}
+    if detect(f)?.is_some(){return Err(invalid("Recognized setup executable is not a standalone portable application."));}
+    Ok(())
+}
 pub(super) fn detect<R:Read+Seek>(f:&mut R)->io::Result<Option<Family>>{
     let length=f.seek(SeekFrom::End(0))?;
     f.seek(SeekFrom::Start(0))?;
@@ -135,6 +149,14 @@ mod tests{
         b[at]=1;assert_eq!(detect(&mut Cursor::new(&b)).unwrap(),None);
         b[at]=2;assert_eq!(detect(&mut Cursor::new(&b)).unwrap(),None);
         b[at]=0;put32(&mut b,at+24,u32::MAX);assert_eq!(detect(&mut Cursor::new(&b)).unwrap(),None);
+    }
+    #[test]fn standalone_pe_checks_machine_and_rejects_installer(){
+        let mut b=pe();b[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+        assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_ok());
+        assert!(validate_standalone(&mut Cursor::new(&b),"unknown").is_err());
+        assert!(validate_standalone(&mut Cursor::new(b"MZ"),"x86_64").is_err());
+        let at=1024;put32(&mut b,at+4,0xdeadbeef);b[at+8..at+20].copy_from_slice(b"NullsoftInst");put32(&mut b,at+20,100);put32(&mut b,at+24,1024);let crc=crc32fast::hash(&b[512..2044]);put32(&mut b,2044,crc);
+        assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
     }
     #[test]fn bare_signature_or_truncated_pe_is_not_evidence(){
         assert_eq!(detect(&mut Cursor::new(INNO_MAGIC)).unwrap(),None);

@@ -60,7 +60,7 @@ export function safeReleaseAssets(source: TrackedSource, assets: ReleaseAsset[])
 }
 
 const managedFormats: Record<string, readonly string[]> = {
-  windows: [".zip"], linux: [".appimage", ".zip", ".tar.gz"], macos: [".zip", ".dmg"],
+  windows: [".zip", ".exe"], linux: [".appimage", ".zip", ".tar.gz"], macos: [".zip", ".dmg"],
 };
 const managedOsMarkers: Record<string, string> = {
   windows: "win(?:dows|32|64)?", linux: "linux", macos: "darwin|macos|osx|mac",
@@ -81,9 +81,10 @@ export function selectReleaseAsset(
     if (!formats) return undefined;
     const extension = source.assetExtension?.toLowerCase() || formats[0];
     if (!formats.includes(extension)) return undefined;
+    if(platform.os==="windows"&&extension===".exe"&&!source.portableExecutable?.trim())return undefined;
     const foreign = marker([...Object.entries(managedOsMarkers).filter(([os]) => os !== platform.os).map(([,value]) => value),
       "android|ios|freebsd|openbsd|netbsd"].join("|"));
-    const localFormats = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name));
+    const localFormats = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name) && (extension!==".exe"||!marker("setup|installer|uninstaller|unins[0-9]*").test(asset.name)));
     assets = localFormats.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
     if (!source.assetPattern) {
       const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksums");

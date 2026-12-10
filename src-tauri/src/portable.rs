@@ -340,7 +340,8 @@ pub async fn portable_install(
         crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
         let filename=archive.file_name().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase();
-        let supported=filename.ends_with(".zip")||cfg!(target_os="linux")&&(filename.ends_with(".appimage")||filename.ends_with(".tar.gz"))||cfg!(target_os="macos")&&filename.ends_with(".dmg");
+        let standalone=cfg!(windows)&&filename.ends_with(".exe");
+        let supported=standalone||filename.ends_with(".zip")||cfg!(target_os="linux")&&(filename.ends_with(".appimage")||filename.ends_with(".tar.gz"))||cfg!(target_os="macos")&&filename.ends_with(".dmg");
         if archive.parent()!=Some(cache.as_path()) || !archive.is_file() || !supported {
             return Err("Portable installation requires a supported downloaded package in the application cache.".into());
         }
@@ -353,6 +354,20 @@ pub async fn portable_install(
         let lock=directory_lock(&directory)?;
         let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
         crate::external::repository_url(&source_url)?;
+        #[cfg(windows)]
+        if standalone{
+            let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+            let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+            let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+            let mut rows=root["sources"].as_array().ok_or("Invalid catalog.")?.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str()));
+            let row=rows.next().ok_or("Tracked source unavailable.")?;
+            let name=executable.as_deref().ok_or("A stable executable filename is required.")?;
+            if rows.next().is_some()||row["url"].as_str()!=Some(source_url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["assetExtension"].as_str()!=Some(".exe")||row["portableExecutable"].as_str()!=Some(name)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null(){return Err("Standalone EXE requires an explicit current managed catalog binding.".into());}
+            let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing executable checksum.")?;
+            if crate::file_digest(&archive)?!=digest{return Err("Standalone EXE checksum mismatch.".into());}
+            crate::installer_location::validate_standalone_exe(&archive,name)?;
+            if crate::signature::inspect(&archive).status==crate::signature::Status::Invalid{return Err("Standalone executable signature is invalid.".into());}
+        }
         if let Some(from)=automatic_from.as_deref(){
             if repair==Some(true){return Err("Automatic repair is not authorized.".into());}
             let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
@@ -370,7 +385,7 @@ pub async fn portable_install(
         }
         run_locked(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
-            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from
+            "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from,"standaloneExe":standalone
         }))
     }).await.map_err(|e| e.to_string())?
 }
