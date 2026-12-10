@@ -1,5 +1,5 @@
 import type { TrackedSource, ExternalStatus } from "./catalog.ts";
-import { hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
+import { hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion, versionsEqual } from "./versionComparison.ts";
 import { comparableVersion, releaseMatchesPreferences } from "./releasePolicy.ts";
 import { nativeVersionState } from "./packageIdentity.ts";
 
@@ -23,7 +23,10 @@ export function externalStatusFor(source: TrackedSource, observedAt: number | un
   if (releaseSucceeded && latestVersion && installedCheckedAt !== undefined && !isReleaseBlocked(source)) {
     if (installedVersion && comparableInstalledVersion(source,installedVersion) && comparableVersion(source.normalizedVersion ?? latestVersion) && (!source.versionExtractionPattern || source.normalizedVersion)) {
       try {
-        if(releaseMatchesPreferences(source,source.releaseTag||latestVersion,source.releasePrerelease)) updateState = hasTrackedVersionUpdate(source, installedVersion) ? "update-available" : "up-to-date";
+        if(releaseMatchesPreferences(source,source.releaseTag||latestVersion,source.releasePrerelease)){
+          if(hasTrackedVersionUpdate(source,installedVersion))updateState="update-available";
+          else if(versionsEqual(comparableInstalledVersion(source,installedVersion),source.normalizedVersion??latestVersion))updateState="up-to-date";
+        }
       } catch { /* Invalid imported rules leave update status unknown. */ }
     }
     else if (!installedVersion && detected === null) updateState = "not-installed";

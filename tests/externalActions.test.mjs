@@ -58,3 +58,8 @@ test("native absence requires an actual observation, independent of release meta
   assert.equal(externalStatusFor(source,100,null,100).updateState,"not-installed");
   assert.equal(externalStatusFor({...source,version:"2",releaseCheckSucceeded:true},undefined,"1").updateState,"unknown");
 });
+
+test("a newer installed version must not be reported as equal to an older release",()=>{
+  const base={id:"id",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v2",assetName:"",assetUrl:"",error:"",checkedAt:new Date(100).toISOString(),releaseCheckSucceeded:true};
+  assert.equal(externalStatusFor(base,100,"v3",100).updateState,"unknown");
+});

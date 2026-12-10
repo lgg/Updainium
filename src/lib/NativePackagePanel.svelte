@@ -11,7 +11,7 @@
     onOptions:(options:NativeOptions)=>void;onPin:(pin:boolean)=>void;onSkip:()=>void;onUnskip:(version:string)=>void;
     onCheck:()=>void;onAction:(kind:NativeActionKind)=>void;onRemove:()=>void;
   }=$props();
-  const optionsDisabled=$derived(!enabled||busy||checking);
+  const optionsDisabled=$derived(!enabled||busy||checking||checkingInstalled||scheduled);
   const actionDisabled=$derived(optionsDisabled||scheduled);
 </script>
 
@@ -57,7 +57,7 @@
 
   <div class="actions">
     {#if installed||source.pinnedVersion}
-      <button type="button" disabled={busy||checking||(!enabled&&!source.pinnedVersion)} onclick={()=>onPin(!source.pinnedVersion)}>{t(source.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>
+      <button type="button" disabled={busy||checking||checkingInstalled||scheduled||(!enabled&&!source.pinnedVersion)||(!source.pinnedVersion&&!installedComplete)} onclick={()=>onPin(!source.pinnedVersion)}>{t(source.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>
     {/if}
     {#if hasUpdate}<button type="button" disabled={optionsDisabled} onclick={onSkip}>{t("nativeManagers.skip")}</button>{/if}
     {#each skippedReleaseIdentities(source) as version}<button type="button" disabled={optionsDisabled} onclick={()=>onUnskip(version)}>{t("nativeManagers.unskip",{version})}</button>{/each}

@@ -152,14 +152,26 @@ export function possiblePackageDuplicates(sources:DuplicateCandidate[],identity:
   return packageDuplicateMatches(sources,identity).map(match=>match.repo);
 }
 // Inventory rows must be uniquely selectable; pagination cannot change selections.
+function ownershipBucket(manager:string,row:NativePackage):string|undefined{
+  if(manager==="scoop")return JSON.stringify([row.id.toLowerCase()]);
+  if(manager==="flatpak")return JSON.stringify([row.id,row.scope,row.variant]);
+  if(manager==="homebrew")return JSON.stringify([row.id.split("/").at(-1),row.source]);
+}
 export function uniqueInventoryIdentities(result:NativeQueryResult):PackageIdentity[]{
   const unique=new Map<string,PackageIdentity|null>();
+  const ownership=new Map<string,NativePackage[]>();
   for(const row of result.packages){
+    const bucket=ownershipBucket(result.manager,row);
+    if(bucket!==undefined){const rows=ownership.get(bucket)??[];rows.push(row);ownership.set(bucket,rows);}
     const id=identityFromRow(result.manager,row);if(!id)continue;
     const key=packageIdentityKey(id);
     unique.set(key,unique.has(key)||!row.version?null:id);
   }
-  return [...unique.values()].filter((id):id is PackageIdentity=>id!==null);
+  return [...unique.values()].filter((id):id is PackageIdentity=>{
+    if(!id)return false;
+    const bucket=ownershipBucket(id.manager,id);
+    return bucket===undefined||!(ownership.get(bucket)??[]).some(row=>conflictingPackageOwnership(row,id));
+  });
 }
 export function toggleInventorySelection(current:string[],key:string,checked:boolean,single=false):string[]{
   return checked?(single?[key]:[...new Set([...current,key])]):current.filter(value=>value!==key);

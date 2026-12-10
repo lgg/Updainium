@@ -105,3 +105,10 @@ test("native update status preserves opaque version identity, absence and unknow
     assert.equal(installedPackageVersion({manager:identity.manager,packages:[],truncated:false},identity),null);
   }
 });
+
+test("native import previews exclude conflicting ownership and keep independent scopes",()=>{
+  const rows=[{id:"Git",source:"main",scope:"user",version:"1"},{id:"git",source:"main",scope:"machine",version:"1"},{id:"curl",source:"main",scope:"user",version:"2"}];
+  assert.deepEqual(uniqueInventoryIdentities({manager:"scoop",packages:rows,truncated:false}).map(id=>id.id),["curl"]);
+  const flatpak=[{id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable",version:"1"},{id:"org.example.App",source:"other",scope:"user",variant:"x86_64/stable",version:"1"},{id:"org.example.App",source:"flathub",scope:"system",variant:"x86_64/stable",version:"1"}];
+  assert.deepEqual(uniqueInventoryIdentities({manager:"flatpak",packages:flatpak,truncated:false}).map(id=>id.scope),["system"]);
+});
