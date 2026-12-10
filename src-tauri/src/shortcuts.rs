@@ -299,7 +299,7 @@ fn selected_rows<'a>(inventory:&'a LeftoverInventory,selection:&[LeftoverSelecti
     let mut seen=std::collections::HashSet::new();
     selection.iter().map(|s|{
         if !seen.insert(s.location.as_str())||s.revision.len()!=64||!s.revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid or duplicate cleanup selection.".into());}
-        inventory.rows.iter().find(|row|matches!(row.kind.as_str(),"managed-shortcut"|"managed-retired-package")&&row.location.as_deref()==Some(s.location.as_str())&&row.revision.as_deref()==Some(s.revision.as_str())).ok_or_else(||"Selected shortcut changed; refresh the inventory.".into())
+        inventory.rows.iter().find(|row|matches!(row.kind.as_str(),"managed-shortcut"|"managed-retired-package")&&row.location.as_deref()==Some(s.location.as_str())&&row.revision.as_deref()==Some(s.revision.as_str())&&row.reason.is_none()).ok_or_else(||"Selected leftover changed; refresh the inventory.".into())
     }).collect()
 }
 #[tauri::command]
@@ -318,12 +318,13 @@ pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:St
         let inventory=leftover_inventory(&app,&source_id,&source_url,&directory)?;
         let chosen=selected_rows(&inventory,&selection)?;
         for row in chosen{
+            let binding=source(&app,&source_id,&source_url)?;
+            if binding["portableDirectory"].as_str()!=Some(directory.as_str())||binding["trackingOnly"].as_bool()==Some(true)||!binding["packageIdentity"].is_null(){return Err("Catalog changed during cleanup.".into());}
             let location=row.location.as_deref().ok_or("Missing cleanup identity.")?;
             if row.kind=="managed-retired-package"{
                 let id=location.strip_prefix("retired:").ok_or("Invalid retired package identity.")?;
                 let revision=row.revision.as_deref().ok_or("Missing retired package review.")?;
-                source(&app,&source_id,&source_url)?.get("portableDirectory").and_then(Value::as_str).filter(|v|*v==directory.as_str()).ok_or("Catalog changed during cleanup.")?;
-                crate::portable::remove_retired(&directory,&source_url,id,revision)?;
+                 crate::portable::remove_retired(&directory,&source_url,id,revision)?;
                 continue;
             }
             let before=status(&app,&source_id,&source_url,location)?;

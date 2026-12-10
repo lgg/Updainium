@@ -3,20 +3,21 @@
  import {confirm} from "@tauri-apps/plugin-dialog";
  import type {TrackedSource} from "./catalog";
  import {t} from "./i18n";
+ import {managedReviewKey,type ManagedOperation} from "./managedReview";
  type Location={id:string;label:string};
  type Status={path:string;state:"absent"|"missing"|"owned"|"conflict";revision?:string|null;reason?:string|null};
- let {source,disabled,beforeAction}:{source:TrackedSource;disabled:boolean;beforeAction:()=>Promise<void>}=$props();
+ let {source,disabled,withOperation}:{source:TrackedSource;disabled:boolean;withOperation:ManagedOperation}=$props();
  let locations=$state<Location[]>([]),location=$state(""),status=$state<Status|null>(null),busy=$state(false),error=$state(""),loaded=$state(false);
- function binding(){return JSON.stringify([source.id,source.url,source.portableDirectory,source.trackingOnly,source.packageIdentity,source.appIdentifier,source.launchArguments,source.launchEnvironment,location]);}
+ function binding(){return managedReviewKey(source,location);}
  let inspected=$state("");
  const current=$derived(status!==null&&inspected===binding());
  async function inspect(){
   if(disabled||busy)return;busy=true;status=null;error="";
-  try{await beforeAction();if(!loaded){locations=(await invoke<Location[]>("shortcut_locations")).filter(item=>item.id!=="startup"||!!source.portableDirectory&&!source.trackingOnly);loaded=true;location=locations[0]?.id??"";}if(location){const key=binding();const result=await invoke<Status>("shortcut_status",{sourceId:source.id,sourceUrl:source.url,location});if(key===binding()){status=result;inspected=key;}}}catch(e){error=String(e);}finally{busy=false;}
+  try{await withOperation(async()=>{if(!loaded){locations=(await invoke<Location[]>("shortcut_locations")).filter(item=>item.id!=="startup"||!!source.portableDirectory&&!source.trackingOnly);loaded=true;location=locations[0]?.id??"";}if(location){const key=binding();const result=await invoke<Status>("shortcut_status",{sourceId:source.id,sourceUrl:source.url,location});if(key===binding()){status=result;inspected=key;}}});}catch(e){error=String(e);}finally{busy=false;}
  }
  async function mutate(operation:string){
   if(disabled||busy||!status||!current)return;const before=status;const selected=location;const key=binding();busy=true;error="";
-  try{if(!await confirm(t(selected==="startup"?"shortcuts.startupConfirm":"shortcuts.confirm",{operation,path:before.path}),{title:t("shortcuts.title")}))return;await beforeAction();if(key!==binding()){status=null;return;}const result=await invoke<Status>("shortcut_apply",{sourceId:source.id,sourceUrl:source.url,location:selected,operation,expectedRevision:before.revision??null});if(key===binding()){status=result;inspected=key;}}
+  try{if(!await confirm(t(selected==="startup"?"shortcuts.startupConfirm":"shortcuts.confirm",{operation,path:before.path}),{title:t("shortcuts.title")}))return;if(key!==binding()||disabled){status=null;return;}const result=await withOperation(()=>{if(key!==binding())throw Error(t("relocation.changed"));return invoke<Status>("shortcut_apply",{sourceId:source.id,sourceUrl:source.url,location:selected,operation,expectedRevision:before.revision??null});});if(key===binding()){status=result;inspected=key;}}
   catch(e){error=String(e);status=null;}finally{busy=false;}
  }
 </script>
