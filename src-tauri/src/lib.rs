@@ -1070,7 +1070,10 @@ async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:Str
     let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(tokens).await?)}else{None};
     let digest=normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
     let name=verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
-    if let Some(asset) = cached_verified_asset(&directory,&name,&digest) { return Ok(asset); }
+    if let Some(asset) = cached_verified_asset(&directory,&name,&digest) {
+        ensure_verified_cache_binding(directory,&name,Some(&source_id))?;
+        return Ok(asset);
+    }
     let mut used = 0u64;
     for entry in fs::read_dir(&directory).map_err(|e|e.to_string())? {
         let entry = entry.map_err(|e|e.to_string())?;
@@ -1141,19 +1144,52 @@ fn meta_path_for(directory: &std::path::Path, safe_name: &str) -> std::path::Pat
 
 fn load_download_meta(directory: &std::path::Path, safe_name: &str) -> Option<DownloadMeta> {
     let path = meta_path_for(directory, safe_name);
-    let content = fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&content).ok()
+    let file=open_regular_file(&path).ok()?;
+    const MAX_META:u64=64*1024;
+    if file.metadata().ok()?.len()>MAX_META{return None;}
+    let mut bytes=Vec::new();
+    file.take(MAX_META+1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64>MAX_META{return None;}
+    serde_json::from_slice(&bytes).ok()
 }
 
+// A matching cache name is derived from the exact URL, checksum and source ID.
+// Recreate missing sidecar metadata only after the caller verifies that cache key and content.
+fn ensure_verified_cache_binding(directory:&Path,name:&str,source_id:Option<&str>)->Result<(),String>{
+    let Some(source_id)=source_id else{return Ok(());};
+    if load_download_meta(directory,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)){return Ok(());}
+    let received=fs::metadata(directory.join(name)).map_err(|e|e.to_string())?.len();
+    save_download_meta(directory,name,&DownloadMeta{etag:None,last_modified:None,received,source_id:Some(source_id.to_owned())})
+}
 fn save_download_meta(
     directory: &std::path::Path,
     safe_name: &str,
     meta: &DownloadMeta,
 ) -> Result<(), String> {
     let path = meta_path_for(directory, safe_name);
-    let content = serde_json::to_string(meta).map_err(|error| error.to_string())?;
-    fs::write(&path, content).map_err(|error| error.to_string())?;
-    Ok(())
+    let content = serde_json::to_vec(meta).map_err(|error| error.to_string())?;
+    if content.len()>64*1024{return Err("Download metadata exceeds its size limit.".into());}
+    match fs::symlink_metadata(&path){
+        Ok(_)=>check_regular_file(&path)?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.to_string()),
+    }
+    let tmp=path.with_extension("meta.tmp");
+    let mut options=fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file=options.open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->Result<(),String>{
+        file.write_all(&content).map_err(|e|e.to_string())?;
+        file.sync_all().map_err(|e|e.to_string())?;
+        drop(file);
+        external_store::replace_file(&tmp,&path).map_err(|e|e.to_string())
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}
+    result
 }
 
 #[tauri::command]
@@ -1218,6 +1254,7 @@ async fn download_release_asset_resilient(
     let directory = cache_directory(&app)?;
     if let Some(expected) = expected_sha256.as_deref() {
         if let Some(asset) = cached_verified_asset(&directory,&safe_name,expected) {
+            ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
             #[cfg(unix)]
             if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
             if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name); }
@@ -1648,10 +1685,7 @@ fn cleanup_previous_installers_for_source(
         if file_name == current_name {
             continue;
         }
-        let Some(meta) = fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|content| serde_json::from_str::<DownloadMeta>(&content).ok())
-        else {
+        let Some(meta) = load_download_meta(directory,file_name) else {
             continue;
         };
         if meta.source_id.as_deref() != Some(source_id) {
@@ -1850,6 +1884,22 @@ mod tests {
         fs::write(&partial,b"original").unwrap();
         assert!(verify_cached_installer(&directory,&partial,&digest).is_err());
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn cache_metadata_is_bounded_and_verified_binding_can_be_restored(){
+        let dir=std::env::temp_dir().join(format!("updainium-cache-meta-{}-{}",std::process::id(),external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let name=verified_cache_name("https://example.com/a","a.exe","unverified",Some("app")).unwrap();
+        fs::write(dir.join(&name),b"fixture").unwrap();
+        ensure_verified_cache_binding(&dir,&name,Some("app")).unwrap();
+        assert_eq!(load_download_meta(&dir,&name).unwrap().source_id.as_deref(),Some("app"));
+        fs::write(meta_path_for(&dir,&name),vec![b'x';65537]).unwrap();
+        assert!(load_download_meta(&dir,&name).is_none());
+        ensure_verified_cache_binding(&dir,&name,Some("app")).unwrap();
+        assert_eq!(load_download_meta(&dir,&name).unwrap().received,7);
     }
 
     #[test]

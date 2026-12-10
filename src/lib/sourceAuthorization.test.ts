@@ -22,7 +22,7 @@ test("status-only refresh does not revoke authorization; all route and policy ch
  const previous={sources:[source,other],plugins};
  const next={...previous,sources:[{...source,version:"2",assetUrl:"https://example.test/a.zip",checkedAt:"now",lastKnownInstalledVersion:"1"},other]};
  assert.equal(revokeChangedBindings(previous,next),next);
- for(const patch of [{trackingOnly:true},{appIdentifier:"Other"},{installerDirectory:"C:/App"},{privateProvider:"github" as const},{launchEnvironment:"A=B"},{assetPattern:"other"},{updateChannel:"beta" as const}])assert.notEqual(executionBinding(source),executionBinding({...source,...patch}));
+ for(const patch of [{trackingOnly:true},{updateAuthority:"vendor" as const},{appIdentifier:"Other"},{installerDirectory:"C:/App"},{privateProvider:"github" as const},{launchEnvironment:"A=B"},{assetPattern:"other"},{updateChannel:"beta" as const}])assert.notEqual(executionBinding(source),executionBinding({...source,...patch}));
 });
 test("removed or newly introduced IDs cannot inherit stale execution consent",()=>{
  const previous={sources:[other],plugins};
