@@ -15,5 +15,5 @@ export function verifiedImportFormat(source:ReleaseBinding,platform:string):stri
 }
 export function validImportLaunch(format:string,launch:string):boolean{
  if(format===".appimage")return launch==="";
- return launch.length>0&&launch.length<=4096&&launch===launch.trim()&&!/[\\\x00-\x1f\x7f]/.test(launch)&&launch.split("/").length<=128&&launch.split("/").every(part=>part!==""&&part!=="."&&part!==".."&&!part.startsWith(".updainium-"));
+ return launch.length>0&&launch.length<=4096&&launch===launch.trim()&&!/[\\\x00-\x1f\x7f-\x9f]/.test(launch)&&launch.split("/").length<=128&&launch.split("/").every(part=>part!==""&&part!=="."&&part!==".."&&!part.toLowerCase().startsWith(".updainium-"));
 }

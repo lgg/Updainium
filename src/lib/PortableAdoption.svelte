@@ -10,7 +10,8 @@
  let {source,disabled,withOperation,onAdopt}:{source:TrackedSource;disabled:boolean;withOperation:ManagedOperation;onAdopt:(preview:AdoptionPreview,executable:string,requestId:string)=>Promise<void>}=$props();
  let preview=$state<AdoptionPreview|null>(null),executable=$state(""),request=$state<string|null>(null),error=$state("");
  let discovery=$state<PortableDiscovery|null>(null),filename=$state(""),depth=$state(2),limit=$state(2500),progress=$state({visited:0,limit:0,candidates:0});
- let disposed=false,cancelled=false,committing=false;
+ let disposed=false,cancelled=false;
+ let committing=$state(false);
  let reviewed=$state("");
  function binding(){return releaseReviewKey(source,"windows-adoption");}
  const current=$derived(preview!==null&&reviewed===binding());

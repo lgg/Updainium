@@ -371,7 +371,7 @@ pub(crate) fn install_verified_import(dest:&std::path::Path,id:&str,url:&str,arc
     ensure_not_current_directory(raw)?;
     let lock=directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Destination portable operation is active.")?;
     if unix_review_root(raw)?!=dest||std::fs::read_dir(dest).map_err(|e|e.to_string())?.next().is_some(){return Err("Import destination is no longer empty.".into());}
-    let state=run_locked(serde_json::json!({"operation":"install","directory":raw,"sourceId":id,"sourceUrl":url,"archive":archive,"version":version,"sha256":checksum,"executable":launch,"retention":1,"retentionBudgetGiB":16}))?;
+    let state=run_locked(serde_json::json!({"operation":"install","directory":raw,"sourceId":id,"sourceUrl":url,"archive":archive,"version":version,"sha256":checksum,"executable":launch,"retention":1,"retentionBudgetGiB":16,"freshImport":true}))?;
     if state.version.as_deref()!=Some(version)||state.executable.is_none(){return Err("Managed copy requires reconciliation; original is unchanged.".into());}
     Ok(())
 }

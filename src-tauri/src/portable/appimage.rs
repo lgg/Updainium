@@ -322,11 +322,14 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let root=directory(field("directory")?,op=="install")?;
     if !root.exists(){return if op=="status"{Ok(empty_state())}else{Err("Managed AppImage directory does not exist.".into())};}
     let marker=root.join(MARKER);let store=root.join(STORE);
+    if input["freshImport"].as_bool()==Some(true)&&fs::symlink_metadata(&marker).is_ok(){return Err("Import destination is already managed.".into());}
     if !marker.exists(){
         if fs::read_dir(&root).map_err(|e|e.to_string())?.next().is_some(){return Err("Non-empty directory is not managed; adoption requires explicit ownership review.".into());}
         if op=="status"{return Ok(empty_state());}
         if op!="install"{return Err("No managed AppImage installed.".into());}
-        write_manifest(&root,&Manifest{schema:1,source_url:url.into(),directory:path_text(&root)?.into(),current:None,packages:vec![],retired:vec![],pending:None})?;
+        let m=Manifest{schema:1,source_url:url.into(),directory:path_text(&root)?.into(),current:None,packages:vec![],retired:vec![],pending:None};
+        validate(&m,&root,url)?;
+        super::relocate_unix::initialize_record(&marker,&serde_json::to_vec(&m).map_err(|e|e.to_string())?)?;
     }
     let mut m=read_manifest(&root,url)?;
     if !store.exists(){if op!="install"&&m.current.is_some(){return Err("Managed package store is missing.".into());}fs::DirBuilder::new().create(&store).map_err(|e|e.to_string())?;fs::set_permissions(&store,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;}
@@ -410,6 +413,23 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
  promote(&mut m,p("a"),1);promote(&mut m,p("b"),1);promote(&mut m,p("c"),1);
  assert_eq!(m.current,Some("c".repeat(64)));assert_eq!(m.packages.len(),2);assert_eq!(m.retired[0],p("a"));
  promote(&mut m,p("b"),1);assert_eq!(m.current,Some("b".repeat(64)));assert_eq!(m.packages.len(),2);
+}
+#[test]fn appimage_import_verifies_both_files_and_never_mutates_original(){
+ let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+ let root=std::env::temp_dir().join(format!("updainium-appimage-import-{}-{nonce}",std::process::id()));
+ fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+ let original=root.join("existing.AppImage");let cached=root.join("cached.AppImage");
+ let mut bytes=[0u8;32];bytes[..4].copy_from_slice(b"\x7fELF");bytes[5]=1;bytes[8..11].copy_from_slice(b"AI\x02");
+ let (class,machine):(u8,u16)=match std::env::consts::ARCH{"x86_64"=>(2,62),"aarch64"=>(2,183),"x86"=>(1,3),"arm"=>(1,40),_=>{fs::remove_dir(root).unwrap();return;}};
+ bytes[4]=class;bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+ fs::write(&original,bytes).unwrap();fs::set_permissions(&original,fs::Permissions::from_mode(0o700)).unwrap();fs::write(&cached,bytes).unwrap();
+ let digest=format!("{:x}",Sha256::digest(bytes));let deadline=Instant::now()+Duration::from_secs(5);
+ assert_eq!(review_import(&original,&cached,&digest,deadline,&||Ok(())).unwrap().owned_count,1);
+ assert!(review_import(&original,&cached,&digest,deadline,&||Err("cancelled".into())).is_err());
+ bytes[31]=1;fs::write(&cached,bytes).unwrap();
+ assert!(review_import(&original,&cached,&digest,deadline,&||Ok(())).is_err());
+ assert_eq!(fs::read(&original).unwrap()[31],0);
+ fs::remove_dir_all(root).unwrap();
 }
 #[test]fn rejects_unverified_package_shapes(){assert!(!header_valid(b"not an executable"));assert!(!digest_valid("../app"));assert!(digest_valid(&"a".repeat(64)));}
 }

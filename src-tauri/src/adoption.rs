@@ -408,7 +408,7 @@ mod unix_import{
             if launch.is_some_and(|v|!v.is_empty()){return Err("AppImage launch path is determined by the verified package.".into());}None
         }else{Some(launch.filter(|v|!v.is_empty()).ok_or("Enter the package-relative executable or bundle path.")?)};
         let checksum=crate::normalize_expected_sha256(Some(field("sha256")?.to_owned()))?.ok_or("Missing published checksum.")?;
-        let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let cache=fs::canonicalize(app.path().app_cache_dir().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         let archive=crate::cached_installer_path(&cache,Path::new(field("downloadPath")?))?;
         let name=crate::verified_cache_name(field("assetUrl")?,asset,&checksum,Some(id))?;
         if archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached package does not match the reviewed release.".into());}

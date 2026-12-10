@@ -212,9 +212,13 @@ fn inventory_control(root:&Path,deadline:Instant,control:&impl Fn()->Result<(),S
             if m.is_dir(){stack.push(path);out.push(TreeEntry{path:rel,directory:true,bytes:0,digest:None,executable:false});}
             else if m.is_file()&&m.nlink()==1{
                 if bytes.saturating_add(m.len())>MAX_BYTES{return Err("Archive hash budget exceeded.".into());}
-                let mut file=crate::open_regular_file(&path)?;let mut sha=Sha256::new();let mut buffer=[0u8;65536];let mut count=0u64;
+                let mut file=crate::open_regular_file(&path)?;
+                let opened=file.metadata().map_err(|e|e.to_string())?;
+                if opened.ino()!=m.ino()||opened.dev()!=m.dev()||opened.mode()!=m.mode()||opened.nlink()!=1||opened.uid()!=user{return Err("Package file changed during open.".into());}
+                let mut sha=Sha256::new();let mut buffer=[0u8;65536];let mut count=0u64;
                 loop{control()?;check(deadline)?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}count+=n as u64;bytes+=n as u64;if count>m.len()||bytes>MAX_BYTES{return Err("Package file changed.".into());}sha.update(&buffer[..n]);}
-                if count!=m.len()||file.metadata().map_err(|e|e.to_string())?.modified().ok()!=m.modified().ok(){return Err("Package file changed.".into());}
+                let after=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+                if count!=m.len()||after.ino()!=m.ino()||after.dev()!=m.dev()||after.uid()!=user||after.nlink()!=1||after.mode()!=m.mode()||after.len()!=m.len()||after.mtime()!=m.mtime()||after.mtime_nsec()!=m.mtime_nsec(){return Err("Package file changed.".into());}
                 out.push(TreeEntry{path:rel,directory:false,bytes:count,digest:Some(format!("{:x}",sha.finalize())),executable:m.mode()&0o100!=0});
             }else{return Err("Package contains a special file or hard link.".into());}
         }
@@ -454,7 +458,15 @@ pub(crate) fn review_import(original:&Path,archive:&Path,cache:&Path,checksum:&s
     let result=(||->Result<crate::adoption::ImportEvidence,String>{
         let package=prepare_control(&scratch,archive,checksum,version,format,launch,deadline,control)?;
         let expected=read_tree(&stage_dir(&scratch,checksum),&package)?.entries;
+        #[cfg(target_os="linux")]
+        super::appimage::reject_nested_mounts(original)?;
+        #[cfg(target_os="macos")]
+        reject_nested_mounts(original)?;
         let observed=inventory_control(original,deadline,control)?;
+        #[cfg(target_os="linux")]
+        super::appimage::reject_nested_mounts(original)?;
+        #[cfg(target_os="macos")]
+        reject_nested_mounts(original)?;
         let (owned,extra)=compare_import_trees(&expected,&observed)?;
         launch_evidence(original,launch,deadline)?;
         control()?;
@@ -607,11 +619,14 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let root=directory(field("directory")?,op=="install")?;
     if !root.exists(){return if op=="status"{Ok(empty())}else{Err("Managed archive directory unavailable.".into())};}
     let store=root.join(STORE);
+    if input["freshImport"].as_bool()==Some(true)&&fs::symlink_metadata(root.join(MARKER)).is_ok(){return Err("Import destination is already managed.".into());}
     if !root.join(MARKER).exists(){
         if fs::read_dir(&root).map_err(|e|e.to_string())?.next().is_some(){return Err("Non-empty directory is not owned by managed archives.".into());}
         if op=="status"{return Ok(empty());}
         if op!="install"{return Err("No managed archive installed.".into());}
-        write_manifest(&root,&Manifest{schema:1,source_url:url.into(),directory:path_text(&root)?.into(),current:None,packages:vec![],retired:vec![],pending:None})?;
+        let m=Manifest{schema:1,source_url:url.into(),directory:path_text(&root)?.into(),current:None,packages:vec![],retired:vec![],pending:None};
+        validate_manifest(&m,&root,url)?;
+        super::relocate_unix::initialize_record(&root.join(MARKER),&serde_json::to_vec(&m).map_err(|e|e.to_string())?)?;
     }
     let mut m=read_manifest(&root,url)?;
     if !store.exists(){if op!="install"&&(!m.packages.is_empty()||m.pending.is_some()){return Err("Archive store is missing.".into());}fs::DirBuilder::new().mode(0o700).create(&store).map_err(|e|e.to_string())?;}
@@ -749,6 +764,16 @@ mod tests{
         }
         tar.extend([0u8;1024]);let mut zip=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());zip.write_all(&tar).unwrap();let raw=zip.finish().unwrap();fs::write(&archive,&raw).unwrap();
         let deadline=Instant::now()+Duration::from_secs(30);
+        let original=root.join("existing");
+        fs::DirBuilder::new().mode(0o700).create(&original).unwrap();
+        fs::write(original.join("app"),b"#!/bin/sh\nexit 0\n").unwrap();fs::set_permissions(original.join("app"),fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(original.join("data"),b"original").unwrap();fs::write(original.join("settings"),b"user").unwrap();
+        let reviewed=review_import(&original,&archive,&root,&digest(&raw),"v1","tar.gz","app",deadline,&||Ok(())).unwrap();
+        assert_eq!(reviewed.owned_count,2);assert_eq!(reviewed.extra_sample,vec!["settings".to_owned()]);
+        assert!(review_import(&original,&archive,&root,&digest(&raw),"v1","tar.gz","app",deadline,&||Err("cancelled".into())).is_err());
+        fs::write(original.join("data"),b"modified").unwrap();
+        assert!(review_import(&original,&archive,&root,&digest(&raw),"v1","tar.gz","app",deadline,&||Ok(())).is_err());
+        assert_eq!(fs::read(original.join("settings")).unwrap(),b"user");
         let package=prepare(&store,&archive,&digest(&raw),"v1","tar.gz","app",deadline).unwrap();
         let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:path_text(&root).unwrap().into(),current:None,packages:vec![],retired:vec![],pending:Some(Pending{package:package.clone(),retention:1,budget:1})};
         write_manifest(&root,&m).unwrap();recover(&root,&store,&mut m,deadline).unwrap();

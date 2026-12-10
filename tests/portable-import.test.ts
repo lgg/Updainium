@@ -20,5 +20,5 @@ test("launch path is package-relative and AppImage needs no override",()=>{
  assert.equal(validImportLaunch(".appimage","app"),false);
  assert.equal(validImportLaunch(".zip","bin/app"),true);
  assert.equal(validImportLaunch(".dmg","Example App.app"),true);
- for(const path of ["","/app","../app","a/../b","a//b","a/./b","a\\b",".updainium-stage/app","app\n"," app"])assert.equal(validImportLaunch(".zip",path),false);
+ for(const path of ["","/app","../app","a/../b","a//b","a/./b","a\\b",".updainium-stage/app",".UPDAINIUM-stage/app","app\n","app\u0085"," app"])assert.equal(validImportLaunch(".zip",path),false);
 });

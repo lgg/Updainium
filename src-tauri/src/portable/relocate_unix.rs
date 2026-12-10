@@ -133,6 +133,15 @@ fn publish(from:&Path,to:&Path)->Result<(),String>{
     let result=unsafe{libc::renamex_np(from.as_ptr(),to.as_ptr(),libc::RENAME_EXCL)};
     if result!=0{return Err(format!("Exclusive relocation publication failed: {}",std::io::Error::last_os_error()));}Ok(())
 }
+pub(super) fn initialize_record(path:&Path,raw:&[u8])->Result<(),String>{
+    let parent=path.parent().ok_or("Missing initial manifest parent.")?;
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
+    let tmp=parent.join(format!(".updainium-init-{}-{nonce}",std::process::id()));
+    write_new(&tmp,raw)?;
+    let result=publish(&tmp,path).and_then(|_|sync_dir(parent));
+    if result.is_err(){let _=fs::remove_file(&tmp);}
+    result
+}
 fn free_bytes(path:&Path)->Result<u64,String>{
     let path=CString::new(path.as_os_str().as_bytes()).map_err(|_|"Invalid destination path.")?;
     let mut result=std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -512,6 +521,17 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     Ok(preview)
 }
 #[cfg(test)]mod reclaim_tests{use super::*;
+ #[test]fn initial_manifest_never_overwrites_an_existing_record(){
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir=std::env::temp_dir().join(format!("updainium-init-test-{}-{nonce}",std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let target=dir.join("marker");
+    initialize_record(&target,b"first").unwrap();
+    assert!(initialize_record(&target,b"second").is_err());
+    assert_eq!(fs::read(&target).unwrap(),b"first");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(),1);
+    fs::remove_dir_all(dir).unwrap();
+ }
  #[test]fn durable_move_receipt_prevents_replaying_cleanup_against_recreated_source(){
     assert!(recovery_phase(true,false,false,false).is_ok());
     assert!(recovery_phase(true,false,true,false).is_ok());
