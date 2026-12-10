@@ -92,3 +92,14 @@ export function mergeScheduleRecords(
   }
   return {...checks,[key]:Object.fromEntries(next)};
 }
+
+/** A successful status from an earlier check or another source binding is not
+ * evidence that this scheduled attempt completed. */
+export function freshScheduledObservation(
+  target:TrackedSource, observed:TrackedSource|undefined, attemptedAt:number|undefined, now=Date.now(),
+):boolean{
+  if(!observed||observed.id!==target.id||executionBinding(observed)!==executionBinding(target)||
+     attemptedAt===undefined||!Number.isSafeInteger(attemptedAt)||attemptedAt<=0||observed.releaseCheckSucceeded!==true)return false;
+  const checked=Date.parse(observed.checkedAt);
+  return Number.isFinite(checked)&&checked>=attemptedAt&&checked<=now;
+}

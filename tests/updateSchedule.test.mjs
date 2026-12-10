@@ -7,6 +7,7 @@ import {
   isUpdateCheckDue,
   normalizeUpdateCheckInterval,
   mergeScheduleRecords,
+  freshScheduledObservation,
 } from "../src/lib/updateSchedule.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -86,4 +87,14 @@ test("a clock rollback replaces a future attempt with the newly observed timesta
   const result=mergeScheduleRecords({attempts:{app:2000}},[source],"attempts",[{source,value:1000}],1000);
   assert.deepEqual(result.attempts,{app:1000});
   assert.equal(isUpdateCheckDue("daily",result.attempts.app,1001),false);
+});
+
+test("scheduled effects require a successful observation made for this exact attempt and binding",()=>{
+  const target={id:"app",url:"https://github.com/a/b",assetExtension:".zip"};
+  const observed={...target,checkedAt:new Date(2000).toISOString(),releaseCheckSucceeded:true};
+  assert.equal(freshScheduledObservation(target,observed,1000,3000),true);
+  for(const stale of [undefined,{...observed,id:"other"},{...observed,url:"https://github.com/a/c"},{...observed,assetExtension:".exe"},{...observed,releaseCheckSucceeded:false},{...observed,checkedAt:new Date(999).toISOString()},{...observed,checkedAt:"invalid"},{...observed,checkedAt:new Date(3001).toISOString()}]){
+    assert.equal(freshScheduledObservation(target,stale,1000,3000),false);
+  }
+  assert.equal(freshScheduledObservation(target,observed,undefined,3000),false);
 });

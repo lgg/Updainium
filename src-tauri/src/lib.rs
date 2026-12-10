@@ -1093,9 +1093,44 @@ async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: S
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    tracked_authority::source(&config,&source_id)?;
+    let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+    let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    let access=authorize_prefetch(&root,&source_id,&url,&file_name,&expected_sha256,private_access.as_ref(),external_store::now_ms())?;
     let directory=cache_directory(&app)?;
-    prefetch_verified(&directory,app.state::<github::ApiTokenState>().inner(),url,file_name,expected_sha256,source_id,private_access).await
+    prefetch_verified(&directory,app.state::<github::ApiTokenState>().inner(),url,file_name,expected_sha256,source_id,access).await
+}
+
+/// Background transfer authorization is derived from the durable catalog, not
+/// from the caller's URL, checksum or credential scope.
+fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,digest:&str,provided:Option<&private_provider::PrivateAccess>,now:u64)->Result<Option<private_provider::PrivateAccess>,String>{
+    let refuse=||"Background download authorization or reviewed asset changed.".to_owned();
+    if root["version"]!=1||!external::valid_id(id){return Err(refuse());}
+    let sources=root["sources"].as_array().filter(|v|v.len()<=1000).ok_or_else(refuse)?;
+    let mut matched=sources.iter().filter(|row|row["id"].as_str()==Some(id));
+    let row=matched.next().ok_or_else(refuse)?;
+    if matched.next().is_some(){return Err(refuse());}
+    tracked_authority::require(row)?;
+    if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
+        row["ignoreIndefinitely"].as_bool()==Some(true)||(!row["ignoreIndefinitely"].is_null()&&!row["ignoreIndefinitely"].is_boolean())||
+        (!row["ignoredUntil"].is_null()&&row["ignoredUntil"].as_str().and_then(version_semantics::timestamp_ms).is_none_or(|until|until>now)){
+        return Err(refuse());
+    }
+    let checks=&root["plugins"]["updateChecks"];
+    let local=&checks["apps"][id]["prefetch"];
+    let enabled=if local.is_null(){checks["prefetch"].as_bool()==Some(true)}else{local.as_bool()==Some(true)};
+    if !enabled{return Err(refuse());}
+    let checked=row["checkedAt"].as_str().and_then(version_semantics::timestamp_ms).ok_or_else(refuse)?;
+    if now.checked_sub(checked).is_none_or(|age|age>30*60*1000){return Err(refuse());}
+    let version=row["version"].as_str().ok_or_else(refuse)?;
+    let expected=normalize_expected_sha256(Some(digest.to_owned()))?.ok_or_else(refuse)?;
+    require_reviewed_release(row,version,url,file_name,Some(&expected),false)?;
+    let expected_access=release_native::access(row)?;
+    match (&expected_access,provided){
+        (None,None)=>(),
+        (Some(a),Some(b)) if a.provider==b.provider&&a.repository_url==b.repository_url=>(),
+        _=>return Err(refuse()),
+    }
+    Ok(expected_access)
 }
 async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
     const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
@@ -1774,6 +1809,31 @@ fn hash_file(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_prefetch_requires_current_asset_scope_and_device_consent(){
+        let now=version_semantics::timestamp_ms("2026-12-10T00:01:00Z").unwrap();
+        let digest="a".repeat(64);
+        let url="https://github.com/a/b/releases/download/v1/app.zip";
+        let row=serde_json::json!({"id":"app","url":"https://github.com/a/b","version":"v1","assetName":"app.zip","assetUrl":url,"sha256":digest,"releaseCheckSucceeded":true,"checkedAt":"2026-12-10T00:00:00Z"});
+        let root=serde_json::json!({"version":1,"sources":[row],"plugins":{"updateChecks":{"prefetch":true}}});
+        let allowed=|value:&serde_json::Value|authorize_prefetch(value,"app",url,"app.zip",&digest,None,now).is_ok();
+        assert!(allowed(&root));
+        for (key,value) in [("trackingOnly",serde_json::json!(true)),("updateAuthority",serde_json::json!("vendor")),("packageIdentity",serde_json::json!({"manager":"winget"})),("checkedAt",serde_json::json!("2026-12-09T23:00:00Z")),("ignoreIndefinitely",serde_json::json!(true)),("ignoredUntil",serde_json::json!("invalid")),("pinnedVersion",serde_json::json!("v0")),("assetName",serde_json::json!("different.zip")),("privateProvider",serde_json::json!("github"))]{
+            let mut denied=root.clone();denied["sources"][0][key]=value;assert!(!allowed(&denied),"{key}");
+        }
+        let mut denied=root.clone();denied["plugins"]["updateChecks"]["apps"]=serde_json::json!({"app":{"prefetch":false}});assert!(!allowed(&denied));
+        let mut local=root.clone();local["plugins"]["updateChecks"]=serde_json::json!({"prefetch":false,"apps":{"app":{"prefetch":true}}});assert!(allowed(&local));
+        assert!(authorize_prefetch(&root,"app","https://example.com/other.zip","app.zip",&digest,None,now).is_err());
+        let access=private_provider::PrivateAccess{provider:private_provider::Provider::Github,repository_url:"https://github.com/a/b".into()};
+        assert!(authorize_prefetch(&root,"app",url,"app.zip",&digest,Some(&access),now).is_err());
+        let mut private=root.clone();private["sources"][0]["privateProvider"]=serde_json::json!("github");
+        let private_url="https://api.github.com/repos/a/b/releases/assets/123";
+        private["sources"][0]["assetUrl"]=serde_json::json!(private_url);
+        assert!(authorize_prefetch(&private,"app",private_url,"app.zip",&digest,Some(&access),now).is_ok());
+        let other=private_provider::PrivateAccess{provider:private_provider::Provider::Github,repository_url:"https://github.com/a/other".into()};
+        assert!(authorize_prefetch(&private,"app",private_url,"app.zip",&digest,Some(&other),now).is_err());
+    }
 
     #[test]
     fn calculates_sha256() {
