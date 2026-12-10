@@ -537,18 +537,15 @@ function Move-Managed([string]$root,[string]$backup,$old){
 function Verify-StartupPackage([string]$root,$manifest) {
     if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { return $false }
     $moveClock=[Diagnostics.Stopwatch]::StartNew()
-    $bytes=0L
-    foreach($f in $manifest.files){
-        if($moveClock.Elapsed.TotalSeconds -gt 180){Fail 'Startup verification time limit exceeded.'}
-        $path=Join-Path $root (Relative-Path ([string]$f.path))
-        Check-Ancestors ([IO.Path]::GetDirectoryName($path))
-        $item=Check-Item $path
-        if(!$item -or $item.PSIsContainer){return $false}
-        $bytes += [long]$item.Length
-        if($bytes -gt 16GB){Fail 'Startup package verification size limit exceeded.'}
-        if((Move-Hash $path) -ine $f.sha256){return $false}
+    $owned=@{}
+    foreach($f in $manifest.files){$owned[(Relative-Path ([string]$f.path))]=[string]$f.sha256}
+    $seen=0
+    foreach($item in @(Move-Inventory $root)){
+        if($item.kind -ne 'file' -or $item.path -ieq $marker){continue}
+        if(!$owned.ContainsKey($item.path) -or $item.hash -ine $owned[$item.path]){return $false}
+        $seen++
     }
-    return $true
+    return ($seen -eq $owned.Count)
 }
 function Prepare-Launch([string]$root, [string]$backup) {
     $state = State $root $backup

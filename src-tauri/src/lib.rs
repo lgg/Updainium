@@ -1486,13 +1486,30 @@ fn open_regular_file(path: &Path) -> Result<fs::File, String> {
     check_regular_file(path)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1);
+        options.share_mode(1).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path).map_err(|e| e.to_string())?;
-    if !file.metadata().map_err(|e|e.to_string())?.is_file() { return Err("Invalid package file.".into()); }
+    let opened = file.metadata().map_err(|e|e.to_string())?;
+    if !opened.is_file() || opened.file_type().is_symlink() { return Err("Invalid package file.".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if opened.file_attributes() & 0x400 != 0 { return Err("Reparse points are not supported for package files.".into()); }
+    }
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let observed=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !observed.is_file()||observed.dev()!=opened.dev()||observed.ino()!=opened.ino(){return Err("Package file changed during open.".into());}
+    }
     Ok(file)
 }
 

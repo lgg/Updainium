@@ -70,6 +70,11 @@ try {
         [IO.File]::WriteAllText($exePath, 'modified executable')
         Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
     } finally { [IO.File]::WriteAllBytes($exePath, $originalBytes) }
+    $extra=Join-Path $directory 'unowned.dll'
+    try {
+        [IO.File]::WriteAllText($extra, 'additional executable content')
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+    } finally { Remove-Item -LiteralPath $extra -Force }
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
     $state = Run-Operation install $v2 'v2'
     Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'

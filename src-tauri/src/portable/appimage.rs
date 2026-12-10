@@ -117,6 +117,8 @@ pub(super) fn validate_root(raw:&str)->Result<String,String>{
 fn empty_state()->PortableState{PortableState{version:None,executable:None,rollback:false,snapshots:vec![],is_self:None,running:None,process_ids:vec![],cleanup_pending:None}}
 fn read_manifest(root:&Path,url:&str)->Result<Manifest,String>{
     let path=root.join(MARKER);
+    let meta=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+    if !meta.is_file()||meta.uid()!=user_id()?||meta.nlink()!=1||meta.mode()&0o022!=0||meta.len()>MAX_MANIFEST{return Err("Unsafe or oversized AppImage manifest.".into());}
     let mut raw=Vec::new();crate::open_regular_file(&path)?.take(MAX_MANIFEST+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
     if raw.len() as u64>MAX_MANIFEST{return Err("Managed AppImage manifest too large.".into());}
     let m:Manifest=serde_json::from_slice(&raw).map_err(|_|"Invalid AppImage manifest.")?;
@@ -247,6 +249,7 @@ fn cleanup(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
 fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manifest),String>{
     let root=directory(raw,false)?;let store=root.join(STORE);
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
+    read_manifest(&root,url)?;
     let lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed package store is missing.")?;
     let m=read_manifest(&root,url)?;
     if m.current.is_some()||m.pending.is_some(){return Err("Verified uninstall and no pending transaction are required.".into());}
@@ -298,9 +301,8 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let mut m=read_manifest(&root,url)?;
     if !store.exists(){if op!="install"&&m.current.is_some(){return Err("Managed package store is missing.".into());}fs::DirBuilder::new().create(&store).map_err(|e|e.to_string())?;fs::set_permissions(&store,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;}
     safe_owned_directory(&store,user_id()?,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
-    let lock_path=store.join("lock");if lock_path.exists(){crate::check_regular_file(&lock_path)?;}
-    let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path).map_err(|e|e.to_string())?;
-    lock.try_lock().map_err(|_|"Another AppImage operation is active.")?;
+    let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
+    let _lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed AppImage store is missing.")?;
     m=read_manifest(&root,url)?;
     if op=="relocate"{
         if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before relocation.".into());}

@@ -62,7 +62,7 @@ fn names(path:&Path,limit:usize)->Result<HashSet<String>,String>{
 }
 fn safe_relative(path:&Path)->Result<String,String>{
     let raw=text(path)?;
-    if raw.is_empty()||raw.len()>4096||raw.split('/').count()>128||raw.chars().any(char::is_control)||
+    if raw.is_empty()||raw.len()>4096||raw.split('/').count()>128||raw.split('/').any(|part|part.is_empty()||matches!(part,"."|".."))||raw.contains('\\')||raw.chars().any(char::is_control)||
        path.components().any(|c|!matches!(c,std::path::Component::Normal(_))){return Err("Unsafe relocation relative path.".into());}Ok(raw.into())
 }
 fn inspect(path:&Path,root:&Path,dev:u64,deadline:Instant)->Result<Entry,String>{
@@ -78,7 +78,7 @@ fn inspect(path:&Path,root:&Path,dev:u64,deadline:Instant)->Result<Entry,String>
     if bytes!=m.len()||after.ino()!=m.ino()||after.len()!=m.len()||after.mtime()!=m.mtime()||after.mtime_nsec()!=m.mtime_nsec()||after.mode()!=m.mode(){return Err("Relocation source changed.".into());}
     Ok(Entry{path:relative,directory:false,mode,bytes,digest:Some(format!("{:x}",sha.finalize()))})
 }
-fn inventory(root:&Path,store:&str,dev:u64,deadline:Instant)->Result<Vec<Entry>,String>{
+fn inventory(root:&Path,store:&str,dev:u64,deadline:Instant,skip_operation_lock:bool)->Result<Vec<Entry>,String>{
     directory(root,dev)?;
     let folder=root.join(store);
     if absent(&folder)?{return Ok(vec![]);}
@@ -91,9 +91,10 @@ fn inventory(root:&Path,store:&str,dev:u64,deadline:Instant)->Result<Vec<Entry>,
             for item in fs::read_dir(&path).map_err(|e|e.to_string())?{
                 check(deadline)?;
                 let item=item.map_err(|e|e.to_string())?;
-                if path==folder&&item.file_name()=="lock"{
+                if skip_operation_lock&&path==folder&&item.file_name()=="lock"{
                     let lock=meta(&item.path(),dev)?;
-                    if !lock.is_file()||lock.len()>4096{return Err("Unsafe managed operation lock.".into());}
+                    if !lock.is_file()||lock.len()!=0{return Err("Unsafe managed operation lock.".into());}
+                    let file=crate::open_regular_file(&item.path())?;no_extra_metadata(&file,&lock)?;
                     continue;
                 }
                 if pending.len()+out.len()>=MAX_ENTRIES{return Err("Relocation inventory budget exceeded.".into());}
@@ -108,7 +109,7 @@ fn source_entries(root:&Path,marker:&str,store:&str,allowed:&HashSet<String>,dev
     if names(root,3)?!=HashSet::from([marker.to_owned(),store.to_owned()]){return Err("Additional user data or recovery metadata exists; no files moved.".into());}
     let mut found=names(&root.join(store),allowed.len()+2)?;found.remove("lock");
     if &found!=allowed{return Err("Unknown or missing package data prevents relocation.".into());}
-    inventory(root,store,dev,deadline)
+    inventory(root,store,dev,deadline,true)
 }
 fn subset(actual:&[Entry],expected:&[Entry])->bool{
     let planned:BTreeMap<_,_>=expected.iter().map(|e|(&e.path,e)).collect();
@@ -193,7 +194,7 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
     let complete=|path:&Path|->Result<(),String>{
         let names_here=names(path,4)?;
         if names_here!=HashSet::from([marker.to_owned(),store.to_owned()]){return Err("Relocation destination contains unexpected data.".into());}
-        if read_bounded(&path.join(marker),dest_dev,8*1024*1024)?!=target_manifest||inventory(path,store,dest_dev,deadline)?!=plan.entries{return Err("Relocation destination does not match the reviewed plan.".into());}
+        if read_bounded(&path.join(marker),dest_dev,8*1024*1024)?!=target_manifest||inventory(path,store,dest_dev,deadline,true)?!=plan.entries{return Err("Relocation destination does not match the reviewed plan.".into());}
         Ok(())
     };
     if !absent(&dest)?{complete(&dest)?;verify_target(&dest)?;complete(&dest)?;verify()?;if read_bounded(&root.join(marker),source_dev,8*1024*1024)?!=original{return Err("Original installation changed during relocation retry.".into());}return Ok(dest);}
@@ -203,7 +204,7 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
     // Bounded scratch inventory; no scratch item is reused or deleted.
     let scratch_items=names(&scratch,MAX_ENTRIES)?;
     if scratch_items.iter().any(|name|!name.starts_with("copy-")){return Err("Unknown relocation scratch data is protected.".into());}
-    let current=inventory(&payload,store,dest_dev,deadline)?;
+    let current=inventory(&payload,store,dest_dev,deadline,true)?;
     if !subset(&current,&plan.entries)||!names(&payload,3)?.iter().all(|n|n==store||n==marker){return Err("Relocation stage contains changed data; review before retry.".into());}
     let have:HashSet<_>=current.iter().map(|e|e.path.as_str()).collect();
     let remaining=plan.entries.iter().filter(|e|!have.contains(e.path.as_str())).map(|e|e.bytes).sum::<u64>();
@@ -227,6 +228,9 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
 #[test]fn relocation_paths_and_subset_are_strict(){
     assert!(safe_relative(Path::new("../file")).is_err());
     assert!(safe_relative(Path::new("/file")).is_err());
+    assert!(safe_relative(Path::new("store//file")).is_err());
+    assert!(safe_relative(Path::new("store/./file")).is_err());
+    assert!(safe_relative(Path::new("store/file\\other")).is_err());
     let a=Entry{path:"store/a".into(),directory:false,mode:0o700,bytes:1,digest:Some("a".repeat(64))};
     let mut b=a.clone();b.digest=Some("b".repeat(64));
     assert!(subset(&[a.clone()],&[a.clone()]));
@@ -312,7 +316,7 @@ fn check_reclaim_tree(root:&Path,plan:&Plan,dev:u64,original:bool,partial:bool,d
     if !absent(&marker)?{
         if &hash(&read_bounded(&marker,dev,8*1024*1024)?)!=digest{return Err("Relocation manifest changed.".into());}
     }else if !partial||!absent(&store)?{return Err("Relocation manifest is missing.".into());}
-    let actual=inventory(root,&plan.store,dev,deadline)?;
+    let actual=inventory(root,&plan.store,dev,deadline,true)?;
     if if partial{!subset(&actual,&plan.entries)}else{actual!=plan.entries}{return Err("Relocation copy contains changed, missing or additional data.".into());}
     Ok(actual)
 }
@@ -484,7 +488,7 @@ fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,rea
         let plan:RetirementPlan=serde_json::from_slice(&raw).map_err(|_|"Invalid retirement plan.")?;
         (plan,raw)
     }else{
-        let entries=inventory(store,digest,dev,deadline)?;
+        let entries=inventory(store,digest,dev,deadline,false)?;
         let plan=RetirementPlan{schema:1,digest:digest.into(),tree_digest:tree_digest.into(),entries};
         let raw=serde_json::to_vec(&plan).map_err(|e|e.to_string())?;
         (plan,raw)
@@ -499,7 +503,7 @@ fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,rea
         let items=names(&dir,3)?;
         if !items.iter().all(|n|matches!(n.as_str(),"payload"|"tree.json"))||!pending&&items.len()!=2{return Err("Additional package data is protected.".into());}
     }
-    let actual=if pending{inventory(store,digest,dev,deadline)?}else{plan.entries.clone()};
+    let actual=if pending{inventory(store,digest,dev,deadline,false)?}else{plan.entries.clone()};
     if pending&&!subset(&actual,&plan.entries){return Err("Retired package changed; cleanup is protected.".into());}
     let tree_path=dir.join("tree.json");
     if !absent(&tree_path)?{
@@ -563,6 +567,9 @@ pub(super) fn retired_tree_remove(store:&Path,digest:&str,tree_digest:&str,revis
     fs::write(dir.join("payload/extra"),b"unowned").unwrap();
     assert!(retirement_plan(&base,&digest,&td,deadline,expected).is_err());
     fs::remove_file(dir.join("payload/extra")).unwrap();
+    fs::write(dir.join("lock"),b"").unwrap();
+    assert!(retirement_plan(&base,&digest,&td,deadline,expected).is_err());
+    fs::remove_file(dir.join("lock")).unwrap();
     let (plan,raw,_,_)=retirement_plan(&base,&digest,&td,deadline,expected).unwrap();
     assert_eq!(plan.entries.len(),4);
     let revision=hash(&raw);write_new(&base.join(format!(".cleanup-{digest}.json")),&raw).unwrap();
