@@ -1,4 +1,4 @@
-export type ExternalKind = "open" | "add" | "library" | "search" | "refresh" | "review" | "launch" | "remove" | "settings" | "app" | "apps" | "native-track" | "native-install" | "native-update" | "native-uninstall";
+export type ExternalKind = "open" | "add" | "library" | "search" | "refresh" | "review" | "launch" | "remove" | "settings" | "app" | "apps" | "native-track" | "native-install" | "native-update" | "native-uninstall" | "update" | "rollback" | "open-folder";
 export type ExternalAction = { kind: ExternalKind; payload: string | null };
 export type PendingAction = { deliveryId: number; action: ExternalAction };
 type Handler = (action: ExternalAction) => Promise<boolean>;

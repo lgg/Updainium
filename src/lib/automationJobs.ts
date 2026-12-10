@@ -32,8 +32,8 @@ export function editJob(raw:unknown,source:{id:string;url:string},value:JobDraft
   const jobs=normalizeJobs(raw),old=jobs.find(j=>j.sourceId===source.id);
   if(old?.lastRun?.outcome==="running")throw Error("Job is running.");
   if(!old&&jobs.length>=MAX_JOBS)throw Error("Weekly job limit reached.");
-  const same=old?.url===source.url;
-  const job:WeeklyJob={...value,id:same?old.id:newId,sourceId:source.id,url:source.url,createdAt:now,lastRun:same?old.lastRun:undefined};
+  const same=old?.url===source.url?old:undefined;
+  const job:WeeklyJob={...value,id:same?.id??newId,sourceId:source.id,url:source.url,createdAt:now,lastRun:same?.lastRun};
   // Editing or re-enabling a schedule starts from now; no retroactive job.
   return [...jobs.filter(j=>j.sourceId!==source.id),job];
 }
@@ -44,10 +44,9 @@ export function deleteJob(raw:unknown,id:string):WeeklyJob[]{
 function slot(job:WeeklyJob,now:number,next:boolean):number{
   const time=new Date(now);
   const delta=(time.getDay()-job.weekday+7)%7;
-  time.setDate(time.getDate()-delta);time.setHours(job.hour,job.minute,0,0);
-  if(next){if(time.getTime()<=now)time.setDate(time.getDate()+7);}
-  else if(time.getTime()>now)time.setDate(time.getDate()-7);
-  return time.getTime();
+  const at=(offset:number)=>new Date(time.getFullYear(),time.getMonth(),time.getDate()-delta+offset,job.hour,job.minute,0,0).getTime();
+  const current=at(0);
+  return next?(current<=now?at(7):current):(current>now?at(-7):current);
 }
 export function nextJobRun(job:WeeklyJob,now:number):number|undefined{
   return job.enabled?slot(job,now,true):undefined;

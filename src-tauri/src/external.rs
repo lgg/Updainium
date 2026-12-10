@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,7 +21,7 @@ fn kind(name: &str) -> Option<Kind> {
         "open" => Kind::Open, "add" | "install" => Kind::Add,
         "library" | "list" => Kind::Library, "search" => Kind::Search,
         "refresh" => Kind::Refresh, "review" => Kind::Review,
-        "launch" => Kind::Launch, "remove" => Kind::Remove,
+        "launch" => Kind::Launch, "remove" => Kind::Remove, "update"=>Kind::Update, "rollback"=>Kind::Rollback, "open-folder"=>Kind::OpenFolder,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
         "native-install"=>Kind::NativeInstall,"native-update"=>Kind::NativeUpdate,"native-uninstall"=>Kind::NativeUninstall,"native-track"=>Kind::NativeTrack,
         _ => return None,
@@ -82,7 +82,7 @@ impl Action {
             Kind::Refresh | Kind::Review => {
                 if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
             }
-            Kind::Launch | Kind::Remove | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
+            Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => {
                 if !p.is_some_and(valid_id) { return Err("A valid application ID is required.".into()); }
             }
             Kind::NativeTrack => {
@@ -108,7 +108,7 @@ impl Action {
             Kind::Settings => ("settings", None), Kind::Add => ("add", Some("url")),
             Kind::Search => ("search", Some("q")), Kind::Refresh => ("refresh", Some("id")),
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
-            Kind::Remove => ("remove", Some("id")), Kind::App => ("app", Some("json")),
+            Kind::Remove => ("remove", Some("id")), Kind::Update=>("update",Some("id")), Kind::Rollback=>("rollback",Some("id")), Kind::OpenFolder=>("open-folder",Some("id")), Kind::App => ("app", Some("json")),
             Kind::Apps => ("apps", Some("json")),
             Kind::NativeInstall=>("native-install",Some("id")),Kind::NativeUpdate=>("native-update",Some("id")),Kind::NativeUninstall=>("native-uninstall",Some("id")),Kind::NativeTrack=>("native-track",Some("json")),
         };
@@ -145,7 +145,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     let kind = kind(name).ok_or("Unknown deep-link action.")?;
     let key = match kind {
         Kind::Add => Some("url"), Kind::Search => Some("q"),
-        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
+        Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
         Kind::NativeTrack=>Some("json"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
     };
@@ -219,7 +219,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "add" | "install" | "search" =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
         "native-track" if rest.len()==1=>Ok(Cli::Interactive(Action::new(Kind::NativeTrack,Some(rest[0].clone()))?)),
-        "refresh" | "review" | "launch" | "remove" | "native-install" | "native-update" | "native-uninstall" => {
+        "refresh" | "review" | "launch" | "remove" | "update" | "rollback" | "open-folder" | "native-install" | "native-update" | "native-uninstall" => {
             let k = kind(verb).unwrap();
             let payload = match rest {
                 [] if matches!(k, Kind::Refresh | Kind::Review) => None,
@@ -277,6 +277,11 @@ mod tests {
         assert!(parse(&["managers","--install"]).is_err());
         assert_eq!(parse(&["review","--all"]).unwrap(), Cli::Interactive(Action::new(Kind::Review,None).unwrap()));
         assert!(parse(&["launch"]).is_err());
+        for command in ["update","rollback","open-folder"]{
+            let Cli::Interactive(action)=parse(&[command,"--id","app-1"]).unwrap()else{panic!("expected interactive action");};
+            assert_eq!(parse_uri(&action.to_uri()).unwrap(),action);
+            assert!(parse(&[command,"--all"]).is_err());
+        }
         let native=Action::new(Kind::NativeInstall,Some("app-1".into())).unwrap();assert_eq!(parse_uri(&native.to_uri()).unwrap(),native);
         assert_eq!(parse(&["native-update","--id","app-1"]).unwrap(),Cli::Interactive(Action::new(Kind::NativeUpdate,Some("app-1".into())).unwrap()));
         assert!(parse(&["native-uninstall","--all"]).is_err());

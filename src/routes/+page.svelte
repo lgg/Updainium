@@ -288,24 +288,24 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     const runId=crypto.randomUUID(),release=acquireJobExecution(runId);
     if(!release)return;
     weeklyRunning=id;weeklyCancelled=false;
-    let claimed:WeeklyJob|undefined;
+    const claimHolder:{job?:WeeklyJob}={};
     let outcome:Exclude<JobOutcome,"running">="interrupted";
     try{
       await updateSettings(current=>{
         const claim=claimJob(recoverJobClaims(current.plugins.automationJobs),id,runId,Date.now(),manual);
         if(!claim)return current;
         if(!current.sources.some(s=>s.id===claim.job.sourceId&&s.url===claim.job.url))return current;
-        claimed=claim.job;
+        claimHolder.job=claim.job;
         return {...current,plugins:{...current.plugins,automationJobs:claim.jobs}};
       });
-      if(!claimed)return;
-      const job:WeeklyJob=claimed;
+      const job=claimHolder.job;
+      if(!job)return;
       const source=sources.find(s=>s.id===job.sourceId&&s.url===job.url);
       if(!source||pageDisposed||weeklyCancelled){outcome="cancelled";return;}
       outcome=await runUpdateCheck({notify:false,ids:[source.id],allowAutomatic:job.install,jobId:job.id,cancelled:()=>weeklyCancelled});
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
     finally{
-      try{if(claimed)await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:finishJob(current.plugins.automationJobs,id,runId,outcome)}}));}
+      try{if(claimHolder.job)await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:finishJob(current.plugins.automationJobs,id,runId,outcome)}}));}
       catch(error){showSnackbar(messageOf(error),6000,"error");}
       finally{release();weeklyRunning=null;jobClock=Date.now();}
     }
@@ -1034,6 +1034,40 @@ const downloadStatusLabel = $derived(
             if (sources.some((item) => item.id === source.id)) await launchInstalledApp(source);
           }
           break;
+        case "update":
+        case "rollback":
+        case "open-folder": {
+          if(!source)throw Error(t("external.unknownApp"));
+          showLibrary();selectedSourceId=source.id;
+          const binding=installedSignature(source);
+          if(action.kind==="open-folder"){
+            if(!source.portableDirectory)throw Error(t("external.rejected"));
+            if(await requestConfirm(t("external.folderConfirm",{name:appNameFor(source)}))){
+              const current=sources.find(item=>item.id===source.id&&installedSignature(item)===binding);
+              if(current)await openPortableFolder(current);
+            }
+            break;
+          }
+          await refreshSource(source);
+          const current=sources.find(item=>item.id===source.id&&installedSignature(item)===binding);
+          if(!current||anyOperationInFlight())throw Error(t("external.rejected"));
+          if(action.kind==="rollback"){
+            const snapshot=portableStates[current.id]?.snapshots?.[0];
+            if(!snapshot||!current.portableDirectory)throw Error(t("external.rejected"));
+            await rollbackPortable(current,snapshot.id);
+            break;
+          }
+          if(current.packageIdentity){
+            if(!canReviewNativeAction(current)||!reviewNativeAction(current,nativeObservationState(current),"update"))throw Error(t("external.rejected"));
+            await performNativeAction(current,"update");
+          }else{
+            if(!hasUpdate(current)||!canInstallOrUpdate(current))throw Error(t("external.rejected"));
+            if(await requestConfirm(t("external.updateConfirm",{name:appNameFor(current),version:current.version}))){
+              await downloadAndOpen(current);
+            }
+          }
+          break;
+        }
         case "remove":
           if (!source) throw Error(t("external.unknownApp"));
           showLibrary(); selectedSourceId = source.id;
@@ -1880,9 +1914,11 @@ const downloadStatusLabel = $derived(
           const source=sources.find(item=>item.id===id);
           const installed=source?installedVersions[id]:undefined;
           if(!source||!hasUpdate(source))continue;
-          if(!options.jobId&&weeklyJob(source)?.enabled&&weeklyJob(source)?.install)continue;
+          if(!options.jobId&&weeklyJob(source)?.install)continue;
+          const began=attempted.get(id)??Infinity;
+          if(Date.parse(source.checkedAt)<began||!Number.isFinite(Date.parse(source.checkedAt))||(installedObservedAt[id]??0)<began){outcome="partial";continue;}
           if(!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os)){if(options.jobId&&outcome==="completed")outcome="review-required";continue;}
-          if(!await downloadAndOpen(source,false,installed))outcome="review-required";
+          if(!await downloadAndOpen(source,false,installed)&&outcome==="completed")outcome="review-required";
         }
       }
       return pageDisposed||options.cancelled?.()?"cancelled":outcome;
