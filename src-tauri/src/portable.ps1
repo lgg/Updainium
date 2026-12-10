@@ -603,8 +603,14 @@ function Move-Managed([string]$root,[string]$backup,$old){
         }
         foreach($item in $planned){
             $part=Join-Path $stage ('tree-'+$item.index)
-            if(Check-Item $item.target){if(Check-Item $part){Fail 'Ambiguous staged and promoted trees.'};Move-Verify $item.target $item}
-            else{Move-Stage $part $item}
+            if(Check-Item $item.target){
+                if(Check-Item $part){Fail 'Ambiguous staged and promoted trees.'}
+                Move-Verify $item.target $item
+                Move-CompareSecurity $item.from $item.target $item.entries
+            }else{
+                Move-Stage $part $item
+                Move-CompareSecurity $item.from $part $item.entries
+            }
         }
         Assert-Stopped $root
         foreach($item in $planned){

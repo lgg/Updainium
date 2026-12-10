@@ -500,10 +500,12 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
         publish(source,&quarantine)?;sync_dir(source_parent)?;
     }
     if !absent(&quarantine)?{
+        if !absent(source)?{return Err("Original installation reappeared during recovery; both trees remain protected.".into());}
         if !renamed{write_new(&moved,&receipt)?;sync_dir(&stage)?;}
         check_reclaim_tree(dest,&plan,dest_dev,false,false,deadline)?;
         stopped(dest,&plan,&packages,deadline)?;stopped(&quarantine,&plan,&packages,deadline)?;
         catalog()?;
+        if !absent(source)?{return Err("Original installation reappeared during recovery; both trees remain protected.".into());}
         erase_reviewed_tree(&quarantine,&plan,source_dev,deadline)?;
     }
     write_new(&done,&receipt)?;sync_dir(&stage)?;
