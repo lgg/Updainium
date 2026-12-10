@@ -14,7 +14,9 @@
     "heroic-epic": "heroic",
     "heroic-gog": "heroic",
     "itch": "itch",
-    "ubisoft": "ubisoft"
+    "ubisoft": "ubisoft",
+    "riot": "riot",
+    "battle-net": "battle-net"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -92,6 +94,14 @@
     "itch": {
       "label": "itch.io (butler receipt)",
       "directory": "game installation"
+    },
+    "riot": {
+      "label": "Riot Client (League / VALORANT)",
+      "directory": "Riot Games/Metadata"
+    },
+    "battle-net": {
+      "label": "Battle.net (World of Warcraft)",
+      "directory": "World of Warcraft installation"
     }
   },
   "evidence": {
@@ -159,6 +169,8 @@
     "ubisoft": "ubisoft",
     "macos-bundle": "macos-bundle",
     "macos-system": "macos-bundle",
-    "windows-msix": "msix"
+    "windows-msix": "msix",
+    "riot": "riot",
+    "battle-net": "battle-net"
   }
 }

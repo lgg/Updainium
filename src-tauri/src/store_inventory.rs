@@ -7,6 +7,8 @@ mod gog;
 mod legendary;
 mod heroic;
 mod itch;
+mod riot;
+mod battle_net;
 
 const MAX_ENTRIES:usize=4096;
 const MAX_MANIFEST:u64=512*1024;
@@ -46,13 +48,14 @@ fn local_directory(path:&Path)->Result<(),String>{
         crate::portable::checked_folder(path.to_str().ok_or("Invalid directory path.")?)?;
     }
     #[cfg(not(windows))]
-    for ancestor in path.ancestors(){
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev(){
         let meta=fs::symlink_metadata(ancestor).map_err(|_|"Directory unavailable.")?;
         if !meta.is_dir()||meta.file_type().is_symlink(){return Err("Linked or non-directory path.".into());}
     }
     Ok(())
 }
 fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
+    local_directory(path.parent().ok_or("Missing manifest directory.")?)?;
     let file=crate::open_regular_file(path)?;
     let len=file.metadata().map_err(|_|"Manifest unavailable.")?.len();
     if len==0||len>MAX_MANIFEST||len>*remaining{return Err("Manifest size limit exceeded.".into());}
@@ -73,16 +76,17 @@ fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
     crate::check_regular_file(&file)
 }
 #[derive(Clone,Copy)]
-enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog,Itch}
+enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog,Itch,Riot,BattleNet}
 impl Adapter{
     fn parse(id:&str)->Result<Self,String>{
-        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),"itch"=>Ok(Self::Itch),_=>Err("Unsupported launcher adapter.".into())}
+        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),"itch"=>Ok(Self::Itch),"riot"=>Ok(Self::Riot),"battle-net"=>Ok(Self::BattleNet),_=>Err("Unsupported launcher adapter.".into())}
     }
     fn check_root(self,root:&Path)->Result<(),String>{
         local_directory(root)?;
         let name=|p:&Path,n:&str|p.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case(n));
         let valid=match self{
-            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog|Self::Itch=>true,
+            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog|Self::Itch|Self::BattleNet=>true,
+            Self::Riot=>name(root,"Metadata")&&root.parent().is_some_and(|p|name(p,"Riot Games")),
             Self::Legendary=>name(root,"legendary"),
             Self::HeroicEpic=>name(root,"legendary")&&root.parent().is_some_and(|p|name(p,"legendaryConfig")),
             Self::HeroicGog=>name(root,"gog_store"),
@@ -120,6 +124,13 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candi
     };
     if matches!(adapter,Adapter::Itch){
         if !scan.interrupted(){scan.visited+=1;let result=itch::candidate(root,scan);insert(result,scan);}
+    }else if matches!(adapter,Adapter::Riot|Adapter::BattleNet){
+        let rows=match adapter{
+            Adapter::Riot=>riot::candidates(root,scan)?,
+            Adapter::BattleNet=>battle_net::candidates(root,scan)?,
+            _=>unreachable!(),
+        };
+        for result in rows{insert(result,scan);}
     }else if matches!(adapter,Adapter::Legendary|Adapter::HeroicEpic|Adapter::HeroicGog){
         if scan.interrupted(){return Ok(vec![]);}
         let raw=read_manifest(&root.join("installed.json"),&mut scan.remaining)?;
@@ -190,6 +201,7 @@ fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<Store
     }
     let mut rows:Vec<_>=candidates.into_values().flatten().collect();
     rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.product_id.cmp(&b.product_id)).then(a.path.cmp(&b.path)));
+    if Instant::now()>=scan.deadline{scan.complete=false;}
     let cancelled=cancel.load(Ordering::Acquire);
     Ok(StoreInventory{adapter:adapter.into(),rows,complete:scan.complete&&!cancelled,rejected:scan.rejected,cancelled,roots_inspected})
 }
