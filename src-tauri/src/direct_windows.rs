@@ -104,7 +104,7 @@ fn local_exe(path:&Path)->Result<PathBuf,String>{
     crate::check_regular_file(path)?;
     let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
     let dos=canonical.to_str().and_then(|v|v.strip_prefix(r"\\?\")).ok_or("Canonical local uninstaller unavailable.")?;
-    if !dos.eq_ignore_ascii_case(path.to_str().ok_or("Invalid uninstaller path.")?){return Err("Uninstaller path alias is unsupported.".into());}
+    if !dos.eq_ignore_ascii_case(&path.to_str().ok_or("Invalid uninstaller path.")?.replace('/',"\\")){return Err("Uninstaller path alias is unsupported.".into());}
     Ok(PathBuf::from(dos))
 }
 fn plan(id:&str,entry:&Entry)->Result<(PathBuf,Vec<String>),String>{
@@ -116,7 +116,7 @@ fn plan(id:&str,entry:&Entry)->Result<(PathBuf,Vec<String>),String>{
         if !matches!(name.as_str(),"msiexec"|"msiexec.exe"){return Err("Unrecognized MSI uninstall executable.".into());}
         msi_product(id,&args[1..])?;
         let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
-        return Ok((local_exe(&system.join("System32/msiexec.exe"))?,vec!["/x".into(),id.into()]));
+        return Ok((local_exe(&system.join("System32").join("msiexec.exe"))?,vec!["/x".into(),id.into()]));
     }
     if matches!(name.as_str(),"cmd.exe"|"powershell.exe"|"pwsh.exe"|"wscript.exe"|"cscript.exe"|"mshta.exe"|"rundll32.exe"|"regsvr32.exe"|"msiexec.exe"|"explorer.exe"|"bash.exe"|"sh.exe"){return Err("Shell-based or indirect uninstall commands require native settings.".into());}
     Ok((local_exe(executable)?,args[1..].to_vec()))

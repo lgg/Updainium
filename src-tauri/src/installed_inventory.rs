@@ -156,8 +156,11 @@ pub(crate) fn resolve_windows_path(path:&Path)->Result<(String,String),String>{
         Ok(raw.to_lowercase())
     };
     crate::check_regular_file(path)?;
+    crate::storage::fixed_drive(path)?;
     let selected=normalized(path)?;
-    let mut matches=rows.into_iter().filter(|row|row.path.as_deref().is_some_and(|p|normalized(Path::new(p)).ok().as_deref()==Some(selected.as_str())));
+    let raw=path.to_str().ok_or("Invalid selected executable path.")?.replace('/',"\\").to_lowercase();
+    if raw!=selected{return Err("Select the canonical native executable path, not an alias.".into());}
+    let mut matches=rows.into_iter().filter(|row|row.path.as_deref().is_some_and(|p|p.replace('/',"\\").to_lowercase()==selected));
     let row=matches.next().ok_or("The selected file has no exact native registry executable identity.")?;
     if matches.next().is_some()||!row.can_link{return Err("Native executable or identifier is ambiguous or inventory is incomplete.".into());}
     let version=row.version.ok_or("Native version unavailable.")?;

@@ -27,7 +27,7 @@ pub(crate) fn find_bundles(identifier:&str)->Result<Vec<PathBuf>,String>{
             count+=1;if count>4096||Instant::now()>=deadline{return Err("Native application inventory exceeded its budget.".into());}
             let path=entry.map_err(|e|e.to_string())?.path();
             if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
-            let Ok((id,_,_))=crate::installed_inventory::bundle_evidence(&path)else{continue;};
+            let (id,_,_)=crate::installed_inventory::bundle_evidence(&path).map_err(|_|"Native bundle inventory is incomplete; exact identity cannot be guaranteed.")?;
             if id==identifier&&!result.contains(&path){result.push(path);}
         }
     }

@@ -1,6 +1,6 @@
 # Features
 
-Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `1.9.0` (GPL-3.0-only).
+Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `2.0.0` (development candidate) (GPL-3.0-only).
 
 ## Release tracking
 
@@ -22,8 +22,8 @@ Provider definitions live in `src/lib/providers/` and are registered in `src/lib
 - **Latest release metadata** — tag name, publication date, release notes/body, and the list of downloadable assets (name, URL, size, content type).
 - **Update badges and last-checked times** — shown in the library so you can see at a glance which apps have updates pending and when each source was last polled.
 - **Installed-version detection** — resolved locally so Updainium can compare the installed version against the latest release:
-  - **macOS:** locates app bundles via `mdfind` by `CFBundleIdentifier`, reads `Contents/Info.plist`, and resolves `CFBundleIdentifier`, `CFBundleShortVersionString`, and `CFBundleVersion` with `defaults read` (plus `pkgutil` as a fallback). Path-based identification uses `identify_app_identifier_from_path`.
-  - **Windows:** queries the uninstall registry roots `HKLM` and `HKCU` under `...\Uninstall` (including `WOW6432Node`) via `reg query` and reads `DisplayVersion`.
+  - **macOS:** locates app bundles via `mdfind` by `CFBundleIdentifier`, reads `Contents/Info.plist`, and resolves `CFBundleIdentifier`, `CFBundleShortVersionString`, and `CFBundleVersion` through bounded direct plist parsing (plus exact `pkgutil` receipt metadata as a fallback). Path-based identification uses `identify_app_identifier_from_path`.
+  - **Windows:** queries the uninstall registry roots `HKLM` and `HKCU` under `...\Uninstall` (including `WOW6432Node`) with native registry APIs and reads `DisplayVersion` only from an unambiguous entry.
   - **Linux:** reads package metadata with `dpkg-query` (deb) and `rpm` (rpm).
   - You can also **manually set an older installed version** to preview an available update.
 
@@ -61,9 +61,9 @@ Provider definitions live in `src/lib/providers/` and are registered in `src/lib
 
 Command `uninstall_app` (`src-tauri/src/lib.rs`) dispatches to platform-specific routines, always after user confirmation:
 
-- **macOS** (`uninstall_macos_app`) — finds the bundle via `mdfind` by `CFBundleIdentifier` and moves it to the Trash using AppleScript (`Finder delete`).
-- **Windows** — reads `UninstallString` from the app's uninstall registry entry and runs it via `cmd /C`.
-- **Linux** — `pkexec apt-get remove -y` (deb) or `pkexec rpm -e` (rpm).
+- **macOS** (`uninstall_macos_app`) — requires an exact unique supported bundle identity and passes its path as data to Finder for Trash.
+- **Windows** — reads the exact unambiguous native uninstall registry entry, parses the registered command via the Windows argv API, and invokes only a validated MSI product or absolute local EXE directly, without a shell.
+- **Linux** — exact architecture-qualified native package identity, then `pkexec dpkg --remove` (deb) or `pkexec rpm -e` (rpm), with native dependency checks and no automatic removal of unrelated packages.
 
 ## Library and desktop integration
 

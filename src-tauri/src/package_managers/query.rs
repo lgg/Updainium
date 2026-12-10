@@ -136,7 +136,7 @@ pub(super) fn native_command(executable:&Path,args:&[String],structured:bool)->R
     Ok(command)
 }
 
-pub(crate) fn run(executable: &Path, args: &[String], deadline: Instant, empty_exit_one:bool,cancel:Option<&AtomicBool>) -> Result<String,String> {
+fn capture_command(executable: &Path, args: &[String], deadline: Instant,cancel:Option<&AtomicBool>) -> Result<(std::process::ExitStatus,Capture,Capture),String> {
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
     if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
@@ -153,9 +153,7 @@ pub(crate) fn run(executable: &Path, args: &[String], deadline: Instant, empty_e
         let status=child.try_wait();
         match (exceeded,status) {
             (Ok(false),Ok(Some(status))) => {
-                if executable.file_name().and_then(|v|v.to_str())==Some("winget.exe")&&status.code().map(|v|v as u32)==Some(0x8A150014){return Ok("\0winget-no-applications".into());}
-                if !status.success() && !(empty_exit_one && status.code()==Some(1) && stdout.len()?==0 && stderr.len()?==0) { return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into()))); }
-                return stdout.read();
+                return Ok((status,stdout,stderr));
             }
             (Ok(false),Ok(None)) if Instant::now()<deadline => std::thread::sleep(Duration::from_millis(40)),
             (output,status) => {
@@ -167,6 +165,17 @@ pub(crate) fn run(executable: &Path, args: &[String], deadline: Instant, empty_e
     }
 }
 
+pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_one:bool,cancel:Option<&AtomicBool>)->Result<String,String>{
+    let (status,stdout,stderr)=capture_command(executable,args,deadline,cancel)?;
+    if executable.file_name().and_then(|v|v.to_str())==Some("winget.exe")&&status.code().map(|v|v as u32)==Some(0x8A150014){return Ok("\0winget-no-applications".into());}
+    if !status.success()&&!(empty_exit_one&&status.code()==Some(1)&&stdout.len()?==0&&stderr.len()?==0){return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into())));}
+    stdout.read()
+}
+#[cfg(target_os="linux")]
+pub(crate) fn run_raw(executable:&Path,args:&[String],deadline:Instant)->Result<(Option<i32>,String,String),String>{
+    let (status,stdout,stderr)=capture_command(executable,args,deadline,None)?;
+    Ok((status.code(),stdout.read()?,stderr.read()?))
+}
 pub(super) fn verify_winget_reference(executable:&Path,manager:&str,id:&str)->Result<(),String>{
     let source=match manager{"winget"=>"winget","msstore"=>"msstore",_=>return Err("Unsupported WinGet source.".into())};
     let plan=Plan{executable:"winget.exe",args:vec!["search".into(),"--id".into(),id.into(),"--exact".into(),"--source".into(),source.into(),"--disable-interactivity".into()],output:Output::Winget,source:Some(source),scope:None};

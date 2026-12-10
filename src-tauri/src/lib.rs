@@ -31,6 +31,8 @@ mod installed_inventory;
 mod direct_windows;
 #[cfg(target_os="macos")]
 mod direct_macos;
+#[cfg(target_os="linux")]
+mod direct_linux;
 mod adoption;
 mod shortcuts;
 pub fn launch_managed_startup(id:&str)->Result<(),String>{shortcuts::launch_managed_startup(id)}
@@ -821,51 +823,7 @@ fn identify_windows_app_identifier_from_path(path:&Path)->Result<String,String>{
 }
 
 #[cfg(target_os = "linux")]
-fn identify_linux_app_identifier_from_path(path: &std::path::Path) -> Result<String, String> {
-    let path = path
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve the selected app file: {error}"))?;
-    let path = path
-        .to_str()
-        .ok_or_else(|| "The selected app path is not valid.".to_owned())?;
-
-    let mut identifiers = Vec::new();
-    match Command::new("dpkg-query")
-        .args(["--search", "--", path])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            identifiers.extend(
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter_map(|line| line.split_once(": ").map(|(package, _)| package))
-                    .map(|package| package.split(':').next().unwrap_or(package).to_owned()),
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    match Command::new("rpm")
-        .args(["-qf", "--qf", "%{NAME}\n", "--", path])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            identifiers.extend(
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(str::to_owned),
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    unique_identifier(identifiers)
-        .ok_or_else(|| "The selected file is not owned by a unique installed package.".into())
-}
+fn identify_linux_app_identifier_from_path(path:&Path)->Result<String,String>{direct_linux::identify_path(path)}
 
 #[cfg(target_os = "macos")]
 fn identify_macos_app_identifier(
@@ -1079,43 +1037,7 @@ fn uninstall_app_inner(identifier:&str)->Result<(),String>{
 }
 
 #[cfg(target_os = "linux")]
-fn uninstall_linux_app(identifier: &str) -> Result<(), String> {
-    let dpkg = Command::new("dpkg-query")
-        .args([
-            "--show",
-            "--showformat=${db:Status-Status}",
-            "--",
-            identifier,
-        ])
-        .output();
-    if let Ok(output) = dpkg {
-        if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "installed"
-        {
-            let status = Command::new("pkexec")
-                .args(["apt-get", "remove", "-y", "--", identifier])
-                .status()
-                .map_err(|error| error.to_string())?;
-            if status.success() {
-                return Ok(());
-            }
-            return Err(format!("The package manager exited with status {status}."));
-        }
-    }
-    let rpm = Command::new("rpm").args(["-q", "--", identifier]).output();
-    if let Ok(output) = rpm {
-        if output.status.success() {
-            let status = Command::new("pkexec")
-                .args(["rpm", "-e", "--", identifier])
-                .status()
-                .map_err(|error| error.to_string())?;
-            if status.success() {
-                return Ok(());
-            }
-            return Err(format!("The package manager exited with status {status}."));
-        }
-    }
-    Err("No installed package matched this identifier, so it could not be uninstalled.".into())
-}
+fn uninstall_linux_app(identifier:&str)->Result<(),String>{direct_linux::uninstall(identifier)}
 
 #[cfg(target_os = "macos")]
 fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direct_macos::version(identifier)}
@@ -1124,48 +1046,7 @@ fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direc
 fn installed_windows_version(identifier:&str,expected_scope:Option<&str>)->Result<Option<String>,String>{direct_windows::version(identifier,expected_scope)}
 
 #[cfg(target_os = "linux")]
-fn installed_linux_version(identifier: &str, debian_only: bool) -> Result<Option<String>, String> {
-    let mut package_manager_found = false;
-    let dpkg = Command::new("dpkg-query")
-         .args(["--show", "--showformat=${db:Status-Status}\t${Version}\n", "--", identifier])
-        .output();
-    match dpkg {
-        Ok(output) => {
-            package_manager_found = true;
-            if output.status.success() {
-                let text=String::from_utf8_lossy(&output.stdout);
-                let mut versions=text.lines().filter_map(|line|line.split_once('\t')).filter(|(status,version)|*status=="installed"&&!version.is_empty()).map(|(_,version)|version.to_owned());
-                if let Some(version)=versions.next(){
-                    if versions.next().is_some(){return Err("Multiple installed Debian packages match this identifier. Specify the architecture.".into());}
-                    return Ok(Some(version));
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    if debian_only { return if package_manager_found { Ok(None) } else { Err("Debian package inventory is unavailable.".into()) }; }
-    let rpm = Command::new("rpm")
-        .args(["-q", "--qf", "%{VERSION}", "--", identifier])
-        .output();
-    match rpm {
-        Ok(output) => {
-            package_manager_found = true;
-            if output.status.success() {
-                return Ok(Some(
-                    String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-                ));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    if package_manager_found {
-        Ok(None)
-    } else {
-        Err("No supported package manager is available for app detection.".into())
-    }
-}
+fn installed_linux_version(identifier:&str,debian_only:bool)->Result<Option<String>,String>{direct_linux::version(identifier,debian_only)}
 
 fn sanitize_download_file_name(file_name: &str) -> Result<String, String> {
     let safe_name: String = file_name
