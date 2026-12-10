@@ -39,21 +39,111 @@ fn uid()->Result<u32,String>{Ok(unsafe{libc::geteuid()})}
 #[cfg(target_os="linux")]
 fn directory(raw:&str,create:bool)->Result<PathBuf,String>{super::appimage::directory(raw,create)}
 #[cfg(target_os="macos")]
+mod mac_mounts {
+    use super::*;
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    fn field(raw:&[libc::c_char])->Result<&str,String>{
+        let bytes=unsafe{std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(),raw.len())};
+        std::ffi::CStr::from_bytes_until_nul(bytes).map_err(|_|"Invalid native filesystem field.".to_owned())?.to_str().map_err(|_|"Non-Unicode filesystem identity.".into())
+    }
+    fn stat(path:&Path)->Result<libc::statfs,String>{
+        let c=CString::new(path.as_os_str().as_bytes()).map_err(|_|"Invalid filesystem path.")?;
+        let mut st=std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe{libc::statfs(c.as_ptr(),st.as_mut_ptr())}!=0{return Err("Native filesystem information unavailable.".into());}
+        Ok(unsafe{st.assume_init()})
+    }
+    fn local_writable(st:&libc::statfs)->Result<(),String>{
+        if st.f_flags&(libc::MNT_LOCAL as u32)==0||
+           st.f_flags&((libc::MNT_RDONLY|libc::MNT_IGNORE_OWNERSHIP|libc::MNT_SNAPSHOT) as u32)!=0||
+           !matches!(field(&st.f_fstypename)?,"apfs"|"hfs"){return Err("Only writable local APFS/HFS volumes with ownership enabled are supported.".into());}
+        Ok(())
+    }
+    pub(super) fn reject_nested(root:&Path)->Result<(),String>{
+        const CAP:usize=4096;
+        let mut entries=Vec::<libc::statfs>::with_capacity(CAP);
+        let count=unsafe{libc::getfsstat(entries.as_mut_ptr(),(CAP*std::mem::size_of::<libc::statfs>()) as libc::c_int,libc::MNT_NOWAIT)};
+        if count<=0||count as usize>=CAP{return Err("Native mount inventory unavailable or incomplete.".into());}
+        unsafe{entries.set_len(count as usize);}
+        for st in entries{
+            let mount=Path::new(field(&st.f_mntonname)?);
+            if !mount.is_absolute(){return Err("Invalid mount inventory.".into());}
+            if mount.starts_with(root){return Err("Managed installation cannot contain a mount point.".into());}
+        }Ok(())
+    }
+    fn disk_identity(s:&str)->bool{
+        let Some(rest)=s.strip_prefix("disk")else{return false;};
+        !rest.is_empty()&&rest.split('s').all(|part|!part.is_empty()&&part.bytes().all(|b|b.is_ascii_digit()))
+    }
+    fn confirmed_fixed(raw:&str,mount:&Path,device:&str)->Result<(),String>{
+        let value=plist::Value::from_reader_xml(raw.as_bytes()).map_err(|_|"Unrecognized native disk information.")?;
+        let info=value.as_dictionary().ok_or("Invalid native disk information.")?;
+        let flag=|name:&str|info.get(name).and_then(plist::Value::as_boolean);
+        let text=|name:&str|info.get(name).and_then(plist::Value::as_string);
+        let node=text("DeviceNode").ok_or("Native device node missing.")?;
+        let id=text("DeviceIdentifier").ok_or("Native device identifier missing.")?;
+        if !disk_identity(id)||node!=format!("/dev/{id}")||node!=device||text("MountPoint")!=mount.to_str()||
+           flag("Internal")!=Some(true)||flag("RemovableMedia")!=Some(false)||flag("Ejectable")!=Some(false)||
+           flag("GlobalPermissionsEnabled")!=Some(true)||flag("RemovableMediaOrExternalDevice")==Some(true)||
+           flag("SystemImage")==Some(true){return Err("The selected mount is not a verified fixed internal local volume.".into());}
+        // A nonempty role is not a general application-data volume.
+        for key in ["APFSVolumeRole","APFSVolumeRoles"]{
+            if let Some(role)=info.get(key){
+                let empty=role.as_string().is_some_and(str::is_empty)||role.as_array().is_some_and(|v|v.is_empty());
+                if !empty{return Err("APFS role volumes are protected.".into());}
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn anchor(root:&Path,home:&Path)->Result<PathBuf,String>{
+        if root.starts_with(home){
+            local_writable(&stat(home)?)?;
+            return Ok(home.to_path_buf());
+        }
+        let volumes=Path::new("/Volumes");
+        let suffix=root.strip_prefix(volumes).map_err(|_|"Choose a managed directory below home or a verified fixed local volume.")?;
+        let mut parts=suffix.components();
+        let Some(std::path::Component::Normal(name))=parts.next()else{return Err("Select an app-specific volume directory.".into());};
+        if parts.next().is_none(){return Err("A volume root cannot be managed as an app.".into());}
+        let anchor=volumes.join(name);
+        let system=fs::symlink_metadata(volumes).map_err(|e|e.to_string())?;
+        let m=fs::symlink_metadata(&anchor).map_err(|e|e.to_string())?;
+        if !system.is_dir()||system.file_type().is_symlink()||system.uid()!=0||system.mode()&0o022!=0||
+           !m.is_dir()||m.file_type().is_symlink()||m.mode()&0o022!=0||!matches!(m.uid(),0)&&m.uid()!=uid()?||
+           fs::canonicalize(&anchor).map_err(|e|e.to_string())?!=anchor{return Err("Unsafe or linked volume mount.".into());}
+        let st=stat(&anchor)?;local_writable(&st)?;
+        if Path::new(field(&st.f_mntonname)?)!=anchor{return Err("Selected volume is not an exact native mount point.".into());}
+        let device=field(&st.f_mntfromname)?;
+        if !device.strip_prefix("/dev/").is_some_and(disk_identity){return Err("Unsupported native mount device.".into());}
+        let raw=crate::package_managers::query::run(Path::new("/usr/sbin/diskutil"),&["info".into(),"-plist".into(),path_text(&anchor)?.into()],Instant::now()+Duration::from_secs(8),false,None)?;
+        confirmed_fixed(&raw,&anchor,device)?;
+        Ok(anchor)
+    }
+    #[cfg(test)]mod tests{use super::*;
+        #[test]fn fixed_volume_requires_exact_device_ownership_and_no_role(){
+            let valid=r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>DeviceNode</key><string>/dev/disk4s1</string><key>DeviceIdentifier</key><string>disk4s1</string><key>MountPoint</key><string>/Volumes/Apps</string><key>Internal</key><true/><key>RemovableMedia</key><false/><key>Ejectable</key><false/><key>GlobalPermissionsEnabled</key><true/></dict></plist>"#;
+            let mount=Path::new("/Volumes/Apps");
+            assert!(confirmed_fixed(valid,mount,"/dev/disk4s1").is_ok());
+            assert!(confirmed_fixed(valid,mount,"/dev/disk5s1").is_err());
+            assert!(confirmed_fixed(&valid.replace("<key>Internal</key><true/>","<key>Internal</key><false/>"),mount,"/dev/disk4s1").is_err());
+            assert!(confirmed_fixed(&valid.replace("</dict>","<key>APFSVolumeRole</key><string>System</string></dict>"),mount,"/dev/disk4s1").is_err());
+        }
+    }
+}
+#[cfg(target_os="macos")]
+pub(super) fn reject_nested_mounts(root:&Path)->Result<(),String>{mac_mounts::reject_nested(root)}
+#[cfg(target_os="macos")]
 pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
-    use std::{ffi::{CString,CStr},os::unix::ffi::OsStrExt,path::Component};
+    use std::path::Component;
     let root=PathBuf::from(raw);
     let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
-    if !root.is_absolute()||root.components().any(|c|matches!(c,Component::CurDir|Component::ParentDir))||fs::canonicalize(&home).map_err(|e|e.to_string())?!=home{return Err("Select a canonical app-specific local home directory.".into());}
-    let suffix=root.strip_prefix(&home).map_err(|_|"Managed archives must be below home.")?;
-    if suffix.components().count()<1{return Err("Home itself cannot be managed.".into());}
-    let c=CString::new(home.as_os_str().as_bytes()).map_err(|_|"Invalid home path.")?;
-    let mut stat=std::mem::MaybeUninit::<libc::statfs>::uninit();
-    if unsafe{libc::statfs(c.as_ptr(),stat.as_mut_ptr())}!=0{return Err("Home filesystem unavailable.".into());}
-    let stat=unsafe{stat.assume_init()};
-    let kind=unsafe{CStr::from_ptr(stat.f_fstypename.as_ptr())}.to_bytes();
-    if stat.f_flags&(libc::MNT_LOCAL as u32)==0||!matches!(kind,b"apfs"|b"hfs"){return Err("Only local APFS/HFS home filesystems are supported.".into());}
-    let dev=fs::metadata(&home).map_err(|e|e.to_string())?.dev();owned_dir(&home,dev)?;
-    let mut path=home.clone();
+    if !root.is_absolute()||root.components().any(|c|matches!(c,Component::CurDir|Component::ParentDir))||fs::canonicalize(&home).map_err(|e|e.to_string())?!=home{return Err("Select a canonical app-specific local directory.".into());}
+    let anchor=mac_mounts::anchor(&root,&home)?;
+    let suffix=root.strip_prefix(&anchor).map_err(|_|"Invalid local volume path.")?;
+    if suffix.components().count()<1{return Err("Home or a volume root itself cannot be managed.".into());}
+    let dev=fs::metadata(&anchor).map_err(|e|e.to_string())?.dev();
+    if anchor==home{owned_dir(&anchor,dev)?;}
+    mac_mounts::reject_nested(&root)?;
+    let mut path=anchor;
     for part in suffix.components(){
         if !matches!(part,Component::Normal(_))||part.as_os_str().to_string_lossy().starts_with(".updainium-")||path.join(MARKER).exists(){return Err("Invalid or nested managed directory.".into());}
         path.push(part.as_os_str());

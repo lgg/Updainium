@@ -308,6 +308,8 @@ fn validated_entries(store:&str,entries:&[Entry])->Result<HashSet<String>,String
 fn check_reclaim_tree(root:&Path,plan:&Plan,dev:u64,original:bool,partial:bool,deadline:Instant)->Result<Vec<Entry>,String>{
     #[cfg(target_os="linux")]
     super::appimage::reject_nested_mounts(root)?;
+    #[cfg(target_os="macos")]
+    super::unix_archive::reject_nested_mounts(root)?;
     directory(root,dev)?;
     let names=names(root,3)?;
     let marker=root.join(&plan.marker);let store=root.join(&plan.store);
@@ -324,6 +326,8 @@ pub(super) fn operation_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::F
     if !meta(root,dev)?.is_dir(){return Err("Managed root is not a directory.".into());}
     #[cfg(target_os="linux")]
     super::appimage::reject_nested_mounts(root)?;
+    #[cfg(target_os="macos")]
+    super::unix_archive::reject_nested_mounts(root)?;
     let folder=root.join(store);
     if absent(&folder)?{return Ok(None);}
     if !meta(&folder,dev)?.is_dir(){return Err("Managed store is not a directory.".into());}
@@ -451,6 +455,8 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     directory(&stage,dest_dev)?;
     #[cfg(target_os="linux")]
     super::appimage::reject_nested_mounts(&stage)?;
+    #[cfg(target_os="macos")]
+    super::unix_archive::reject_nested_mounts(&stage)?;
     let raw=read_bounded(&stage.join("plan.json"),dest_dev,MAX_PLAN)?;
     let plan:Plan=serde_json::from_slice(&raw).map_err(|_|"Invalid relocation journal.")?;
     if plan.source!=text(source)?||plan.destination!=text(dest)?||plan.source_url!=url{return Err("Relocation journal does not match the reviewed catalog source.".into());}
@@ -524,6 +530,8 @@ fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,rea
     directory(store,dev)?;
     #[cfg(target_os="linux")]
     super::appimage::reject_nested_mounts(store)?;
+    #[cfg(target_os="macos")]
+    super::unix_archive::reject_nested_mounts(store)?;
     let journal=store.join(format!(".cleanup-{digest}.json"));
     let dir=store.join(digest);
     let pending=!absent(&journal)?;
