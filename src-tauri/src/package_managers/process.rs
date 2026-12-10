@@ -56,12 +56,15 @@ pub(super) fn native_command(executable:&Path,args:&[String],structured:bool)->R
 }
 
 fn capture_command(executable: &Path, args: &[String], deadline: Instant,cancel:Option<&AtomicBool>) -> Result<(std::process::ExitStatus,Capture,Capture),String> {
-    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Package query cancelled.".into());}
-    if Instant::now() >= deadline { return Err("Package query timed out.".into()); }
+    let structured=executable.file_name().and_then(|v|v.to_str())==Some("scoop.ps1")&&args.first().is_some_and(|v|matches!(v.as_str(),"status"|"search"));
+    capture_prepared(native_command(executable,args,structured)?,deadline,cancel)
+}
+
+fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBool>)->Result<(std::process::ExitStatus,Capture,Capture),String>{
+    if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Native query cancelled.".into());}
+    if Instant::now() >= deadline { return Err("Native query timed out.".into()); }
     let (stdout, out)=Capture::new()?;
     let (stderr, err)=Capture::new()?;
-    let structured=executable.file_name().and_then(|v|v.to_str())==Some("scoop.ps1")&&args.first().is_some_and(|v|matches!(v.as_str(),"status"|"search"));
-    let mut command=native_command(executable,args,structured)?;
     command.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
     let mut child=command.spawn().map_err(|_|"Could not start the local package manager.")?;
     loop {
@@ -90,8 +93,14 @@ pub(crate) fn run(executable:&Path,args:&[String],deadline:Instant,empty_exit_on
     if !status.success()&&!(empty_exit_one&&status.code()==Some(1)&&stdout.len()?==0&&stderr.len()?==0){return Err(format!("Package manager query failed (exit {}).",status.code().map(|v|v.to_string()).unwrap_or_else(||"unknown".into())));}
     stdout.read()
 }
-#[cfg(target_os="linux")]
+#[cfg(any(target_os="linux",target_os="macos"))]
 pub(crate) fn run_raw(executable:&Path,args:&[String],deadline:Instant)->Result<(Option<i32>,String,String),String>{
     let (status,stdout,stderr)=capture_command(executable,args,deadline,None)?;
+    Ok((status.code(),stdout.read()?,stderr.read()?))
+}
+
+#[cfg(windows)]
+pub(crate) fn run_raw_command(command:Command,deadline:Instant)->Result<(Option<i32>,String,String),String>{
+    let (status,stdout,stderr)=capture_prepared(command,deadline,None)?;
     Ok((status.code(),stdout.read()?,stderr.read()?))
 }

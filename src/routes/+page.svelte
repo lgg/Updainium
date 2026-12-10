@@ -138,6 +138,12 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
   function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
   let verifying = $state<string | null>(null);
+  type SignatureReport={status:"trusted"|"untrusted"|"trust-unknown"|"unsigned"|"unsupported"|"unavailable"|"invalid";method:string;signer?:string|null;detail:string};
+  let signatureReports=$state<Record<string,{source:TrackedSource;path:string;digest:string;report:SignatureReport}>>({});
+  function currentSignature(source:TrackedSource):SignatureReport|undefined{
+    const evidence=signatureReports[source.id];
+    return evidence&&sameReleaseAsset(evidence.source,source)&&evidence.path===source.downloadPath&&evidence.digest===source.downloadedSha256?evidence.report:undefined;
+  }
   let uninstalling = $state<string | null>(null);
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
   let downloadPaused = $state(false);
@@ -2194,56 +2200,36 @@ const downloadStatusLabel = $derived(
   }
 
   async function verifySource(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight()) return;
+    if (!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight() || verifying) return;
     verifying = source.id;
-    sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
+    delete signatureReports[source.id];
+    sources = sources.map(item=>sameReleaseAsset(item,source)?{...item,error:""}:item);
     try {
-      if (source.downloadPath) {
-        const actual = await invoke<string>("hash_cached_release_asset", { path:source.downloadPath,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null });
-        if(!/^[a-f0-9]{64}$/i.test(actual))throw new Error(t("operations.cachedInstallerInvalid"));
-        const verified = Boolean(source.sha256) && actual.toLowerCase() === source.sha256?.toLowerCase();
-        sources = sources.map((item) =>
-          item.id === source.id
-            ? {
-                ...item,
-                downloadedSha256: actual,
-                hashVerified: source.sha256?verified:undefined,
-                verificationStatus: verified ? "verified" : source.sha256 ? "failed" : "unavailable",
-              }
-            : item,
-        );
-        await persistSources();
-        showSnackbar(verified ? t("snackbar.checksumVerified") : source.sha256?t("snackbar.checksumVerificationFailed"):t("cards.calculatedLocally"), 6000, verified||!source.sha256 ? "info" : "error");
-      } else {
-        const downloaded = await invoke<{ path: string; sha256: string; verified: boolean }>("download_release_asset", {
-          url: source.assetUrl,
-          ...privateArgs(source),
-          fileName: source.assetName,
-          expectedSha256: source.sha256 ?? null,
-          downloadId: source.id,
-          sourceId: source.id,
-          previousPath: source.downloadPath ?? null,
+      let path=source.downloadPath,actual:string;
+      if(path){
+        actual=await invoke<string>("hash_cached_release_asset",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null});
+      }else{
+        const downloaded=await invoke<{path:string;sha256:string;verified:boolean}>("download_release_asset",{
+          url:source.assetUrl,...privateArgs(source),fileName:source.assetName,expectedSha256:source.sha256??null,downloadId:source.id,sourceId:source.id,previousPath:null
         });
-        if(!/^[a-f0-9]{64}$/i.test(downloaded.sha256)||source.sha256&&(!downloaded.verified||downloaded.sha256.toLowerCase()!==source.sha256.toLowerCase()))throw new Error(t("operations.cachedInstallerInvalid"));
-        sources = sources.map((item) =>
-          item.id === source.id
-            ? {
-                ...item,
-                downloadPath: downloaded.path,
-                downloadedSha256: downloaded.sha256,
-                hashVerified: source.sha256?downloaded.verified:undefined,
-                verificationStatus: downloaded.verified ? "verified" : source.sha256 ? "failed" : "unavailable",
-              }
-            : item,
-        );
-        await persistSources();
-        showSnackbar(downloaded.verified ? t("snackbar.checksumVerified") : source.sha256?t("snackbar.checksumVerificationFailed"):t("cards.calculatedLocally"), 6000, downloaded.verified||!source.sha256 ? "info" : "error");
+        path=downloaded.path;actual=downloaded.sha256;
+        if(source.sha256&&!downloaded.verified)throw new Error(t("operations.cachedInstallerInvalid"));
       }
+      if(!/^[a-f0-9]{64}$/i.test(actual))throw new Error(t("operations.cachedInstallerInvalid"));
+      const verified=Boolean(source.sha256)&&actual.toLowerCase()===source.sha256?.replace(/^sha256:/i,"").toLowerCase();
+      if(!sources.some(item=>sameReleaseAsset(item,source)))return;
+      sources=sources.map(item=>sameReleaseAsset(item,source)?{...item,downloadPath:path,downloadedSha256:actual,hashVerified:source.sha256?verified:undefined,verificationStatus:verified?"verified":source.sha256?"failed":"unavailable"}:item);
+      await persistSources();
+      if(source.sha256&&!verified){
+        showSnackbar(t("snackbar.checksumVerificationFailed"),6000,"error");return;
+      }
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:actual});
+      if(!sources.some(item=>sameReleaseAsset(item,source)&&item.downloadPath===path&&item.downloadedSha256===actual))return;
+      signatureReports[source.id]={source:{...source},path,digest:actual,report};
+      showSnackbar(report.status==="invalid"?t("signature.invalid"):verified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,report.status==="invalid"?"error":"info");
     } catch (error) {
-      setSourceError(source.id, t("errors.couldNotVerifyApp", { error: messageOf(error) }));
-    } finally {
-      verifying = null;
-    }
+      if(sources.some(item=>sameReleaseAsset(item,source)))setSourceError(source.id,t("errors.couldNotVerifyApp",{error:messageOf(error)}));
+    } finally { verifying=null; }
   }
 
   async function uninstallApp(source: TrackedSource): Promise<void> {
@@ -3415,11 +3401,17 @@ const downloadStatusLabel = $derived(
                       : t("cards.noChecksumAvailableStatus")}
               </strong>
             </div>
-            {#if isInstalled(selectedSource)}
-            <button class="mark-current-button" type="button" title={t("actions.verifyChecksum")} disabled={!selectedSource.assetUrl || selectedSource.releaseCheckSucceeded === false || anyOperationInFlight() || updateAllInProgress} onclick={() => verifySource(selectedSource)}>
-              {verifying === selectedSource.id ? t("actions.verifying") : t("actions.verifyChecksum")}
-            </button>
+            {#if currentSignature(selectedSource)}
+              {@const evidence=currentSignature(selectedSource)!}
+              <div class="verification-status">{t("signature.title")} <strong>{t("signature."+evidence.status)}</strong></div>
+              {#if evidence.signer}<div class="detail-extension">{t("signature.signer",{name:evidence.signer})}</div>{/if}
+              <div class="detail-extension">{evidence.detail}</div>
+            {:else}
+              <div class="verification-status">{t("signature.title")} <strong>{t("signature.pending")}</strong></div>
             {/if}
+            <button class="mark-current-button" type="button" title={t("signature.verify")} disabled={!selectedSource.assetUrl || selectedSource.releaseCheckSucceeded === false || anyOperationInFlight() || updateAllInProgress || !!verifying} onclick={() => verifySource(selectedSource)}>
+              {verifying === selectedSource.id ? t("actions.verifying") : t("signature.verify")}
+            </button>
           </section>
           <section class="detail-card source-card" aria-label={t("detail.sourceDetails")}>
             <a class="detail-repository" href={selectedSource.url} target="_blank" rel="noreferrer">{selectedSource.url}</a>

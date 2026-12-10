@@ -1,8 +1,10 @@
 use super::directories;
 pub(super) use super::process::{find_executable, native_command};
 pub(crate) use super::process::{Capture, run};
-#[cfg(target_os="linux")]
+#[cfg(any(target_os="linux",target_os="macos"))]
 pub(crate) use super::process::run_raw;
+#[cfg(windows)]
+pub(crate) use super::process::run_raw_command;
 use super::adapters;
 mod unix_parsers;
 mod windows_parsers;

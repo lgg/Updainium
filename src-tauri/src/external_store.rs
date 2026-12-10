@@ -272,7 +272,7 @@ pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
         // Never expose sourceRef, raw errors, paths, or arbitrary version text.
         let version = |key: &str| row[key].as_str().filter(|v| {
             !v.is_empty() && v.len() <= 128 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+~:-".contains(&b))
-                && !["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().any(|prefix|v.to_ascii_lowercase().contains(prefix))
+                && !["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().any(|prefix|v.to_ascii_lowercase().contains(*prefix))
         });
         let error = row["errorCode"].as_str().filter(|v| matches!(*v,"checksum"|"network"|"rate-limit"|"permission"|"conflict"|"running"|"unsupported"|"cancelled"|"other"));
         result.push(json!({"id":entry_id,"sourceId":source_id,"operation":operation,"outcome":outcome,"at":at,"from":version("from"),"to":version("to"),"errorCode":error}));

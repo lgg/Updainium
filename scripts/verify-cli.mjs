@@ -23,7 +23,9 @@ try {
   writeFileSync(join(dir,"settings.json"),JSON.stringify({version:1,sources:[{
     id:"test-id",repo:"github.com/example/app",url:"https://github.com/example/app",version:"v2",assetUrl:"https://example.com/secret-token",launchEnvironment:"TOKEN=secret-token",
     externalStatus:{installedVersion:"v1",latestVersion:"v2",releaseCheckedAt:now,installedCheckedAt:now,releaseSucceeded:true,updateState:"update-available"}
-  }],operationHistory:[{id:"event-1",sourceId:"test-id",operation:"update",outcome:"reconciliation-required",at:now,sourceRef:"private.example/secret-token",from:"v1",to:"v2",errorCode:"conflict"}]}));
+  }],plugins:{nativeManagers:[manager.id]},operationHistory:[{id:"event-1",sourceId:"test-id",operation:"update",outcome:"reconciliation-required",at:now,sourceRef:"private.example/secret-token",from:"v1",to:"v2",errorCode:"conflict"}]}));
+  const stillDenied=spawnSync(exe,["manager-installed",manager.id],{env,encoding:"utf8",timeout:10000});
+  assert.equal(stillDenied.status,4);assert.match(stillDenied.stderr,/read-only/i);
   const updates=JSON.parse(run("updates","--json"));assert.equal(updates.updateCount,1);assert.equal(updates.apps[0].id,"test-id");
   assert.ok(!JSON.stringify(updates).includes("secret-token"));
   assert.deepEqual(JSON.parse(run("status","--json")).apps,[]);

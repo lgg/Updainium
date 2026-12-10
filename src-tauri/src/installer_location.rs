@@ -157,6 +157,7 @@ pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha25
             let (installer,_verified)=crate::verify_cached_installer(&directory,Path::new(&path),&sha256)?;
             let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid installer filename.")?;
             if crate::load_download_meta(&directory,name).and_then(|m|m.source_id).as_deref()!=Some(source_id.as_str()){return Err("Cached installer is not bound to this tracked source.".into());}
+            crate::signature::require_not_invalid(&installer)?;
             windows::open(&installer,&property,&location)
         }).await.map_err(|_|"Installer launch worker failed.".to_owned())?
     }

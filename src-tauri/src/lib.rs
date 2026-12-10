@@ -38,6 +38,7 @@ mod shortcuts;
 pub fn launch_managed_startup(id:&str)->Result<(),String>{shortcuts::launch_managed_startup(id)}
 mod startup;
 mod storage;
+mod signature;
 pub mod self_update;
 #[cfg(windows)]
 mod window_focus;
@@ -355,6 +356,7 @@ pub fn run() {
             resume_download,
             hash_file,
             hash_cached_release_asset,
+            verify_cached_release_signature,
             fetch_release_metadata,
             provider_http::fetch_provider_page,
             provider_http::search_github_repositories,
@@ -446,11 +448,37 @@ fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Resul
 }
 
 #[tauri::command]
-fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String) -> Result<(), String> {
+async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:String,file_name:String,source_id:String,expected_sha256:Option<String>,sha256:String)->Result<signature::Report,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+        let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let expected=normalize_expected_sha256(expected_sha256)?;
+        let digest=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?;
+        if expected.as_ref().is_some_and(|value|value!=&digest){return Err("Published SHA-256 verification failed.".into());}
+        let name=verified_cache_name(&url,&file_name,expected.as_deref().unwrap_or("unverified"),Some(&source_id))?;
+        let (installer,_handle)=verify_cached_installer(&directory,Path::new(&path),&digest)?;
+        if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached installer belongs to a different release asset.".into());}
+        let evidence=signature::inspect(&installer);
+        if file_digest(&installer)?!=digest{return Err("Package changed during signature verification.".into());}
+        Ok(evidence)
+    }).await.map_err(|_|"Signature verification worker failed.".to_owned())?
+}
+
+#[tauri::command]
+async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256))
+        .await.map_err(|_|"Installer launch worker failed.".to_owned())?
+}
+
+fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String)->Result<(),String>{
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
     let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
+    signature::require_not_invalid(&installer)?;
+    #[cfg(unix)]
+    if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
     #[cfg(target_os = "linux")]
     {
         if has_appimage_extension(&installer) || is_executable(&installer) {

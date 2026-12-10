@@ -1258,5 +1258,18 @@
     "apply": "Create verified managed copy",
     "confirm": "Import version {version} from {original} into {destination}? {owned} matching package files will be installed from the verified release; {extra} extra paths stay only in the original. The original is not modified.",
     "reconcile": "A managed copy was installed at {directory}, but catalog save failed. Reattach the same directory and repository; the original is unchanged. {error}"
+  },
+  "signature": {
+    "title": "Native digital signature",
+    "pending": "Not checked",
+    "trusted": "Trusted by native verifier",
+    "untrusted": "Valid signature, not trusted",
+    "trust-unknown": "Trust not established",
+    "unsigned": "Unsigned",
+    "unsupported": "Unsupported format",
+    "unavailable": "Verification unavailable",
+    "invalid": "Invalid signature — installation blocked",
+    "signer": "Signer: {name}",
+    "verify": "Verify checksum and signature"
   }
 }

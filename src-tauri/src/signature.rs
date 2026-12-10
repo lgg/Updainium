@@ -1,0 +1,189 @@
+//! Native signature evidence for explicitly selected artifacts. Checksums and
+//! signer trust are separate claims; missing tools/unsupported formats are never trusted.
+use serde::Serialize;
+use std::path::Path;
+#[cfg(any(windows,target_os="macos",target_os="linux"))]
+use std::time::{Duration,Instant};
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
+#[serde(rename_all="kebab-case")]
+pub enum Status { Trusted, Untrusted, TrustUnknown, Unsigned, Unsupported, Unavailable, Invalid }
+
+#[derive(Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Report {
+    pub status: Status,
+    pub method: &'static str,
+    pub signer: Option<String>,
+    pub detail: &'static str,
+}
+
+fn report(status:Status,method:&'static str,signer:Option<String>,detail:&'static str)->Report {
+    Report{status,method,signer,detail}
+}
+fn unsupported()->Report {
+    report(Status::Unsupported,"none",None,"No supported native signature verifier for this artifact format.")
+}
+fn clean_label(text:&str)->Option<String>{
+    let value=text.trim();
+    (!value.is_empty()&&value.len()<=512&&!value.chars().any(char::is_control)).then(||value.to_owned())
+}
+
+#[cfg(any(windows,test))]
+fn authenticode_result(raw:&str)->Report {
+    const METHOD:&str="authenticode";
+    let Ok(value)=serde_json::from_str::<serde_json::Value>(raw) else {
+        return report(Status::Unavailable,METHOD,None,"Windows did not return valid signature evidence.");
+    };
+    let signer=value["signer"].as_str().and_then(clean_label);
+    let (status,detail)=match value["status"].as_str(){
+        Some("Valid") if signer.is_some() => (Status::Trusted,"Windows accepted the Authenticode signature and certificate trust."),
+        Some("HashMismatch") => (Status::Invalid,"Windows reported a signature hash mismatch."),
+        Some("NotSigned") => (Status::Unsigned,"Windows reported no Authenticode signature."),
+        Some("NotTrusted") => (Status::TrustUnknown,"Windows did not trust the signature; cryptographic validity is not confirmed."),
+        Some("NotSupportedFileFormat") => (Status::Unsupported,"Windows does not support signature verification for this format."),
+        _ => (Status::Unavailable,"Windows could not establish signature validity or trust."),
+    };
+    report(status,METHOD,signer,detail)
+}
+
+#[cfg(windows)]
+fn native(path:&Path)->Report {
+    use std::{path::PathBuf,process::Command,os::windows::process::CommandExt};
+    const METHOD:&str="authenticode";
+    let name=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(name.as_str(),"exe"|"msi"|"dll"|"msix"|"appx"|"msixbundle"|"appxbundle"){return unsupported();}
+    let unavailable=||report(Status::Unavailable,METHOD,None,"Windows signature verification could not complete.");
+    let Some(root)=std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p|p.is_absolute()) else {return unavailable();};
+    let ps=root.join(r"System32\WindowsPowerShell\v1.0");
+    let Some(path)=path.to_str().map(|s|s.strip_prefix(r"\\?\").unwrap_or(s)) else{return unavailable();};
+    // The artifact path is an environment value, never interpolated into script syntax.
+    let mut command=Command::new(ps.join("powershell.exe"));
+    command.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",
+        r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $s=Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $env:UPDAINIUM_SIGNATURE_PATH; $subject=$null; if($s.SignerCertificate){$subject=$s.SignerCertificate.Subject}; ConvertTo-Json -Compress -InputObject @{status=[string]$s.Status;signer=$subject}"#])
+        .env("UPDAINIUM_SIGNATURE_PATH",path).env("PSModulePath",ps.join("Modules")).creation_flags(0x08000000);
+    match crate::package_managers::query::run_raw_command(command,Instant::now()+Duration::from_secs(30)){
+        Ok((Some(0),out,_))=>authenticode_result(&out),
+        _=>unavailable()
+    }
+}
+
+#[cfg(any(target_os="macos",test))]
+fn mac_failure(output:&str)->Status{
+    let output=output.to_ascii_lowercase();
+    if output.contains("code object is not signed at all"){Status::Unsigned}
+    else if ["a sealed resource is missing or invalid","code or signature modified","invalid signature","invalid resource directory","main executable failed strict validation"].iter().any(|message|output.contains(*message)){Status::Invalid}
+    else{Status::Unavailable}
+}
+#[cfg(any(target_os="macos",test))]
+fn mac_signer(output:&str)->Option<String>{
+    output.lines().find_map(|line|line.strip_prefix("Authority=").and_then(clean_label))
+}
+#[cfg(target_os="macos")]
+fn native(path:&Path)->Report{
+    const METHOD:&str="codesign-gatekeeper";
+    let extension=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(extension.as_str(),"app"|"dmg"){return unsupported();}
+    let unavailable=||report(Status::Unavailable,METHOD,None,"macOS signature verification could not complete.");
+    let Some(path)=path.to_str() else{return unavailable();};
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let run=|exe:&str,args:Vec<String>|crate::package_managers::query::run_raw(Path::new(exe),&args,deadline);
+    let Ok((code,out,err))=run("/usr/bin/codesign",vec!["--verify".into(),"--strict".into(),"--deep".into(),path.into()]) else{return unavailable();};
+    if code!=Some(0){
+        let status=mac_failure(&format!("{out}\n{err}"));
+        return report(status,METHOD,None,match status{
+            Status::Unsigned=>"macOS reports that the code object is unsigned.",
+            Status::Invalid=>"macOS reports that the signature or sealed contents are invalid.",
+            _=>"macOS could not establish signature validity.",
+        });
+    }
+    let signer=run("/usr/bin/codesign",vec!["--display".into(),"--verbose=4".into(),path.into()])
+        .ok().filter(|(code,_,_)|*code==Some(0)).and_then(|(_,out,err)|mac_signer(&format!("{out}\n{err}")));
+    let mut args=vec!["--assess".into(),"--type".into(),if extension=="dmg"{"open".into()}else{"execute".into()}];
+    if extension=="dmg"{args.extend(["--context".into(),"context:primary-signature".into()]);}
+    args.push(path.into());
+    match run("/usr/sbin/spctl",args){
+        Ok((Some(0),_,_)) if signer.is_some()=>report(Status::Trusted,METHOD,signer,"Code signature is valid and Gatekeeper accepted it."),
+        Ok((Some(3),_,_))=>report(Status::Untrusted,METHOD,signer,"Code signature is valid, but Gatekeeper rejected this artifact."),
+        _=>report(Status::TrustUnknown,METHOD,signer,"Code signature verified, but publisher trust or Gatekeeper assessment was not established."),
+    }
+}
+
+#[cfg(any(target_os="linux",test))]
+fn rpm_result(code:Option<i32>,output:&str)->Report{
+    const METHOD:&str="rpmkeys";
+    let mut signature=false;
+    let mut valid=false;
+    let mut unknown=false;
+    let mut digest=false;
+    for line in output.lines().filter(|line|line.starts_with(char::is_whitespace)){
+        let Some((kind,status))=line.trim().rsplit_once(':') else{continue;};
+        let lower=kind.to_ascii_lowercase();
+        let sig=lower.contains("signature")&&lower.contains("key id");
+        let hash=lower.contains("digest");
+        if !sig&&!hash{continue;}
+        let status=status.trim();
+        if matches!(status,"BAD"|"NOT OK") {
+            return report(Status::Invalid,METHOD,None,"RPM reported an invalid package digest or signature.");
+        }
+        if sig {signature=true;if status=="OK"{valid=true;}else{unknown=true;}}
+        if hash&&status=="OK"{digest=true;}
+    }
+    if signature&&unknown{return report(Status::TrustUnknown,METHOD,None,"RPM signature trust was not established by the local key database.");}
+    if code==Some(0)&&signature&&valid&&digest{return report(Status::Trusted,METHOD,None,"RPM verified the signature using its local trusted key database.");}
+    // No positive signature evidence is not proof of an unsigned package.
+    report(Status::Unavailable,METHOD,None,"RPM did not establish complete signature and digest evidence.")
+}
+#[cfg(target_os="linux")]
+fn native(path:&Path)->Report{
+    if !path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("rpm")){return unsupported();}
+    let unavailable=||report(Status::Unavailable,"rpmkeys",None,"Local RPM signature verification is unavailable.");
+    let Some(path)=path.to_str() else{return unavailable();};
+    let Some(exe)=["/usr/bin/rpmkeys","/bin/rpmkeys"].iter().map(Path::new).find(|p|p.is_file()) else{return unavailable();};
+    match crate::package_managers::query::run_raw(exe,&["--checksig".into(),"--verbose".into(),path.into()],Instant::now()+Duration::from_secs(30)){
+        Ok((code,out,err))=>rpm_result(code,&format!("{out}\n{err}")),
+        _=>unavailable()
+    }
+}
+#[cfg(not(any(windows,target_os="macos",target_os="linux")))]
+fn native(_path:&Path)->Report{unsupported()}
+
+pub fn inspect(path:&Path)->Report{
+    if !path.is_absolute(){return report(Status::Unavailable,"none",None,"An absolute local artifact path is required.");}
+    native(path)
+}
+pub fn require_not_invalid(path:&Path)->Result<(),String>{
+    let evidence=inspect(path);
+    if evidence.status==Status::Invalid{return Err(format!("Native signature verification failed: {}",evidence.detail));}
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn authenticode_does_not_conflate_unsigned_untrusted_and_invalid(){
+        for (raw,expected) in [
+            (r#"{"status":"Valid","signer":"CN=Publisher"}"#,Status::Trusted),
+            (r#"{"status":"Valid","signer":null}"#,Status::Unavailable),
+            (r#"{"status":"NotSigned"}"#,Status::Unsigned),
+            (r#"{"status":"HashMismatch"}"#,Status::Invalid),
+            (r#"{"status":"NotTrusted","signer":"CN=Publisher"}"#,Status::TrustUnknown),
+            (r#"{"status":"UnknownError"}"#,Status::Unavailable),
+            (r#"{"status":"NotSupportedFileFormat"}"#,Status::Unsupported)
+        ]{assert_eq!(authenticode_result(raw).status,expected);}
+    }
+    #[test]fn mac_signature_failures_are_conservative(){
+        assert_eq!(mac_failure("code object is not signed at all"),Status::Unsigned);
+        assert_eq!(mac_failure("a sealed resource is missing or invalid"),Status::Invalid);
+        assert_eq!(mac_failure("permission denied"),Status::Unavailable);
+        assert_eq!(mac_signer("Authority=Developer ID Application: Example"),Some("Developer ID Application: Example".into()));
+    }
+    #[test]fn rpm_requires_positive_signature_and_digest_evidence(){
+        let signed="    Header V4 RSA/SHA256 Signature, key ID 1234: OK\n    Payload SHA256 digest: OK";
+        assert_eq!(rpm_result(Some(0),signed).status,Status::Trusted);
+        assert_eq!(rpm_result(Some(0),"    Payload SHA256 digest: OK").status,Status::Unavailable);
+        assert_eq!(rpm_result(Some(1),"    Header V4 RSA/SHA256 Signature, key ID 1234: NOKEY").status,Status::TrustUnknown);
+        assert_eq!(rpm_result(Some(1),"    Payload SHA256 digest: BAD").status,Status::Invalid);
+        assert_eq!(rpm_result(Some(1),signed).status,Status::Unavailable);
+    }
+}
