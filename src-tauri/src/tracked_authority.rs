@@ -37,6 +37,7 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
     let mut matched=rows.iter().filter(|row|row["appIdentifier"].as_str().is_some_and(|id|if cfg!(windows){id.eq_ignore_ascii_case(identifier)}else{id==identifier}));
     let row=matched.next().ok_or("No tracked native installation binding.")?;
     if matched.next().is_some(){return Err("Ambiguous native installation binding.".into());}
+    if !row["id"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid tracked native source ID.".into());}
     direct(row)
 }
 pub(crate) fn managed(config:&Path,id:&str,url:&str,directory:&str)->Result<(),String>{

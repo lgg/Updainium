@@ -100,7 +100,7 @@ pub(crate) fn guard_catalog_write(config:&Path,next:&Value)->Result<std::sync::M
             let entry=entry.map_err(|_|"Shortcut record unavailable.")?;
             let name=entry.file_name();
             let Some(name)=name.to_str()else{continue;};
-            if name.len()!=69||!name.ends_with(".json")||!name[..64].bytes().all(|b|b.is_ascii_hexdigit()){continue;}
+            if name.len()!=69||!name.ends_with(".json")||!name.as_bytes()[..64].iter().all(|b|b.is_ascii_hexdigit()){continue;}
             let raw=read(&entry.path())?;
             let Ok(record)=serde_json::from_slice::<Record>(&raw)else{continue;};
             if record.location=="startup"&&crate::external::valid_id(&record.id)&&record_name(&record.id,"startup")==name{

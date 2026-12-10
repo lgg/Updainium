@@ -115,6 +115,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       setState(source.id,{status:"installing"});
       dependencies.onProgress?.({downloadId:source.id,phase:"closing",received:0,total:null});
       const exited = await dependencies.invoke<boolean>("quit_running_app", {
+        sourceId:source.id,
         appName,
         appIdentifier: source.appIdentifier,
       });

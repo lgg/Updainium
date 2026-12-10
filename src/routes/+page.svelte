@@ -1428,6 +1428,7 @@ const downloadStatusLabel = $derived(
     resumeLaunching = true;
     try {
       const launched = await invoke<boolean>("open_installed_app", {
+        sourceId:source.id,
         appName: appNameFor(source),
         appIdentifier: source.appIdentifier,
         launchPath: session.launchPath ?? null,
@@ -1446,7 +1447,7 @@ const downloadStatusLabel = $derived(
   }
 
   function canOpenInstalled(source: TrackedSource): boolean {
-    return !batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
+    return lifecycleAllowed(source)&&!batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
       && typeof installedVersions[source.id]==="string" && (source.portableDirectory ? Boolean(portableStates[source.id]?.executable) : Boolean(source.appIdentifier))
       && !updateAllInProgress && !anyOperationInFlight();
   }
@@ -1463,6 +1464,7 @@ const downloadStatusLabel = $derived(
         return;
       }
       const launched = await invoke<boolean>("open_installed_app", {
+        sourceId:source.id,
         appName: appNameFor(source),
         appIdentifier: source.appIdentifier ?? null,
         launchPath: null,
