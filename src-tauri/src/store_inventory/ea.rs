@@ -5,7 +5,7 @@ use std::{collections::BTreeSet,path::Path};
 
 fn parse(raw:&str)->Result<(String,Vec<String>),String>{
     let mut reader=Reader::from_str(raw.trim_start_matches('\u{feff}'));
-    let mut stack:Vec<Vec<u8>>=Vec::new();
+    let mut stack:Vec<String>=Vec::new();
     let mut ids=BTreeSet::new();
     let mut paths=BTreeSet::new();
     let mut field:Option<String>=None;
@@ -16,36 +16,36 @@ fn parse(raw:&str)->Result<(String,Vec<String>),String>{
         match reader.read_event().map_err(|_|"Invalid EA XML.")?{
             Event::Start(e)=>{
                 if field.is_some(){return Err("Nested EA identity or path.".into());}
-                let name=e.name().as_ref().to_vec();
+                let name=e.name().into_inner().to_owned();
                 if stack.is_empty(){
-                    if root_seen||name.as_slice()!=b"DiPManifest"{return Err("Invalid EA manifest root.".into());}
+                    if root_seen||name.as_str()!="DiPManifest"{return Err("Invalid EA manifest root.".into());}
                     root_seen=true;
                 }
                 stack.push(name);
                 if stack.len()>32{return Err("EA manifest depth limit.".into());}
-                if stack.len()==3&&stack[1].as_slice()==b"contentIDs"&&stack[2].as_slice()==b"contentID"||
-                    stack.last().is_some_and(|p|p.as_slice()==b"filePath"){
+                if stack.len()==3&&stack[1].as_str()=="contentIDs"&&stack[2].as_str()=="contentID"||
+                    stack.last().is_some_and(|p|p.as_str()=="filePath"){
                     field=Some(String::new());
                 }
             },
             Event::Text(e)=>{
                 if let Some(value)=&mut field{
-                    let text=std::str::from_utf8(e.as_ref()).map_err(|_|"Invalid EA field.")?;
+                    let text=e.as_ref();
                     if value.len()+text.len()>1024{return Err("EA field limit.".into());}
                     value.push_str(text);
-                }else if stack.is_empty()&&!e.as_ref().iter().all(|b|b.is_ascii_whitespace()){
+                }else if stack.is_empty()&&!e.as_ref().bytes().all(|b|b.is_ascii_whitespace()){
                     return Err("Unexpected text outside EA manifest.".into());
                 }
             },
             Event::End(e)=>{
                 let name=stack.pop().ok_or("Unexpected EA manifest end.")?;
-                if name.as_slice()!=e.name().as_ref(){return Err("Mismatched EA XML.".into());}
+                if name.as_str()!=e.name().into_inner(){return Err("Mismatched EA XML.".into());}
                 if let Some(value)=field.take(){
                     let value=value.trim();
-                    if name.as_slice()==b"contentID"{
+                    if name.as_str()=="contentID"{
                         if !valid_text(value,128)||!value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b':'|b'_'|b'-'|b'.'))||ids.len()>=32{return Err("Invalid EA content identity.".into());}
                         ids.insert(value.to_owned());
-                    }else if name.as_slice()==b"filePath"{
+                    }else if name.as_str()=="filePath"{
                         // Only literal install-relative payloads, never commands or external paths.
                         if let Some(relative)=value.strip_prefix("[INSTALLDIR]"){
                             let relative=relative.strip_prefix('\\').or_else(||relative.strip_prefix('/')).unwrap_or(relative);

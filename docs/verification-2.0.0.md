@@ -81,3 +81,5 @@ Rockstar product mapping and uninstall registration reference: https://github.co
 New deterministic fixtures cover EA exact payload, traversal rejection, Amazon incomplete state/missing payload and Lutris restricted runner/path. All Rust/native fixtures still require compilation and execution on supported CI platforms.
 
 GDK format reference: https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/microsoftgameconfig/microsoftgameconfig-schema . GDK evidence does not prove installation through the Xbox app or Store; do not merge it with MSIX identities without exact native registration evidence.
+
+EA/GDK XML parsing uses the already locked quick-xml 0.42 UTF-8 event API (QName and attributes are strings); dependency and lockfile entries remain aligned. Reference: https://docs.rs/quick-xml/0.42.0/quick_xml/ .
