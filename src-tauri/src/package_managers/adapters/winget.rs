@@ -11,7 +11,8 @@ pub(super) fn plans(manager:&str,primary:&Path,request:&ManagerQuery,major:Optio
         ManagerQuery::Updates=>["user","machine"].iter().map(|scope|plan("winget.exe",&["list","--upgrade-available","--source",source,"--scope",scope,"--disable-interactivity"],Output::WingetUpdates,Some(source),Some(*scope))).collect(),
         ManagerQuery::Resolve{..}=>return Err("Package resolution is not supported by this manager.".into()),
         ManagerQuery::Exact{id,scope,updates}=>{
-            if !super::valid_search(id)||id.contains(' ')||!matches!(scope.as_str(),"user"|"machine"){return Err("Invalid exact WinGet query.".into());}
+            let identity=super::super::actions::Identity{manager:manager.into(),id:id.clone(),source:source.into(),scope:scope.clone(),variant:None};
+            if !super::valid_identity(&identity){return Err("Invalid exact WinGet query.".into());}
             let scope=if scope=="user"{"user"}else{"machine"};
             let mut query=plan(executable,&["list","--id",id,"--exact","--source",source,"--scope",scope,"--disable-interactivity"],if *updates{Output::WingetUpdates}else{Output::Winget},Some(source),Some(scope));
             if *updates{query.args.push("--upgrade-available".into());}
@@ -42,4 +43,22 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
         _=>return Err("This package scope or operation is not supported by the adapter.".into()),
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_query_uses_the_shared_identity_contract(){
+        let id=format!("Vendor.{}","A".repeat(240));
+        let query=ManagerQuery::Exact{id:id.clone(),scope:"user".into(),updates:false};
+        let plan=plans("winget",Path::new("winget.exe"),&query,None).unwrap();
+        assert!(plan[0].args.windows(2).any(|pair|pair[0]=="--id"&&pair[1]==id));
+        for id in ["--help","Vendor App","Vendor/App"]{
+            let query=ManagerQuery::Exact{id:id.into(),scope:"user".into(),updates:false};
+            assert!(plans("winget",Path::new("winget.exe"),&query,None).is_err());
+        }
+        let query=ManagerQuery::Exact{id:"A".repeat(257),scope:"user".into(),updates:false};
+        assert!(plans("winget",Path::new("winget.exe"),&query,None).is_err());
+    }
 }

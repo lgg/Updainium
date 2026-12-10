@@ -46,9 +46,24 @@ fn identity_eq(manager:&str,left:&str,right:&str)->bool{
 fn same_identity(left:&Identity,right:&Identity)->bool{
     left.manager==right.manager&&left.scope==right.scope&&left.variant==right.variant&&identity_eq(&left.manager,&left.id,&right.id)&&identity_eq(&left.manager,&left.source,&right.source)
 }
+fn verify_ownership(result:&QueryResult,identity:&Identity)->Result<(),String>{
+    let conflict=result.packages.iter().any(|row| match identity.manager.as_str(){
+        "scoop"=>identity_eq(&identity.manager,&row.id,&identity.id)&&
+            (!row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))||
+             row.scope.as_deref()!=Some(identity.scope.as_str())),
+        "flatpak"=>row.id==identity.id&&row.scope.as_deref()==Some(identity.scope.as_str())&&
+            row.variant==identity.variant&&row.source.as_deref()!=Some(identity.source.as_str()),
+        "homebrew"=>row.id!=identity.id&&row.id.rsplit('/').next()==identity.id.rsplit('/').next()&&
+            row.source.as_deref()==Some(identity.source.as_str()),
+        _=>false,
+    });
+    if conflict{return Err("Native package ownership is ambiguous or has changed; review its source and installation scope.".into());}
+    Ok(())
+}
 fn observed(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
     if result.manager!=identity.manager{return Err("Package result belongs to another manager.".into());}
     if result.truncated{return Err("Package inventory is incomplete; the requested operation cannot be verified.".into());}
+    verify_ownership(result,identity)?;
     let mut matched=result.packages.iter().filter(|row|identity_eq(&identity.manager,&row.id,&identity.id)&&row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
     let Some(row)=matched.next()else{
         return Ok(None);
@@ -123,9 +138,6 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
     let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
     let installed_inventory=inventory(identity,false)?;
-    if identity.manager=="scoop"&&(installed_inventory.truncated||installed_inventory.packages.iter().any(|row|row.id.eq_ignore_ascii_case(&identity.id)&&(!row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))||row.scope.as_deref()!=Some(identity.scope.as_str())))){return Err("Scoop installation ownership is ambiguous or inventory is incomplete.".into());}
-    if identity.manager=="flatpak"&&installed_inventory.packages.iter().any(|row|row.id==identity.id&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant&&row.source.as_deref()!=Some(identity.source.as_str())){return Err("A Flatpak reference is installed from another remote. Review the catalog identity.".into());}
-    if identity.manager=="homebrew"&&installed_inventory.packages.iter().any(|row|row.id!=identity.id&&row.id.rsplit('/').next()==identity.id.rsplit('/').next()&&row.source.as_deref()==Some(identity.source.as_str())){return Err("A Homebrew package with the same name is installed from another tap.".into());}
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
     if request.kind==Kind::Update{
@@ -202,6 +214,24 @@ mod tests{
             }
         }
         assert!(checked>=33);
+    }
+    #[test]fn conflicting_native_ownership_never_proves_absence(){
+        use super::super::query::Package;
+        let identity=request().identity;
+        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None};
+        let result=QueryResult{manager:identity.manager.clone(),version:None,packages:vec![row],truncated:false};
+        assert!(observed(&result,&identity).is_err());
+        let mut identity=identity;
+        identity.manager="scoop".into();identity.id="git".into();identity.source="main".into();identity.variant=None;
+        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None};
+        let result=QueryResult{manager:"scoop".into(),version:None,packages:vec![row],truncated:false};
+        assert!(observed(&result,&identity).is_err());
+        identity.manager="homebrew".into();identity.id="homebrew/core/git".into();identity.source="formula".into();identity.scope="prefix".into();
+        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None};
+        let result=QueryResult{manager:"homebrew".into(),version:None,packages:vec![row],truncated:false};
+        assert!(observed(&result,&identity).is_err());
+        let result=QueryResult{packages:vec![],..result};
+        assert_eq!(observed(&result,&identity).unwrap(),None);
     }
     #[test]fn exact_user_flatpak_reference(){
         assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
