@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 #[cfg(target_os="linux")]
 pub(crate) mod appimage;
-#[cfg(target_os="linux")]
-mod relocate_linux;
+#[cfg(any(target_os="linux",target_os="macos"))]
+mod relocate_unix;
 #[cfg(any(target_os="linux",target_os="macos"))]
 pub(crate) mod unix_archive;
 
@@ -398,16 +398,24 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
         }).await.map_err(|_|"Relocation worker failed.".to_owned())?
     }
-    #[cfg(target_os="linux")]{
+    #[cfg(any(target_os="linux",target_os="macos"))]{
         tauri::async_runtime::spawn_blocking(move||{
             use tauri::Manager;
             use std::path::Path;
             if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
             crate::external::repository_url(&source_url)?;
             ensure_not_current_directory(&directory)?;ensure_not_current_directory(&destination)?;
-            let source=appimage::directory(&directory,false)?;
-            let target=appimage::directory(&destination,false)?;
+            #[cfg(target_os="linux")]
+            let (source,target)=(appimage::directory(&directory,false)?,appimage::directory(&destination,false)?);
+            #[cfg(target_os="macos")]
+            let (source,target)=(unix_archive::directory(&directory,false)?,unix_archive::directory(&destination,false)?);
+            #[cfg(target_os="linux")]
             let overlaps=|a:&Path,b:&Path|a==b||a.starts_with(b)||b.starts_with(a);
+            #[cfg(target_os="macos")]
+            let overlaps=|a:&Path,b:&Path|{
+                let a=a.to_string_lossy().to_lowercase();let b=b.to_string_lossy().to_lowercase();
+                let (a,b)=(Path::new(&a),Path::new(&b));a==b||a.starts_with(b)||b.starts_with(a)
+            };
             if overlaps(&source,&target){return Err("Relocation paths overlap.".into());}
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
             if overlaps(&config,&target){return Err("Destination overlaps application configuration.".into());}
@@ -422,7 +430,7 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
         }).await.map_err(|_|"Relocation worker failed.".to_owned())?
     }
-    #[cfg(not(any(windows,target_os="linux")))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is available for Windows ZIP and eligible Linux installations only.".into())}
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is unavailable on this platform.".into())}
 }
 
 #[tauri::command]

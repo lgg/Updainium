@@ -39,7 +39,7 @@ fn uid()->Result<u32,String>{Ok(unsafe{libc::geteuid()})}
 #[cfg(target_os="linux")]
 fn directory(raw:&str,create:bool)->Result<PathBuf,String>{super::appimage::directory(raw,create)}
 #[cfg(target_os="macos")]
-fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
+pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
     use std::{ffi::{CString,CStr},os::unix::ffi::OsStrExt,path::Component};
     let root=PathBuf::from(raw);
     let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
@@ -459,7 +459,6 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path).map_err(|e|e.to_string())?;
     lock.try_lock().map_err(|_|"Managed archive operation is active.")?;
     m=read_manifest(&root,url)?;let deadline=Instant::now()+Duration::from_secs(180);
-    #[cfg(target_os="linux")]
     if op=="relocate"{
         if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before relocation.".into());}
         let dest=directory(field("destination")?,false)?;
@@ -478,9 +477,18 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
                 let items=fs::read_dir(&dir).map_err(|e|e.to_string())?.take(3).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
                 if items.len()!=2||!items.iter().all(|e|matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){return Err("Unknown package data prevents relocation.".into());}
                 verify(&dir,p,deadline,true)?;
+                launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
             }Ok(())
         };
-        let moved=super::relocate_linux::relocate(&root,field("destination")?,url,MARKER,STORE,&raw,&names,deadline,verified_all)?;
+        let verify_target=|target:&Path|->Result<(),String>{
+            for p in &packages{
+                check(deadline)?;
+                let dir=package_dir(&target.join(STORE),&p.digest);
+                verify(&dir,p,deadline,true)?;
+                launch_evidence(&dir.join("payload"),&p.launch,deadline)?;
+            }Ok(())
+        };
+        let moved=super::relocate_unix::relocate(&root,field("destination")?,url,MARKER,STORE,&raw,&names,deadline,verified_all,verify_target)?;
         let manifest=read_manifest(&moved,url)?;
         return Ok(state(&moved.join(STORE),&manifest));
     }

@@ -56,7 +56,7 @@ fn fixed_mount(mount:&Mount)->bool{
     let Some((major,minor))=mount.device.split_once(':')else{return false;};
     if major.parse::<u32>().is_err()||minor.parse::<u32>().is_err(){return false;}
     let Ok(device)=fs::canonicalize(Path::new("/sys/dev/block").join(&mount.device))else{return false;};
-    if !device.starts_with("/sys/devices")||device.components().any(|c|c.as_os_str().to_string_lossy().starts_with("usb")){return false;}
+    if !device.starts_with("/sys/devices")||device.starts_with("/sys/devices/virtual")||device.components().any(|c|c.as_os_str().to_string_lossy().starts_with("usb")){return false;}
     // Require a native block device with explicit non-removable evidence.
     device.ancestors().take_while(|p|p.starts_with("/sys/devices")).find_map(|p|fs::read_to_string(p.join("removable")).ok()).is_some_and(|s|s.trim()=="0")
 }
@@ -276,7 +276,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
                 if running(&path)?||!verified(&path,&p.digest)?{return Err("Close all retained packages and repair modified files before relocation.".into());}
             }Ok(())
         };
-        let moved=super::relocate_linux::relocate(&root,field("destination")?,url,MARKER,STORE,&raw,&names,deadline,verified_all)?;
+        let moved=super::relocate_unix::relocate(&root,field("destination")?,url,MARKER,STORE,&raw,&names,deadline,verified_all,|_|Ok(()))?;
         let manifest=read_manifest(&moved,url)?;
         return Ok(state(&moved.join(STORE),&manifest));
     }

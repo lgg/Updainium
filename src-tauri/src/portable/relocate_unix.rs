@@ -1,4 +1,4 @@
-//! Verified, non-destructive Linux relocation. The destination is published only after
+//! Verified, non-destructive Unix relocation. The destination is published only after
 //! an exact copy has been checked; the old installation remains available for recovery.
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
@@ -24,7 +24,21 @@ fn meta(path:&Path,dev:u64)->Result<fs::Metadata,String>{
 fn no_extra_metadata(file:&fs::File,m:&fs::Metadata)->Result<(),String>{
     let observed=file.metadata().map_err(|e|e.to_string())?;
     if observed.dev()!=m.dev()||observed.ino()!=m.ino()||observed.mode()!=m.mode()||observed.uid()!=m.uid(){return Err("Relocation path changed during inspection.".into());}
-    if unsafe{libc::flistxattr(file.as_raw_fd(),std::ptr::null_mut(),0)}!=0{return Err("Extended metadata is present or cannot be verified; relocation is not safe.".into());}
+    #[cfg(target_os="linux")]
+    let attributes=unsafe{libc::flistxattr(file.as_raw_fd(),std::ptr::null_mut(),0)};
+    #[cfg(target_os="macos")]
+    let attributes=unsafe{libc::flistxattr(file.as_raw_fd(),std::ptr::null_mut(),0,0)};
+    if attributes!=0{return Err("Extended metadata is present or cannot be verified; relocation is not safe.".into());}
+    #[cfg(target_os="macos")]
+    {
+        // Darwin acl_get_fd_np returns ENOENT on a valid descriptor without an extended ACL.
+        extern "C"{fn acl_get_fd_np(fd:libc::c_int,kind:libc::c_uint)->*mut libc::c_void;fn acl_free(acl:*mut libc::c_void)->libc::c_int;}
+        let acl=unsafe{acl_get_fd_np(file.as_raw_fd(),0x100)};
+        if !acl.is_null(){unsafe{acl_free(acl)};return Err("Extended ACL is present; relocation is protected.".into());}
+        if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ENOENT){return Err("ACL state could not be verified.".into());}
+        let mut st=std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe{libc::fstat(file.as_raw_fd(),st.as_mut_ptr())}!=0||unsafe{st.assume_init()}.st_flags!=0{return Err("Native file flags are present or unknown.".into());}
+    }
     Ok(())
 }
 fn directory(path:&Path,dev:u64)->Result<(),String>{
@@ -112,7 +126,10 @@ fn mkdir(path:&Path,mode:u32,dev:u64)->Result<(),String>{
 fn publish(from:&Path,to:&Path)->Result<(),String>{
     let from=CString::new(from.as_os_str().as_bytes()).map_err(|_|"Invalid stage path.")?;
     let to=CString::new(to.as_os_str().as_bytes()).map_err(|_|"Invalid destination path.")?;
-    let result=unsafe{libc::syscall(libc::SYS_renameat2,libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),1u32)};
+    #[cfg(target_os="linux")]
+    let result=unsafe{libc::syscall(libc::SYS_renameat2,libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),libc::RENAME_NOREPLACE)};
+    #[cfg(target_os="macos")]
+    let result=unsafe{libc::renamex_np(from.as_ptr(),to.as_ptr(),libc::RENAME_EXCL)};
     if result!=0{return Err(format!("Exclusive relocation publication failed: {}",std::io::Error::last_os_error()));}Ok(())
 }
 fn free_bytes(path:&Path)->Result<u64,String>{
@@ -140,11 +157,14 @@ fn copy_file(source:&Path,target:&Path,scratch:&Path,e:&Entry,dev:u64,deadline:I
     // completely verified payload files, not scratch contents.
     result
 }
-pub(super) fn relocate(root:&Path,destination:&str,url:&str,marker:&str,store:&str,target_manifest:&[u8],allowed:&HashSet<String>,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<PathBuf,String>{
+pub(super) fn relocate(root:&Path,destination:&str,url:&str,marker:&str,store:&str,target_manifest:&[u8],allowed:&HashSet<String>,deadline:Instant,verify:impl Fn()->Result<(),String>,verify_target:impl Fn(&Path)->Result<(),String>)->Result<PathBuf,String>{
+    #[cfg(target_os="linux")]
     let dest=super::appimage::directory(destination,false)?;
-    relocate_verified(root,&dest,url,marker,store,target_manifest,allowed,deadline,verify)
+    #[cfg(target_os="macos")]
+    let dest=super::unix_archive::directory(destination,false)?;
+    relocate_verified(root,&dest,url,marker,store,target_manifest,allowed,deadline,verify,verify_target)
 }
-fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,target_manifest:&[u8],allowed:&HashSet<String>,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<PathBuf,String>{
+fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,target_manifest:&[u8],allowed:&HashSet<String>,deadline:Instant,verify:impl Fn()->Result<(),String>,verify_target:impl Fn(&Path)->Result<(),String>)->Result<PathBuf,String>{
     let dest=dest.to_path_buf();
     let parent=dest.parent().ok_or("Invalid relocation destination.")?;
     if root==dest||root.starts_with(&dest)||dest.starts_with(root)||fs::canonicalize(root).map_err(|e|e.to_string())?!=root||
@@ -176,7 +196,7 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
         if read_bounded(&path.join(marker),dest_dev,8*1024*1024)?!=target_manifest||inventory(path,store,dest_dev,deadline)?!=plan.entries{return Err("Relocation destination does not match the reviewed plan.".into());}
         Ok(())
     };
-    if !absent(&dest)?{complete(&dest)?;verify()?;if read_bounded(&root.join(marker),source_dev,8*1024*1024)?!=original{return Err("Original installation changed during relocation retry.".into());}return Ok(dest);}
+    if !absent(&dest)?{complete(&dest)?;verify_target(&dest)?;complete(&dest)?;verify()?;if read_bounded(&root.join(marker),source_dev,8*1024*1024)?!=original{return Err("Original installation changed during relocation retry.".into());}return Ok(dest);}
     mkdir(&payload,0o700,dest_dev)?;mkdir(&scratch,0o700,dest_dev)?;
     let stage_items=names(&stage,5)?;
     if stage_items!=HashSet::from(["plan.json".to_owned(),"payload".to_owned(),"scratch".to_owned()]){return Err("Unknown relocation stage data is protected.".into());}
@@ -197,10 +217,11 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
     let manifest=payload.join(marker);
     if absent(&manifest)?{write_new(&manifest,target_manifest)?;sync_dir(&payload)?;}
     complete(&payload)?;
+    verify_target(&payload)?;complete(&payload)?;
     if read_bounded(&root.join(marker),source_dev,8*1024*1024)?!=original||source_entries(root,marker,store,allowed,source_dev,deadline)?!=plan.entries{return Err("Original installation changed during relocation.".into());}
     verify()?;check(deadline)?;
     publish(&payload,&dest)?;sync_dir(parent)?;sync_dir(&stage)?;
-    complete(&dest)?;Ok(dest)
+    complete(&dest)?;verify_target(&dest)?;complete(&dest)?;Ok(dest)
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn relocation_paths_and_subset_are_strict(){
@@ -214,7 +235,7 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
 
 #[cfg(test)]mod transaction_tests{use super::*;use std::cell::Cell;
     fn fixture()->PathBuf{
-        let root=std::env::temp_dir().join(format!("updainium-linux-move-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let root=std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("updainium-unix-move-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();root
     }
     #[test]fn verified_retry_preserves_original_and_never_replaces_destination(){
@@ -223,7 +244,7 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
         fs::write(source.join("marker.json"),b"original manifest").unwrap();fs::write(source.join("store/app"),b"package bytes").unwrap();
         fs::set_permissions(source.join("store/app"),fs::Permissions::from_mode(0o700)).unwrap();
         let allowed=HashSet::from(["app".into()]);let checks=Cell::new(0);
-        let run=|verify:&dyn Fn()->Result<(),String>|relocate_verified(&source,&target,"https://github.com/a/b","marker.json","store",b"target manifest",&allowed,Instant::now()+Duration::from_secs(30),verify);
+        let run=|verify:&dyn Fn()->Result<(),String>|relocate_verified(&source,&target,"https://github.com/a/b","marker.json","store",b"target manifest",&allowed,Instant::now()+Duration::from_secs(30),verify,|_|Ok(()));
         assert!(run(&||{checks.set(checks.get()+1);if checks.get()==2{Err("interrupted before publish".into())}else{Ok(())}}).is_err());
         assert!(!target.exists());assert_eq!(fs::read(source.join("store/app")).unwrap(),b"package bytes");
         assert_eq!(run(&||Ok(())).unwrap(),target);
@@ -242,7 +263,7 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
         fs::write(source.join("marker.json"),b"original").unwrap();fs::write(source.join("store/app"),b"package").unwrap();
         fs::create_dir(&target).unwrap();fs::write(target.join("user"),b"keep").unwrap();
         let allowed=HashSet::from(["app".into()]);
-        let run=||relocate_verified(&source,&target,"https://github.com/a/b","marker.json","store",b"new",&allowed,Instant::now()+Duration::from_secs(30),||Ok(()));
+        let run=||relocate_verified(&source,&target,"https://github.com/a/b","marker.json","store",b"new",&allowed,Instant::now()+Duration::from_secs(30),||Ok(()),|_|Ok(()));
         assert!(run().is_err());assert_eq!(fs::read(target.join("user")).unwrap(),b"keep");
         fs::remove_dir_all(&target).unwrap();fs::write(source.join("settings"),b"user data").unwrap();
         assert!(run().is_err());assert!(!target.exists());assert_eq!(fs::read(source.join("settings")).unwrap(),b"user data");
