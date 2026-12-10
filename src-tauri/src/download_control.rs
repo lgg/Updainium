@@ -2,7 +2,7 @@
 use super::{DownloadControl,open_regular_file};
 use futures_util::future::{select,Either};
 use sha2::{Digest,Sha256};
-use std::{future::Future,io::Read,path::Path,sync::atomic::Ordering,time::Duration};
+use std::{fs,future::Future,io::{Read,Seek,SeekFrom},path::Path,sync::atomic::Ordering,time::Duration};
 
 pub(super) async fn transfer_or_cancel<T>(control:&DownloadControl,future:impl Future<Output=T>)->Option<T>{
     if control.cancelled.load(Ordering::SeqCst){return None;}
@@ -34,6 +34,47 @@ pub(super) fn controlled_digest(path:&Path,expected_len:Option<u64>,control:&Dow
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     Ok(format!("{:x}",hash.finalize()))
 }
+/// Open before truncation and verify the actual handle. A resumable write
+/// requires a regular, single-link file and exact expected offset.
+pub(super) fn open_partial(path:&Path,offset:u64,allow_truncate:bool)->Result<fs::File,String>{
+    let exists=match fs::symlink_metadata(path){
+        Ok(_)=>{super::check_regular_file(path)?;true},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+        Err(e)=>return Err(e.to_string()),
+    };
+    if !exists&&(offset!=0||!allow_truncate){return Err("Reviewed partial download is missing.".into());}
+    let mut options=fs::OpenOptions::new();
+    options.write(true);
+    if !exists{options.create_new(true);}
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]{
+        use std::os::windows::fs::OpenOptionsExt;
+        // No concurrent access or deletion while the write handle is open.
+        options.share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file=options.open(path).map_err(|e|e.to_string())?;
+    let opened=file.metadata().map_err(|e|e.to_string())?;
+    if !opened.is_file()||opened.file_type().is_symlink(){return Err("Unsafe partial download file.".into());}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        let observed=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !observed.is_file()||opened.nlink()!=1||opened.uid()!=unsafe{libc::geteuid()}||opened.dev()!=observed.dev()||opened.ino()!=observed.ino(){return Err("Partial download ownership or identity is not confirmed.".into());}
+    }
+    #[cfg(windows)]{
+        use std::os::windows::{fs::MetadataExt,io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION};
+        let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+        if opened.file_attributes()&0x400!=0||unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut info)}==0||info.nNumberOfLinks!=1{return Err("Unsafe or linked partial download file.".into());}
+    }
+    if opened.len()<offset||!allow_truncate&&opened.len()!=offset{return Err("Partial download size changed; retry from a new review.".into());}
+    if opened.len()!=offset{file.set_len(offset).map_err(|e|e.to_string())?;}
+    file.seek(SeekFrom::Start(offset)).map_err(|e|e.to_string())?;
+    Ok(file)
+}
+
 pub(super) fn backoff_delay(attempt: u32) -> Duration {
     let delay_ms = (2u64.pow(attempt.min(6)) * 500).min(30_000);
     Duration::from_millis(delay_ms)
@@ -77,6 +118,28 @@ mod tests{
         assert!(controlled_digest(&file,Some(6),&control).is_err());
         control.cancelled.store(true,Ordering::SeqCst);
         assert!(controlled_digest(&file,Some(7),&control).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn partial_writes_reject_linked_files_and_changed_offsets(){
+        use std::io::Write;
+        let dir=std::env::temp_dir().join(format!("updainium-partial-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let path=dir.join("partial");let target=dir.join("target");
+        fs::write(&target,b"protected").unwrap();
+        fs::hard_link(&target,&path).unwrap();
+        assert!(open_partial(&path,0,true).is_err());assert_eq!(fs::read(&target).unwrap(),b"protected");
+        fs::remove_file(&path).unwrap();
+        #[cfg(unix)]{
+            std::os::unix::fs::symlink(&target,&path).unwrap();
+            assert!(open_partial(&path,0,true).is_err());assert_eq!(fs::read(&target).unwrap(),b"protected");
+            fs::remove_file(&path).unwrap();
+        }
+        let mut file=open_partial(&path,0,true).unwrap();file.write_all(b"abc").unwrap();drop(file);
+        assert!(open_partial(&path,1,false).is_err());
+        let mut file=open_partial(&path,3,false).unwrap();file.write_all(b"d").unwrap();drop(file);
+        assert_eq!(fs::read(&path).unwrap(),b"abcd");
+        drop(open_partial(&path,2,true).unwrap());assert_eq!(fs::read(&path).unwrap(),b"ab");
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

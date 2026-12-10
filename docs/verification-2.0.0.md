@@ -204,3 +204,7 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 - Foreground HTTP header/chunk waits and retry delays observe native cancellation without waiting for the entire network timeout. Cache/transfer hashing runs in a blocking worker with exact-length and cancellation checks; paused transfers cannot publish while paused. Oversized responses relative to declared total are refused. Added isolated Rust fixtures (not executed here).
 
 Transfer control state is now a standalone tested contract; no native controls are issued without a live attempt. The manager integration fixtures use real in-flight mock transfers rather than synthetic UI state. Regression coverage includes ordered failure/cancel, missing registration, exhausted registration budget, progress ownership and stale acknowledgements across attempts.
+
+### Transfer filesystem boundary
+
+- Foreground partial writes now use a checked handle before truncation or append, reject links/reparse points, require one file link and the reviewed offset, and never recreate a missing resumed partial. New Unix partials use private permissions. Cache-root links are refused; Unix permission tightening uses the verified owner directory handle rather than chmod through a path. Added disposable link, offset and permission fixtures (native execution pending).

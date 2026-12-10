@@ -16,7 +16,7 @@ mod private_provider;
 mod backup;
 mod cache_permissions;
 mod download_control;
-use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,backoff_delay,is_strong_etag,parse_resume_range};
+use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod deep_link;
 pub mod external;
@@ -1042,6 +1042,7 @@ fn cache_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
         .app_cache_dir()
         .map_err(|error| error.to_string())?;
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    cache_permissions::validate_directory(&directory)?;
     #[cfg(unix)]
     cache_permissions::tighten_private_directory(&directory)?;
     Ok(directory)
@@ -1459,7 +1460,7 @@ async fn download_release_asset_resilient(
         last_modified = meta.last_modified.filter(|v|httpdate::parse_http_date(v).is_ok());
     }
     if received > 0 && etag.is_none() && last_modified.is_none() { received = 0; }
-    if received > 0 { fs::OpenOptions::new().write(true).open(&temporary).map_err(|e|e.to_string())?.set_len(received).map_err(|e|e.to_string())?; }
+    if received > 0 { drop(open_partial(&temporary,received,true)?); }
 
     let mut attempt = 0;
 
@@ -1535,7 +1536,7 @@ async fn download_release_asset_resilient(
             match status {
                 reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
                     received = 0;
-                    let _ = fs::File::create(&temporary).map_err(|error| error.to_string())?;
+                    drop(open_partial(&temporary,0,true)?);
                     etag = None;
                     last_modified = None;
                     let _ = fs::remove_file(&meta_path_for(&directory, &safe_name));
@@ -1579,14 +1580,10 @@ async fn download_release_asset_resilient(
             Some(full_size)
         } else {total};
         let mut file: fs::File = if status == reqwest::StatusCode::PARTIAL_CONTENT {
-            fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&temporary)
-                .map_err(|error| error.to_string())?
+            open_partial(&temporary,received,false)?
         } else {
             received = 0;
-            fs::File::create(&temporary).map_err(|error| error.to_string())?
+            open_partial(&temporary,0,true)?
         };
 
         let start_received = received;
