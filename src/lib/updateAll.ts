@@ -1,6 +1,6 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
+import { isMajorVersionChange as compareMajorVersion, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
 import { isIgnored } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
 import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
@@ -29,6 +29,7 @@ export type UpdateAllItemResult = {
   source: TrackedSource;
   ok: boolean;
   error?: string;
+  reconciliationRequired?:boolean;
   cancelled?: boolean;
   skipped?: boolean;
   skipReason?: string;
@@ -105,12 +106,7 @@ export function isMajorVersionChange(
   installedVersion: string | null | undefined,
   latestVersion: string | null | undefined,
 ): boolean {
-  const installedParts = extractVersionNumbers(installedVersion ?? "");
-  const latestParts = extractVersionNumbers(latestVersion ?? "");
-  if (!installedParts || !latestParts) return false;
-  const installedMajor = installedParts[0] ?? 0;
-  const latestMajor = latestParts[0] ?? 0;
-  return latestMajor > installedMajor;
+  return compareMajorVersion(installedVersion,latestVersion);
 }
 
 export const isMajorUpdate = isMajorVersionChange;
@@ -237,6 +233,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     const installedVersions =
       resolvedOptions.installedVersions ?? deps.installedVersions ?? {};
     const allSources = [...(sourcesInput ?? [])];
+    if(new Set(allSources.map(source=>source.id)).size!==allSources.length)throw Error("Duplicate applications in update batch.");
 
     const eligible = getEligibleUpdates(allSources, installedVersions);
     const majorUpdates = getMajorUpdates(allSources, installedVersions);
@@ -375,9 +372,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
           installedVersion: resolveInstalledForSource(source, installedVersions),
         });
       } else if (
-        result.error === t("download.cancelled") ||
-        cancelled ||
-        isCancelledNow()
+        result.error === t("download.cancelled")&&!result.reconciliationRequired
       ) {
         cancelled = true;
         cancelledCount += 1;
@@ -397,6 +392,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
           source: result.source,
           ok: false,
           error: result.error,
+          reconciliationRequired:result.reconciliationRequired,
           major: majorUpdates.some((item) => item.source.id === source.id),
           installedVersion: resolveInstalledForSource(source, installedVersions),
         });

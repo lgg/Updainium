@@ -87,7 +87,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     return () => listeners.delete(listener);
   }
 
-  async function prepareUpdateSession(source: TrackedSource): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
+  async function prepareUpdateSession(source: TrackedSource,historical:boolean): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
     const appName = appNameFor(source);
     if (!source.appIdentifier) return { ok: true, session: null };
     const baseSession = {
@@ -122,6 +122,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
       if (getState(source.id).status === "cancelling") return { ok: false, message: t("download.cancelled") };
       if (!state.running) return { ok: true, session: null };
+      await dependencies.validateBeforeMutation?.(source,historical);
+      while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
+      if(getState(source.id).status==="cancelling")return {ok:false,message:t("download.cancelled")};
       // Shutdown is a mutation; do not allow cancellation to race the close request.
       setState(source.id,{status:"installing"});
       dependencies.onProgress?.({downloadId:source.id,phase:"closing",received:0,total:null});
@@ -293,7 +296,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         if(getState(source.id).status==="cancelling")throw Error(t("download.cancelled"));
         if (!options.downloadOnly && working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
           try {
-            const prepared = await prepareUpdateSession(working);
+            const prepared = await prepareUpdateSession(working,options.historical===true);
             if (!prepared.ok) {
               setState(source.id, { status: prepared.message === t("download.cancelled") ? "idle" : "error", error: prepared.message });
               return { source: { ...working, error: prepared.message }, ok: false, error: prepared.message };

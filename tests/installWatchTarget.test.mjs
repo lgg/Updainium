@@ -14,3 +14,19 @@ test("a cancelled detection does not commit a late successful result",async()=>{
   const result=await watchForInstalledVersion(source,{invoke:async()=>{cancelled=true;return "2.0.0";},expectedVersion:"2.0.0",isCancelled:()=>cancelled,attempts:1});
   assert.equal(result.detected,false);assert.equal(result.cancelled,true);
 });
+
+test("name-only discovery yields a suggestion, never a confirmed installation or binding",async()=>{
+ const candidate={...source,repo:"github.com/a/example",assetName:"unrelated-2.0.0.msi",appIdentifier:undefined};
+ const calls=[];
+ const result=await watchForInstalledVersion(candidate,{invoke:async(command,args)=>{calls.push([command,args]);return command==="identify_installed_app_identifier"?"other.id":"2.0.0";},expectedVersion:"2.0.0",attempts:1});
+ assert.equal(result.detected,false);assert.equal(result.source.appIdentifier,undefined);assert.equal(result.installedVersion,null);
+ assert.deepEqual(result.suggestion,{identifier:"other.id",version:"2.0.0"});
+ assert.deepEqual(calls[0],["identify_installed_app_identifier",{appName:"example"}]);
+});
+test("different name suggestions or a mismatched version do not identify an installation",async()=>{
+ const candidate={...source,appIdentifier:undefined};
+ const result=await watchForInstalledVersion(candidate,{appNames:["alpha","beta"],invoke:async(command,args)=>{assert.equal(command,"identify_installed_app_identifier");return args.appName;},expectedVersion:"2.0.0",attempts:1});
+ assert.equal(result.detected,false);assert.equal(result.suggestion,undefined);
+ const old=await watchForInstalledVersion(candidate,{appNames:["alpha"],invoke:async command=>command==="identify_installed_app_identifier"?"old":"1.0.0",expectedVersion:"2.0.0",attempts:1});
+ assert.equal(old.suggestion,undefined);
+});

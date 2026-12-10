@@ -39,3 +39,25 @@ test("successful batch emits only batch progress and verifies artifact",async()=
   assert.deepEqual(verified,[["app","/tmp/app.zip",source.sha256]]);
   assert.ok(progress.every(p=>p.total===1&&typeof p.completed==="number"&&typeof p.failed==="number"));
 });
+
+test("major comparisons preserve decimal precision above Number.MAX_SAFE_INTEGER",async()=>{
+ const item={...source,version:"9007199254740993.0"};
+ const manager=createUpdateAllManager({invoke:async()=>assert.fail("major increase requires review"),openPath:async()=>assert.fail()});
+ const result=await manager.run([item],{installedVersions:{app:"9007199254740992.0"}});
+ assert.equal(result.eligible,1);assert.equal(result.skipped,1);
+});
+test("duplicate source identities are rejected before operations",async()=>{
+ const manager=createUpdateAllManager({invoke:async()=>assert.fail(),openPath:async()=>assert.fail()});
+ await assert.rejects(manager.run([source,source],options),/Duplicate/);
+});
+test("cancelling the remaining batch does not hide an uncertain native result",async()=>{
+ let manager;
+ const item={...source,portableDirectory:"C:/App"};
+ manager=createUpdateAllManager({confirmMajor:()=>true,invoke:async command=>{
+  if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
+  if(command==="portable_install"){manager.cancel();return {version:"1",executable:"app.exe"};}
+  assert.fail(command);
+ },openPath:async()=>assert.fail()});
+ const result=await manager.run([item,{...item,id:"next"}],{installedVersions:{app:"1",next:"1"}});
+ assert.equal(result.failed,1);assert.equal(result.cancelled,1);assert.equal(result.results[0].reconciliationRequired,true);
+});

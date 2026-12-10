@@ -2076,7 +2076,7 @@ const downloadStatusLabel = $derived(
         sources = sources.map((source) => sameReleaseAsset(source,item.source) ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
         if(item.ok) {
           await checkInstalled(item.source);
-          if(!item.source.portableDirectory) void watchForInstallCompletion(item.source,true);
+          if(!item.source.portableDirectory) void watchForInstallCompletion(item.source);
         }
       }
       await persistSources();
@@ -2588,7 +2588,7 @@ const downloadStatusLabel = $derived(
         showSnackbar(t("history.installed",{version:target.version}),6000);
       } else {
         showSnackbar(t("history.installerOpened"),8000);
-        void watchForInstallCompletion({...target,appIdentifier:current.appIdentifier},Boolean(installedVersionForComparison(current)));
+        void watchForInstallCompletion({...target,appIdentifier:current.appIdentifier});
       }
     } finally {
       downloading = null; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
@@ -2618,7 +2618,6 @@ const downloadStatusLabel = $derived(
       const current=sources.find(item=>item.id===source.id);
       if(!current||!needsManualVersionReview(current)||!canInstallOrUpdate(current)||!sameReleaseAsset(current,source)||installedSignature(current)!==installedSignature(source))return false;
     }
-    const wasInstalled = Boolean(installedVersionForComparison(source));
     const selfUpdate = isSelfPortable(source);
     const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
     if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
@@ -2661,7 +2660,7 @@ const downloadStatusLabel = $derived(
         await invoke("start_portable_self_update",{sourceUrl:source.url,tag:source.releaseTag||source.version,assetName:source.assetName,path:result.source.downloadPath,sha256:source.sha256});
       } else if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
       else if(source.trackingOnly)showSnackbar(t("installationLink.downloaded"),6000);
-      else if (!source.portableDirectory) void watchForInstallCompletion(source,wasInstalled);
+      else if (!source.portableDirectory) void watchForInstallCompletion(source);
       return true;
     } catch (error) {
       const message = messageOf(error);
@@ -2681,14 +2680,14 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function watchForInstallCompletion(source: TrackedSource, wasInstalled=false): Promise<void> {
+  async function watchForInstallCompletion(source: TrackedSource): Promise<void> {
     const target = source.normalizedVersion ?? source.version;
     const token = Symbol(source.id);
     installWatches.set(source.id,token);
     const isCurrent = () => installWatches.get(source.id)===token && installedSourceIsCurrent(source);
     try {
       const currentVersion=installedVersions[source.id];
-      if(currentVersion && versionsEqual(currentVersion,target)) {
+      if(source.appIdentifier&&currentVersion && versionsEqual(currentVersion,target)) {
         await reconcileDetected(source,currentVersion);
         const tracked=sources.find(item=>item.id===source.id);
         if(tracked)await maybeResumeApp(tracked);
@@ -2696,15 +2695,17 @@ const downloadStatusLabel = $derived(
       }
       const result = await watchForInstalledVersion(source, {
         invoke, attempts:240, intervalMs:2500,
-        expectedVersion:wasInstalled?target:undefined,
+        expectedVersion:target,
         isCancelled:()=>!isCurrent(),
       });
-      if(!result.detected || !result.installedVersion || !isCurrent()) return;
+      if(!isCurrent())return;
+      if(result.suggestion){
+        showSnackbar(t("download.identitySuggestion",{id:result.suggestion.identifier,version:result.suggestion.version}),10000);
+        return;
+      }
+      if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier)return;
       installedVersions[source.id]=result.installedVersion;
       installedObservedAt[source.id]=Date.now();
-      if(result.identifier && result.identifier!==source.appIdentifier) {
-        sources=sources.map(item=>item.id===source.id?{...item,appIdentifier:result.identifier}:item);
-      }
       rememberInstalledVersion(source.id,result.installedVersion,"detected");
       await reconcileDetected(source,result.installedVersion);
       await persistSources();
@@ -2754,7 +2755,7 @@ const downloadStatusLabel = $derived(
       sources=sources.map(item=>item.id===source.id?{...item,error:""}:item);
       if(!source.portableDirectory) {
         await recordOperation(source,isInstalled(source)?"update":"install","installer-opened",installedVersionForComparison(source),source.normalizedVersion??source.version);
-        void watchForInstallCompletion(source,Boolean(installedVersionForComparison(source)));
+        void watchForInstallCompletion(source);
       }
     } catch (error) {
       if(historyError(error)==="checksum"){

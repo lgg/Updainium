@@ -796,6 +796,7 @@
   },
   "download": {
     "manualClose": "Automatic process verification or closing is unavailable: {reason}. Close {app} yourself, including its tray, before continuing. Updainium will not restart it automatically.",
+    "identitySuggestion": "Possible installed app: {id} ({version}). Review and save the application identifier in Edit app before enabling native actions.",
     "manualCloseTitle": "Close the app manually",
     "manualCloseAction": "App closed — continue",
     "selfUpdateManual": "Updating Updainium itself stays manual: close Updainium before completing the installer.",
