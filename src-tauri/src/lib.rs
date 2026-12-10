@@ -368,6 +368,7 @@ pub fn run() {
             startup::cancel_startup_inventory,
             startup::startup_review_entry,
             startup::startup_set_enabled,
+            startup::startup_runtime_action,
             portable::portable_default_root,
             portable::portable_validate_root,
             portable::portable_self_info,

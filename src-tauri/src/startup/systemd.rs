@@ -47,6 +47,23 @@ fn install_target(text:&str)->Result<String,String>{
     }
     target.ok_or("The unit does not have a supported install target.".into())
 }
+fn simple_runtime_unit(text:&str)->bool{
+    let mut group="";let mut service_type=None;
+    for raw in text.lines(){
+        let line=raw.trim();if line.is_empty()||line.starts_with(['#',';']){continue;}
+        if line.ends_with('\\'){return false;}
+        if line.starts_with('[')&&line.ends_with(']'){group=line;continue;}
+        let Some((key,value))=line.split_once('=')else{return false;};let key=key.trim();
+        match group {
+            "[Unit]" if !matches!(key,"Description"|"Documentation")=>return false,
+            "[Service]" if key=="Type"=>{if service_type.is_some(){return false;}service_type=Some(value.trim());},
+            "[Service]" if !matches!(key,"ExecStart"|"ExecStop"|"WorkingDirectory"|"Environment"|"EnvironmentFile"|"Restart"|"RestartSec"|"TimeoutStartSec"|"TimeoutStopSec"|"KillMode"|"StandardOutput"|"StandardError")=>return false,
+            "[Unit]"|"[Service]"|"[Install]"=>{},_=>return false,
+        }
+    }
+    matches!(service_type.unwrap_or("simple"),"simple"|"exec")
+}
+fn runtime_actions(state:&str)->Vec<String>{match state{"active"=>vec!["stop".into(),"restart".into()],"inactive"|"failed"=>vec!["start".into()],_=>vec![]}}
 fn properties(raw:&str)->Result<BTreeMap<&str,&str>,String>{
     let mut map=BTreeMap::new();
     for line in raw.lines(){let (k,v)=line.split_once('=').ok_or("Invalid systemd property.")?;if map.insert(k,v).is_some(){return Err("Duplicate systemd property.".into());}}
@@ -112,6 +129,7 @@ pub fn review(ctx:&Context<'_>,id:&str)->Result<Entry,String>{
     exact_links(&root,&path,id,&target,configured=="enabled",ctx)?;
     let mut row=readonly("systemd-user",id,id,"user","service",&target,configured,v("ActiveState"),"");
     row.can_toggle=true;row.limitation=None;
+    if simple_runtime_unit(&text){row.runtime_actions=runtime_actions(&row.runtime);}
     row.revision=Some(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,configured,v("FragmentPath"),&target,&text)).map_err(|_|"Cannot encode unit evidence.")?)));
     Ok(row)
 }
@@ -125,6 +143,15 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
     if after.configured!=expected{return Err("Native service configuration was not confirmed.".into());}
     Ok(after)
 }
+pub fn runtime_action(ctx:&Context<'_>,id:&str,revision:&str,expected_runtime:&str,action:&str)->Result<Entry,String>{
+    let before=review(ctx,id)?;
+    if before.revision.as_deref()!=Some(revision)||before.runtime!=expected_runtime||!before.runtime_actions.iter().any(|a|a==action){return Err("Service state or definition changed; review again.".into());}
+    ctx.command(systemctl()?,&["--user","--no-ask-password",action,"--",id]).map_err(|_|"Runtime action did not complete; refresh before retrying.")?;
+    let after=review(ctx,id).map_err(|_|"Runtime action requires reconciliation; refresh before retrying.")?;
+    if after.revision!=before.revision||after.runtime!=if action=="stop"{"inactive"}else{"active"}{return Err("Expected runtime state or unchanged configuration could not be verified.".into());}
+    Ok(after)
+}
+#[cfg(test)]mod runtime_tests{use super::*;#[test]fn runtime_control_requires_simple_unit_and_stable_state(){assert!(simple_runtime_unit("[Unit]\nDescription=Test\n[Service]\nType=exec\nExecStart=/bin/true\n[Install]\nWantedBy=default.target"));for x in ["[Unit]\nRequires=other.service","[Service]\nType=oneshot","[Service]\nExecStartPre=/bin/true","[Unit]\nOnFailure=other.service"]{assert!(!simple_runtime_unit(x));}assert!(runtime_actions("activating").is_empty());assert_eq!(runtime_actions("active"),vec!["stop","restart"]);}}
 #[cfg(test)]mod tests{use super::*;#[test]fn configuration_is_separate_from_runtime(){let (r,c)=parse("a.service disabled enabled\nb.service static -\nc.timer enabled enabled\n","a.service loaded active running A\nb.service loaded inactive dead B\n","user");assert!(c);assert_eq!((&r[0].configured[..],&r[0].runtime[..]),("disabled","active"));assert_eq!(r[1].configured,"static");assert_eq!(r[2].kind,"activation");assert!(r.iter().all(|e|!e.can_toggle));}}
 
 #[cfg(test)]mod review_tests{use super::*;#[test]fn only_single_user_session_target_is_eligible(){assert_eq!(install_target("[Unit]\nDescription=Test\n[Install]\nWantedBy=default.target\n").unwrap(),"default.target");for value in ["[Install]\nWantedBy=multi-user.target","[Install]\nWantedBy=default.target\nAlso=other.service","[Install]\nWantedBy=default.target graphical-session.target"]{assert!(install_target(value).is_err());}assert!(!unit_name("--help.service"));assert!(!unit_name("test@foo.service"));assert!(unit_name("my-app.service"));}}
