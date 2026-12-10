@@ -2,6 +2,7 @@ import {
   assetForExtension,
   assetForPattern,
   assetForPlatform,
+  assetMatchesArchitecture,
   isValidAssetPattern,
   normalizeAssetPatternMode,
   type Platform,
@@ -41,31 +42,52 @@ function publishedAt(item: Record<string, unknown>): number {
   return Number.isFinite(time) ? time : 0;
 }
 
+/** Only unambiguous, validated download endpoints may become install candidates. */
+export function safeReleaseAssets(source: TrackedSource, assets: ReleaseAsset[]): ReleaseAsset[] {
+  const candidates = assets.flatMap(asset => {
+    const url = privateAssetUrl(source, asset);
+    return url ? [{asset, url}] : [];
+  });
+  const counts = new Map<string, number>();
+  for (const {url} of candidates) counts.set(url, (counts.get(url) ?? 0) + 1);
+  return candidates.filter(({url}) => counts.get(url) === 1).map(({asset}) => asset);
+}
+
+const managedFormats: Record<string, readonly string[]> = {
+  windows: [".zip"], linux: [".appimage", ".zip", ".tar.gz"], macos: [".zip", ".dmg"],
+};
+const managedOsMarkers: Record<string, string> = {
+  windows: "win(?:dows|32|64)?", linux: "linux", macos: "darwin|macos|osx|mac",
+};
+function marker(expression: string): RegExp {
+  return new RegExp(`(?:^|[^a-z0-9])(?:${expression})(?:$|[^a-z0-9])`, "i");
+}
+
 export function selectReleaseAsset(
   source: TrackedSource,
   assets: ReleaseAsset[],
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
-  assets=assets.filter(asset=>Boolean(privateAssetUrl(source,asset)));
-  if (source.portableDirectory && platform.os==="linux") {
-    assets=assets.filter(asset=>/\.appimage$/i.test(asset.name));
-    source={...source,assetExtension:".appimage"};
-  } else if (source.portableDirectory) {
-    if (platform.os !== "windows") return undefined;
-    assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
+  assets = safeReleaseAssets(source, assets);
+  if (source.portableDirectory) {
+    const formats = managedFormats[platform.os];
+    if (!formats) return undefined;
+    const extension = source.assetExtension?.toLowerCase() || formats[0];
+    if (!formats.includes(extension)) return undefined;
+    const foreign = marker([...Object.entries(managedOsMarkers).filter(([os]) => os !== platform.os).map(([,value]) => value),
+      "android|ios|freebsd|openbsd|netbsd"].join("|"));
+    assets = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name) &&
+      assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
     if (!source.assetPattern) {
-      const foreign = /(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios|freebsd|openbsd|netbsd)(?:$|[^a-z0-9])/i;
-      const auxiliary = /(?:^|[^a-z0-9])(?:source|sources|src|debug|symbols|pdb|sdk|checksums)(?:$|[^a-z0-9])/i;
-      const windowsMarker = /(?:^|[^a-z0-9])win(?:dows|32|64)?(?:$|[^a-z0-9])/i;
-      const candidates = assets.filter((asset) => !foreign.test(asset.name) && !auxiliary.test(asset.name));
-      const windows = candidates.filter((asset) => windowsMarker.test(asset.name));
-      if (windows.length) return assetForExtension(windows, ".zip", source.assetArchitecture ?? "auto", platform);
-      // A generic ZIP may be a binary release, but multiple unlabelled ZIPs are ambiguous.
-      const compatible = candidates.filter((asset) => assetForExtension([asset], ".zip", source.assetArchitecture ?? "auto", platform));
-      return compatible.length === 1 ? compatible[0] : undefined;
+      const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksums");
+      const candidates = assets.filter(asset => !auxiliary.test(asset.name));
+      const native = candidates.filter(asset => marker(managedOsMarkers[platform.os]).test(asset.name));
+      if (native.length) return assetForExtension(native, extension, source.assetArchitecture ?? "auto", platform, true);
+      // Without a native OS marker, an archive must be the only compatible binary candidate.
+      return candidates.length === 1 ? candidates[0] : undefined;
     }
-    source = { ...source, assetExtension: ".zip" };
+    source = {...source, assetExtension: extension};
   }
   if (source.assetPattern) {
     const mode = normalizeAssetPatternMode(source.assetPatternMode);

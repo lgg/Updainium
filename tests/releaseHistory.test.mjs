@@ -53,3 +53,14 @@ test("history rejects ambiguous asset URLs and substituted authenticated endpoin
   assert.equal(historicalSource(privateSource,privateRelease,original,platform)?.assetUrl,original.apiUrl);
   assert.equal(historicalSource(privateSource,privateRelease,{...original,apiUrl:"https://api.github.com/repos/a/b/releases/assets/2"},platform),undefined);
 });
+
+test("historical selection uses the selected release page rather than the current release page",()=>{
+  const candidate=historicalSource({...source,releasePageUrl:"https://github.com/a/b/releases/tag/v3"},release,asset,platform);
+  assert.equal(candidate?.releasePageUrl,"https://github.com/a/b/releases/tag/v2");
+});
+test("history rejects different browser URLs sharing one authenticated download endpoint",()=>{
+  const privateSource={...source,privateProvider:"github"};
+  const first={...asset,apiUrl:"https://api.github.com/repos/a/b/releases/assets/1"};
+  const second={...first,name:"other-win-x64.exe",browser_download_url:"https://github.com/a/b/releases/download/v2/other.exe"};
+  assert.equal(historicalSource(privateSource,{...release,assets:[first,second]},first,platform),undefined);
+});

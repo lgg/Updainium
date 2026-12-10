@@ -5,7 +5,7 @@ import type { Release } from "./providers/types.ts";
 import { resolveProvider } from "./providers/registry.ts";
 import { privateAssetUrl } from "./privateAccess.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
-import { selectReleaseAsset } from "./releaseCheck.ts";
+import { safeReleaseAssets, selectReleaseAsset } from "./releaseCheck.ts";
 import { isReleaseBlocked, validVersionIdentity } from "./versionComparison.ts";
 import { normalizedReleaseVersion, validReleasePreferences } from "./releasePolicy.ts";
 
@@ -62,10 +62,8 @@ export function compatibleHistoryAssets(source: TrackedSource, release: Release,
     linux: /\.(?:exe|msi|dmg|pkg)$/i,
     macos: /\.(?:exe|msi|appimage|deb|rpm)$/i,
   }[platform.os as "windows" | "linux" | "macos"];
-  const assets = release.assets ?? [];
-  const counts = new Map<string, number>();
-  for (const asset of assets) counts.set(asset.browser_download_url, (counts.get(asset.browser_download_url) ?? 0) + 1);
-  return assets.filter(asset => counts.get(asset.browser_download_url) === 1 && typeof asset.name === "string" &&
+  const assets = safeReleaseAssets(source, release.assets ?? []);
+  return assets.filter(asset => typeof asset.name === "string" &&
     asset.name.length <= 1024 && !foreign.test(asset.name) && !incompatibleExtension.test(asset.name) &&
     Boolean(https(asset.browser_download_url)) &&
     assetMatchesArchitecture(asset.name,source.assetArchitecture ?? "auto",platform) &&
@@ -102,7 +100,9 @@ export function historicalSource(source: TrackedSource, release: Release, asset:
   if (source.versionExtractionPattern && !normalizedVersion) return undefined;
   const downloadUrl=privateAssetUrl(source,asset);
   if(!downloadUrl)return undefined;
+  const {provider,reference} = resolveProvider(source.url,source.privateProvider);
   const candidate: TrackedSource = {...source,version:release.tag_name,releaseTag:release.tag_name,normalizedVersion,releasePrerelease:release.prerelease,
+    releasePageUrl:resolveReleasePageUrl(provider,reference,release),
     releaseDate:release.published_at ?? undefined,releaseNotes:release.body ?? undefined,
     assetName:asset.name,assetUrl:downloadUrl,sha256:asset.sha256 ?? undefined,
     releaseCheckSucceeded:true,error:"",downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,

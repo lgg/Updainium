@@ -163,6 +163,7 @@ export function assetForExtension(
   extension: string,
   architecture: Architecture,
   platform?: Platform | null,
+  requireUnique = false,
 ): ReleaseAsset | undefined {
   const normalizedExtension = extension.toLowerCase();
   const selectedArchitecture = architecture === "auto" ? platform?.arch : architecture;
@@ -179,6 +180,7 @@ export function assetForExtension(
     return [{ asset, specificity: matchesArchitecture ? 0 : universal ? 1 : 2 }];
   });
   candidates.sort((left, right) => left.specificity - right.specificity);
+  if (requireUnique && candidates.length > 1 && candidates[0].specificity === candidates[1].specificity) return undefined;
   return candidates[0]?.asset;
 }
 

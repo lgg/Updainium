@@ -317,3 +317,24 @@ test("release identity includes source, authentication, tag, asset name, URL and
 });
 
 test("Linux managed AppImage selection never selects a ZIP, package installer or foreign architecture",()=>{const assets=[{name:"app-linux-x64.zip",browser_download_url:"https://example.com/a.zip"},{name:"app-linux-x64.deb",browser_download_url:"https://example.com/a.deb"},{name:"app-linux-arm64.AppImage",browser_download_url:"https://example.com/arm.AppImage"},{name:"app-linux-x64.AppImage",browser_download_url:"https://example.com/x64.AppImage"}];const managed={...source,portableDirectory:"/home/user/app"};assert.equal(selectReleaseAsset(managed,assets,{os:"linux",arch:"x86_64"})?.name,"app-linux-x64.AppImage");assert.equal(selectReleaseAsset(managed,assets.slice(0,3),{os:"linux",arch:"x86_64"}),undefined);});
+
+test("managed Linux archives and macOS bundles respect the explicit format",()=>{
+  const make=name=>({name,browser_download_url:"https://example.com/"+name});
+  const candidates=["app-linux-x64.zip","app-linux-x64.tar.gz","app-linux-arm64.zip","app-linux-x64.AppImage","app-macos-x64.zip","app-macos-x64.dmg","app-macos-arm64.dmg","app-windows-x64.zip","source-linux-x64.zip"].map(make);
+  const managed={...source,portableDirectory:"/home/user/app"};
+  const mac={os:"macos",arch:"x86_64"};
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".zip"},candidates,platform)?.name,"app-linux-x64.zip");
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".tar.gz"},candidates,platform)?.name,"app-linux-x64.tar.gz");
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".zip"},candidates,mac)?.name,"app-macos-x64.zip");
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".dmg"},candidates,mac)?.name,"app-macos-x64.dmg");
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".deb"},candidates,platform),undefined);
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".dmg",assetPattern:"app-linux-x64.zip",assetPatternMode:"exact"},candidates,mac),undefined);
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".zip",assetPattern:"app-windows-x64.zip",assetPatternMode:"exact"},candidates,platform),undefined);
+  assert.equal(selectReleaseAsset({...managed,assetExtension:".zip"},[make("app-linux-x64.zip"),make("other-linux-x64.zip")],platform),undefined);
+});
+test("duplicate resolved download endpoints are never selected",()=>{
+  const a={name:"app-linux-x64.AppImage",browser_download_url:"https://example.com/app"};
+  assert.equal(selectReleaseAsset(source,[a,{...a,name:"other-linux-x64.AppImage"}],platform),undefined);
+  const b={...a,browser_download_url:"https://github.com/owner/repo/releases/download/v1/app",apiUrl:"https://api.github.com/repos/owner/repo/releases/assets/1"};
+  assert.equal(selectReleaseAsset({...source,privateProvider:"github"},[b,{...b,browser_download_url:"https://github.com/owner/repo/releases/download/v1/other"}],platform),undefined);
+});

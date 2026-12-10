@@ -15,7 +15,7 @@
   import { comparableInstalledVersion, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
-  import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset } from "#lib/releaseCheck";
+  import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
   import { historicalSource } from "#lib/releaseHistory";
   import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
@@ -1764,8 +1764,9 @@ const downloadStatusLabel = $derived(
       };
       const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, editUpdateChannel, (candidate) => provider.normalize(candidate), previewSource, platform);
       policyPreview = t("releasePolicy.previewResult",{tag:release.tag_name || release.name || "—",version:normalizedVersion || "—",asset:asset?.name || "—"});
-      const matches = (release.assets ?? [])
+      const matches = safeReleaseAssets(previewSource, release.assets ?? [])
         .filter((asset) => {
+          if (previewSource.portableDirectory) return Boolean(selectReleaseAsset(previewSource, [asset], platform));
           const name = asset.name.toLowerCase();
           if (extension && !name.endsWith(extension.toLowerCase())) return false;
           return (
