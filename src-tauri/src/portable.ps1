@@ -1042,18 +1042,7 @@ try {
                     Copy-Safe $inputData.archive $target
                     if ((Hash $target) -ine [string]$inputData.sha256) { Fail 'Standalone EXE checksum mismatch.' }
                 } else {
-                    if ($inputData.archive -notmatch '\.zip { Fail 'A versioned ZIP release is required.' }
-                    Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
-                    $top = @(Get-ChildItem -LiteralPath $stage -Force)
-                    if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
-                        $wrapped = $top[0].FullName
-                        foreach ($child in @(Get-ChildItem -LiteralPath $wrapped -Force)) {
-                            if (Test-Path -LiteralPath (Join-Path $stage $child.Name)) { Fail 'Conflicting nested ZIP root.' }
-                            Move-Item -LiteralPath $child.FullName -Destination $stage
-                        }
-                        [IO.Directory]::Delete($wrapped)
-                    }
-    ) { Fail 'A versioned ZIP release is required.' }
+                    if ($inputData.archive -notmatch '\.zip$') { Fail 'A versioned ZIP release is required.' }
                     Extract-Zip $inputData.archive $stage ([string]$inputData.sha256)
                     $top = @(Get-ChildItem -LiteralPath $stage -Force)
                     if ($top.Count -eq 1 -and $top[0].PSIsContainer) {
