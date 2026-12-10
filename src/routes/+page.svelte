@@ -181,8 +181,15 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
   let downloadPaused = $state(false);
   let downloadCancelling = $state(false);
-  async function openInstaller(path:string,sha256:string,source?:TrackedSource):Promise<void>{
+  async function validateDownloadMutation(source:TrackedSource,historical=false):Promise<void>{
+    const matches=(row:TrackedSource|undefined)=>!!row&&lifecycleAllowed(row)&&executionBinding(row)===executionBinding(source)&&releaseSignature(row)===releaseSignature(source)&&(!historical?sameReleaseAsset(row,source)&&row.releaseCheckSucceeded!==false&&!isReleaseBlocked(row):!isReleaseBlocked(source));
+    if(pageDisposed||!matches(sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+    await persistSources(true);
+    if(pageDisposed||!matches(sources.find(item=>item.id===source.id))||!matches(getSettings().sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+  }
+  async function openInstaller(path:string,sha256:string,source?:TrackedSource,historical=false):Promise<void>{
     if(!source||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
+    await validateDownloadMutation(source,historical);
     const binding={sourceId:source.id,sourceUrl:source.url,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null};
     if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
       const location=source.installerDirectory;
@@ -192,19 +199,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if(capability.properties.length===1){
           const property=capability.properties[0];
           if(!await requestConfirm(t("installerLocation.confirm",{kind:capability.kind.toUpperCase(),property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
-          try{
-            await invoke("open_installer_with_location",{path,sha256,...binding,property,location});
-            return;
-          }catch(error){
-            const detail=error instanceof Error?error.message:String(error);
-            if(!await requestConfirm(t("installerLocation.launchFailed",{detail,location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
-            await invoke("open_cached_installer",{path,sha256,...binding});
-            return;
-          }
+          await validateDownloadMutation(source,historical);
+          await invoke("open_installer_with_location",{path,sha256,...binding,property,location});
+          return;
         }
       }
       if(!await requestConfirm(t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
     }
+    await validateDownloadMutation(source,historical);
     await invoke("open_cached_installer",{path,sha256,...binding});
   }
   async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
@@ -241,6 +243,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     invoke,
     openPath: openInstaller,
     verifyArtifact:verifyDownloadArtifact,
+    validateBeforeMutation:validateDownloadMutation,
     confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
     onProgress: (progress) => {
       downloadProgress = {
@@ -251,7 +254,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       };
     },
     saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
-    deleteResumeSession,
+    deleteResumeSession:revokeResumeSession,
   });
   let installedVersions = $state<Record<string, string | null | undefined>>({});
   let nativeInstalledComplete=$state<Record<string,boolean>>({});
@@ -1421,13 +1424,18 @@ const downloadStatusLabel = $derived(
     });
   }
 
-  async function deleteResumeSession(sourceId: string): Promise<void> {
-    if (!Object.hasOwn(getSettings().plugins.resumeSessions??{},sourceId)) return;
-    try{await updateSettings(current=>{
-      const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
+  async function revokeResumeSession(sourceId:string):Promise<void>{
+    await updateSettings(current=>{
+      const raw=current.plugins.resumeSessions;
+      if(!raw||typeof raw!=="object"||!Object.hasOwn(raw,sourceId))return current;
+      const sessions=parseResumeSessions(JSON.stringify(raw));
       delete sessions[sourceId];
       return {...current,plugins:{...current.plugins,resumeSessions:sessions}};
-    });}catch(error){showSnackbar(t("errors.couldNotSaveResume",{error:messageOf(error)}),6000,"error");}
+    });
+  }
+  async function deleteResumeSession(sourceId:string):Promise<void>{
+    try{if(Object.hasOwn(getSettings().plugins.resumeSessions??{},sourceId))await revokeResumeSession(sourceId);}
+    catch(error){showSnackbar(t("errors.couldNotSaveResume",{error:messageOf(error)}),6000,"error");}
   }
 
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
@@ -2044,10 +2052,11 @@ const downloadStatusLabel = $derived(
         invoke,
         openPath: openInstaller,
         verifyArtifact:verifyDownloadArtifact,
+        validateBeforeMutation:validateDownloadMutation,
         confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
         installedVersions,
         saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
-        deleteResumeSession,
+        deleteResumeSession:revokeResumeSession,
         confirmMajor: async majors => {
           const list = majors.map((item) => t("dialogs.majorUpdateItem", { appName: item.appName, from: item.from, to: item.to })).join("\\n");
           return requestConfirm(t("dialogs.majorUpdatesConfirm", { list }), {
@@ -2305,6 +2314,7 @@ const downloadStatusLabel = $derived(
   }
 
   function saveManualInstalledVersion(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     const version = installedVersionDraft.trim();
     if (!version) return;
     rememberInstalledVersion(source.id, version, "manual");
@@ -2312,6 +2322,7 @@ const downloadStatusLabel = $derived(
   }
 
   function clearManualInstalledVersion(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) =>
       item.id === source.id
         ? { ...item, lastKnownInstalledVersion: undefined, installedVersionSource: undefined }
@@ -2322,6 +2333,7 @@ const downloadStatusLabel = $derived(
   }
 
   function setUpdateChannel(source: TrackedSource, channel: UpdateChannel): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) => (item.id === source.id ? { ...item, updateChannel: channel } : item));
     persistSources();
   }
@@ -2362,6 +2374,7 @@ const downloadStatusLabel = $derived(
   }
 
   function ignoreAppTemporarily(source: TrackedSource, days: number): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     const until = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
     sources = sources.map((item) =>
       item.id === source.id ? { ...item, ignoredUntil: until, ignoreIndefinitely: false } : item,
@@ -2371,6 +2384,7 @@ const downloadStatusLabel = $derived(
   }
 
   function ignoreAppIndefinitely(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) =>
       item.id === source.id ? { ...item, ignoreIndefinitely: true, ignoredUntil: undefined } : item,
     );
@@ -2379,6 +2393,7 @@ const downloadStatusLabel = $derived(
   }
 
   function restoreIgnoredApp(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) =>
       item.id === source.id ? { ...item, ignoredUntil: undefined, ignoreIndefinitely: false } : item,
     );
@@ -2391,6 +2406,7 @@ const downloadStatusLabel = $derived(
   }
 
   function markUpToDate(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     if (!source.version || source.version === t("cards.unversionedRelease")) return;
     rememberInstalledVersion(source.id, source.version, "manual");
     persistSources();
@@ -2405,7 +2421,7 @@ const downloadStatusLabel = $derived(
   }
 
   function anyOperationInFlight(): boolean {
-    return catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function needsManualVersionReview(source:TrackedSource):boolean{

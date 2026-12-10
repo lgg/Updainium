@@ -25,8 +25,9 @@ export type DownloadState = {
 
 export type DownloadDependencies = {
   invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
-  openPath: (path: string, sha256: string, source?:TrackedSource) => Promise<void>;
+  openPath: (path: string, sha256: string, source?:TrackedSource, historical?:boolean) => Promise<void>;
   verifyArtifact?: (source:TrackedSource,path:string,digest:string,historical:boolean)=>Promise<void>;
+  validateBeforeMutation?: (source:TrackedSource,historical:boolean)=>Promise<void>;
   confirmManualClose?: (source:TrackedSource,reason:string)=>Promise<boolean>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
@@ -103,8 +104,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       const confirmed=await dependencies.confirmManualClose(source,reason);
       return confirmed?{ok:true,session:null}:{ok:false,message:t("download.cancelled")};
     };
+    let state: {running:boolean;launchPath?:string|null;isSelf:boolean};
     try {
-      const state = await dependencies.invoke<{
+      state = await dependencies.invoke<{
         running: boolean;
         launchPath?: string | null;
         isSelf: boolean;
@@ -112,23 +114,25 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         appName,
         appIdentifier: source.appIdentifier,
       });
-      if (state.isSelf) {
-        return {
-          ok: false,
-          message: t("download.selfUpdateManual"),
-        };
-      }
+    } catch (error) {
+      return await manualClose(`Could not check whether ${appName} is running: ${error instanceof Error?error.message:String(error)}`);
+    }
+    if (state.isSelf) return {ok:false,message:t("download.selfUpdateManual")};
+    {
       while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
       if (getState(source.id).status === "cancelling") return { ok: false, message: t("download.cancelled") };
       if (!state.running) return { ok: true, session: null };
       // Shutdown is a mutation; do not allow cancellation to race the close request.
       setState(source.id,{status:"installing"});
       dependencies.onProgress?.({downloadId:source.id,phase:"closing",received:0,total:null});
-      const exited = await dependencies.invoke<boolean>("quit_running_app", {
-        sourceId:source.id,
-        appName,
-        appIdentifier: source.appIdentifier,
-      });
+      let exited:boolean;
+      try{
+        exited=await dependencies.invoke<boolean>("quit_running_app",{
+          sourceId:source.id,appName,appIdentifier:source.appIdentifier,
+        });
+      }catch(error){
+        return await manualClose(`Could not close ${appName}: ${error instanceof Error?error.message:String(error)}`);
+      }
       if (!exited) {
         return await manualClose(`Could not update ${appName}: it is still running after a graceful close request.`);
       }
@@ -136,9 +140,6 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         ok: true,
         session: { ...baseSession, wasRunning: true, launchPath: state.launchPath ?? undefined },
       };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return await manualClose(`Could not check whether ${appName} is running: ${message}`);
     }
   }
 
@@ -150,7 +151,6 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     try {
       return await operationCoordinator.run(source.id,kind,async()=>{
         const result=await executeDownload(source,options);
-        if(!result.ok) await dependencies.deleteResumeSession?.(source.id);
         // Keep the application operation reserved until its outcome is recorded.
         try { await dependencies.onOutcome?.(source,kind,from,result); }
         catch(error) { console.error("Could not record operation outcome",error instanceof Error?error.name:"Error"); }
@@ -195,9 +195,15 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       verificationStatus: source.verificationStatus,
       signatureStatus: source.signatureStatus,
     };
-    await dependencies.deleteResumeSession?.(source.id);
-
-
+    try{
+      await dependencies.deleteResumeSession?.(source.id);
+      await dependencies.validateBeforeMutation?.(source,options.historical===true);
+    }catch(error){
+      const detail=error instanceof Error?error.message:String(error);
+      setState(source.id,{status:"error",error:detail});
+      return {source,ok:false,error:detail};
+    }
+    let resumeAttempted=false;
     dependencies.onProgress?.({
       downloadId: source.id,
       phase: "downloading",
@@ -282,6 +288,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           setState(source.id,{status:"idle",error:t("download.cancelled")});
           return {source:working,ok:false,error:t("download.cancelled")};
         }
+        await dependencies.validateBeforeMutation?.(working,options.historical===true);
+        while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
+        if(getState(source.id).status==="cancelling")throw Error(t("download.cancelled"));
         if (!options.downloadOnly && working.appIdentifier && !working.portableDirectory && !working.trackingOnly) {
           try {
             const prepared = await prepareUpdateSession(working);
@@ -289,17 +298,19 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               setState(source.id, { status: prepared.message === t("download.cancelled") ? "idle" : "error", error: prepared.message });
               return { source: { ...working, error: prepared.message }, ok: false, error: prepared.message };
             }
-            if (prepared.session) {
-              await dependencies.saveResumeSession?.(working, prepared.session);
+            if (prepared.session&&dependencies.saveResumeSession) {
+              resumeAttempted=true;
+              await dependencies.saveResumeSession(working, prepared.session);
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            const detail = `Could not check whether ${appNameFor(working)} is running: ${message}`;
-            setState(source.id, { status: "error", error: detail });
-            return { source: { ...working, error: detail }, ok: false, error: detail };
+            throw Error(`Could not prepare ${appNameFor(working)} for update: ${message}`);
           }
         }
     
+        await dependencies.validateBeforeMutation?.(working,options.historical===true);
+        while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
+        if(getState(source.id).status==="cancelling")throw Error(t("download.cancelled"));
         if(dependencies.verifyArtifact){dependencies.onProgress?.({downloadId:source.id,phase:working.portableDirectory&&!options.downloadOnly?"installing":"opening",received:0,total:null});}
         if (working.portableDirectory) {
           setState(source.id, { status: "installing" });
@@ -333,13 +344,17 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           }
         } else if(!working.trackingOnly&&!options.downloadOnly) {
           setState(source.id,{status:"installing"});
-          await dependencies.openPath(downloaded.path, working.sha256 ?? downloaded.sha256,working);
+          await dependencies.openPath(downloaded.path, downloaded.sha256,working,options.historical===true);
         }
         const completedState = getState(source.id);
         setState(source.id, { status: "completed", received: completedState.total ?? 0, total: completedState.total });
         return { source: working, ok: true };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        let message = error instanceof Error ? error.message : String(error);
+        if(resumeAttempted){
+          try{await dependencies.deleteResumeSession?.(source.id);}
+          catch(revokeError){message += "; Could not revoke restart consent: "+(revokeError instanceof Error?revokeError.message:String(revokeError));}
+        }
 
         if (getState(source.id).status === "cancelling" || message === t("download.cancelled")) {
           setState(source.id, { status: "idle", error: undefined });

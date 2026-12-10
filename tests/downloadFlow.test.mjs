@@ -318,3 +318,32 @@ test("unavailable process evidence requires an explicit manual-close confirmatio
   assert.equal(result.ok,accept);assert.deepEqual(events,["download_release_asset_resilient","verified","get_running_app_state","manual review",...(accept?["opened"]:[])]);
  }
 });
+
+test("failed durable restart revocation blocks download and allows retry",async()=>{
+ let fail=true;const commands=[];
+ const manager=createDownloadManager({deleteResumeSession:async()=>{if(fail)throw Error("settings unavailable");},invoke:async(command)=>{commands.push(command);return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};},openPath:async()=>{}});
+ assert.equal((await manager.downloadAndOpen(source)).ok,false);
+ assert.equal(manager.getState(source.id).status,"error");
+ assert.deepEqual(commands,[]);
+ fail=false;assert.equal((await manager.downloadAndOpen(source)).ok,true);
+});
+test("mutation guards reject a changed route after artifact verification",async()=>{
+ let checks=0;const commands=[];
+ const manager=createDownloadManager({validateBeforeMutation:async()=>{if(++checks===2)throw Error("route changed");},invoke:async(command)=>{commands.push(command);return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};},openPath:async()=>assert.fail("no stale installer")});
+ assert.equal((await manager.downloadAndOpen({...source,appIdentifier:"app"})).ok,false);
+ assert.deepEqual(commands,["download_release_asset_resilient"]);
+});
+test("a failed launch revokes only the new restart consent",async()=>{
+ let revocations=0,saves=0;
+ const manager=createDownloadManager({deleteResumeSession:async()=>{revocations++;},saveResumeSession:async()=>{saves++;},invoke:async(command)=>{if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};if(command==="get_running_app_state")return {running:true,isSelf:false};if(command==="quit_running_app")return true;assert.fail(command);},openPath:async()=>{throw Error("launch failed");}});
+ assert.equal((await manager.downloadAndOpen({...source,appIdentifier:"app"})).ok,false);
+ assert.equal(saves,1);assert.equal(revocations,2);
+ assert.equal((await manager.downloadAndOpen({...source,updateAuthority:"vendor"})).ok,false);
+ assert.equal(revocations,2);
+});
+test("manual confirmation failure is not retried as a second confirmation",async()=>{
+ let reviews=0;
+ const manager=createDownloadManager({invoke:async(command)=>{if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};if(command==="get_running_app_state")return {running:true,isSelf:false};if(command==="quit_running_app")return false;assert.fail(command);},confirmManualClose:async()=>{reviews++;throw Error("dialog unavailable");},openPath:async()=>assert.fail("no launch")});
+ assert.equal((await manager.downloadAndOpen({...source,appIdentifier:"app"})).ok,false);
+ assert.equal(reviews,1);
+});
