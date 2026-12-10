@@ -1,29 +1,31 @@
 import { parseBackup, sourceKey, type Backup } from "./backup.ts";
 import { canonicalPackageIdentity } from "./packageIdentity.ts";
+import {gistRevision,gistDigest,gistWritePaused,normalizeGistJournal,type PendingGistWrite} from "./gistSyncJournal.ts";
 
 export const syncIntervals = ["hourly","daily","weekly"] as const;
 export type SyncInterval = typeof syncIntervals[number];
 const intervals:Record<SyncInterval,number>={hourly:3600000,daily:86400000,weekly:604800000};
-export type SyncStatus="idle"|"synced"|"review"|"incoming"|"conflict"|"error";
-export type SyncConfig={login:string;gistId:string;interval:SyncInterval;allowPrivateSources?:boolean;baselineHash?:string;baselineRevision?:string;lastChecked?:number;lastSync?:number;failures?:number;status?:SyncStatus;error?:string};
+export type SyncStatus="idle"|"synced"|"review"|"incoming"|"conflict"|"error"|"writing";
+export type SyncConfig={login:string;gistId:string;interval:SyncInterval;allowPrivateSources?:boolean;baselineHash?:string;baselineRevision?:string;lastChecked?:number;lastSync?:number;failures?:number;status?:SyncStatus;error?:string;pendingWrite?:PendingGistWrite};
 
 export function normalizeSyncConfig(value:unknown):SyncConfig|null{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const raw=value as Record<string,unknown>;
   if(typeof raw.login!=="string"||!/^[a-z0-9-]{1,39}$/i.test(raw.login)||typeof raw.gistId!=="string"||!/^[a-f0-9]{1,64}$/i.test(raw.gistId)||!syncIntervals.includes(raw.interval as SyncInterval))return null;
-  const hash=(value:unknown)=>typeof value==="string"&&/^[a-f0-9]{64}$/.test(value)?value:undefined;
-  const rev=(value:unknown)=>typeof value==="string"&&/^[a-f0-9]{40}$/i.test(value)?value:undefined;
+  const hash=(value:unknown)=>gistDigest(value)?value:undefined;
+  const rev=(value:unknown)=>gistRevision(value)?value:undefined;
   const time=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)&&value>=0?value:undefined;
-  const status=typeof raw.status==="string"&&["idle","synced","review","incoming","conflict","error"].includes(raw.status)?raw.status as SyncStatus:undefined;
+  const journal=normalizeGistJournal(raw.status,raw.pendingWrite);
+  const status=typeof journal.status==="string"&&["idle","synced","review","incoming","conflict","error","writing"].includes(journal.status)?journal.status as SyncStatus:undefined;
   return {login:raw.login.toLowerCase(),gistId:raw.gistId.toLowerCase(),interval:raw.interval as SyncInterval,allowPrivateSources:raw.allowPrivateSources===true,
     baselineHash:hash(raw.baselineHash),baselineRevision:rev(raw.baselineRevision),lastChecked:time(raw.lastChecked),lastSync:time(raw.lastSync),
-    failures:typeof raw.failures==="number"&&Number.isInteger(raw.failures)?Math.max(0,Math.min(10,raw.failures)):0,status,
+    failures:typeof raw.failures==="number"&&Number.isInteger(raw.failures)?Math.max(0,Math.min(10,raw.failures)):0,status,pendingWrite:journal.pendingWrite,
     error:typeof raw.error==="string"?raw.error.slice(0,256):undefined};
 }
 export function syncTargetsMain(config:SyncConfig,mainBackups:Record<string,string>):boolean{return mainBackups[config.login]?.toLowerCase()===config.gistId;}
 export function syncIdentity(config:SyncConfig):string{return [config.login,config.gistId,config.interval,config.allowPrivateSources===true].join("|");}
 export function syncDue(config:SyncConfig,now:number):boolean{
-  if(config.status==="review"||config.status==="incoming"||config.status==="conflict")return false;
+  if(gistWritePaused(config.status)||config.pendingWrite)return false;
   const delay=config.failures?Math.max(intervals[config.interval],Math.min(24*3600000,60000*2**config.failures)):intervals[config.interval];
   return config.lastChecked===undefined||config.lastChecked>now||now-config.lastChecked>=delay;
 }
@@ -65,7 +67,7 @@ export function syncDecision(local:string,remote:string,base?:string):"synced"|"
 /** A manually restored catalog is never treated as an ordinary local edit. */
 export function syncAfterRestore(value:unknown):SyncConfig|null{
   const config=normalizeSyncConfig(value);
-  return config?{...config,baselineHash:undefined,baselineRevision:undefined,status:"review",failures:0,error:undefined}:null;
+  return config?{...config,baselineHash:undefined,baselineRevision:undefined,pendingWrite:undefined,status:"review",failures:0,error:undefined}:null;
 }
 /** Moving the main Gist or changing accounts revokes the previous opt-in. */
 export function syncForSelection(value:unknown,login:string,mainBackups:Record<string,string>):SyncConfig|null{
@@ -79,13 +81,14 @@ export type SyncCycleDependencies={
   account:()=>Promise<{login:string}|null>;
   local:()=>Promise<string>;
   snapshot:()=>Promise<SyncSnapshot>;
+  beginWrite:(content:string,revision:string)=>Promise<void>;
   upload:(content:string,revision:string)=>Promise<void>;
   hash:(content:string)=>Promise<string>;
   privateSources:(content:string)=>boolean;
 };
 /** One bounded sync cycle. All I/O is injected so conflict and cancellation behavior can be tested without GitHub. */
 export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Promise<Partial<SyncConfig>|undefined>{
-  const {active,now,account,local,snapshot,upload,hash,privateSources}=deps;
+  const {active,now,account,local,snapshot,beginWrite,upload,hash,privateSources}=deps;
   if(!active())return;
   let writeAttempted=false;
   try{
@@ -102,25 +105,30 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     if(!active())return;
     const decision=syncDecision(localHash,remoteHash,config.baselineHash);
     const checked=now();
-    if(decision==="synced")return {baselineHash:localHash,baselineRevision:remote.revision,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined};
+    if(decision==="synced")return {baselineHash:localHash,baselineRevision:remote.revision,pendingWrite:undefined,lastChecked:checked,lastSync:checked,status:"synced",failures:0,error:undefined};
+    if(config.status==="writing"||config.pendingWrite)return {status:"review",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};
     if(decision!=="upload")return {status:decision,lastChecked:checked,failures:0,error:undefined};
-    if(config.status==="review"||config.status==="incoming"||config.status==="conflict")return {status:"review",lastChecked:checked,failures:0,error:undefined};
+    if(gistWritePaused(config.status))return {status:"review",lastChecked:checked,failures:0,error:undefined};
     const latest=await local();
     if(!active())return;
     const latestHash=await hash(latest);
     if(!active())return;
     if(latestHash!==localHash)return {status:"idle",lastChecked:checked,failures:0,error:undefined};
     writeAttempted=true;
+    // Persist uncertainty before issuing the native request. A cancelled UI
+    // generation or crashed process cannot erase the pending write review.
+    await beginWrite(content,remote.revision);
+    if(!active())return;
     await upload(content,remote.revision);
     if(!active())return;
     const confirmed=await snapshot();
     if(!active())return;
     const confirmedHash=await hash(confirmed.content);
     if(!active())return;
-    if(!/^[a-f0-9]{40}$/i.test(confirmed.revision)||confirmedHash!==localHash)return {status:"conflict",lastChecked:checked,failures:0,error:undefined};
-    return {baselineHash:localHash,baselineRevision:confirmed.revision,lastChecked:checked,lastSync:now(),status:"synced",failures:0,error:undefined};
+    if(!/^[a-f0-9]{40}$/i.test(confirmed.revision)||confirmedHash!==localHash)return {status:"conflict",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};
+    return {baselineHash:localHash,baselineRevision:confirmed.revision,pendingWrite:undefined,lastChecked:checked,lastSync:now(),status:"synced",failures:0,error:undefined};
   }catch(cause){
     if(!active())return;
-    return {status:writeAttempted?"review":"error",lastChecked:now(),failures:Math.min(10,(config.failures??0)+1),error:(cause instanceof Error?cause.message:String(cause)).slice(0,256)};
+    return {status:writeAttempted||gistWritePaused(config.status)||config.pendingWrite?"review":"error",pendingWrite:undefined,lastChecked:now(),failures:Math.min(10,(config.failures??0)+1),error:(cause instanceof Error?cause.message:String(cause)).slice(0,256)};
   }
 }

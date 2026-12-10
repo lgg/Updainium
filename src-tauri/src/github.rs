@@ -810,24 +810,35 @@ fn sync_permission(root:&Value,account:&str,id:&str)->Result<bool,String>{
     }
     Ok(config["allowPrivateSources"].as_bool()==Some(true))
 }
-fn sync_write_permission(root:&Value,account:&str,id:&str)->Result<bool,String>{
+fn valid_backup_digest(value:&str)->bool{
+    value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))
+}
+fn backup_content_digest(content:&str)->String{
+    use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(content.as_bytes()))
+}
+fn sync_write_permission(root:&Value,account:&str,id:&str,revision:&str,digest:&str,now:u64)->Result<bool,String>{
     let allowed=sync_permission(root,account,id)?;
-    let config=&root["plugins"]["gistSync"];
-    if !matches!(config["status"].as_str(),Some("idle"|"synced"|"error"))||
-        !config["baselineHash"].as_str().is_some_and(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')))||
-        !config["baselineRevision"].as_str().is_some_and(|v|revision_id(v).is_ok()){
-        return Err("Automatic Gist writes require an established baseline and no pending conflict review.".into());
+    let config=&root["plugins"]["gistSync"];let pending=&config["pendingWrite"];
+    if config["status"]!="writing"||
+        !config["baselineHash"].as_str().is_some_and(valid_backup_digest)||
+        !config["baselineRevision"].as_str().is_some_and(|v|revision_id(v).is_ok())||
+        revision_id(revision).is_err()||!valid_backup_digest(digest)||
+        pending["revision"].as_str()!=Some(revision)||pending["contentHash"].as_str()!=Some(digest)||
+        pending["startedAt"].as_u64().filter(|v|*v>0).and_then(|at|now.checked_sub(at)).is_none_or(|age|age>300_000){
+        return Err("Automatic Gist writes require a fresh exact durable write review.".into());
     }
     Ok(allowed)
 }
-fn stored_sync_permission_blocking(directory:&Path,account:&str,id:&str,write:bool)->Result<bool,String>{
+fn stored_sync_permission_blocking(directory:&Path,account:&str,id:&str,write:Option<(&str,&str)>)->Result<bool,String>{
     let text=crate::external_store::read_settings(directory)?.ok_or("Local settings are unavailable.")?;
     let root:Value=serde_json::from_str(&text).map_err(|_|"Local settings are invalid.")?;
-    if write{sync_write_permission(&root,account,id)}else{sync_permission(&root,account,id)}
+    if let Some((revision,digest))=write{sync_write_permission(&root,account,id,revision,digest,crate::external_store::now_ms())}else{sync_permission(&root,account,id)}
 }
-async fn stored_sync_permission(directory:&Path,account:&str,id:&str,write:bool)->Result<bool,String>{
+async fn stored_sync_permission(directory:&Path,account:&str,id:&str,write:Option<(&str,&str)>)->Result<bool,String>{
     let directory=directory.to_path_buf();let account=account.to_owned();let id=id.to_owned();
-    tauri::async_runtime::spawn_blocking(move||stored_sync_permission_blocking(&directory,&account,&id,write)).await.map_err(|_|"Could not validate synchronization permissions.".to_owned())?
+    let write=write.map(|(revision,digest)|(revision.to_owned(),digest.to_owned()));
+    tauri::async_runtime::spawn_blocking(move||stored_sync_permission_blocking(&directory,&account,&id,write.as_ref().map(|(r,d)|(r.as_str(),d.as_str())))).await.map_err(|_|"Could not validate synchronization permissions.".to_owned())?
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
@@ -836,7 +847,7 @@ pub struct SyncSnapshot { revision:String, content:String }
 pub async fn github_sync_snapshot(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String)->Result<SyncSnapshot,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     sync_operation(&sync,&state,async {
-        stored_sync_permission(&directory,&account_login,&id,false).await?;
+        stored_sync_permission(&directory,&account_login,&id,None).await?;
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
         let value=api(&token(&state)?,Method::GET,&format!("/gists/{id}"),None).await?;
         if !value["owner"]["login"].as_str().is_some_and(|owner|owner.eq_ignore_ascii_case(&account_login)){
@@ -845,7 +856,7 @@ pub async fn github_sync_snapshot(app:tauri::AppHandle,state:State<'_,GithubStat
         let revision=value["history"][0]["version"].as_str().ok_or("GitHub did not return a backup revision.")?.to_owned();
         revision_id(&revision)?;
         let content=read_backup_value(&value).await?;
-        stored_sync_permission(&directory,&account_login,&id,false).await?;
+        stored_sync_permission(&directory,&account_login,&id,None).await?;
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
         Ok(SyncSnapshot{revision,content})
     }).await
@@ -882,7 +893,9 @@ pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     sync_operation(&sync,&state,async {
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
-        let allowed=stored_sync_permission(&directory,&account_login,&id,true).await?;
+        validate_backup_size(&content)?;
+        let digest=backup_content_digest(&content);
+        let allowed=stored_sync_permission(&directory,&account_login,&id,Some((&expected_revision,&digest))).await?;
         write_backup(&state,Some(id),content,false,Some(expected_revision),allowed&&allow_private_sources==Some(true),Some((&directory,&account_login))).await
     }).await
 }
@@ -906,8 +919,9 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
         if !existing.value["owner"]["login"].as_str().is_some_and(|owner| login(state).is_ok_and(|account|owner.eq_ignore_ascii_case(&account))) {
             return Err("You can only update your own backup gists.".into());
         }
+        let content_digest=backup_content_digest(&content);
         if let Some((directory,account))=sync_target{
-            let allowed=stored_sync_permission(directory,account,&id,true).await?;
+            let allowed=stored_sync_permission(directory,account,&id,Some((expected,&content_digest))).await?;
             ensure_gist_private_consent(&content,allowed&&allow_private_sources)?;
             if !login(state)?.eq_ignore_ascii_case(account){return Err("Gist synchronization account changed.".into());}
         }
@@ -924,7 +938,7 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
             crate::gist_git::update(&owned_id,&owned_expected,&owned_token,&content,flag,||{
                 if self::token(&owned_state)?!=owned_token{return Err("GitHub account changed during backup.".into());}
                 if let Some((directory,account))=owned_target.as_ref(){
-                    let allowed=stored_sync_permission_blocking(directory,account,&owned_id,true)?;
+                    let allowed=stored_sync_permission_blocking(directory,account,&owned_id,Some((&owned_expected,&content_digest)))?;
                     ensure_gist_private_consent(&content,allowed&&allow_private_sources)?;
                     if !login(&owned_state)?.eq_ignore_ascii_case(account){return Err("Gist synchronization account changed.".into());}
                 }
@@ -963,16 +977,22 @@ mod tests {
         assert!(sync_permission(&settings,"alice","abc").is_err());
     }
     #[test]
-    fn automatic_write_needs_baseline_and_resolved_review(){
-        let mut root=json!({"version":1,"mainBackups":{"alice":"abc"},"plugins":{"gistSync":{"login":"alice","gistId":"abc","interval":"daily","status":"idle"}}});
-        assert!(sync_write_permission(&root,"alice","abc").is_err());
-        root["plugins"]["gistSync"]["baselineHash"]=json!("a".repeat(64));
-        root["plugins"]["gistSync"]["baselineRevision"]=json!("b".repeat(40));
-        assert_eq!(sync_write_permission(&root,"alice","abc"),Ok(false));
-        for state in ["review","incoming","conflict","unknown"]{
-            root["plugins"]["gistSync"]["status"]=json!(state);
+    fn automatic_write_needs_exact_pending_content_and_fresh_revision(){
+        let revision="a".repeat(40);let digest=backup_content_digest("{\"name\":\"Приложение\"}");
+        let mut root=json!({"version":1,"mainBackups":{"alice":"abc"},"plugins":{"gistSync":{"login":"alice","gistId":"abc","interval":"daily","status":"idle","baselineHash":"b".repeat(64),"baselineRevision":"c".repeat(40)}}});
+        let check=|root:&Value|sync_write_permission(root,"alice","abc",&revision,&digest,1000);
+        assert!(check(&root).is_err());
+        root["plugins"]["gistSync"]["status"]=json!("writing");
+        root["plugins"]["gistSync"]["pendingWrite"]=json!({"revision":revision,"contentHash":digest,"startedAt":900});
+        assert_eq!(check(&root),Ok(false));
+        assert!(sync_write_permission(&root,"alice","abc",&"d".repeat(40),&digest,1000).is_err());
+        assert!(sync_write_permission(&root,"alice","abc",&revision,&backup_content_digest("{}"),1000).is_err());
+        assert!(sync_write_permission(&root,"alice","abc",&revision,&digest,500_000).is_err());
+        assert!(sync_write_permission(&root,"alice","abc",&revision,&digest,800).is_err());
+        for status in ["review","incoming","conflict","unknown"]{
+            root["plugins"]["gistSync"]["status"]=json!(status);
             assert!(sync_permission(&root,"alice","abc").is_ok());
-            assert!(sync_write_permission(&root,"alice","abc").is_err());
+            assert!(check(&root).is_err());
         }
     }
     #[test]

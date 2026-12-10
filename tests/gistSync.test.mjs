@@ -46,7 +46,7 @@ const REV="a".repeat(40),NEW_REV="b".repeat(40);
 function cycleMock({local="same",remote="same",baseline,revision=REV}={}){
   const events=[];let enabled=true;let now=100;let remoteState={revision,content:remote};let localState=local;
   const config={login:"alice",gistId:"abc",interval:"hourly",baselineHash:baseline};
-  const deps={active:()=>enabled,now:()=>now,account:async()=>({login:"alice"}),local:async()=>{events.push("local");return localState;},snapshot:async()=>{events.push("snapshot");return {...remoteState};},upload:async(content,expected)=>{events.push("upload");assert.equal(expected,remoteState.revision);remoteState={revision:NEW_REV,content};},hash:async(v)=>v,privateSources:()=>false};
+  const deps={active:()=>enabled,now:()=>now,account:async()=>({login:"alice"}),local:async()=>{events.push("local");return localState;},snapshot:async()=>{events.push("snapshot");return {...remoteState};},beginWrite:async()=>{events.push("beginWrite");},upload:async(content,expected)=>{events.push("upload");assert.equal(expected,remoteState.revision);remoteState={revision:NEW_REV,content};},hash:async(v)=>v,privateSources:()=>false};
   return {events,config,deps,disable:()=>{enabled=false;},setLocal:v=>{localState=v;},setRemote:v=>{remoteState=v;},advance:v=>{now+=v;}};
 }
 test("mock sync no-op and exact-lease upload confirm the remote before recording baseline",async()=>{
@@ -54,7 +54,7 @@ test("mock sync no-op and exact-lease upload confirm the remote before recording
   const changed=cycleMock({local:"new",remote:"old",baseline:"old"});
   const result=await syncCycle(changed.config,changed.deps);
   assert.equal(result.status,"synced");assert.equal(result.baselineRevision,NEW_REV);assert.equal(result.baselineHash,"new");
-  assert.deepEqual(changed.events,["local","snapshot","local","upload","snapshot"]);
+  assert.deepEqual(changed.events,["local","snapshot","local","beginWrite","upload","snapshot"]);
 });
 test("mock sync stops incoming and divergent edits, private data and account changes",async()=>{
   for(const [local,remote,baseline,status] of [["a","b",undefined,"review"],["a","b","a","incoming"],["b","c","a","conflict"]]){
@@ -102,4 +102,29 @@ test("an ambiguous upload outcome pauses scheduling until reconciliation",async(
   assert.equal(result.status,"review");
   assert.equal(syncDue({...mock.config,...result},1e12),false);
   assert.equal((await syncCycle({...mock.config,...result},mock.deps)).status,"synced");
+});
+
+test("cancelled automatic push keeps a durable review and cannot silently retry",async()=>{
+ const mock=cycleMock({local:"new",remote:"old",baseline:"old"});
+ let persisted;
+ mock.deps.beginWrite=async(content,revision)=>{persisted={status:"writing",pendingWrite:{revision,contentHash:"b".repeat(64),startedAt:100}};};
+ mock.deps.upload=async()=>{assert.equal(persisted.status,"writing");mock.disable();throw Error("cancelled");};
+ assert.equal(await syncCycle(mock.config,mock.deps),undefined);
+ assert.ok(persisted);
+ const restarted=cycleMock({local:"new",remote:"old",baseline:"old"});
+ const config={...restarted.config,...persisted};
+ assert.equal(syncDue(config,1e12),false);
+ const checked=await syncCycle(config,restarted.deps);
+ assert.equal(checked.status,"review");
+ assert.ok(!restarted.events.includes("upload"));
+ restarted.setRemote({revision:NEW_REV,content:"new"});
+ const reconciled=await syncCycle(config,restarted.deps);
+ assert.equal(reconciled.status,"synced");
+ assert.equal(reconciled.pendingWrite,undefined);
+});
+test("failure to persist review cannot enter a native write",async()=>{
+ const mock=cycleMock({local:"new",remote:"old",baseline:"old"});
+ mock.deps.beginWrite=async()=>{throw Error("settings write failed");};
+ assert.equal((await syncCycle(mock.config,mock.deps)).status,"review");
+ assert.ok(!mock.events.includes("upload"));
 });

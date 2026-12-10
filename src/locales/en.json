@@ -1185,6 +1185,7 @@
     "idle": "Waiting for first check",
     "synced": "Backup is synchronized",
     "review": "Review the different local and remote catalogs before continuing.",
+    "writing": "A previous automatic write needs verification. Check now or review the backup manually.",
     "incoming": "Remote changes detected. Review restore before continuing.",
     "conflict": "Local and remote changes detected. Resolve explicitly before continuing.",
     "error": "Synchronization failed; retry after the interval or check manually.",

@@ -4,6 +4,7 @@ import { ManualSyncGate } from "./manualSyncGate.ts";
 import { portableBackupContent } from "./portableBackup.svelte";
 import { getSettings,loadSettings,setSetting,updateSettings,isSettingsFileValid } from "./settings.svelte";
 import { backupHash,normalizeSyncConfig,syncCycle,syncDue,syncIdentity,syncTargetsMain,type SyncConfig,type SyncInterval,type SyncSnapshot } from "./gistSync.ts";
+import {gistWritePaused,prepareGistWrite} from "./gistSyncJournal.ts";
 
 const key="plugins.gistSync";
 let busy=$state(false);
@@ -58,6 +59,18 @@ export async function runSync(force=false):Promise<void>{
       account:()=>invoke<{login:string}|null>("github_status"),
       local:()=>portableBackupContent(),
       snapshot:()=>invoke<SyncSnapshot>("github_sync_snapshot",{id:config.gistId,accountLogin:config.login}),
+      beginWrite:async(content,expectedRevision)=>{
+        const pendingWrite=await prepareGistWrite(content,expectedRevision,Date.now());
+        await updateSettings(settings=>{
+          const latest=normalizeSyncConfig(settings.plugins.gistSync);
+          if(!latest||attempt!==generation||syncIdentity(latest)!==identity||!syncTargetsMain(latest,settings.mainBackups)||
+             latest.baselineHash!==config.baselineHash||latest.baselineRevision!==config.baselineRevision||gistWritePaused(latest.status)||latest.pendingWrite){
+            throw Error("Gist write authorization changed before the backup could be saved.");
+          }
+          return {...settings,plugins:{...settings.plugins,gistSync:{...latest,status:"writing",pendingWrite}}};
+        });
+        if(!current(identity,attempt)||!isSettingsFileValid())throw Error("Gist write review was superseded.");
+      },
       upload:async(content,expectedRevision)=>{await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});},
       hash:backupHash,
       privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider),
@@ -77,10 +90,10 @@ export async function acknowledgeManualUploadLocked(login:string,gistId:string,c
     const remote=await invoke<SyncSnapshot>("github_sync_snapshot",{id:gistId,accountLogin:login});
     if(!/^[a-f0-9]{40}$/i.test(remote.revision))throw Error("Invalid Gist revision.");
     const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(remote.content)]);
-    if(localHash===remoteHash)await patch(identity,attempt,{baselineHash:localHash,baselineRevision:remote.revision,lastChecked:Date.now(),lastSync:Date.now(),status:"synced",failures:0,error:undefined});
-    else await patch(identity,attempt,{status:"conflict",lastChecked:Date.now()});
+    if(localHash===remoteHash)await patch(identity,attempt,{baselineHash:localHash,baselineRevision:remote.revision,pendingWrite:undefined,lastChecked:Date.now(),lastSync:Date.now(),status:"synced",failures:0,error:undefined});
+    else await patch(identity,attempt,{status:"conflict",pendingWrite:undefined,lastChecked:Date.now()});
   }catch(error){
-    await patch(identity,attempt,{status:"review",lastChecked:Date.now(),error:"Manual backup was saved but its revision could not be confirmed."});
+    await patch(identity,attempt,{status:"review",pendingWrite:undefined,lastChecked:Date.now(),error:"Manual backup was saved but its revision could not be confirmed."});
     throw error;
   }
 }
