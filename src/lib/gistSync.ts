@@ -22,7 +22,16 @@ export function canonicalBackup(backup:Backup):string{
     const checks=plugins.updateChecks as Record<string,unknown>;
     plugins.updateChecks={...checks,...(Object.hasOwn(checks,"apps")?{apps:remapRecord(checks.apps)}:{})};
   }
-  const sources=backup.sources.map(({id,...source})=>{const native=source.packageIdentity?canonicalPackageIdentity(source.packageIdentity):undefined;return {...source,url:ids.get(id)!,...(native?{packageIdentity:native,repo:native.manager+"/"+native.id}:{})};}).sort((a,b)=>a.url<b.url?-1:a.url>b.url?1:0);
+  const sources=backup.sources.map(({id,...source})=>{
+    const url=ids.get(id)!;
+    const native=source.packageIdentity?canonicalPackageIdentity(source.packageIdentity):undefined;
+    const parsed=new URL(url);
+    const githubRepo=parsed.hostname==="github.com"?parsed.pathname.slice(1):undefined;
+    // Keep custom display labels meaningful; only normalize the derived repository name.
+    const repo=native?native.manager+"/"+native.id:
+      githubRepo&&source.repo.replace(/\/$/,"").toLowerCase()===githubRepo?githubRepo:source.repo;
+    return {...source,url,repo,...(native?{packageIdentity:native}:{})};
+  }).sort((a,b)=>a.url<b.url?-1:a.url>b.url?1:0);
   return JSON.stringify(sorted({settings:{...backup.settings,plugins},sources}));
 }
 export async function backupHash(text:string):Promise<string>{

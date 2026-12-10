@@ -19,3 +19,13 @@ const second=createBackup({sources:[{...sources[1],id:"local-b"},{...sources[0],
 assert.equal(await backupHash(JSON.stringify(first)),await backupHash(JSON.stringify(second)));});
 
 
+
+test("equivalent GitHub repository spelling does not cause a sync conflict but custom labels and access scope do",async()=>{
+  const make=(repo,url,privateProvider)=>JSON.stringify(createBackup({
+    sources:[{id:"a",repo,url,...(privateProvider?{privateProvider}:{})}],backgroundEnabled:false,plugins:{}
+  }));
+  const base=await backupHash(make("owner/app","https://github.com/owner/app"));
+  assert.equal(base,await backupHash(make("Owner/App","https://github.com/Owner/App/")));
+  assert.notEqual(base,await backupHash(make("My app","https://github.com/owner/app")));
+  assert.notEqual(base,await backupHash(make("owner/app","https://github.com/owner/app","github")));
+});

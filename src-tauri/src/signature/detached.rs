@@ -9,8 +9,13 @@ const METHOD:&str="openpgp-pinned";
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub(crate) struct Rule{
     source_url:String,version:String,asset_url:String,asset_name:String,
-    private_provider:Option<String>,published_sha256:Option<String>,
+    #[serde(deserialize_with="explicit_optional")] private_provider:Option<String>,
+    #[serde(deserialize_with="explicit_optional")] published_sha256:Option<String>,
     fingerprint:String,signature_path:String,keyring_path:String,
+}
+// Explicit null is a reviewed absence; an omitted legacy field is not consent.
+fn explicit_optional<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<String>,D::Error>{
+    Option::<String>::deserialize(deserializer)
 }
 fn fingerprint(value:&str)->bool{
     matches!(value.len(),40|64)&&value.bytes().all(|b|b.is_ascii_hexdigit())
@@ -148,6 +153,15 @@ mod tests{
         assert_ne!(parse(Some(1),&valid,PIN).status,Status::Trusted);
         assert_eq!(parse(Some(1),"[GNUPG:] BADSIG key Publisher",PIN).status,Status::Invalid);
         assert_eq!(parse(Some(0),&format!("{valid}[GNUPG:] REVKEYSIG key Publisher"),PIN).status,Status::TrustUnknown);
+    }
+    #[test]fn missing_binding_fields_require_a_new_review(){
+        let mut value=serde_json::json!({"sourceUrl":"https://github.com/a/b","version":"v1","assetUrl":"https://example.com/a","assetName":"a","privateProvider":null,"publishedSha256":null,"fingerprint":PIN,"signaturePath":"/tmp/a.sig","keyringPath":"/tmp/publisher.gpg"});
+        assert!(serde_json::from_value::<Rule>(value.clone()).is_ok());
+        value.as_object_mut().unwrap().remove("privateProvider");
+        assert!(serde_json::from_value::<Rule>(value.clone()).is_err());
+        value["privateProvider"]=serde_json::Value::Null;
+        value.as_object_mut().unwrap().remove("publishedSha256");
+        assert!(serde_json::from_value::<Rule>(value).is_err());
     }
     #[test]fn stale_asset_rule_never_grants_trust(){
         let rule=Rule{source_url:"https://github.com/a/b".into(),version:"v1".into(),asset_url:"https://example.com/a".into(),asset_name:"a".into(),private_provider:None,published_sha256:None,fingerprint:PIN.into(),signature_path:"/tmp/a.sig".into(),keyring_path:"/tmp/publisher.gpg".into()};
