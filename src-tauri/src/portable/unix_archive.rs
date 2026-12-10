@@ -440,7 +440,7 @@ fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manif
     let root=directory(raw,false)?;let store=root.join(STORE);
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
     read_manifest(&root,url)?;
-    let lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed archive store is missing.")?;
+    let lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed archive store is missing.")?;
     let m=read_manifest(&root,url)?;
     if m.current.is_some()||m.pending.is_some(){return Err("Verified uninstall and no pending transaction are required.".into());}
     Ok((root,store,lock,m))
@@ -486,7 +486,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     if !store.exists(){if op!="install"&&(!m.packages.is_empty()||m.pending.is_some()){return Err("Archive store is missing.".into());}fs::DirBuilder::new().mode(0o700).create(&store).map_err(|e|e.to_string())?;}
     owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
-    let _lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed archive store is missing.")?;
+    let _lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed archive store is missing.")?;
     m=read_manifest(&root,url)?;let deadline=Instant::now()+Duration::from_secs(180);
     if op=="relocate"{
         if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before relocation.".into());}
@@ -565,6 +565,21 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
 }
 pub(crate) struct StoragePackage{pub path:PathBuf,pub active:bool,pub entries:Vec<TreeEntry>}
 pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}
+pub(super) fn reclaim_evidence(root:&Path,url:&str,original:&str,deadline:Instant)->Result<(String,Vec<super::relocate_unix::ArchiveOwnership>),String>{
+    let mut m=read_manifest(root,url)?;
+    if m.pending.is_some()||m.current.is_none(){return Err("Destination no longer has a confirmed active archive.".into());}
+    let store=root.join(STORE);
+    owned_dir(&store,fs::metadata(root).map_err(|e|e.to_string())?.dev())?;
+    let mut packages=Vec::new();
+    for p in m.packages.iter().chain(&m.retired){
+        check(deadline)?;
+        let tree=read_tree(&package_dir(&store,&p.digest),p)?;
+        packages.push(super::relocate_unix::ArchiveOwnership{digest:p.digest.clone(),tree_digest:p.tree_digest.clone(),entries:tree.entries});
+    }
+    m.directory=original.into();
+    let raw=serde_json::to_vec(&m).map_err(|e|e.to_string())?;
+    Ok((digest(&raw),packages))
+}
 pub(crate) fn storage_info(raw:&str,url:&str,deadline:Instant)->Result<StorageInfo,String>{
     let root=directory(raw,false)?;let m=read_manifest(&root,url)?;
     if m.pending.is_some(){return Err("Archive transaction requires recovery.".into());}

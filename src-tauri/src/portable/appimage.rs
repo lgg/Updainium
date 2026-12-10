@@ -250,7 +250,7 @@ fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manif
     let root=directory(raw,false)?;let store=root.join(STORE);
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
     read_manifest(&root,url)?;
-    let lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed package store is missing.")?;
+    let lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed package store is missing.")?;
     let m=read_manifest(&root,url)?;
     if m.current.is_some()||m.pending.is_some(){return Err("Verified uninstall and no pending transaction are required.".into());}
     Ok((root,store,lock,m))
@@ -271,6 +271,14 @@ pub(super) fn remove_retired(raw:&str,url:&str,id:&str,revision:&str)->Result<()
     let p=m.retired.iter().find(|p|p.digest==id).cloned().ok_or("Retired package is not eligible.")?;
     remove_retired_file(&store,&p,Some(revision),Instant::now()+Duration::from_secs(120))?;
     m.retired.retain(|p|p.digest!=id);write_manifest(&root,&m)
+}
+pub(super) fn reclaim_evidence(root:&Path,url:&str,original:&str)->Result<(String,Vec<String>),String>{
+    let mut m=read_manifest(root,url)?;
+    if m.pending.is_some()||m.current.is_none(){return Err("Destination no longer has a confirmed active AppImage.".into());}
+    let packages=m.packages.iter().chain(&m.retired).map(|p|p.digest.clone()).collect();
+    m.directory=original.into();
+    let raw=serde_json::to_vec(&m).map_err(|e|e.to_string())?;
+    Ok((format!("{:x}",Sha256::digest(raw)),packages))
 }
 pub(crate) struct StoragePackage{pub path:PathBuf,pub digest:String,pub active:bool}
 pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}
@@ -302,7 +310,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     if !store.exists(){if op!="install"&&m.current.is_some(){return Err("Managed package store is missing.".into());}fs::DirBuilder::new().create(&store).map_err(|e|e.to_string())?;fs::set_permissions(&store,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;}
     safe_owned_directory(&store,user_id()?,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
-    let _lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed AppImage store is missing.")?;
+    let _lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed AppImage store is missing.")?;
     m=read_manifest(&root,url)?;
     if op=="relocate"{
         if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before relocation.".into());}

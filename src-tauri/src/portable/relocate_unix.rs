@@ -320,20 +320,30 @@ fn check_reclaim_tree(root:&Path,plan:&Plan,dev:u64,original:bool,partial:bool,d
     if if partial{!subset(&actual,&plan.entries)}else{actual!=plan.entries}{return Err("Relocation copy contains changed, missing or additional data.".into());}
     Ok(actual)
 }
-pub(super) fn reclaim_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::File>,String>{
-    directory(root,dev)?;
+pub(super) fn operation_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::File>,String>{
+    if !meta(root,dev)?.is_dir(){return Err("Managed root is not a directory.".into());}
     #[cfg(target_os="linux")]
     super::appimage::reject_nested_mounts(root)?;
     let folder=root.join(store);
     if absent(&folder)?{return Ok(None);}
-    directory(&folder,dev)?;
+    if !meta(&folder,dev)?.is_dir(){return Err("Managed store is not a directory.".into());}
     let path=folder.join("lock");
-    let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(|e|e.to_string())?;
+    if !absent(&path)?{
+        let existing=meta(&path,dev)?;
+        if !existing.is_file()||existing.len()!=0{return Err("Invalid native operation lock.".into());}
+    }
+    let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&path).map_err(|e|e.to_string())?;
     let m=meta(&path,dev)?;
     if !m.is_file()||m.len()!=0{return Err("Unexpected native operation lock contents.".into());}
     no_extra_metadata(&file,&m)?;
     file.try_lock().map_err(|_|"Another native portable operation is active.")?;
     Ok(Some(file))
+}
+fn reclaim_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::File>,String>{
+    directory(root,dev)?;
+    let folder=root.join(store);
+    if !absent(&folder)?{directory(&folder,dev)?;}
+    operation_lock(root,store,dev)
 }
 fn stopped(root:&Path,plan:&Plan,packages:&HashSet<String>,deadline:Instant)->Result<(),String>{
     for name in packages{
@@ -349,23 +359,55 @@ fn stopped(root:&Path,plan:&Plan,packages:&HashSet<String>,deadline:Instant)->Re
         if running{return Err("Close original and destination packages before reclaiming files.".into());}
     }Ok(())
 }
+pub(super) struct ArchiveOwnership{
+    pub digest:String,pub tree_digest:String,pub entries:Vec<super::unix_archive::TreeEntry>
+}
+fn match_archive_payload<'a>(entries:impl Iterator<Item=&'a Entry>,prefix:&str,expected:Vec<super::unix_archive::TreeEntry>)->Result<(),String>{
+    let mut planned=entries.filter_map(|e|e.path.strip_prefix(prefix).map(|path|(path,e))).collect::<BTreeMap<_,_>>();
+    if planned.len()!=expected.len(){return Err("Plan contains additional or missing package-owned paths.".into());}
+    for e in expected{
+        let found=planned.remove(e.path.as_str()).ok_or("Plan contains unowned package paths.")?;
+        if found.directory!=e.directory||found.bytes!=e.bytes||found.digest!=e.digest||
+           (!e.directory&&(found.mode&0o100!=0)!=e.executable){return Err("Plan differs from the verified package tree.".into());}
+    }
+    if !planned.is_empty(){return Err("Unexpected package payload.".into());}Ok(())
+}
 fn known_packages(dest:&Path,plan:&Plan,deadline:Instant)->Result<HashSet<String>,String>{
-    let raw=text(dest)?;
-    let paths:Vec<PathBuf>=match plan.marker.as_str(){
+    let mut matched=HashSet::new();
+    let observed=match plan.marker.as_str(){
         #[cfg(target_os="linux")]
         ".updainium-appimage.json" if plan.store==".updainium-appimage-packages"=>{
-            let info=super::appimage::storage_info(raw,&plan.source_url)?;
-            if !info.packages.iter().any(|p|p.active){return Err("Destination no longer has an active package.".into());}
-            info.packages.into_iter().map(|p|p.path).collect()
+            let (original,packages)=super::appimage::reclaim_evidence(dest,&plan.source_url,&plan.source)?;
+            for digest in packages{
+                let name=format!("{digest}.AppImage");
+                let path=format!("{}/{name}",plan.store);
+                let found=plan.entries.iter().find(|e|e.path==path).ok_or("Missing AppImage evidence.")?;
+                if found.directory||found.digest.as_deref()!=Some(digest.as_str())||found.mode&0o100==0{return Err("Relocation plan is not bound to the exact AppImage digest.".into());}
+                if plan.entries.iter().any(|e|e.path.starts_with(&format!("{path}/"))){return Err("Unexpected AppImage subtree.".into());}
+                matched.insert(name);
+            }
+            original
         },
         ".updainium-archive.json" if plan.store==".updainium-archive-packages"=>{
-            let info=super::unix_archive::storage_info(raw,&plan.source_url,deadline)?;
-            if !info.packages.iter().any(|p|p.active){return Err("Destination no longer has an active package.".into());}
-            info.packages.into_iter().map(|p|p.path).collect()
+            let (original,packages)=super::unix_archive::reclaim_evidence(dest,&plan.source_url,&plan.source,deadline)?;
+            for p in packages{
+                check(deadline)?;
+                let prefix=format!("{}/{}",plan.store,p.digest);
+                let tree_path=format!("{prefix}/tree.json");let payload_path=format!("{prefix}/payload");
+                let index=plan.entries.iter().find(|e|e.path==prefix).ok_or("Missing archive package directory.")?;
+                let tree=plan.entries.iter().find(|e|e.path==tree_path).ok_or("Missing archive ownership record.")?;
+                let payload=plan.entries.iter().find(|e|e.path==payload_path).ok_or("Missing archive payload.")?;
+                if !index.directory||tree.directory||tree.digest.as_deref()!=Some(p.tree_digest.as_str())||!payload.directory{return Err("Archive plan does not match native package identity.".into());}
+                if plan.entries.iter().any(|e|e.path.starts_with(&format!("{prefix}/"))&&e.path!=tree_path&&e.path!=payload_path&&!e.path.starts_with(&format!("{payload_path}/"))){return Err("Additional archive package data is protected.".into());}
+                match_archive_payload(plan.entries.iter(),&format!("{payload_path}/"),p.entries)?;
+                matched.insert(p.digest);
+            }
+            original
         },
         _=>return Err("Unsupported relocation journal.".into()),
     };
-    paths.into_iter().map(|path|path.file_name().and_then(|v|v.to_str()).map(str::to_owned).ok_or("Invalid retained package name.".into())).collect()
+    if observed!=plan.source_digest{return Err("Original manifest is not the exact source counterpart of the current destination.".into());}
+    Ok(matched)
 }
 fn erase_reviewed_tree(root:&Path,plan:&Plan,dev:u64,deadline:Instant)->Result<(),String>{
     let actual=check_reclaim_tree(root,plan,dev,true,true,deadline)?;
@@ -407,6 +449,8 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     let key=hash(format!("{}\0{}",text(source)?,text(dest)?).as_bytes());
     let stage=dest_parent.join(format!(".updainium-move-{}",&key[..32]));
     directory(&stage,dest_dev)?;
+    #[cfg(target_os="linux")]
+    super::appimage::reject_nested_mounts(&stage)?;
     let raw=read_bounded(&stage.join("plan.json"),dest_dev,MAX_PLAN)?;
     let plan:Plan=serde_json::from_slice(&raw).map_err(|_|"Invalid relocation journal.")?;
     if plan.source!=text(source)?||plan.destination!=text(dest)?||plan.source_url!=url{return Err("Relocation journal does not match the reviewed catalog source.".into());}
@@ -510,15 +554,7 @@ fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,rea
         // Reconcile the complete deletion plan against the immutable package ownership manifest,
         // not merely against a previous filesystem scan.
         let expected=read_tree()?;
-        let payload=format!("{digest}/payload/");
-        let mut planned=plan.entries.iter().filter_map(|e|e.path.strip_prefix(&payload).map(|path|(path,e))).collect::<BTreeMap<_,_>>();
-        if planned.len()!=expected.len(){return Err("Retirement plan contains additional or missing package data.".into());}
-        for e in expected{
-            let found=planned.remove(e.path.as_str()).ok_or("Retirement path is not package-owned.")?;
-            if found.directory!=e.directory||found.bytes!=e.bytes||found.digest!=e.digest||
-               (!e.directory&&(found.mode&0o100!=0)!=e.executable){return Err("Retirement plan differs from the verified package tree.".into());}
-        }
-        if !planned.is_empty(){return Err("Unexpected retirement payload.".into());}
+        match_archive_payload(plan.entries.iter(),&format!("{digest}/payload/"),expected)?;
     }else if !pending||actual.iter().any(|e|e.path!=digest){return Err("Package ownership record missing before payload cleanup completed.".into());}
     Ok((plan,raw,actual,pending))
 }
