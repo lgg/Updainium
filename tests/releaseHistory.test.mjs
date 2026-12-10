@@ -64,3 +64,10 @@ test("history rejects different browser URLs sharing one authenticated download 
   const second={...first,name:"other-win-x64.exe",browser_download_url:"https://github.com/a/b/releases/download/v2/other.exe"};
   assert.equal(historicalSource(privateSource,{...release,assets:[first,second]},first,platform),undefined);
 });
+
+test("private history also rejects duplicate browser URLs with different API identifiers",()=>{
+  const privateSource={...source,privateProvider:"github"};
+  const first={...asset,apiUrl:"https://api.github.com/repos/a/b/releases/assets/1"};
+  const second={...first,name:"other-win-x64.exe",apiUrl:"https://api.github.com/repos/a/b/releases/assets/2"};
+  assert.equal(historicalSource(privateSource,{...release,assets:[first,second]},first,platform),undefined);
+});

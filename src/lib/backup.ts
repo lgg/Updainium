@@ -268,7 +268,14 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     const privacy=local&&!source.packageIdentity&&isPrivateProvider(local.privateProvider)?{privateProvider:local.privateProvider}:{};
     // A replacement may change tracking preferences, not rebind an existing local installation.
     const binding=local&&!source.packageIdentity?{appIdentifier:local.appIdentifier,trackingOnly:local.trackingOnly===true?true:undefined}:{};
-    result.push({ ...source, ...localOnly, ...privacy, ...binding, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    // Package format and filename/architecture selection are part of the existing managed
+    // installation binding. A cross-device restore must not switch its storage lifecycle.
+    const managedSelection=local&&!source.packageIdentity&&typeof local.portableDirectory==="string"&&local.portableDirectory.trim()
+      ? {assetExtension:local.assetExtension,assetArchitecture:local.assetArchitecture,assetPattern:local.assetPattern,assetPatternMode:local.assetPatternMode,
+        ...(local.versionExtractionSource==="asset"||source.versionExtractionSource==="asset"
+          ? {versionExtractionSource:local.versionExtractionSource,versionExtractionPattern:local.versionExtractionPattern}: {})}
+      : {};
+    result.push({ ...source, ...localOnly, ...privacy, ...binding, ...managedSelection, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
   }
   if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;

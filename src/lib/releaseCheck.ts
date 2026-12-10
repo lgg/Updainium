@@ -49,8 +49,12 @@ export function safeReleaseAssets(source: TrackedSource, assets: ReleaseAsset[])
     return url ? [{asset, url}] : [];
   });
   const counts = new Map<string, number>();
-  for (const {url} of candidates) counts.set(url, (counts.get(url) ?? 0) + 1);
-  return candidates.filter(({url}) => counts.get(url) === 1).map(({asset}) => asset);
+  const browserCounts = new Map<string, number>();
+  for (const {asset, url} of candidates) {
+    counts.set(url, (counts.get(url) ?? 0) + 1);
+    browserCounts.set(asset.browser_download_url, (browserCounts.get(asset.browser_download_url) ?? 0) + 1);
+  }
+  return candidates.filter(({asset, url}) => counts.get(url) === 1 && browserCounts.get(asset.browser_download_url) === 1).map(({asset}) => asset);
 }
 
 const managedFormats: Record<string, readonly string[]> = {

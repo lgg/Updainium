@@ -213,3 +213,17 @@ test("replace without portable labels removes orphaned local label references",(
   assert.deepEqual(result.pinned,[]);
   assert.deepEqual(result.libraryOrganization,{categories:["Tools"],assignments:{"app-1":["Tools"]},tags:{}});
 });
+
+test("cross-device restore preserves the package selection of an existing managed installation",()=>{
+  const backup=parseBackup(JSON.stringify({...fixture(),sources:[{...fixture().sources[0],assetExtension:".dmg",assetArchitecture:"aarch64",assetPattern:"app-macos-arm64.dmg",assetPatternMode:"exact",versionExtractionSource:"asset",versionExtractionPattern:"(mac-.*)",updateChannel:"beta"}]}));
+  const local={id:"local",url:backup.sources[0].url,portableDirectory:"/home/user/app",portableExecutable:"bin/app",assetExtension:".tar.gz",assetArchitecture:"x86_64",assetPattern:"app-linux-x64.tar.gz",assetPatternMode:"exact",versionExtractionSource:"tag",versionExtractionPattern:"(v[0-9]+)"};
+  const [restored]=restoreSources(backup,[local],"replace");
+  for(const key of ["portableDirectory","portableExecutable","assetExtension","assetArchitecture","assetPattern","assetPatternMode","versionExtractionSource","versionExtractionPattern"])assert.equal(restored[key],local[key],key);
+  assert.equal(restored.updateChannel,"beta");
+  const [newSource]=restoreSources(backup,[],"replace");
+  assert.equal(newSource.assetExtension,".dmg");
+  assert.equal(newSource.portableDirectory,undefined);
+  const [legacy]=restoreSources(backup,[{id:"legacy",url:local.url,portableDirectory:"/home/user/legacy"}],"replace");
+  assert.equal(legacy.assetExtension,undefined);
+  assert.equal(legacy.assetPattern,undefined);
+});
