@@ -72,7 +72,7 @@ pub fn repository_url(value: &str) -> Result<Url, String> {
 #[serde(deny_unknown_fields)]
 struct ReleaseReview { id:String,tag:String }
 fn valid_review_tag(tag:&str)->bool{
-    !tag.trim().is_empty()&&tag.len()<=1024&&!matches!(tag,"."|"..")&&!tag.chars().any(char::is_control)
+    !tag.chars().all(|c|c.is_whitespace()||c=='\u{feff}')&&tag.len()<=1024&&!matches!(tag,"."|"..")&&!tag.chars().any(char::is_control)
 }
 fn release_review(payload:&str)->Result<ReleaseReview,String>{
     let value:ReleaseReview=serde_json::from_str(payload).map_err(|_|"Invalid release review.")?;

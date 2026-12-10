@@ -107,8 +107,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filter = $state("");
   let showAddSection = $state(false);
   let selectedSourceId = $state<string | null>(null);
-  let historyRequest=$state<{id:string;tag?:string;nonce:number}|null>(null);
+  let historyRequest=$state<{id:string;tag?:string;nonce:number;binding:string}|null>(null);
   let historyNonce=0;
+  $effect(()=>{if(historyRequest&&selectedSourceId!==historyRequest.id)historyRequest=null;});
+  function requestedHistory(source:TrackedSource){return historyRequest?.id===source.id&&historyRequest.binding===executionBinding(source)?historyRequest:undefined;}
   let inventoryReview=$state<{sourceId:string;observation:LocalEntry}|null>(null);
   let editingSourceId = $state<string | null>(null);
   let sourceUrl = $state("");
@@ -1092,7 +1094,7 @@ const downloadStatusLabel = $derived(
           const target=sources.find(item=>item.id===requested.id);
           if(!target||target.packageIdentity||!platform||!lifecycleAllowed(target)||target.trackingOnly||isSelfPortable(target))throw Error(t("external.rejected"));
           showLibrary();selectedSourceId=target.id;
-          historyRequest={id:target.id,tag:requested.tag,nonce:++historyNonce};
+          historyRequest={id:target.id,tag:requested.tag,nonce:++historyNonce,binding:executionBinding(target)};
           break;
         }
         case "launch":
@@ -3731,8 +3733,8 @@ const downloadStatusLabel = $derived(
           {/if}
           {#if platform}
             <section class="detail-card" aria-label={t("history.heading")}>
-              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource,historyRequest?.id===selectedSource.id?historyRequest.nonce:null])}
-                <ReleaseHistory source={selectedSource} {platform} initialRequest={historyRequest?.id===selectedSource.id?historyRequest:undefined} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true || !lifecycleAllowed(selectedSource)}
+              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource,requestedHistory(selectedSource)?.nonce??null])}
+                <ReleaseHistory source={selectedSource} {platform} initialRequest={requestedHistory(selectedSource)} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true || !lifecycleAllowed(selectedSource)}
                   onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
               {/key}
             </section>

@@ -1,5 +1,4 @@
-import {validSourceId} from "./sourceId.ts";
-import {validReviewTag} from "./releaseHistory.ts";
+export {externalReleaseReview} from "./releaseReview.ts";
 
 export type ExternalKind = "open" | "add" | "library" | "search" | "refresh" | "review" | "launch" | "remove" | "settings" | "app" | "apps" | "native-track" | "native-install" | "native-update" | "native-uninstall" | "update" | "rollback" | "open-folder" | "release-history" | "release-review";
 export type ExternalAction = { kind: ExternalKind; payload: string | null };
@@ -83,12 +82,4 @@ export function externalImportUrls(action: ExternalAction): string[] {
     // Untrusted imports never carry install paths, launch commands, credentials or environment.
     return url.href;
   });
-}
-
-export function externalReleaseReview(payload:string|null):{id:string;tag:string}{
-  const raw:unknown=JSON.parse(payload??"null");
-  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid release review.");
-  const value=raw as Record<string,unknown>;
-  if(Object.keys(value).length!==2||!Object.hasOwn(value,"id")||!Object.hasOwn(value,"tag")||!validSourceId(value.id)||!validReviewTag(value.tag))throw Error("Invalid release review.");
-  return {id:value.id,tag:value.tag};
 }

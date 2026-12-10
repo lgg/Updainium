@@ -42,7 +42,8 @@ export const giteaProvider: Provider = {
     const repositoryPath = reference.repositoryPath.split("/").map(encodeURIComponent).join("/");
     return [
       `${origin}/api/v1/repos/${repositoryPath}/releases/tags/${encodeURIComponent(tag)}`,
-      `${origin}/api/v3/repos/${reference.repositoryPath}/releases/tags/${encodeURIComponent(tag)}`,
+      `${origin}/api/v3/repos/${repositoryPath}/releases/tags/${encodeURIComponent(tag)}`,
+      `${origin}/api/v4/projects/${encodeURIComponent(reference.repositoryPath)}/releases/${encodeURIComponent(tag)}`,
     ];
   },
   releasePageUrl(reference, release) {

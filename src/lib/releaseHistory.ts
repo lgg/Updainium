@@ -8,6 +8,7 @@ import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 import { safeReleaseAssets, selectReleaseAsset } from "./releaseCheck.ts";
 import { isReleaseBlocked, validVersionIdentity } from "./versionComparison.ts";
 import { normalizedReleaseVersion, validReleasePreferences } from "./releasePolicy.ts";
+import { validReviewTag } from "./releaseReview.ts";
 
 export type ProviderPage = { payload: unknown; hasNext: boolean | null; fetchedAt: number; cached: boolean };
 export type HistoryEntry = { release: Release; url?: string; assets: ReleaseAsset[] };
@@ -90,11 +91,7 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
   return {entries,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
     fetchedAt:response.fetchedAt,cached:response.cached};
 }
-/** Exact lookup uses a single provider endpoint, never a full history scan. */
-export function validReviewTag(tag:unknown):tag is string{
-  if(typeof tag!=="string"||!tag.trim()||tag==="."||tag===".."||/[\x00-\x1f\x7f-\x9f]/.test(tag)||new TextEncoder().encode(tag).length>1024)return false;
-  try{encodeURIComponent(tag);return true;}catch{return false;}
-}
+/** Exact lookup uses the provider's bounded by-tag endpoints, never a full history scan. */
 export async function fetchHistoryTag(source:TrackedSource,platform:Platform,tag:string,
   fetchPage:(urls:string[])=>Promise<ProviderPage>):Promise<HistoryPage>{
   if(!validReviewTag(tag))throw Error("Invalid exact release tag.");
