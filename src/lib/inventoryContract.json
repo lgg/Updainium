@@ -101,12 +101,12 @@
       "directory": "game installation"
     },
     "riot": {
-      "label": "Riot Client (League / VALORANT)",
+      "label": "Riot Client (League / VALORANT / LoR)",
       "directory": "Riot Games/Metadata"
     },
     "battle-net": {
-      "label": "Battle.net (World of Warcraft)",
-      "directory": "World of Warcraft installation"
+      "label": "Battle.net (supported game builds)",
+      "directory": "game installation with .build.info"
     },
     "ea": {
       "label": "EA / Origin distribution files",

@@ -345,6 +345,12 @@ mod tests{
         let result=inspect("battle-net",&wow,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
         fs::write(wow.join("_retail_/Wow.exe"),b"fixture").unwrap();
         let result=inspect("battle-net",&wow,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);assert_eq!(result.rows[0].build.as_deref(),Some("1.2.3"));
+        let diablo=root.join("Diablo IV");fs::create_dir(&diablo).unwrap();
+        fs::write(diablo.join(".build.info"),"Product|Active|Version\nfenris|1|1.2.3\n").unwrap();
+        fs::write(diablo.join("D2R.exe"),b"fixture").unwrap();
+        assert!(inspect("battle-net",&diablo,&cancel).unwrap().rows.is_empty());
+        fs::write(diablo.join("Diablo IV.exe"),b"fixture").unwrap();
+        let result=inspect("battle-net",&diablo,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert_eq!(result.rows[0].product_id,"fenris");assert!(result.complete);
         fs::write(&info,"Product|Active|Version\nwow|1|1\nwow|1|2\n").unwrap();
         let result=inspect("battle-net",&wow,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
     }
