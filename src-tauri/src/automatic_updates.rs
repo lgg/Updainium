@@ -18,9 +18,9 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let binding=entry["binding"].as_object().ok_or_else(refuse)?;
     if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key])||(*key=="updateAuthority"&&!binding.contains_key(*key)&&row[*key].is_null()))||
         row["url"].as_str()!=Some(req.url)||row["portableDirectory"].as_str()!=Some(req.directory)||row["portableExecutable"].as_str()!=req.executable||
-        row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["pinnedVersion"].is_null()||
+        row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["installerDirectory"].is_null()||!row["launchArguments"].is_null()||!row["launchEnvironment"].is_null()||!row["pinnedVersion"].is_null()||
         policy_ignored(row,crate::external_store::now_ms())||!row["versionExtractionPattern"].is_null()||
-        row["releasePrerelease"].as_bool()==Some(true)||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
+        (!row["releasePrerelease"].is_null()&&row["releasePrerelease"].as_bool()!=Some(false))||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
         row["version"].as_str()!=Some(req.version)||row["sha256"].as_str().map(|v|v.eq_ignore_ascii_case(req.digest))!=Some(true)||
         row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false)||!same_major_upgrade(req.from,req.version){
         return Err(refuse());
@@ -30,7 +30,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     if row["externalStatus"]["installedVersion"].as_str()!=Some(req.from)||row["externalStatus"]["installedCheckedAt"].as_u64().and_then(|at|now.checked_sub(at)).is_none_or(|age|age>300_000){return Err("Automatic update requires a fresh installed-version observation.".into());}
     let checked=row["checkedAt"].as_str().and_then(crate::version_semantics::timestamp_ms).ok_or_else(refuse)?;
     if checked>now||now-checked>30*60*1000{return Err("Automatic update requires a fresh release observation.".into());}
-    let tag=row["releaseTag"].as_str().unwrap_or(req.version);
+    let tag=match &row["releaseTag"]{Value::Null=>req.version,Value::String(tag) if tag==req.version=>tag.as_str(),_=>return Err(refuse())};
     if !policy_allows(row,Some(tag),false){return Err(refuse());}
     let asset=row["assetName"].as_str().ok_or_else(refuse)?;
     let lower=asset.to_ascii_lowercase();

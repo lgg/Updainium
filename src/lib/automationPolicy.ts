@@ -46,9 +46,23 @@ export function automationTimeAllowed(raw:unknown,id:string,now=Date.now()):bool
   const start=minutes(policy.windowStart),end=minutes(policy.windowEnd);
   return start<end?at>=start&&at<end:at>=start||at<end;
 }
+const retryInterval=60*60*1000;
+/** Permit one fresh observation at the beginning of each local window, even
+ * if a regular check occurred just before it. Further attempts are hourly.
+ * Calendar arithmetic (not subtraction of 24 hours) respects DST changes. */
 export function windowRetryDue(raw:unknown,id:string,last:unknown,now=Date.now()):boolean{
-  return effectiveAutomationPolicy(raw,id)?.mode==="window"&&automationTimeAllowed(raw,id,now)&&
-    (last===undefined||typeof last==="number"&&Number.isFinite(last)&&now-last>=60*60*1000);
+  const policy=effectiveAutomationPolicy(raw,id);
+  if(policy?.mode!=="window"||!automationTimeAllowed(raw,id,now))return false;
+  if(last===undefined)return true;
+  if(typeof last!=="number"||!Number.isFinite(last)||last>now)return false;
+  if(now-last>=retryInterval)return true;
+  const start=new Date(now),at=start.getHours()*60+start.getMinutes();
+  const [hour,minute]=policy.windowStart.split(":").map(Number);
+  const beginning=hour*60+minute;
+  if(at<beginning)start.setDate(start.getDate()-1);
+  start.setHours(hour,minute,0,0);
+  // A repeated or skipped wall-clock hour must not create a future boundary.
+  return start.getTime()<=now&&last<start.getTime();
 }
 export function patchAutomationPolicy(raw:unknown,id:string|undefined,patch:AutomationOverride):Record<string,unknown>{
   const checked=parse(patch);

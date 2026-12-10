@@ -400,7 +400,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       const pref=appPreference(source.id),last=attempts?.[source.id];
       return scheduledSourceDue(source,pref,global,last,now)||
         (pref.interval??global)!=="disabled"&&!hasScheduledInstall(source)&&!isSelfPortable(source)&&
-        windowRetryDue(automatic,source.id,last,now)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os);
+        windowRetryDue(automatic,source.id,last,now)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os,now);
     });
   }
   async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {

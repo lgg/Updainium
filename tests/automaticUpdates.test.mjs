@@ -11,3 +11,11 @@ test("shared native/GUI numeric gate fixture",async()=>{
 });
 
 test("numeric automation does not accept trailing newline",()=>{assert.equal(sameMajorUpgrade("1.2\n","1.3"),false);assert.equal(sameMajorUpgrade("1.2","1.3\n"),false);});
+
+test("ambiguous managed routes and malformed release identity never authorize automation",()=>{
+ const raw=setAutomaticConsent({enabled:true},app,true);
+ for(const row of [{...app,installerDirectory:"C:/other"},{...app,launchArguments:"--flag"},{...app,launchEnvironment:"A=B"},{...app,id:"constructor"}]){
+  assert.equal(automaticConsent(raw,row),undefined);assert.throws(()=>setAutomaticConsent(raw,row,true));
+ }
+ for(const row of [{...app,releaseTag:"other"},{...app,releasePrerelease:"false"}])assert.equal(automaticCandidate(raw,row,"1.2.3","windows"),false);
+});

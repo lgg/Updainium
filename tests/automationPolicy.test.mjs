@@ -33,3 +33,14 @@ test("window retries are bounded, local and never apply to manual mode",()=>{
   assert.equal(windowRetryDue(raw,"app",undefined,at(12)),false);
   assert.equal(windowRetryDue({policy:{mode:"manual"}},"app",undefined,now),false);
 });
+test("a short window is not starved by an earlier ordinary check",()=>{
+  const raw={policy:{mode:"window",windowStart:"08:00",windowEnd:"08:15"}};
+  assert.equal(windowRetryDue(raw,"app",at(7,59),at(8)),true);
+  assert.equal(windowRetryDue(raw,"app",at(8),at(8,14)),false);
+  assert.equal(windowRetryDue(raw,"app",at(7,59),at(8,15)),false);
+  const overnight={policy:{mode:"window",windowStart:"23:50",windowEnd:"00:10"}};
+  const previous=new Date(2026,0,4,23,49).getTime();
+  const inside=new Date(2026,0,4,23,51).getTime();
+  assert.equal(windowRetryDue(overnight,"app",previous,at(0,1)),true);
+  assert.equal(windowRetryDue(overnight,"app",inside,at(0,1)),false);
+});
