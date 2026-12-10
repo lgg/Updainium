@@ -265,3 +265,10 @@ test("a rejected artifact must never close a running application",async()=>{
   assert.equal(result.ok,false);
   assert.deepEqual(calls,["download_release_asset_resilient"]);
 });
+
+test("historical installation verifies the explicitly reviewed artifact rather than the latest release",async()=>{
+  const seen=[];
+  const manager=createDownloadManager({invoke:async()=>({path:"/tmp/old.msi",sha256:source.sha256,verified:true}),verifyArtifact:async(s,path,digest,historical)=>{seen.push([s.version,path,digest,historical]);},openPath:async()=>{}});
+  assert.equal((await manager.downloadAndOpen({...source,version:"1.0.0"},{historical:true})).ok,true);
+  assert.deepEqual(seen,[["1.0.0","/tmp/old.msi",source.sha256,true]]);
+});

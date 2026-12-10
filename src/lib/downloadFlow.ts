@@ -25,7 +25,7 @@ export type DownloadState = {
 export type DownloadDependencies = {
   invoke: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   openPath: (path: string, sha256: string, source?:TrackedSource) => Promise<void>;
-  verifyArtifact?: (source:TrackedSource,path:string,digest:string)=>Promise<void>;
+  verifyArtifact?: (source:TrackedSource,path:string,digest:string,historical:boolean)=>Promise<void>;
   onProgress?: (progress: DownloadProgress) => void;
   onStatusChange?: (downloadId: string, status: DownloadStatus) => void;
   saveResumeSession?: (source: TrackedSource, session: ResumeSession) => void;
@@ -132,7 +132,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean } = {}): Promise<DownloadResult> {
+  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean } = {}): Promise<DownloadResult> {
     if (submitted.has(source.id)) return {source,ok:false,error:"An operation for this application is already queued or running."};
     submitted.add(source.id);
     const from = dependencies.installedVersion?.(source);
@@ -150,7 +150,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean }): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean }): Promise<DownloadResult> {
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
     if (!source.assetUrl || source.releaseCheckSucceeded === false) {
       return { source, ok: false, error: t("download.noAsset") };
@@ -259,7 +259,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         }
         // Verify the exact downloaded artifact before requesting a graceful shutdown.
         if(!working.trackingOnly && !(options.downloadOnly&&options.stageOnly)){
-          await dependencies.verifyArtifact?.(working,downloaded.path,downloaded.sha256);
+          await dependencies.verifyArtifact?.(working,downloaded.path,downloaded.sha256,options.historical===true);
         }
         while(getState(source.id).status==="paused")await new Promise(resolve=>setTimeout(resolve,200));
         if(getState(source.id).status==="cancelling"){

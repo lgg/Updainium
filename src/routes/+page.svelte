@@ -198,10 +198,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
     invoke,
     openPath: openInstaller,
-    verifyArtifact: async(source,path,digest)=>{
+    verifyArtifact: async(source,path,digest,historical)=>{
       const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null,sha256:digest});
-      if(!sources.some(item=>sameReleaseAsset(item,source)))throw new Error("Release changed during verification. Review the current release again.");
-      signatureReports[source.id]={source:{...source},path,digest,report};
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||pageDisposed||installedSignature(current)!==installedSignature(source)||releaseSignature(current)!==releaseSignature(source)||(!historical&&!sameReleaseAsset(current,source)))throw new Error("Release or installation changed during verification. Review it again.");
+      if(!historical)signatureReports[source.id]={source:{...source},path,digest,report};
       if(report.status==="invalid")throw new Error(t("signature.invalid"));
     },
     onProgress: (progress) => {
@@ -2294,7 +2295,7 @@ const downloadStatusLabel = $derived(
     installWatches.delete(target.id);
     downloading = target.id; downloadPaused = false; downloadCancelling = false; downloadProgress = null;
     try {
-      const result = await downloadManager.downloadAndOpen(target);
+      const result = await downloadManager.downloadAndOpen(target,{historical:true});
       if (!result.ok) {
         if (result.error !== t("download.cancelled")) setSourceError(target.id,result.error ?? t("errors.downloadFailed"));
         return;
