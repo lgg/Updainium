@@ -18,6 +18,8 @@ pub struct Entry {
     pub configured:String,pub runtime:String,pub target:Option<String>,pub revision:Option<String>,
     pub can_toggle:bool,pub can_review:bool,pub limitation:Option<String>,
     #[serde(default)] pub runtime_actions:Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub tracked_source_id:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub tracked_source_name:Option<String>,
 }
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
@@ -69,7 +71,7 @@ impl Lease{
 }
 impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
 pub(super) fn clean(value:&str)->bool{!value.is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)}
-fn scan_inventory(cancel:&AtomicBool)->Inventory{
+fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>)->Inventory{
     let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel};
     let mut adapters=Vec::new();
     for a in ADAPTERS.iter().filter(|a|a.platform==std::env::consts::OS){
@@ -79,10 +81,18 @@ fn scan_inventory(cancel:&AtomicBool)->Inventory{
                 let mut ids=std::collections::HashSet::new();
                 let before=entries.len();
                 entries.retain(|e|e.adapter==a.id&&clean(&e.id)&&clean(&e.name)&&ids.insert(e.id.clone()));
-                let complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
+                let mut complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
                 entries.truncate(MAX_ROWS);
+                let mut error=None;
+                if let Some(app)=app.filter(|_|a.id=="xdg"&&complete){
+                    let candidates=entries.iter().filter(|row|row.scope=="user"&&row.id.starts_with("Updainium-")).map(|row|row.id.clone()).collect();
+                    match crate::shortcuts::startup_associations(app,&candidates,||ctx.check()){
+                        Ok(mut links)=>for row in &mut entries{if let Some((id,name))=links.remove(&row.id){row.tracked_source_id=Some(id);row.tracked_source_name=Some(name);}},
+                        Err(reason)=>{complete=false;error=Some(reason);}
+                    }
+                }
                 if !complete||a.toggle.is_none(){for row in &mut entries{row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();}}
-                AdapterResult{adapter:a.id.into(),entries,complete,error:None}
+                AdapterResult{adapter:a.id.into(),entries,complete,error}
             },
             Err(error)=>AdapterResult{adapter:a.id.into(),entries:vec![],complete:false,error:Some(error)}
         };
@@ -91,9 +101,9 @@ fn scan_inventory(cancel:&AtomicBool)->Inventory{
     Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled:cancel.load(Ordering::Acquire)}
 }
 #[tauri::command]
-pub async fn startup_inventory(request_id:String)->Result<Inventory,String>{
+pub async fn startup_inventory(app:tauri::AppHandle,request_id:String)->Result<Inventory,String>{
     let lease=Lease::acquire(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag)).await.map_err(|_|"Startup inventory worker failed.".into())
+    tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app))).await.map_err(|_|"Startup inventory worker failed.".into())
 }
 #[tauri::command]
 pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
@@ -165,7 +175,7 @@ fn safe_directory(path:&Path)->bool{
 }
 fn home()->Option<PathBuf>{std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute())}
 fn readonly(adapter:&str,id:&str,name:&str,scope:&str,kind:&str,trigger:&str,configured:&str,runtime:&str,limitation:&str)->Entry{
-    Entry{adapter:adapter.into(),id:id.into(),name:name.into(),scope:scope.into(),kind:kind.into(),trigger:trigger.into(),configured:configured.into(),runtime:runtime.into(),target:None,revision:None,can_toggle:false,can_review:false,limitation:Some(limitation.into()),runtime_actions:vec![]}
+    Entry{adapter:adapter.into(),id:id.into(),name:name.into(),scope:scope.into(),kind:kind.into(),trigger:trigger.into(),configured:configured.into(),runtime:runtime.into(),target:None,revision:None,can_toggle:false,can_review:false,limitation:Some(limitation.into()),runtime_actions:vec![],tracked_source_id:None,tracked_source_name:None}
 }
 #[cfg(test)]
 mod tests{
@@ -173,5 +183,5 @@ mod tests{
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
         let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
     }
-    #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
+    #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag,None);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }

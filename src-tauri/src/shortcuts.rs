@@ -332,17 +332,55 @@ fn startup_binding(row:&Value)->Result<&str,String>{
 #[cfg(target_os="linux")]
 fn authorized_startup(config:&Path,id:&str)->Result<(String,String),String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
+    let record=committed_startup_record(config,id)?;
+    let row=source_at(config,id,&record.source_url)?;
+    let directory=check_startup_binding(&record,&row)?;
+    Ok((record.source_url,directory))
+}
+fn check_startup_binding(record:&Record,row:&Value)->Result<String,String>{
+    let directory=startup_binding(row)?;
+    if row["url"].as_str()!=Some(record.source_url.as_str())||record.startup_directory.as_deref()!=Some(directory){
+        return Err("Managed installation binding changed; review startup again.".into());
+    }
+    Ok(directory.into())
+}
+#[cfg(target_os="linux")]
+fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
+    if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
     let record_path=config_records_at(config,false)?.join(record_name(id,"startup"));
     let record=get_record(&record_path,id,"startup")?.ok_or("No device-local startup consent.")?;
     let folder=root("startup",false)?;
-    let path=folder.join(format!("Updainium-{}.desktop",&hash(id)[..24]));
+    let path=folder.join(startup_entry_name(id));
     if record.pending.is_some()||record.path!=path_text(&path)?||!crate::startup::xdg_owned_file(&path)||digest(&path)?!=record.digest{
         return Err("Managed startup entry is missing, disabled, changed or not fully committed.".into());
     }
-    let row=source_at(config,id,&record.source_url)?;
-    let directory=startup_binding(&row)?;
-    if record.startup_directory.as_deref()!=Some(directory){return Err("Managed installation binding changed; review startup again.".into());}
-    Ok((record.source_url,directory.into()))
+    Ok(record)
+}
+fn startup_entry_name(id:&str)->String{format!("Updainium-{}.desktop",&hash(id)[..24])}
+pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String)>,String>{
+    let mut result=std::collections::HashMap::new();
+    #[cfg(target_os="linux")]{
+        if entries.is_empty(){return Ok(result);}
+        let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        if config!=crate::external_store::device_config_dir()?{return Err("Startup catalog location could not be verified.".into());}
+        let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+        let catalog:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        let rows=catalog["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid or oversized catalog.")?;
+        let mut seen=std::collections::HashSet::new();
+        for row in rows{
+            check()?;
+            let Some(id)=row["id"].as_str().filter(|id|crate::external::valid_id(id))else{continue;};
+            if !seen.insert(id){return Err("Duplicate source identity prevents startup association.".into());}
+            let entry=startup_entry_name(id);
+            if !entries.contains(&entry){continue;}
+            if let Ok(record)=committed_startup_record(&config,id){
+                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row)));}
+            }
+        }
+    }
+    #[cfg(not(target_os="linux"))]{let _=(app,entries,check);}
+    Ok(result)
 }
 pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     #[cfg(target_os="linux")]{

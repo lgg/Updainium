@@ -1077,6 +1077,7 @@
     "identityUnavailable": "The package manager did not confirm an exact trackable identity."
   },
   "startup": {
+    "trackedApp": "Confirmed tracked application: {name}",
     "title": "Startup and services",
     "description": "Inspect native startup sources on demand. Startup configuration and observed runtime state are independent. Unsupported or incomplete sources are read-only.",
     "scan": "Detect startup entries",

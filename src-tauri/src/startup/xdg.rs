@@ -26,8 +26,15 @@ fn fields(text:&str)->Result<BTreeMap<String,String>,String>{
             if fields.insert(key.trim().to_owned(),value.to_owned()).is_some(){return Err("Duplicate desktop entry field.".into());}
         }}
     }
-    if groups!=1||fields.get("Type").map(String::as_str)!=Some("Application"){return Err("Unsupported desktop entry.".into());}
-    if fields.get("Hidden").is_some_and(|v|v!="true"&&v!="false"){return Err("Invalid Hidden property.".into());}Ok(fields)
+    if groups!=1{return Err("Unsupported desktop entry.".into());}
+    if fields.get("Hidden").is_some_and(|v|v!="true"&&v!="false"){return Err("Invalid Hidden property.".into());}
+    // XDG permits a minimal user Hidden=true file to suppress the lower-priority
+    // entry; it does not contain a command or establish ownership.
+    if fields.get("Type").map(String::as_str)!=Some("Application")&&
+        !(fields.get("Type").is_none()&&fields.get("Hidden").map(String::as_str)==Some("true")&&!fields.contains_key("Exec")){
+        return Err("Unsupported desktop entry.".into());
+    }
+    Ok(fields)
 }
 fn digest(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
 pub(super) fn user_owned(path:&Path)->bool{
@@ -105,6 +112,9 @@ fn row(id:&str,text:&str,user:bool)->Result<Entry,String>{
     e.can_toggle=user&&!conditional&&f.get("Exec").is_some_and(|v|!v.is_empty());
     if f.contains_key(OVERRIDE_KEY){e.can_toggle=user&&hidden&&override_matches(id,text).unwrap_or(false);e.limitation=Some("The system entry changed or override was edited; use native settings.".into());}
     else if !user&&!conditional&&!hidden&&f.get("Exec").is_some_and(|v|!v.is_empty())&&writable_user_root(false).is_ok(){e.can_toggle=true;e.limitation=Some("Disable creates a reversible user override; the system file is untouched.".into());}
+    if hidden&&!f.contains_key("Exec"){
+        e.can_toggle=false;e.revision=None;e.limitation=Some("This minimal Hidden override suppresses a lower-priority entry; remove it only using native settings.".into());
+    }
     if f.contains_key("X-Updainium-Managed-Startup"){
         e.can_toggle=false;e.revision=None;e.limitation=Some("Manage this dedicated startup entry in the tracked application's details; direct edits revoke its verified consent.".into());
     }
@@ -207,3 +217,5 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
 }
 
 #[cfg(test)]mod override_tests{use super::*;#[test]fn system_override_preserves_exec_and_other_groups(){let s="[Desktop Entry]\nType=Application\nName=Example\nExec=/usr/bin/example --flag\n[Desktop Action Extra]\nExec=/bin/true\n";let o=system_override(s).unwrap();assert_eq!(fields(&o).unwrap().get(OVERRIDE_KEY),Some(&digest(s)));assert_eq!(fields(&o).unwrap().get("Hidden").map(String::as_str),Some("true"));assert!(o.contains("Exec=/usr/bin/example --flag"));assert!(o.contains("[Desktop Action Extra]\nExec=/bin/true"));assert!(system_override(&o).is_err());}}
+
+#[cfg(test)]mod minimal_override_tests{use super::*;#[test]fn hidden_only_user_override_is_valid_but_read_only(){let text="[Desktop Entry]\nHidden=true\n";let row=row("test.desktop",text,true).unwrap();assert_eq!(row.configured,"disabled");assert!(!row.can_toggle);assert!(fields("[Desktop Entry]\nHidden=false\n").is_err());}}
