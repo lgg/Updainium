@@ -31,7 +31,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
-  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, managerEnabled, installedPackageVersion, nativeUpdateManagers, nativeActionSupported, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, managerEnabled, installedPackageVersion, nativeUpdateManagers, nativeActionSupported, validNativeOptions, nativeVersionState, type NativeOptions, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
   import PortableAdoption from "#lib/PortableAdoption.svelte";
@@ -206,9 +206,6 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let installedVersions = $state<Record<string, string | null | undefined>>({});
   let nativeInstalledComplete=$state<Record<string,boolean>>({});
   let nativeUpdatesComplete=$state<Record<string,boolean>>({});
-  function nativeOperationReady(source:TrackedSource,kind:NativeActionKind):boolean{
-    return nativeMutationReady(kind,nativeInstalledComplete[source.id]===true,nativeUpdatesComplete[source.id]===true);
-  }
   const installWatches = new Map<string, symbol>();
   const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter(batchUpdateCandidate), installedVersions).length);
   let installedCheckErrors = $state<string[]>([]);
@@ -276,9 +273,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let removeConfirmMessage = $state("");
   let removeConfirmActionLabel = $state(t("actions.remove"));
   let removeConfirmResolver = $state<((value: boolean) => void) | null>(null);
+  let removeConfirmDecision = false;
 
   function requestConfirm(message: string, options?: { title?: string; actionLabel?: string }): Promise<boolean> {
-    if (removeConfirmResolver) return Promise.resolve(false);
+    if (pageDisposed || removeConfirmResolver) return Promise.resolve(false);
+    removeConfirmDecision = false;
     removeConfirmTitle = options?.title ?? t("dialogs.confirm");
     removeConfirmMessage = message;
     removeConfirmActionLabel = options?.actionLabel ?? t("actions.remove");
@@ -289,9 +288,18 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
 
   function resolveConfirm(result: boolean): void {
+    if (!removeConfirmResolver || !removeConfirmOpen) return;
+    removeConfirmDecision = result;
     removeConfirmOpen = false;
-    removeConfirmResolver?.(result);
+  }
+
+  function finishConfirm(): void {
+    const resolve = removeConfirmResolver;
+    const decision = removeConfirmDecision;
     removeConfirmResolver = null;
+    removeConfirmDecision = false;
+    removeConfirmOpen = false;
+    resolve?.(decision);
   }
 
   let organization = $state<Organization>({categories:[],assignments:{},tags:{}});
@@ -819,6 +827,7 @@ const downloadStatusLabel = $derived(
   }
 
   function startAdd(url = ""): void {
+    if(batchBusy)return;
     editingSourceId = null;
     sourceAppIdentifier = "";
     sourceInstallerDirectory = "";
@@ -934,7 +943,7 @@ const downloadStatusLabel = $derived(
           await installedChecks.pending(source.id);
           await checkNativeUpdates(source);
           const current=sources.find(item=>item.id===source.id&&item.url===source.url);
-          if(!current||!nativeOperationReady(current,kind)||installedVersions[source.id]===undefined||kind==="install"&&(installedVersions[source.id]!==null||!nativeInstallAllowed(current))||kind!=="install"&&!installedVersions[source.id]||kind==="update"&&!hasUpdate(current))throw Error(t("nativeManagers.operationUnavailable"));
+          if(!current||!canReviewNativeAction(current)||!reviewNativeAction(current,nativeObservationState(current),kind))throw Error(t("nativeManagers.operationUnavailable"));
           const outcome=await performNativeAction(current,kind);
           if(outcome==="blocked")showSnackbar(t("nativeManagers.operationUnavailable"),6000,"error");
           break;
@@ -973,7 +982,7 @@ const downloadStatusLabel = $derived(
     const unregister = registerExternalHandler(applyExternalAction);
     return () => {
       unregister();
-      if (removeConfirmResolver) resolveConfirm(false);
+      if (removeConfirmResolver) {removeConfirmDecision=false;finishConfirm();}
       if (statusSaveTimer) {
         clearTimeout(statusSaveTimer);
         statusSaveTimer = undefined;
@@ -1230,7 +1239,8 @@ const downloadStatusLabel = $derived(
   }
 
   function canOpenInstalled(source: TrackedSource): boolean {
-    return !source.packageIdentity && !source.trackingOnly && isInstalled(source) && (!source.portableDirectory || Boolean(portableStates[source.id]?.executable))
+    return !batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
+      && typeof installedVersions[source.id]==="string" && (source.portableDirectory ? Boolean(portableStates[source.id]?.executable) : Boolean(source.appIdentifier))
       && !updateAllInProgress && !anyOperationInFlight();
   }
 
@@ -1314,7 +1324,7 @@ const downloadStatusLabel = $derived(
   }
 
   function editSource(source: TrackedSource): void {
-    if (operationInFlight(source) || source.packageIdentity) return;
+    if (batchBusy || operationInFlight(source) || source.packageIdentity) return;
     editingSourceId = source.id;
     sourceUrl = source.url;
     sourcePrivateProvider=source.privateProvider??"";
@@ -1674,7 +1684,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function refreshAll(): Promise<void> {
-    if(scheduledCheckRunning || anyOperationInFlight())return;
+    if(batchBusy || scheduledCheckRunning || anyOperationInFlight())return;
     scheduledCheckRunning=true;
     try{await checkInBatches(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)),refreshSource);}finally{scheduledCheckRunning=false;}
     await persistSources();
@@ -2271,6 +2281,8 @@ const downloadStatusLabel = $derived(
 
   function hasUpdate(source: TrackedSource): boolean {
     if(source.packageIdentity)return managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&nativeInstalledComplete[source.id]===true&&nativeUpdatesComplete[source.id]===true&&nativeVersionState(source,installedVersions[source.id])==="update-available";
+    if(checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
+    if(source.installedVersionSource!=="manual"&&(source.appIdentifier||source.portableDirectory)&&typeof installedVersions[source.id]!=="string")return false;
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
@@ -2691,17 +2703,22 @@ const downloadStatusLabel = $derived(
     } finally {scheduledCheckRunning=false;await persistSources();}
   }
 
+  function directReviewBinding(source:TrackedSource):string{
+    const detected=installedVersions[source.id];
+    return JSON.stringify([installedSignature(source),releaseSignature(source),source.launchArguments,source.launchEnvironment,source.installedVersionSource,installedVersionForComparison(source),detected===undefined?"unknown":detected===null?"absent":"present",detected,source.releaseCheckSucceeded,source.verificationStatus,source.sha256,source.hashVerified]);
+  }
+
   async function batchInstallOrUpdate():Promise<void>{
     const selected=[...selectedAppIds];
     if(!selected.length)return;
-    const plans=new Map<string,{source:TrackedSource;native?:NativeActionReview}>();
+    const plans=new Map<string,{source:TrackedSource;native?:NativeActionReview;directBinding?:string}>();
     for(const id of selected){
       const source=sources.find(item=>item.id===id);
       if(!source)continue;
       if(source.packageIdentity){
         const native=canReviewNativeAction(source)?reviewNativeInstallOrUpdate(source,nativeObservationState(source)):undefined;
         if(native)plans.set(id,{source,native});
-      }else if(canInstallOrUpdate(source)&&!isSelfPortable(source))plans.set(id,{source});
+      }else if(canInstallOrUpdate(source)&&!isSelfPortable(source))plans.set(id,{source,directBinding:directReviewBinding(source)});
     }
     if(!plans.size){showSnackbar(t("batch.skipReason.notInstallable"));return;}
     // Show exact operations rather than authorizing everything in a changing selection.
@@ -2718,7 +2735,7 @@ const downloadStatusLabel = $derived(
         return {sourceId:id,ok:result==="completed",skipped:result==="blocked"||result==="cancelled",
           error:result==="reconciliation-required"?t("operations.reconcile"):result==="failed"?t("operations.notCompleted"):undefined};
       }
-      if(!canInstallOrUpdate(current)||!installedSourceIsCurrent(reviewed.source)||releaseSignature(current)!==releaseSignature(reviewed.source)||!sameReleaseAsset(current,reviewed.source))
+      if(pageDisposed||!canInstallOrUpdate(current)||isSelfPortable(current)||directReviewBinding(current)!==reviewed.directBinding||!sameReleaseAsset(current,reviewed.source))
         return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
       const ok=await downloadAndOpen(current);
       return {sourceId:id,ok,error:ok?undefined:t("operations.notCompleted")};
@@ -3790,14 +3807,14 @@ aria-label={t("dialogs.checkForUpdates")}
 
   {#if showActionsSheet && selectionMode && selectedAppIds.size > 0}
     <LibraryActionsSheet count={selectedAppIds.size} busy={batchBusy||anyOperationInFlight()||scheduledCheckRunning}
-      onClose={()=>{showActionsSheet=false;}}
+      onClose={()=>{if(!batchBusy)showActionsSheet=false;}}
       batchDelete={()=>runSelectedBatch(batchDelete)} batchCheckRelease={()=>runSelectedBatch(batchCheckRelease)}
       batchInstallOrUpdate={()=>runSelectedBatch(batchInstallOrUpdate)} batchPin={()=>runSelectedBatch(batchPin)}
       batchUnpin={()=>runSelectedBatch(batchUnpin)} batchFavorite={()=>runSelectedBatch(batchFavorite)}
       batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)}/>
   {/if}
 
-  <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={() => resolveConfirm(false)} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
+  <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={finishConfirm} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
     <DialogTitle id="remove-confirm-title">{t("dialogs.removeConfirmTitle", { name: removeConfirmTitle })}</DialogTitle>
     <DialogContent id="remove-confirm-content">{t("dialogs.removeConfirmMessage", { name: removeConfirmMessage })}</DialogContent>
     <DialogActions>
@@ -3809,6 +3826,7 @@ aria-label={t("dialogs.checkForUpdates")}
 </div>
 
 <style>
+  :global(#remove-confirm-content) { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow-y: auto; }
   .batch-progress {display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere;}
   .batch-progress progress {min-width:100px;flex:1;accent-color:var(--accent);}
   .batch-cancel {margin:0;white-space:nowrap;}
