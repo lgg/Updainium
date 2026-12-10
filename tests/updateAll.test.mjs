@@ -73,3 +73,9 @@ test("queue pause and skip affect pending items without interrupting an active t
  assert.equal(result.completed,1);assert.equal(result.skipped,1);
  assert.ok(progress.some(p=>p.paused&&p.skipRequested.includes("next")));
 });
+
+test("batch review captures installed version before a later confirmation changes observation",async()=>{
+ const versions={app:"1.0.0"};
+ const manager=createUpdateAllManager({confirmMajor:()=>{versions.app="1.5.0";return true;},stillEligible:(_source,reviewed)=>reviewed===versions.app,invoke:async()=>assert.fail("changed observation"),openPath:async()=>assert.fail()});
+ const result=await manager.run([source],{installedVersions:versions});assert.equal(result.skipped,1);assert.equal(result.completed,0);
+});

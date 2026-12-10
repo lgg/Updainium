@@ -40,9 +40,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,id:&str,run_id:&str)->Result
     let expected_path=cache.join(expected);
     let request=crate::automatic_updates::Request{id,url,directory,executable:row["portableExecutable"].as_str(),from,version,digest,archive:&expected_path};
     crate::automatic_updates::authorize(config,&request)?;
-    portable::ensure_not_current_directory(directory)?;
-    let state=portable::observed_state(directory,id,url)?;
-    if state.version.as_deref()!=Some(from)||state.executable.is_none()||state.running==Some(true){return Err("Installed application must be stopped and intact.".into());}
+    portable::automatic_ready(directory,id,url,from)?;
     let tokens=crate::github::ApiTokenState::default();
     let access=release_native::access(&row)?;
     let asset_result=tauri::async_runtime::block_on(crate::prefetch_verified(cache,&tokens,asset_url.into(),asset.into(),digest.into(),id.into(),access))?;

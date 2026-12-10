@@ -198,6 +198,7 @@ pub(crate) fn directory_lock(directory: &str) -> Result<Arc<DirectoryLock>, Stri
 }
 
 fn run(input: serde_json::Value) -> Result<PortableState, String> {
+    if !input["sourceId"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid managed source ID.".into());}
     crate::external::repository_url(input["sourceUrl"].as_str().ok_or("Missing repository URL.")?)?;
     let directory = input["directory"].as_str().ok_or("Missing portable installation folder.")?;
     let lock = directory_lock(directory)?;
@@ -322,6 +323,17 @@ pub(crate) fn observed_state(directory:&str,id:&str,url:&str)->Result<PortableSt
         run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))
     }
 }
+pub(crate) fn automatic_ready(directory:&str,id:&str,url:&str,from:&str)->Result<(),String>{
+    ensure_not_current_directory(directory)?;
+    let state=run(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url,"checkRunning":true}))?;
+    require_stopped_version(&state,from)
+}
+fn require_stopped_version(state:&PortableState,from:&str)->Result<(),String>{
+    if state.version.as_deref()!=Some(from)||state.executable.is_none()||state.running!=Some(false){
+        return Err("Automatic update requires the same installed version and confirmed stopped application.".into());
+    }
+    Ok(())
+}
 pub(crate) fn installed_version(directory:&str,id:&str,url:&str)->Result<Option<String>,String>{
     let state=observed_state(directory,id,url)?;
     if state.version.is_some()&&state.executable.is_none(){return Err("Managed installation requires reconciliation.".into());}
@@ -406,8 +418,8 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
             let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
             let allow=crate::automatic_updates::authorize(config,&req)?;
             crate::automatic_updates::require_signature(allow,&signature)?;
-            let current=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
-            if current.version.as_deref()!=Some(from)||current.executable.is_none(){return Err("Installed version changed; manual review required.".into());}
+            let current=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url,"checkRunning":true}))?;
+            require_stopped_version(&current,from)?;
             // Re-read consent immediately before the native transaction.
             let latest_allow=crate::automatic_updates::authorize(config,&req)?;
             crate::automatic_updates::require_signature(latest_allow,&signature)?;
@@ -865,5 +877,17 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         let other = directory_lock("D:\\Apps\\Other").unwrap();
         assert!(!Arc::ptr_eq(&first, &other));
+    }
+}
+
+#[cfg(test)]
+mod automatic_readiness_tests{
+    use super::*;
+    #[test]fn unknown_running_state_does_not_authorize_unattended_install(){
+        let state=|running:Option<bool>|PortableState{version:Some("1".into()),executable:Some("app".into()),rollback:false,snapshots:vec![],is_self:None,running,process_ids:vec![],cleanup_pending:None};
+        assert!(require_stopped_version(&state(Some(false)),"1").is_ok());
+        assert!(require_stopped_version(&state(None),"1").is_err());
+        assert!(require_stopped_version(&state(Some(true)),"1").is_err());
+        assert!(require_stopped_version(&state(Some(false)),"2").is_err());
     }
 }

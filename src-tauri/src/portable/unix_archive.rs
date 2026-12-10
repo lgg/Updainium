@@ -692,7 +692,13 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         return Ok(state(&moved.join(STORE),&manifest));
     }
     recover(&root,&store,&mut m,deadline)?;
-    if matches!(op,"status"|"open-folder"){return Ok(state(&store,&m));}
+    if matches!(op,"status"|"open-folder"){
+        let mut observed=state(&store,&m);
+        if op=="status"&&input["checkRunning"].as_bool()==Some(true){
+            if let Some(digest)=m.current.as_deref(){observed.running=Some(running(&package_dir(&store,digest))?);}
+        }
+        return Ok(observed);
+    }
     let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d)).cloned();
     if op=="launch"{
         let p=current.ok_or("No managed archive installed.")?;let dir=package_dir(&store,&p.digest);

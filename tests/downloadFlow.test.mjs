@@ -347,3 +347,14 @@ test("manual confirmation failure is not retried as a second confirmation",async
  assert.equal((await manager.downloadAndOpen({...source,appIdentifier:"app"})).ok,false);
  assert.equal(reviews,1);
 });
+
+test("a failed managed transaction response is uncertain until re-observed",async()=>{
+ const source={id:"app",repo:"a/b",url:"https://github.com/a/b",version:"2",assetUrl:"https://example.com/app.zip",assetName:"app.zip",portableDirectory:"C:/App",sha256:"a".repeat(64),releaseCheckSucceeded:true};
+ const manager=createDownloadManager({invoke:async command=>{
+   if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
+   if(command==="portable_install")throw Error("Worker connection lost");
+   assert.fail(command);
+ },openPath:async()=>assert.fail()});
+ const result=await manager.downloadAndOpen(source);
+ assert.equal(result.ok,false);assert.equal(result.reconciliationRequired,true);
+});

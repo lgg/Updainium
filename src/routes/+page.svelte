@@ -2148,9 +2148,9 @@ const downloadStatusLabel = $derived(
     updateAllCancelling=false;
     try {
       const manager = createUpdateAllManager({
-        stillEligible:source=>{
+        stillEligible:(source,reviewedInstalled)=>{
           const current=sources.find(item=>item.id===source.id);
-          return !!current&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
+          return !!current&&installedVersionForComparison(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
         },
         installedVersion:installedVersionForComparison,
         onOutcome:recordDownloadOutcome,
@@ -2181,9 +2181,9 @@ const downloadStatusLabel = $derived(
       const result = await manager.run(targets);
       for (const item of result.results.filter((item) => !item.skipped && !item.cancelled)) {
         sources = sources.map((source) => sameReleaseAsset(source,item.source) ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus, error:item.error??"" } : source);
-        if(item.ok) {
+        if(item.ok||item.reconciliationRequired) {
           await checkInstalled(item.source);
-          if(!item.source.portableDirectory) void watchForInstallCompletion(item.source);
+          if(item.ok&&!item.source.portableDirectory) void watchForInstallCompletion(item.source);
         }
       }
       await persistSources();
@@ -2687,6 +2687,7 @@ const downloadStatusLabel = $derived(
       const result = await downloadManager.downloadAndOpen(target,{historical:true});
       if (!result.ok) {
         if (result.error !== t("download.cancelled")) setSourceError(target.id,result.error ?? t("errors.downloadFailed"));
+        if(result.reconciliationRequired)await checkInstalled(current);
         return;
       }
       await checkInstalled(current);

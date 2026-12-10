@@ -63,7 +63,7 @@ export type UpdateAllDependencies = Partial<Omit<DownloadDependencies,"onProgres
   onProgress?: (progress: UpdateAllProgress) => void;
   onUpdateProgress?: (progress: UpdateAllProgress) => void;
   onStatusChange?: (progress: UpdateAllProgress) => void;
-  stillEligible?: (source:TrackedSource)=>boolean;
+  stillEligible?: (source:TrackedSource,reviewedInstalled:string|null)=>boolean;
   now?: () => number | string;
 };
 
@@ -239,7 +239,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       };
     }
     const installedVersions =
-      resolvedOptions.installedVersions ?? deps.installedVersions ?? {};
+      {...(resolvedOptions.installedVersions ?? deps.installedVersions ?? {})};
     const allSources = [...(sourcesInput ?? [])];
     if(new Set(allSources.map(source=>source.id)).size!==allSources.length)throw Error("Duplicate applications in update batch.");
 
@@ -320,7 +320,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
-      if(decision==="skip"||deps.stillEligible&&!deps.stillEligible(source)){
+      if(decision==="skip"||deps.stillEligible&&!deps.stillEligible(source,resolveInstalledForSource(source,installedVersions))){
         statuses[source.id]="skipped";skipped++;
         results.push({source,ok:false,skipped:true,skipReason:t(decision==="skip"?"updateAll.queueSkipped":"operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
         emitProgress({total:allSources.length,eligible:eligible.length,completed,failed,skipped,cancelled:cancelledCount,currentId:null,statuses:{...statuses}});

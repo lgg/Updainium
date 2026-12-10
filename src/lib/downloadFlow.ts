@@ -344,7 +344,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             setState(source.id, { status: "error", error: message });
-            return { source: { ...working, error: message }, ok: false, error: message };
+            return { source: { ...working, error: message }, ok: false, error: message,reconciliationRequired:!options.downloadOnly };
           }
         } else if(!working.trackingOnly&&!options.downloadOnly) {
           setState(source.id,{status:"installing"});

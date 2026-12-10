@@ -823,7 +823,7 @@ function Reclaim-Managed([string]$root,[string]$backup){
     try{
         try{$destLocked=$destMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$destLocked=$true}
         if(!$destLocked){Fail 'Destination is busy.'}
-        if((Check-Item $txn) -or (Check-Item $legacyBackup) -or (Check-Item (Join-Path $destParent ('.updainium-txn-'+$destKey)))){Fail 'Pending or legacy portable transaction requires recovery.'}
+        if((Check-Item $txn) -or ($legacyBackup -and (Check-Item $legacyBackup)) -or (Check-Item (Join-Path $destParent ('.updainium-txn-'+$destKey)))){Fail 'Pending or legacy portable transaction requires recovery.'}
         Reclaim-CheckCatalog $root $dest
         $stage=Join-Path $destParent ('.updainium-move-'+$destKey)
         Check-Ancestors $stage
@@ -933,7 +933,7 @@ function Prepare-Launch([string]$root, [string]$backup) {
     return $state
 }
 try {
-    if ($inputData.sourceId -notmatch '^[a-zA-Z0-9_-]{1,80}$') { Fail 'Invalid portable source ID.' }
+    if ($inputData.sourceId -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z' -or $inputData.sourceId -cin @('constructor','prototype','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable')) { Fail 'Invalid portable source ID.' }
     $raw = ([string]$inputData.directory).Replace('/', '\').Trim()
     if ($raw -notmatch '^[A-Za-z]:\\[^\\]') { Fail 'Choose an absolute local drive folder, not a drive root or network path.' }
     $raw = $raw.TrimEnd('\')
@@ -953,7 +953,7 @@ try {
     $algorithm = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToUpperInvariant()))).Replace('-', '') } finally { $algorithm.Dispose() }
     $backup = Join-Path $parent ('.updainium-previous-' + $key)
-    $legacyBackup = Join-Path $parent ('.updainium-previous-' + $inputData.sourceId)
+    $legacyBackup = if ($inputData.sourceId -cmatch '\A[A-Za-z0-9_-]{1,80}\z') { Join-Path $parent ('.updainium-previous-' + $inputData.sourceId) } else { $null }
     $txn = Join-Path $parent ('.updainium-txn-' + $key)
     $mutex = [Threading.Mutex]::new($false, "Local\UpdainiumPortable-$key")
     $locked = $false
@@ -971,7 +971,7 @@ try {
             @{ version = [string]$owned.version; executable = $null; rollback = $false } | ConvertTo-Json -Compress
             exit 0
         }
-        if (Check-Item $legacyBackup) {
+        if ($legacyBackup -and (Check-Item $legacyBackup)) {
             if (Check-Item $backup) { Fail 'Two portable backup locations exist; resolve them before continuing.' }
             $legacy = Read-Manifest $legacyBackup
             if (!$legacy) { Fail 'Unrecognized legacy backup folder.' }
@@ -980,7 +980,11 @@ try {
         Recover-Transaction $txn $root $backup
         $old = Read-Manifest $root
         $previous = Read-Manifest $backup
-        if ($inputData.operation -eq 'status') { State $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
+        if ($inputData.operation -eq 'status') {
+            $state = State $root $backup
+            if ($inputData.checkRunning -eq $true -and $state.executable) { $state.running = @(Running-Processes $root).Count -gt 0 }
+            $state | ConvertTo-Json -Depth 5 -Compress; exit 0
+        }
         if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -eq 'relocate') { Move-Managed $root $backup $old | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -notin @('install', 'rollback', 'uninstall')) { Fail 'Unsupported portable operation.' }

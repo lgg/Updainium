@@ -377,7 +377,13 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         return Ok(state(&moved.join(STORE),&manifest));
     }
     recover(&root,&store,&mut m)?;
-    if op=="status"||op=="open-folder"{return Ok(state(&store,&m));}
+    if op=="status"||op=="open-folder"{
+        let mut observed=state(&store,&m);
+        if op=="status"&&input["checkRunning"].as_bool()==Some(true){
+            if let Some(digest)=m.current.as_deref(){observed.running=Some(running(&package_path(&store,digest))?);}
+        }
+        return Ok(observed);
+    }
     if op=="launch"{
         let mut state=state(&store,&m);
         let digest=m.current.as_deref().ok_or("No managed AppImage installed.")?;let path=package_path(&store,digest);
