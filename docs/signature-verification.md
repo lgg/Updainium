@@ -9,3 +9,5 @@ SHA-256 integrity and publisher trust are separate. The details view can explici
 | Linux | RPM native signature and digest checks against the existing local RPM key database | No automatic key import; no inferred signer trust for DEB, detached signatures, archives or AppImage |
 
 Verification uses bounded subprocesses and read-only native tools. The report is not an unattended-update authorization. Installed-app review and detached signature trust configuration still require implementation and native acceptance. No platform build has been verified by this code change.
+
+Installed signature review is explicit and read-only. It resolves a unique tracked catalog ID and its managed executable or exact native Windows registered executable/macOS application bundle. It reports the inspected version and scope, not the integrity of an entire Windows installation. Linux installed executable and package-database publisher signatures are unsupported; signed downloaded RPM artifacts remain independently verifiable. Reports are observations, not ongoing monitoring or authorization.

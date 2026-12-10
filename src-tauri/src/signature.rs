@@ -164,6 +164,59 @@ pub fn inspect(path:&Path)->Report{
     if !path.is_absolute()||path.to_str().is_none_or(|value|value.chars().any(char::is_control)){return report(Status::Unavailable,"none",None,"An absolute local artifact path without control characters is required.");}
     native(path)
 }
+#[derive(Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct InstalledReport{pub version:String,pub scope:&'static str,pub report:Report}
+
+pub(crate) fn inspect_installed_target(path:&Path)->Result<Report,String>{
+    #[cfg(windows)] {
+        let _handle=crate::open_regular_file(path)?;
+        return Ok(inspect(path));
+    }
+    #[cfg(target_os="macos")] {
+        // Bundle identity is established independently of signature validity.
+        crate::installed_inventory::bundle_evidence(path)?;
+        return Ok(inspect(path));
+    }
+    #[cfg(not(any(windows,target_os="macos")))] {
+        crate::check_regular_file(path)?;
+        Ok(unsupported())
+    }
+}
+pub(crate) fn inspect_catalog_installation(dir:&Path,id:&str)->Result<InstalledReport,String>{
+    if id.is_empty()||id.len()>256||id.chars().any(char::is_control){return Err("Invalid application ID.".into());}
+    let raw=crate::external_store::read_settings(dir)?.ok_or("Catalog unavailable.")?;
+    let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    let rows=value["sources"].as_array().filter(|v|v.len()<=1000).ok_or("Invalid catalog.")?;
+    let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(id));
+    let row=matched.next().ok_or("Application is not tracked.")?;
+    if matched.next().is_some(){return Err("Application ID is ambiguous.".into());}
+    if row["trackingOnly"].as_bool()==Some(true){return Err("Tracking-only source has no reviewed installation identity.".into());}
+    if !row["packageIdentity"].is_null(){
+        return Err("Installed package-manager signature evidence is not available; package database metadata is not publisher-signature proof.".into());
+    }
+    if let Some(directory)=row["portableDirectory"].as_str(){
+        let url=row["url"].as_str().ok_or("Managed source URL unavailable.")?;
+        return crate::portable::installed_signature(directory,id,url);
+    }
+    #[cfg(any(windows,target_os="macos"))] {
+        let identity=row["appIdentifier"].as_str().ok_or("No exact native installation identity.")?;
+        let (path,version)=crate::installed_inventory::exact_signature_target(identity)?;
+        let report=inspect_installed_target(&path)?;
+        let (after_path,after_version)=crate::installed_inventory::exact_signature_target(identity)?;
+        if path!=after_path||version!=after_version{return Err("Native installation changed during signature review.".into());}
+        return Ok(InstalledReport{version,scope:if cfg!(target_os="macos"){"bundle"}else{"registered-executable"},report});
+    }
+    #[cfg(not(any(windows,target_os="macos")))]
+    Err("No supported signature verifier for this installed application identity.".into())
+}
+#[tauri::command]
+pub async fn verify_installed_signature(app:tauri::AppHandle,source_id:String)->Result<InstalledReport,String>{
+    use tauri::Manager;
+    let directory=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+    tauri::async_runtime::spawn_blocking(move||inspect_catalog_installation(&directory,&source_id))
+        .await.map_err(|_|"Installed signature worker failed.".to_owned())?
+}
 pub fn require_not_invalid(path:&Path)->Result<(),String>{
     let evidence=inspect(path);
     if evidence.status==Status::Invalid{return Err(format!("Native signature verification failed: {}",evidence.detail));}

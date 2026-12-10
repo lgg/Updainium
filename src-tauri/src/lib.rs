@@ -357,6 +357,7 @@ pub fn run() {
             hash_file,
             hash_cached_release_asset,
             verify_cached_release_signature,
+            signature::verify_installed_signature,
             fetch_release_metadata,
             provider_http::fetch_provider_page,
             provider_http::search_github_repositories,

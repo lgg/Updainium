@@ -1270,6 +1270,15 @@
     "unavailable": "Verification unavailable",
     "invalid": "Invalid signature — installation blocked",
     "signer": "Signer: {name}",
-    "verify": "Verify checksum and signature"
+    "verify": "Verify checksum and signature",
+    "installedTitle": "Installed application signature",
+    "verifyInstalled": "Verify installed signature",
+    "inspectedVersion": "Inspected version: {version}",
+    "scope": {
+      "bundle": "Application bundle",
+      "executable": "Managed executable",
+      "registered-executable": "Registered executable only"
+    },
+    "installedManagerUnsupported": "The installed package database does not establish a publisher signature. Inspect a supported downloaded package instead."
   }
 }

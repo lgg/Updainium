@@ -140,6 +140,27 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let verifying = $state<string | null>(null);
   type SignatureReport={status:"trusted"|"untrusted"|"trust-unknown"|"unsigned"|"unsupported"|"unavailable"|"invalid";method:string;signer?:string|null;detail:string};
   let signatureReports=$state<Record<string,{source:TrackedSource;path:string;digest:string;report:SignatureReport}>>({});
+  type InstalledSignatureReport={version:string;scope:"bundle"|"executable"|"registered-executable";report:SignatureReport};
+  let installedSignatureReports=$state<Record<string,{binding:string;observed:string|null;result:InstalledSignatureReport}>>({});
+  let checkingInstalledSignature=$state<string|null>(null);
+  function currentInstalledSignature(source:TrackedSource):InstalledSignatureReport|undefined{
+    const evidence=installedSignatureReports[source.id];
+    return evidence&&evidence.binding===installedSignature(source)&&evidence.observed===installedVersionForComparison(source)?evidence.result:undefined;
+  }
+  async function verifyInstalledSignature(source:TrackedSource):Promise<void>{
+    if(anyOperationInFlight()||scheduledCheckRunning||checkingInstalledSignature||!installedSourceIsCurrent(source))return;
+    const binding=installedSignature(source),observed=installedVersionForComparison(source);
+    if(!observed)return;
+    checkingInstalledSignature=source.id;
+    delete installedSignatureReports[source.id];
+    try{
+      await persistSources();
+      const result=await invoke<InstalledSignatureReport>("verify_installed_signature",{sourceId:source.id});
+      if(!installedSourceIsCurrent(source)||installedVersionForComparison(source)!==observed)return;
+      installedSignatureReports[source.id]={binding,observed,result};
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{checkingInstalledSignature=null;}
+  }
   function currentSignature(source:TrackedSource):SignatureReport|undefined{
     const evidence=signatureReports[source.id];
     return evidence&&sameReleaseAsset(evidence.source,source)&&evidence.path===source.downloadPath&&evidence.digest===source.downloadedSha256?evidence.report:undefined;
@@ -2148,11 +2169,11 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return catalogMutationInProgress || nativeActionId!==null || prefetching || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
-    return catalogMutationInProgress || nativeActionId!==null || prefetching || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function installActionLabel(source: TrackedSource): string {
@@ -2863,6 +2884,25 @@ const downloadStatusLabel = $derived(
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version)=>linkExisting(detailSource,preview,version)}/>{/key}{/if}
+          {#if isInstalled(detailSource)&&!detailSource.trackingOnly&&(detailSource.portableDirectory||detailSource.appIdentifier||detailSource.packageIdentity)}
+            <section class="detail-card" aria-label={t("signature.installedTitle")}>
+              <strong>{t("signature.installedTitle")}</strong>
+              {#if currentInstalledSignature(detailSource)}
+                {@const evidence=currentInstalledSignature(detailSource)!}
+                <div class="detail-extension">{t("signature.inspectedVersion",{version:evidence.version})} · {t("signature.scope."+evidence.scope)}</div>
+                <div class="verification-status"><strong>{t("signature."+evidence.report.status)}</strong></div>
+                {#if evidence.report.signer}<div class="detail-extension">{t("signature.signer",{name:evidence.report.signer})}</div>{/if}
+                <div class="detail-extension">{evidence.report.detail}</div>
+              {:else}
+                <div class="detail-extension">{t("signature.pending")}</div>
+              {/if}
+              {#if detailSource.packageIdentity}
+                <div class="detail-extension">{t("signature.installedManagerUnsupported")}</div>
+              {:else}
+                <button class="mark-current-button" type="button" disabled={anyOperationInFlight()||scheduledCheckRunning||checkingInstalledIds.includes(detailSource.id)} onclick={()=>verifyInstalledSignature(detailSource)}>{checkingInstalledSignature===detailSource.id?t("actions.verifying"):t("signature.verifyInstalled")}</button>
+              {/if}
+            </section>
+          {/if}
           <section class="detail-card" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>
             <div class="detail-section-label">{t("operations.localOnly")}</div>

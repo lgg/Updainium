@@ -298,6 +298,24 @@ pub async fn portable_default_root(app: tauri::AppHandle) -> Result<String, Stri
     Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("Portable").to_string_lossy().into_owned())
 }
 
+pub(crate) fn installed_signature(directory:&str,id:&str,url:&str)->Result<crate::signature::InstalledReport,String>{
+    let lock=directory_lock(directory)?;
+    let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
+    let state=if let Some(state)=current_portable_state(directory,url)?{state}else{
+        run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))?
+    };
+    let version=state.version.ok_or("No installed managed version.")?;
+    let executable=state.executable.ok_or("No exact managed executable.")?;
+    let path=std::path::Path::new(&executable);
+    let report=crate::signature::inspect_installed_target(path)?;
+    let after=if let Some(state)=current_portable_state(directory,url)?{state}else{
+        run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":id,"sourceUrl":url}))?
+    };
+    if after.version.as_deref()!=Some(version.as_str())||after.executable.as_deref()!=Some(executable.as_str()){
+        return Err("Managed installation changed during signature review.".into());
+    }
+    Ok(crate::signature::InstalledReport{version,scope:if cfg!(target_os="macos"){"bundle"}else{"executable"},report})
+}
 #[tauri::command]
 pub async fn portable_state(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {

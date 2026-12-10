@@ -197,6 +197,34 @@ pub(crate) fn resolve_macos_path(path:&Path)->Result<(String,Option<String>,bool
     let unique=paths.len()==1&&std::fs::canonicalize(bundle).ok().as_ref()==paths.first();
     Ok((id,version,unique))
 }
+#[cfg(windows)]
+pub(crate) fn exact_signature_target(id:&str)->Result<(PathBuf,String),String>{
+    crate::validate_identifier(id)?;
+    let lease=Lease::acquire("installed-signature".into())?;
+    let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
+    let (mut rows,complete)=scan(&ctx)?;
+    mark_ambiguity(&mut rows,complete);
+    let mut matched=rows.into_iter().filter(|row|row.id.eq_ignore_ascii_case(id));
+    let row=matched.next().ok_or("No exact native executable evidence.")?;
+    if matched.next().is_some()||!row.can_link{return Err("Native executable or identifier is ambiguous or incomplete.".into());}
+    let path=PathBuf::from(row.path.ok_or("Native executable is unavailable.")?);
+    crate::storage::fixed_drive(&path)?;
+    crate::check_regular_file(&path)?;
+    crate::portable::checked_folder(path.parent().ok_or("Native executable has no directory.")?.to_str().ok_or("Invalid native path.")?)?;
+    let version=row.version.ok_or("Native version unavailable.")?;
+    if crate::direct_windows::version(&row.id,Some(&row.scope))?.as_ref()!=Some(&version){return Err("Native installation changed during review.".into());}
+    Ok((path,version))
+}
+#[cfg(target_os="macos")]
+pub(crate) fn exact_signature_target(id:&str)->Result<(PathBuf,String),String>{
+    crate::validate_identifier(id)?;
+    let paths=crate::direct_macos::find_bundles(id)?;
+    if paths.len()!=1{return Err("Native application bundle is missing or ambiguous.".into());}
+    let path=paths.into_iter().next().ok_or("Missing application bundle.")?;
+    let (observed,_,version)=bundle_evidence(&path)?;
+    if observed!=id{return Err("Native application identifier changed.".into());}
+    Ok((path,version.ok_or("Native version unavailable.")?))
+}
 #[derive(Clone)]
 pub(crate) struct SizeEvidence{pub id:String,pub bytes:Option<u64>,pub location:Option<String>}
 pub(crate) fn size_inventory(cancel:&AtomicBool,deadline:Instant)->Result<Vec<SizeEvidence>,String>{
