@@ -301,3 +301,5 @@ Read-only signature review remains independent of update authority. Signature re
 ### Revision-bound catalog persistence
 
 GUI migration, regular writes, explicit recovery, headless refresh and OS automation share the same exact byte-revision check before staging and immediately before atomic replacement. Missing files and unreadable/invalid UTF-8 files are distinct. A changed catalog is not automatically rebased or overwritten; restart/review is required. Removed the direct settings.json write capability from the webview. Added native regression fixtures for stale creation, stale replacement, corrupt-file recovery and byte preservation. The existing process lease coordinates cooperating writers; external editors remain outside that guarantee.
+
+Provider normalization retains partial asset identities for ambiguity accounting; malformed publication flags cannot hide a duplicate exact release tag. The native selector and GUI fallback share the fail-closed identity rules, including malformed/missing names or endpoints and private credential-scoped endpoints. Added parity fixtures and independent helper regression tests.

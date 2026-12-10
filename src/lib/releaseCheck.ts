@@ -46,7 +46,7 @@ function publishedAt(item: Record<string, unknown>): number {
 }
 
 import {safeReleaseAssets} from "./releaseAssetEvidence.ts";
-import {uniquePublishedReleases,validReleaseFlags} from "./releaseIdentityEvidence.ts";
+import {publishedReleaseRows,validReleaseFlags} from "./releaseIdentityEvidence.ts";
 import {validReviewTag} from "./releaseReview.ts";
 export {safeReleaseAssets} from "./releaseAssetEvidence.ts";
 
@@ -121,8 +121,7 @@ const isDraftRelease = (item: Record<string, unknown>) => item.draft === true;
 
 function rankedReleases(payload: unknown, channel: UpdateChannel, normalize: (payload: unknown) => Release,
   preferences: Pick<TrackedSource,"releaseTagPattern"|"versionExtractionPattern"|"versionExtractionSource"> = {}) {
-  const candidates = uniquePublishedReleases((Array.isArray(payload) ? payload : [payload]).filter(isRecord)
-    .filter(validReleaseFlags).map(raw => ({raw,release:normalize(raw)})),item=>item.release).filter(item=>!isDraftRelease(item.raw));
+  const candidates = publishedReleaseRows((Array.isArray(payload) ? payload : [payload]).filter(isRecord),normalize).filter(item=>!isDraftRelease(item.raw));
   if (!candidates.length) throw new Error(t("errors.noPublishedReleases"));
   if (!validReleasePreferences({...preferences,updateChannel:channel})) throw new Error(t("releasePolicy.invalid"));
   const matches = candidates.filter(({release}) => releaseMatchesPreferences({...preferences,updateChannel:channel},
@@ -180,7 +179,7 @@ export async function fetchReleaseNotesForVersion(
     if (!provider.releaseByTagApiUrls) return undefined;
     const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version),privateAccess(source));
     const candidates = Array.isArray(payload) ? payload : [payload];
-    const matches=uniquePublishedReleases(candidates.filter(isRecord).filter(validReleaseFlags).map(raw=>({raw,release:provider.normalize(raw)})),item=>item.release)
+    const matches=publishedReleaseRows(candidates.filter(isRecord),raw=>provider.normalize(raw))
       .filter(item=>!isDraftRelease(item.raw)&&item.release.tag_name===version);
     return matches.length===1?matches[0].release.body??undefined:undefined;
   } catch {

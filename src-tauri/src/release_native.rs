@@ -47,7 +47,8 @@ fn digest(v:&Value)->Result<Option<String>,String>{
 }
 fn asset(v:&Value,links:bool)->Option<Asset>{
     let (sha256,integrity_invalid)=match digest(v){Ok(value)=>(value,None),Err(_)=>(None,Some(true))};
-    Some(Asset{name:field(v,"name")?,browser_download_url:if links{field(v,"direct_asset_url").or_else(||field(v,"url"))?}else{field(v,"browser_download_url")?},sha256,integrity_invalid,api_url:if links{None}else{field(v,"url")}})
+    if !v.is_object(){return None;}
+    Some(Asset{name:field(v,"name").unwrap_or_default(),browser_download_url:if links{field(v,"direct_asset_url").or_else(||field(v,"url")).unwrap_or_default()}else{field(v,"browser_download_url").unwrap_or_default()},sha256,integrity_invalid,api_url:if links{None}else{field(v,"url")}})
 }
 fn normalize(v:&Value)->Option<Release>{
     if !v.is_object()||["draft","prerelease"].iter().any(|key|!v[*key].is_null()&&!v[*key].is_boolean())||v["draft"].as_bool()==Some(true){return None;}
@@ -72,13 +73,20 @@ fn safe_url(asset:&Asset,scope:Option<&Scope>,private_github:bool)->Option<Strin
     Some(url.to_string())
 }
 fn safe_assets<'a>(release:&'a Release,scope:Option<&Scope>,private_github:bool)->Vec<(&'a Asset,String)>{
-    let candidates:Vec<_>=release.assets.iter().filter_map(|a|safe_url(a,scope,private_github).map(|u|(a,u))).collect();
-    let mut urls=HashMap::<&str,usize>::new();let mut browser=HashMap::<String,usize>::new();let mut names=HashMap::<String,usize>::new();
-    let browser_key=|a:&Asset|Url::parse(&a.browser_download_url).map(|u|u.to_string()).unwrap_or_else(|_|a.browser_download_url.clone());
-    for (a,u) in &candidates{*urls.entry(u).or_default()+=1;*browser.entry(browser_key(a)).or_default()+=1;*names.entry(a.name.to_lowercase()).or_default()+=1;}
-    // Count identities before excluding invalid integrity evidence.
-    candidates.iter().filter(|(a,u)|urls.get(u.as_str())==Some(&1)&&browser.get(&browser_key(a))==Some(&1)&&names.get(&a.name.to_lowercase())==Some(&1)&&
-        a.integrity_invalid!=Some(true)&&!a.name.trim().is_empty()&&a.name.len()<=1024&&!a.name.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'))).map(|(a,u)|(*a,u.clone())).collect()
+    if release.assets.len()>1000{return vec![];}
+    let mut urls=HashMap::<String,usize>::new();let mut browser=HashMap::<String,usize>::new();let mut names=HashMap::<String,usize>::new();
+    let mut candidates=Vec::new();
+    for a in &release.assets{
+        let name=(!a.name.trim().is_empty()).then(||a.name.to_lowercase());
+        let b=safe_url(a,None,false);
+        let u=safe_url(a,scope,private_github);
+        if let Some(name)=&name{*names.entry(name.clone()).or_default()+=1;}
+        if let Some(b)=&b{*browser.entry(b.clone()).or_default()+=1;}
+        if let Some(u)=&u{*urls.entry(u.clone()).or_default()+=1;}
+        if let (Some(name),Some(b),Some(u))=(name,b,u){candidates.push((a,name,b,u));}
+    }
+    candidates.into_iter().filter(|(a,n,b,u)|names.get(n)==Some(&1)&&browser.get(b)==Some(&1)&&urls.get(u)==Some(&1)&&
+        a.integrity_invalid!=Some(true)&&a.name.len()<=1024&&!a.name.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'))).map(|(a,_,_,u)|(a,u)).collect()
 }
 const ARCH:&[(&str,&[&str])]=&[("x86_64",&["x86_64","amd64","x64"]),("aarch64",&["aarch64","arm64","armv8"]),("x86",&["i386","i686","ia32","x86"]),("arm",&["armv7","armhf","arm"])];
 const OS:&[(&str,&[&str])]=&[("windows",&["windows","win32","win64","win"]),("linux",&["linux"]),("macos",&["macos","darwin","osx","mac"])];
@@ -211,7 +219,6 @@ fn select_policy(payload:&Value,source:&Value,os:&str,arch:&str,templates:bool)-
     let mut tags=HashMap::<String,usize>::new();
     let raw:Vec<&Value>=match payload.as_array(){Some(rows)=>rows.iter().collect(),None=>vec![payload]};
     for row in raw{
-        if ["draft","prerelease"].iter().any(|key|!row[*key].is_null()&&!row[*key].is_boolean()){continue;}
         if let Some(tag)=row["tag_name"].as_str().filter(|tag|valid_exact_tag(tag)){*tags.entry(tag.to_owned()).or_default()+=1;}
     }
     let channel=source["updateChannel"].as_str().unwrap_or("stable");

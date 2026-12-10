@@ -31,20 +31,19 @@ export function normalizeRelease(payload: unknown): Release {
   const rawAssets = value.assets;
   if (Array.isArray(rawAssets)) {
     for (const item of rawAssets) {
-      const assetName = stringField(item, "name");
-      const url = stringField(item, "browser_download_url");
-      if (assetName && url) {
-        const apiUrl=stringField(item,"url");
-        assets.push({ name: assetName, browser_download_url: url, ...publishedIntegrity(item as Record<string,unknown>), ...(apiUrl?{apiUrl}:{}) });
-      }
+      if(!isRecord(item))continue;
+      const assetName=stringField(item,"name")??"";
+      const url=stringField(item,"browser_download_url")??"";
+      const apiUrl=stringField(item,"url");
+      // Preserve partial identity so a malformed sibling cannot hide ambiguity.
+      assets.push({name:assetName,browser_download_url:url,...publishedIntegrity(item),...(apiUrl?{apiUrl}:{})});
     }
   } else if (isRecord(rawAssets) && Array.isArray(rawAssets.links)) {
     for (const link of rawAssets.links) {
-      const assetName = stringField(link, "name");
-      const url = stringField(link, "direct_asset_url") ?? stringField(link, "url");
-      if (assetName && url) {
-        assets.push({ name: assetName, browser_download_url: url, ...publishedIntegrity(link as Record<string,unknown>) });
-      }
+      if(!isRecord(link))continue;
+      const assetName=stringField(link,"name")??"";
+      const url=stringField(link,"direct_asset_url")??stringField(link,"url")??"";
+      assets.push({name:assetName,browser_download_url:url,...publishedIntegrity(link)});
     }
   }
 

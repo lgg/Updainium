@@ -15,21 +15,21 @@ export function publishedIntegrity(value:Record<string,unknown>):{sha256?:string
   return sha256===undefined?{}:{sha256};
 }
 
-/** Count identities before filtering unsafe evidence. An invalid sibling must
- * not make an otherwise ambiguous asset appear uniquely downloadable. */
+/** Count each available identity before excluding malformed rows. An asset
+ * missing one identity may still conflict with another by name or endpoint. */
 export function safeReleaseAssets(source:PrivateSource,assets:ReleaseAsset[]):ReleaseAsset[]{
-  const candidates=assets.flatMap(asset=>{
-    if(!asset||typeof asset!=="object"||typeof asset.name!=="string"||!asset.name.trim()||typeof asset.browser_download_url!=="string")return [];
-    const url=privateAssetUrl(source,asset);
-    return url?[{asset,url}]:[];
-  });
+  if(!Array.isArray(assets)||assets.length>1000)return [];
   const urls=new Map<string,number>(),browser=new Map<string,number>(),names=new Map<string,number>();
-  const browserKey=(asset:ReleaseAsset)=>{try{return new URL(asset.browser_download_url).href;}catch{return asset.browser_download_url;}};
-  for(const {asset,url} of candidates){
-    const b=browserKey(asset),n=asset.name.toLowerCase();
-    urls.set(url,(urls.get(url)??0)+1);browser.set(b,(browser.get(b)??0)+1);names.set(n,(names.get(n)??0)+1);
-  }
-  return candidates.filter(({asset,url})=>urls.get(url)===1&&browser.get(browserKey(asset))===1&&names.get(asset.name.toLowerCase())===1&&
+  const increment=(map:Map<string,number>,key:string|undefined)=>{if(key!==undefined)map.set(key,(map.get(key)??0)+1);};
+  const candidates=assets.flatMap(asset=>{
+    if(!asset||typeof asset!=="object")return [];
+    const name=typeof asset.name==="string"&&asset.name.trim()?asset.name.toLowerCase():undefined;
+    const browserUrl=typeof asset.browser_download_url==="string"&&asset.browser_download_url?privateAssetUrl({url:source.url},asset):undefined;
+    const url=privateAssetUrl(source,asset);
+    increment(names,name);increment(browser,browserUrl);increment(urls,url);
+    return name&&browserUrl&&url?[{asset,url,name,browserUrl}]:[];
+  });
+  return candidates.filter(({asset,url,name,browserUrl})=>urls.get(url)===1&&browser.get(browserUrl)===1&&names.get(name)===1&&
     asset.integrityInvalid!==true&&!publishedIntegrity({sha256:asset.sha256}).integrityInvalid&&
-    asset.name.length<=1024&&!/[\x00-\x1f\x7f-\x9f]/.test(asset.name)&&!/[\\/]/.test(asset.name)).map(({asset})=>asset);
+    new TextEncoder().encode(asset.name).length<=1024&&!/[\x00-\x1f\x7f-\x9f]/.test(asset.name)&&!/[\\/]/.test(asset.name)).map(({asset})=>asset);
 }

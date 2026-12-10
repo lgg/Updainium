@@ -27,3 +27,14 @@ test("private endpoint and canonical browser aliases remain independently unambi
  assert.deepEqual(safeReleaseAssets(privateSource,[first]),[first]);
  assert.deepEqual(safeReleaseAssets(privateSource,[first,second]),[]);
 });
+
+test("missing or unscoped sibling identities cannot hide duplicate names or endpoints",()=>{
+  assert.deepEqual(safeReleaseAssets(source,[binary,{name:"APP.EXE",browser_download_url:""}]),[]);
+  assert.deepEqual(safeReleaseAssets(source,[binary,{name:"",browser_download_url:binary.browser_download_url}]),[]);
+  assert.deepEqual(safeReleaseAssets(source,[binary,{name:"APP.EXE",browser_download_url:"http://example.com/other.exe"}]),[]);
+  const privateSource={...source,privateProvider:"github" as const};
+  const asset={...binary,apiUrl:"https://api.github.com/repos/a/b/releases/assets/1"};
+  assert.deepEqual(safeReleaseAssets(privateSource,[asset,{...binary,apiUrl:"https://api.github.com/repos/a/other/releases/assets/2"}]),[]);
+  assert.deepEqual(safeReleaseAssets(privateSource,[asset,{name:"other.exe",browser_download_url:"",apiUrl:asset.apiUrl}]),[]);
+  assert.deepEqual(safeReleaseAssets(source,Array.from({length:1001},(_,i)=>({...binary,name:i+".exe",browser_download_url:"https://example.com/"+i}))),[]);
+});

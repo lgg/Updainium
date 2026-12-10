@@ -10,7 +10,7 @@ import {safeReleaseAssets} from "./releaseAssetEvidence.ts";
 import { isReleaseBlocked } from "./versionComparison.ts";
 import { normalizedReleaseVersion, validReleasePreferences } from "./releasePolicy.ts";
 import { validReviewTag } from "./releaseReview.ts";
-import {uniquePublishedReleases,validReleaseFlags} from "./releaseIdentityEvidence.ts";
+import {publishedReleaseRows,validReleaseFlags} from "./releaseIdentityEvidence.ts";
 
 export type ProviderPage = { payload: unknown; hasNext: boolean | null; fetchedAt: number; cached: boolean };
 export type HistoryEntry = { release: Release; url?: string; assets: ReleaseAsset[] };
@@ -81,7 +81,7 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
   const pageSize = 20;
   const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));
   if (!Array.isArray(response.payload)) throw new Error("Provider returned an invalid release page.");
-  const releases=uniquePublishedReleases(response.payload.filter(record).filter(validReleaseFlags).map(raw=>({raw,release:provider.normalize(raw)})),item=>item.release);
+  const releases=publishedReleaseRows(response.payload.filter(record),raw=>provider.normalize(raw));
   const entries:HistoryEntry[]=releases.filter(item=>item.raw.draft!==true).map(({release})=>({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}));
   return {entries,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
     fetchedAt:response.fetchedAt,cached:response.cached};
