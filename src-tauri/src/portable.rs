@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 #[cfg(target_os="linux")]
 pub(crate) mod appimage;
+#[cfg(target_os="linux")]
+pub(crate) mod unix_archive;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -205,7 +207,11 @@ fn run_locked(input: serde_json::Value) -> Result<PortableState, String> {
 }
 
 #[cfg(target_os="linux")]
-fn run_locked(input:serde_json::Value)->Result<PortableState,String>{appimage::run(input)}
+fn run_locked(input:serde_json::Value)->Result<PortableState,String>{
+    let root=std::path::Path::new(input["directory"].as_str().ok_or("Missing directory.")?);
+    let archive=input["archive"].as_str().unwrap_or("").to_ascii_lowercase();
+    if root.join(unix_archive::MARKER).exists()||archive.ends_with(".zip")||archive.ends_with(".tar.gz"){unix_archive::run(input)}else{appimage::run(input)}
+}
 
 #[cfg(not(any(target_os = "windows",target_os="linux")))]
 fn run_locked(_: serde_json::Value) -> Result<PortableState, String> {
@@ -251,8 +257,9 @@ pub async fn portable_install(
         let cache = std::fs::canonicalize(app.path().app_cache_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         crate::check_regular_file(std::path::Path::new(&path))?;
         let archive = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-        let extension=if cfg!(target_os="linux"){"appimage"}else{"zip"};
-        if archive.parent()!=Some(cache.as_path()) || !archive.is_file() || archive.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case(extension)) {
+        let filename=archive.file_name().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase();
+        let supported=filename.ends_with(".zip")||cfg!(target_os="linux")&&(filename.ends_with(".appimage")||filename.ends_with(".tar.gz"));
+        if archive.parent()!=Some(cache.as_path()) || !archive.is_file() || !supported {
             return Err("Portable installation requires a supported downloaded package in the application cache.".into());
         }
         #[cfg(not(windows))]

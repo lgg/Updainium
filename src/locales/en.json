@@ -54,7 +54,11 @@
     "repairExactHint": "Requires the currently installed release and a published checksum. Missing package files may be restored; modified files are never silently overwritten.",
     "repairExactConfirm": "Repair version {version} from the verified release? The package must match its installed manifest. Changed user or package files will block replacement; move them aside only after reviewing them.",
     "retentionBudget": "Retained package storage target",
-    "retentionBudgetHint": "Applies at the next managed operation. The newest recovery version and unique or modified user files remain protected even when the target is exceeded. This preference is local to this device."
+    "retentionBudgetHint": "Applies at the next managed operation. The newest recovery version and unique or modified user files remain protected even when the target is exceeded. This preference is local to this device.",
+    "linuxManaged": "Managed portable package",
+    "packageFormat": "Package format",
+    "archiveExecutableRequired": "Enter the exact executable path relative to the extracted Linux archive.",
+    "archiveHint": "Use a compatible ZIP or ordinary USTAR TAR.GZ with an explicit executable path (include any wrapper directory). Links and special files are unsupported. Modified files in retired versions remain protected; data written inside a version directory is not automatically migrated."
   },
   "app": {
     "name": "Updainium",

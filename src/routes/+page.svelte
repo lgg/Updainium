@@ -1619,7 +1619,8 @@ const downloadStatusLabel = $derived(
         const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
-      const extensionInput = sourcePortable ? (platform?.os==="linux"?".appimage":".zip") : sourceExtension.trim();
+      const extensionInput = sourcePortable ? (platform?.os==="linux"&&[".appimage",".zip",".tar.gz"].includes(sourceExtension)?sourceExtension:platform?.os==="linux"?".appimage":".zip") : sourceExtension.trim();
+      if(sourcePortable&&platform?.os==="linux"&&extensionInput!==".appimage"&&!sourcePortableExecutable.trim())throw Error(t("portable.archiveExecutableRequired"));
       const extension = extensionInput
         ? extensionInput.startsWith(".")
           ? extensionInput
@@ -1661,7 +1662,7 @@ const downloadStatusLabel = $derived(
         installerDirectory: !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"?sourceInstallerDirectory.trim()||undefined:undefined,
         trackingOnly:!sourcePortable&&sourceTrackingOnly?true:undefined,
         portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
-        portableExecutable: sourcePortable&&platform?.os==="windows" ? sourcePortableExecutable.trim() || undefined : undefined,
+        portableExecutable: sourcePortable&&(platform?.os==="windows"||extensionInput!==".appimage") ? sourcePortableExecutable.trim() || undefined : undefined,
         launchArguments,
         launchEnvironment,
         assetExtension: extension || undefined,
@@ -3230,7 +3231,7 @@ const downloadStatusLabel = $derived(
                 <span class="visually-hidden">{t("portable.mode")}</span>
                 <select bind:value={sourcePortable} onchange={changeInstallMode}>
                   <option value={false}>{t("portable.installer")}</option>
-                  <option value={true}>{t(platform?.os==="linux"?"portable.appimage":"portable.zip")}</option>
+                  <option value={true}>{t(platform?.os==="linux"?"portable.linuxManaged":"portable.zip")}</option>
                 </select>
               </label>
             {/if}
@@ -3243,11 +3244,12 @@ const downloadStatusLabel = $derived(
                 <Button class="primary-button identify-button" variant="unelevated" type="button" onclick={choosePortableDirectory}>{t("portable.chooseFolder")}</Button>
                 <Button class="primary-button identify-button" variant="unelevated" type="button" onclick={useDefaultPortableDirectory} disabled={!sourceUrl.trim()}>{t("portable.useDefault")}</Button>
               </div>
-              {#if platform?.os==="windows"}<label class="add-field">
+              {#if platform?.os==="linux"}<label class="add-field"><span>{t("portable.packageFormat")}</span><select bind:value={sourceExtension}><option value=".appimage">AppImage</option><option value=".zip">ZIP</option><option value=".tar.gz">TAR.GZ</option></select></label>{/if}
+              {#if platform?.os==="windows"||platform?.os==="linux"&&sourceExtension!==".appimage"}<label class="add-field">
                 <span class="visually-hidden">{t("portable.executable")}</span>
                 <input bind:value={sourcePortableExecutable} placeholder={t("portable.executable")} />
               </label>{/if}
-              <p class="app-file-hint">{t(platform?.os==="linux"?"portable.appimageHint":"portable.hint")}</p>
+              <p class="app-file-hint">{t(platform?.os==="linux"?(sourceExtension===".appimage"?"portable.appimageHint":"portable.archiveHint"):"portable.hint")}</p>
             {:else}
             <div class:app-file-drag-over={appFileDragOver} class="identifier-field-row">
               <label class="add-field">

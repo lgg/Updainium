@@ -1,0 +1,284 @@
+//! Managed Linux ZIP/TAR.GZ packages with immutable version directories and recoverable selection.
+use super::{PortableState,RollbackSnapshot,validate_retention,validate_retention_budget};
+use serde::{Serialize,Deserialize};
+use serde_json::Value;
+use sha2::{Sha256,Digest};
+use std::{collections::{BTreeMap,HashSet},fs,io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt,DirBuilderExt},path::{Path,PathBuf},time::{Instant,Duration,SystemTime,UNIX_EPOCH}};
+pub(crate) const MARKER:&str=".updainium-archive.json";
+const STORE:&str=".updainium-archive-packages";
+const TREE:&str="tree.json";
+const MAX_BYTES:u64=8*1024*1024*1024;
+const MAX_ENTRIES:usize=100_000;
+const MAX_RECORD:u64=8*1024*1024;
+const MAX_PACKAGES:usize=64;
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+struct Package{digest:String,version:String,format:String,launch:String,tree_digest:String,bytes:u64}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Pending{package:Package,retention:u8,budget:u16}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Manifest{schema:u32,source_url:String,directory:String,current:Option<String>,packages:Vec<Package>,retired:Vec<Package>,pending:Option<Pending>}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+pub(crate) struct TreeEntry{pub path:String,pub directory:bool,pub bytes:u64,pub digest:Option<String>,pub executable:bool}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+struct Tree{schema:u32,launch:String,entries:Vec<TreeEntry>}
+fn digest(s:&[u8])->String{format!("{:x}",Sha256::digest(s))}
+fn valid_digest(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+fn valid_version(s:&str)->bool{!s.is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)}
+fn path_text(p:&Path)->Result<&str,String>{p.to_str().ok_or("Non-UTF-8 managed archive path.".into())}
+fn relative(s:&str)->Result<PathBuf,String>{
+    if s.is_empty()||s.len()>4096||s.contains('\\')||s.split('/').count()>128{return Err("Invalid archive-relative path.".into());}
+    let mut p=PathBuf::new();
+    for c in s.split('/'){if c.is_empty()||matches!(c,"."|"..")||c.to_ascii_lowercase().starts_with(".updainium-")||c.chars().any(char::is_control){return Err("Unsafe archive-relative path.".into());}p.push(c);}
+    Ok(p)
+}
+fn uid()->Result<u32,String>{fs::metadata("/proc/self").map(|m|m.uid()).map_err(|_|"Current user unavailable.".into())}
+fn owned_dir(path:&Path,dev:u64)->Result<(),String>{
+    let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !m.is_dir()||m.file_type().is_symlink()||m.uid()!=uid()?||m.dev()!=dev||m.mode()&0o022!=0{return Err("Unsafe, shared, linked or mounted package directory.".into());}
+    Ok(())
+}
+fn check(deadline:Instant)->Result<(),String>{if Instant::now()>=deadline{Err("Archive operation time budget exceeded.".into())}else{Ok(())}}
+fn read_bounded(path:&Path,limit:u64)->Result<Vec<u8>,String>{
+    let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !m.is_file()||m.file_type().is_symlink()||m.uid()!=uid()?||m.nlink()!=1||m.mode()&0o022!=0||m.len()>limit{return Err("Unsafe or oversized managed record.".into());}
+    let mut raw=vec![];crate::open_regular_file(path)?.take(limit+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len() as u64>limit{return Err("Managed record exceeds limit.".into());}Ok(raw)
+}
+fn write_atomic(path:&Path,raw:&[u8])->Result<(),String>{
+    if raw.len() as u64>MAX_RECORD{return Err("Managed record exceeds limit.".into());}
+    let parent=path.parent().ok_or("Missing record parent.")?;
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
+    let temp=parent.join(format!(".updainium-record-{}-{nonce}",std::process::id()));
+    let result=(||->Result<(),String>{
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
+        f.write_all(raw).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;drop(f);
+        fs::rename(&temp,path).map_err(|e|e.to_string())?;
+        fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
+    })();if result.is_err(){let _=fs::remove_file(temp);}result
+}
+fn validate_package(p:&Package)->bool{valid_digest(&p.digest)&&valid_digest(&p.tree_digest)&&valid_version(&p.version)&&matches!(p.format.as_str(),"zip"|"tar.gz")&&relative(&p.launch).is_ok()&&p.bytes<=MAX_BYTES}
+fn validate_manifest(m:&Manifest,root:&Path,url:&str)->Result<(),String>{
+    if m.schema!=1||m.source_url!=url||m.directory!=path_text(root)?||m.packages.len()+m.retired.len()>MAX_PACKAGES{return Err("Archive manifest ownership or schema mismatch.".into());}
+    let mut seen=HashSet::new();
+    if m.packages.iter().chain(&m.retired).any(|p|!validate_package(p)||!seen.insert(&p.digest))||m.current.as_ref().is_some_and(|d|!m.packages.iter().any(|p|&p.digest==d)){return Err("Invalid archive package records.".into());}
+    if let Some(p)=&m.pending{if !validate_package(&p.package)||!(1..=5).contains(&p.retention)||!(1..=128).contains(&p.budget){return Err("Invalid pending archive transaction.".into());}}
+    Ok(())
+}
+fn read_manifest(root:&Path,url:&str)->Result<Manifest,String>{
+    let raw=read_bounded(&root.join(MARKER),MAX_RECORD)?;
+    let m:Manifest=serde_json::from_slice(&raw).map_err(|_|"Invalid managed archive manifest.")?;validate_manifest(&m,root,url)?;Ok(m)
+}
+fn write_manifest(root:&Path,m:&Manifest)->Result<(),String>{validate_manifest(m,root,&m.source_url)?;write_atomic(&root.join(MARKER),&serde_json::to_vec(m).map_err(|e|e.to_string())?)}
+fn package_dir(store:&Path,digest:&str)->PathBuf{store.join(digest)}
+fn stage_dir(store:&Path,digest:&str)->PathBuf{store.join(format!(".stage-{digest}"))}
+fn inventory(root:&Path,deadline:Instant)->Result<Vec<TreeEntry>,String>{
+    let dev=fs::symlink_metadata(root).map_err(|e|e.to_string())?.dev();owned_dir(root,dev)?;let user=uid()?;
+    let mut stack=vec![root.to_path_buf()];let mut out=Vec::new();let mut bytes=0u64;
+    while let Some(dir)=stack.pop(){
+        check(deadline)?;owned_dir(&dir,dev)?;
+        for entry in fs::read_dir(&dir).map_err(|e|e.to_string())?{
+            check(deadline)?;if out.len()>=MAX_ENTRIES{return Err("Archive tree entry limit exceeded.".into());}
+            let entry=entry.map_err(|e|e.to_string())?;let path=entry.path();
+            let rel=path_text(path.strip_prefix(root).map_err(|_|"Invalid package path.")?)?.to_owned();relative(&rel)?;
+            let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+            if m.file_type().is_symlink()||m.uid()!=user||m.dev()!=dev||m.mode()&0o7022!=0{return Err("Package contains a link, unsafe mode, shared file or mount.".into());}
+            if m.is_dir(){stack.push(path);out.push(TreeEntry{path:rel,directory:true,bytes:0,digest:None,executable:false});}
+            else if m.is_file()&&m.nlink()==1{
+                if bytes.saturating_add(m.len())>MAX_BYTES{return Err("Archive hash budget exceeded.".into());}
+                let mut file=crate::open_regular_file(&path)?;let mut sha=Sha256::new();let mut buffer=[0u8;65536];let mut count=0u64;
+                loop{check(deadline)?;let n=file.read(&mut buffer).map_err(|e|e.to_string())?;if n==0{break;}count+=n as u64;bytes+=n as u64;if count>m.len()||bytes>MAX_BYTES{return Err("Package file changed.".into());}sha.update(&buffer[..n]);}
+                if count!=m.len()||file.metadata().map_err(|e|e.to_string())?.modified().ok()!=m.modified().ok(){return Err("Package file changed.".into());}
+                out.push(TreeEntry{path:rel,directory:false,bytes:count,digest:Some(format!("{:x}",sha.finalize())),executable:m.mode()&0o100!=0});
+            }else{return Err("Package contains a special file or hard link.".into());}
+        }
+    }
+    out.sort_by(|a,b|a.path.cmp(&b.path));Ok(out)
+}
+fn read_tree(dir:&Path,p:&Package)->Result<Tree,String>{
+    let dev=fs::symlink_metadata(dir).map_err(|e|e.to_string())?.dev();owned_dir(dir,dev)?;
+    let raw=read_bounded(&dir.join(TREE),MAX_RECORD)?;
+    if digest(&raw)!=p.tree_digest{return Err("Package ownership record changed.".into());}
+    let tree:Tree=serde_json::from_slice(&raw).map_err(|_|"Invalid archive tree record.")?;
+    if tree.schema!=1||tree.launch!=p.launch||tree.entries.len()>MAX_ENTRIES{return Err("Invalid archive tree identity.".into());}
+    let mut seen=HashSet::new();
+    for e in &tree.entries{if relative(&e.path).is_err()||!seen.insert(&e.path)||e.directory&&(e.bytes!=0||e.digest.is_some()||e.executable)||!e.directory&&!e.digest.as_deref().is_some_and(valid_digest){return Err("Invalid archive tree entry.".into());}}
+    let bytes=tree.entries.iter().try_fold(0u64,|sum,e|sum.checked_add(e.bytes)).ok_or("Package byte count overflow.")?;
+    if bytes!=p.bytes||!tree.entries.iter().any(|e|e.path==tree.launch&&!e.directory&&e.executable){return Err("Launch path or package byte count invalid.".into());}
+    Ok(tree)
+}
+fn verify(dir:&Path,p:&Package,deadline:Instant,exact:bool)->Result<Tree,String>{
+    let tree=read_tree(dir,p)?;
+    let actual=inventory(&dir.join("payload"),deadline)?;
+    let map:BTreeMap<_,_>=actual.iter().map(|e|(&e.path,e)).collect();
+    if (exact&&actual.len()!=tree.entries.len())||tree.entries.iter().any(|e|map.get(&e.path).copied()!=Some(e)){return Err("Package files are missing, modified or contain additional data.".into());}
+    Ok(tree)
+}
+fn launch_evidence(root:&Path,launch:&str)->Result<(),String>{
+    let path=root.join(relative(launch)?);let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+    if !m.is_file()||m.file_type().is_symlink()||m.mode()&0o100==0{return Err("Select an executable marked executable by the archive.".into());}
+    let mut file=crate::open_regular_file(&path)?;let mut header=[0u8;20];let n=file.read(&mut header).map_err(|e|e.to_string())?;
+    if n>=2&&&header[..2]==b"#!"{return Ok(());}
+    if n<20||&header[..4]!=b"\x7fELF"||header[5]!=1{return Err("Launch path is not a supported native ELF or executable script.".into());}
+    let machine=u16::from_le_bytes([header[18],header[19]]);
+    let supported=match std::env::consts::ARCH{"x86_64"=>header[4]==2&&machine==62,"aarch64"=>header[4]==2&&machine==183,"x86"=>header[4]==1&&machine==3,"arm"=>header[4]==1&&machine==40,_=>false};
+    if !supported{return Err("Archive executable architecture does not match this host.".into());}Ok(())
+}
+fn running(root:&Path)->Result<bool,String>{
+    let deadline=Instant::now()+Duration::from_secs(5);let mut unknown=false;let user=uid()?;
+    for (count,item) in fs::read_dir("/proc").map_err(|_|"Process inventory unavailable.")?.enumerate(){
+        if count>32768||Instant::now()>=deadline{return Err("Process inventory incomplete.".into());}
+        let Ok(item)=item else{unknown=true;continue;};let name=item.file_name();let Some(name)=name.to_str()else{continue;};
+        if name.parse::<u32>().is_err(){continue;}
+        let path=item.path();let Ok(m)=fs::metadata(&path)else{continue;};if m.uid()!=user{continue;}
+        for field in ["exe","cwd"]{match fs::read_link(path.join(field)){Ok(p) if p.starts_with(root)=>return Ok(true),Ok(_)=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),Err(_)=>unknown=true}}
+    }
+    if unknown{Err("Cannot verify all current-user process paths.".into())}else{Ok(false)}
+}
+fn prepare(store:&Path,archive:&Path,digest_value:&str,version:&str,format:&str,launch:&str,deadline:Instant)->Result<Package,String>{
+    let stage=stage_dir(store,digest_value);
+    fs::DirBuilder::new().mode(0o700).create(&stage).map_err(|_|"Archive staging already exists or could not be created; review the interrupted stage.")?;
+    let payload=stage.join("payload");
+    let result=(||->Result<Package,String>{
+        fs::create_dir(&payload).map_err(|e|e.to_string())?;
+        crate::archive::extract_unix_verified(archive,&payload,digest_value,format,&||check(deadline).map_err(|e|std::io::Error::new(std::io::ErrorKind::Interrupted,e))).map_err(|e|e.to_string())?;
+        launch_evidence(&payload,launch)?;
+        let entries=inventory(&payload,deadline)?;
+        let bytes=entries.iter().map(|e|e.bytes).sum::<u64>();
+        for e in &entries{fs::File::open(payload.join(relative(&e.path)?)).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;}
+        fs::File::open(&payload).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+        let tree=Tree{schema:1,launch:launch.into(),entries};
+        let raw=serde_json::to_vec(&tree).map_err(|e|e.to_string())?;
+        write_atomic(&stage.join(TREE),&raw)?;
+        Ok(Package{digest:digest_value.into(),version:version.into(),format:format.into(),launch:launch.into(),tree_digest:digest(&raw),bytes})
+    })();
+    if result.is_err(){let _=fs::remove_dir_all(&stage);}result
+}
+fn promote(m:&mut Manifest,p:Package,retention:u8,budget:u16){
+    m.packages.retain(|v|v.digest!=p.digest);m.retired.retain(|v|v.digest!=p.digest);m.current=Some(p.digest.clone());m.packages.insert(0,p);m.pending=None;
+    trim(m,retention,budget);
+}
+fn trim(m:&mut Manifest,retention:u8,budget:u16){
+    let mut count=0usize;let mut bytes=0u64;let mut keep=vec![];
+    for p in std::mem::take(&mut m.packages){
+        if m.current.as_ref()==Some(&p.digest){keep.push(p);continue;}
+        if count==0||count<retention as usize&&bytes.saturating_add(p.bytes)<=(budget as u64)*1024*1024*1024{count+=1;bytes+=p.bytes;keep.push(p);}else{m.retired.push(p);}
+    }
+    m.packages=keep;
+}
+fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
+    let Some(p)=m.pending.clone()else{return Ok(());};
+    let stage=stage_dir(store,&p.package.digest);let target=package_dir(store,&p.package.digest);
+    let staged=fs::symlink_metadata(&stage).is_ok();let promoted=fs::symlink_metadata(&target).is_ok();
+    if staged==promoted{return Err("Archive transaction has missing or ambiguous trees; original selection retained.".into());}
+    if staged{
+        verify(&stage,&p.package,deadline,true)?;
+        fs::rename(&stage,&target).map_err(|e|e.to_string())?;
+        fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+    }
+    verify(&target,&p.package,deadline,true)?;
+    launch_evidence(&target.join("payload"),&p.package.launch)?;
+    promote(m,p.package,p.retention,p.budget);write_manifest(root,m)
+}
+fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
+    for p in m.retired.clone().into_iter().take(2){
+        if Instant::now()>=deadline{break;}
+        let dir=package_dir(store,&p.digest);
+        match fs::symlink_metadata(&dir){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Ok(_) if running(&dir)==Ok(false)&&verify(&dir,&p,deadline,true).is_ok()=>{
+                let Ok(items)=fs::read_dir(&dir).and_then(|v|v.collect::<Result<Vec<_>,_>>())else{continue;};
+                if items.len()!=2||items.iter().any(|e|!matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){continue;}
+                if fs::remove_dir_all(&dir).is_err(){continue;}
+            },
+            _=>continue,
+        }
+        m.retired.retain(|v|v.digest!=p.digest);
+    }
+    write_manifest(root,m)
+}
+fn empty()->PortableState{PortableState{version:None,executable:None,rollback:false,snapshots:vec![],is_self:None,running:None,process_ids:vec![],cleanup_pending:None}}
+fn state(store:&Path,m:&Manifest)->PortableState{
+    let mut s=empty();
+    let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d));
+    s.version=current.map(|p|p.version.clone());
+    s.executable=current.and_then(|p|relative(&p.launch).ok().map(|rel|package_dir(store,&p.digest).join("payload").join(rel))).filter(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink())).map(|p|p.to_string_lossy().into_owned());
+    s.snapshots=m.packages.iter().filter(|p|m.current.as_ref()!=Some(&p.digest)).map(|p|RollbackSnapshot{id:p.digest.clone(),version:p.version.clone()}).collect();s.rollback=!s.snapshots.is_empty();s.cleanup_pending=Some(m.retired.len());s
+}
+pub(super) fn run(input:Value)->Result<PortableState,String>{
+    let field=|key:&str|input.get(key).and_then(Value::as_str).ok_or("Missing archive operation field.");
+    let op=field("operation")?;let url=field("sourceUrl")?;
+    let root=super::appimage::directory(field("directory")?,op=="install")?;
+    if !root.exists(){return if op=="status"{Ok(empty())}else{Err("Managed archive directory unavailable.".into())};}
+    let store=root.join(STORE);
+    if !root.join(MARKER).exists(){
+        if fs::read_dir(&root).map_err(|e|e.to_string())?.next().is_some(){return Err("Non-empty directory is not owned by managed archives.".into());}
+        if op=="status"{return Ok(empty());}
+        if op!="install"{return Err("No managed archive installed.".into());}
+        write_manifest(&root,&Manifest{schema:1,source_url:url.into(),directory:path_text(&root)?.into(),current:None,packages:vec![],retired:vec![],pending:None})?;
+    }
+    let mut m=read_manifest(&root,url)?;
+    if !store.exists(){if op!="install"&&(!m.packages.is_empty()||m.pending.is_some()){return Err("Archive store is missing.".into());}fs::DirBuilder::new().mode(0o700).create(&store).map_err(|e|e.to_string())?;}
+    owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
+    let lock_path=store.join("lock");if lock_path.exists(){read_bounded(&lock_path,4096)?;}
+    let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path).map_err(|e|e.to_string())?;
+    lock.try_lock().map_err(|_|"Managed archive operation is active.")?;
+    m=read_manifest(&root,url)?;let deadline=Instant::now()+Duration::from_secs(180);
+    recover(&root,&store,&mut m,deadline)?;
+    if matches!(op,"status"|"open-folder"){return Ok(state(&store,&m));}
+    let current=m.current.as_ref().and_then(|d|m.packages.iter().find(|p|&p.digest==d)).cloned();
+    if op=="launch"{
+        let p=current.ok_or("No managed archive installed.")?;let dir=package_dir(&store,&p.digest);
+        verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
+        let mut s=state(&store,&m);s.running=Some(running(&dir)?);return Ok(s);
+    }
+    if !matches!(op,"install"|"rollback"|"uninstall"){return Err("Unsupported managed archive operation.".into());}
+    if let Some(p)=&current{if running(&package_dir(&store,&p.digest))?{return Err("Close the managed application before changing its version.".into());}}
+    let retention=validate_retention(input.get("retention").and_then(Value::as_u64).map(|v|u8::try_from(v).unwrap_or(0)))?;
+    let budget=validate_retention_budget(input.get("retentionBudgetGiB").and_then(Value::as_u64).map(|v|u16::try_from(v).unwrap_or(0)))?;
+    cleanup(&root,&store,&mut m,deadline)?;
+    if op=="install"{
+        let archive=Path::new(field("archive")?);let name=path_text(archive)?.to_ascii_lowercase();
+        let format=if name.ends_with(".zip"){"zip"}else if name.ends_with(".tar.gz"){"tar.gz"}else{return Err("Unsupported archive format.".into());};
+        let digest_value=field("sha256")?.to_ascii_lowercase();let version=field("version")?;let launch=field("executable")?;
+        if !valid_digest(&digest_value)||!valid_version(version)||relative(launch).is_err(){return Err("Invalid managed archive release or executable.".into());}
+        let existing=m.packages.iter().chain(&m.retired).find(|p|p.digest==digest_value).cloned();
+        if input.get("repair").and_then(Value::as_bool)==Some(true)&&!current.as_ref().is_some_and(|p|p.digest==digest_value&&p.version==version){return Err("Repair requires the exact installed archive release.".into());}
+        if let Some(mut p)=existing{
+            if p.launch!=launch||p.format!=format{return Err("Existing archive launch identity changed.".into());}
+            let dir=package_dir(&store,&p.digest);
+            verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
+            p.version=version.into();promote(&mut m,p,retention,budget);write_manifest(&root,&m)?;
+        }else{
+            if m.packages.len()+m.retired.len()>=MAX_PACKAGES{return Err("Retired packages need review before another update.".into());}
+            if fs::symlink_metadata(package_dir(&store,&digest_value)).is_ok(){return Err("Unrecognized package directory; no overwrite allowed.".into());}
+            let p=prepare(&store,archive,&digest_value,version,format,launch,deadline)?;
+            m.pending=Some(Pending{package:p,retention,budget});write_manifest(&root,&m)?;
+            recover(&root,&store,&mut m,deadline)?;
+        }
+    }else if op=="rollback"{
+        let requested=input.get("snapshotId").and_then(Value::as_str).unwrap_or("previous");
+        let p=m.packages.iter().find(|p|m.current.as_ref()!=Some(&p.digest)&&(requested=="previous"||requested==p.digest)).cloned().ok_or("Requested archive rollback unavailable.")?;
+        let dir=package_dir(&store,&p.digest);verify(&dir,&p,deadline,false)?;launch_evidence(&dir.join("payload"),&p.launch)?;
+        promote(&mut m,p,retention,budget);write_manifest(&root,&m)?;
+    }else{if m.current.is_none(){return Err("No managed archive installed.".into());}m.current=None;trim(&mut m,retention,budget);write_manifest(&root,&m)?;}
+    cleanup(&root,&store,&mut m,deadline)?;
+    Ok(state(&store,&m))
+}
+pub(crate) struct StoragePackage{pub path:PathBuf,pub active:bool,pub entries:Vec<TreeEntry>}
+pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}
+pub(crate) fn storage_info(raw:&str,url:&str)->Result<StorageInfo,String>{
+    let root=super::appimage::directory(raw,false)?;let m=read_manifest(&root,url)?;
+    if m.pending.is_some(){return Err("Archive transaction requires recovery.".into());}
+    let store=root.join(STORE);owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
+    let mut packages=vec![];
+    for p in m.packages.iter().chain(&m.retired){let path=package_dir(&store,&p.digest);let tree=read_tree(&path,p)?;packages.push(StoragePackage{path,active:m.current.as_ref()==Some(&p.digest),entries:tree.entries});}
+    Ok(StorageInfo{root,store,packages})
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn p(c:&str,bytes:u64)->Package{Package{digest:c.repeat(64),version:c.into(),format:"zip".into(),launch:"app".into(),tree_digest:"a".repeat(64),bytes}}
+    #[test]fn retention_keeps_newest_rollback_even_over_budget(){let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:"/home/user/app".into(),current:None,packages:vec![],retired:vec![],pending:None};promote(&mut m,p("a",2<<30),2,1);promote(&mut m,p("b",2<<30),2,1);promote(&mut m,p("c",2<<30),2,1);assert_eq!(m.packages.len(),2);assert_eq!(m.retired[0].digest,"a".repeat(64));}
+    #[test]fn launch_path_rejects_escape_and_internal_state(){for s in ["../app","/app","a//b","a/../b","a\\b",".updainium-archive.json"]{assert!(relative(s).is_err());}assert!(relative("wrapper/app").is_ok());}
+}

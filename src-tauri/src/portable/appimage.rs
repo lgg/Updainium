@@ -39,7 +39,7 @@ fn home()->Result<PathBuf,String>{
     if !best.is_some_and(|(_,kind)|matches!(kind,"ext2"|"ext3"|"ext4"|"xfs"|"btrfs"|"f2fs"|"zfs")){return Err("Only supported local home filesystems are eligible for managed AppImages.".into());}
     Ok(home)
 }
-fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
+pub(super) fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
     let root=PathBuf::from(raw);
     if !root.is_absolute()||root.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Invalid AppImage directory.".into());}
     let home=home()?;
@@ -51,7 +51,7 @@ fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
         if !matches!(part,Component::Normal(_)){return Err("Invalid directory component.".into());}
         let name=part.as_os_str().to_string_lossy();
         if name.starts_with(".updainium-"){return Err("Reserved managed package directory.".into());}
-        if path.join(MARKER).exists(){return Err("Choose a directory outside an existing managed AppImage.".into());}
+        if path.join(MARKER).exists()||path.join(super::unix_archive::MARKER).exists(){return Err("Choose a directory outside an existing managed application.".into());}
         path.push(part.as_os_str());
         match fs::symlink_metadata(&path){
             Ok(_)=>safe_owned_directory(&path,uid,dev)?,
@@ -65,7 +65,7 @@ fn directory(raw:&str,create:bool)->Result<PathBuf,String>{
 }
 pub(super) fn validate_root(raw:&str)->Result<String,String>{
     let root=directory(raw,false)?;
-    if !root.is_dir()||root.join(MARKER).exists(){return Err("Choose an existing application root outside managed apps.".into());}
+    if !root.is_dir()||root.join(MARKER).exists()||root.join(super::unix_archive::MARKER).exists(){return Err("Choose an existing application root outside managed apps.".into());}
     Ok(path_text(&root)?.into())
 }
 fn empty_state()->PortableState{PortableState{version:None,executable:None,rollback:false,snapshots:vec![],is_self:None,running:None,process_ids:vec![],cleanup_pending:None}}
