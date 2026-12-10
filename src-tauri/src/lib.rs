@@ -1266,7 +1266,7 @@ async fn download_release_asset_resilient(
             ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref())?;
             #[cfg(unix)]
             if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
-            if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name); }
+            if let Some(previous_path) = previous_path.as_deref() { cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref()); }
             if let Some(source_id) = source_id.as_deref() { cleanup_previous_installers_for_source(&directory,&safe_name,source_id); }
             return Ok(asset);
         }
@@ -1543,7 +1543,7 @@ async fn download_release_asset_resilient(
         }
 
         if let Some(previous_path) = previous_path.as_deref() {
-            cleanup_previous_installer_path(&directory, previous_path, &safe_name);
+            cleanup_previous_installer_path(&directory, previous_path, &safe_name,source_id.as_deref());
         }
         if let Some(source_id) = source_id.as_deref() {
             cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
@@ -1630,18 +1630,18 @@ struct RemovedInstaller {
 }
 
 fn remove_cached_installer(directory: &Path, file_name: &str) -> RemovedInstaller {
+    if !storage::owned_cache_name(file_name){return RemovedInstaller{installer:false,bytes:0};}
     let installer_path = directory.join(file_name);
     let installer_size = file_size(&installer_path);
-    let installer = fs::remove_file(&installer_path).is_ok();
+    let installer = check_regular_file(&installer_path).is_ok()&&fs::remove_file(&installer_path).is_ok();
     let mut bytes = if installer { installer_size } else { 0 };
 
     for sidecar in [
         partial_path(directory,file_name),
-        directory.join(file_name).with_extension("download"),
         meta_path_for(directory, file_name),
     ] {
         let size = file_size(&sidecar);
-        if fs::remove_file(&sidecar).is_ok() {
+        if check_regular_file(&sidecar).is_ok()&&fs::remove_file(&sidecar).is_ok() {
             bytes += size;
         }
     }
@@ -1653,12 +1653,14 @@ fn cleanup_previous_installer_path(
     directory: &Path,
     previous_path: &str,
     current_name: &str,
+    source_id:Option<&str>,
 ) -> u64 {
+    let Some(source_id)=source_id.filter(|id|crate::external::valid_id(id))else{return 0;};
     let previous = Path::new(previous_path);
     let Some(file_name) = previous.file_name().and_then(|name| name.to_str()) else {
         return 0;
     };
-    if file_name == current_name {
+    if file_name == current_name||!storage::owned_cache_name(file_name) {
         return 0;
     }
     let Some(parent) = previous.parent() else {
@@ -1668,7 +1670,7 @@ fn cleanup_previous_installer_path(
         (Ok(parent), Ok(directory)) => parent == directory,
         _ => false,
     };
-    if !parent_is_cache {
+    if !parent_is_cache||load_download_meta(directory,file_name).and_then(|m|m.source_id).as_deref()!=Some(source_id) {
         return 0;
     }
     remove_cached_installer(directory, file_name).bytes
@@ -1686,12 +1688,12 @@ fn cleanup_previous_installers_for_source(
         return 0;
     };
     let mut freed_bytes = 0;
-    for entry in entries.flatten() {
+    for entry in entries.take(100_000).flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(file_name) = name.strip_suffix(".meta") else {
             continue;
         };
-        if file_name == current_name {
+        if file_name == current_name||!storage::owned_cache_name(file_name) {
             continue;
         }
         let Some(meta) = load_download_meta(directory,file_name) else {
@@ -1945,20 +1947,27 @@ mod tests {
     #[test]
     fn removes_the_previous_installer_of_the_same_source() {
         let directory = temporary_cache_directory("cache-source");
-        fs::write(directory.join("app-1.msi"), b"old").unwrap();
-        write_download_meta(&directory, "app-1.msi", "source-1");
-        fs::write(directory.join("app-2.msi"), b"new").unwrap();
-        write_download_meta(&directory, "app-2.msi", "source-1");
-        fs::write(directory.join("other.msi"), b"other").unwrap();
-        write_download_meta(&directory, "other.msi", "source-2");
+        let old=verified_cache_name("https://example.com/1","app.msi","unverified",Some("source-1")).unwrap();
+        let current=verified_cache_name("https://example.com/2","app.msi","unverified",Some("source-1")).unwrap();
+        let other=verified_cache_name("https://example.com/3","app.msi","unverified",Some("source-2")).unwrap();
+        fs::write(directory.join(&old), b"old").unwrap();
+        write_download_meta(&directory, &old, "source-1");
+        fs::write(directory.join(&current), b"new").unwrap();
+        write_download_meta(&directory, &current, "source-1");
+        fs::write(directory.join(&other), b"other").unwrap();
+        write_download_meta(&directory, &other, "source-2");
 
-        let freed = cleanup_previous_installers_for_source(&directory, "app-2.msi", "source-1");
+        assert_eq!(cleanup_previous_installer_path(&directory,directory.join(&other).to_str().unwrap(),&current,Some("source-1")),0);
+        fs::write(directory.join("unrelated.txt"),b"keep").unwrap();
+        write_download_meta(&directory,"unrelated.txt","source-1");
+        let freed = cleanup_previous_installers_for_source(&directory, &current, "source-1");
 
         assert!(freed >= 3);
-        assert!(!directory.join("app-1.msi").exists());
-        assert!(!directory.join("app-1.msi.meta").exists());
-        assert!(directory.join("app-2.msi").exists());
-        assert!(directory.join("other.msi").exists());
+        assert!(!directory.join(&old).exists());
+        assert!(!directory.join(format!("{old}.meta")).exists());
+        assert!(directory.join(&current).exists());
+        assert!(directory.join(&other).exists());
+        assert!(directory.join("unrelated.txt").exists());
 
         let _ = fs::remove_dir_all(&directory);
     }
@@ -1973,7 +1982,7 @@ mod tests {
         fs::write(&outside, b"keep").unwrap();
 
         let freed =
-            cleanup_previous_installer_path(&directory, outside.to_str().unwrap(), "app.msi");
+            cleanup_previous_installer_path(&directory, outside.to_str().unwrap(), "app.msi",Some("source-1"));
 
         assert_eq!(freed, 0);
         assert!(outside.exists());

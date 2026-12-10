@@ -2,6 +2,7 @@
 use serde_json::Value;
 use std::path::Path;
 pub(crate) fn allowed(row:&Value)->bool{
+    if !row.is_object()||(!row["trackingOnly"].is_null()&&!row["trackingOnly"].is_boolean()){return false;}
     match row.get("updateAuthority"){
         None|Some(Value::Null)=>true,
         Some(Value::String(value)) if value=="manager"=>row["packageIdentity"].is_object()&&row["trackingOnly"].as_bool()!=Some(true),
@@ -42,7 +43,7 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
 }
 pub(crate) fn managed(config:&Path,id:&str,url:&str,directory:&str)->Result<(),String>{
     let row=source(config,id)?;
-    if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){return Err("Managed catalog binding changed.".into());}
+    if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||directory.trim().is_empty()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){return Err("Managed catalog binding changed.".into());}
     Ok(())
 }
 #[cfg(test)]
@@ -62,6 +63,8 @@ mod tests{
     }
     #[test]fn authority_never_creates_a_route(){
         assert!(allowed(&json!({})));
+        assert!(!allowed(&json!(null)));
+        assert!(!allowed(&json!({"trackingOnly":"true"})));
         for value in ["vendor","manual","os","store","launcher","unknown","manager","updainium","unexpected"]{assert!(!allowed(&json!({"updateAuthority":value})));}
         assert!(allowed(&json!({"updateAuthority":"manager","packageIdentity":{"manager":"winget"}})));
         assert!(!allowed(&json!({"updateAuthority":"vendor","packageIdentity":{"manager":"winget"}})));

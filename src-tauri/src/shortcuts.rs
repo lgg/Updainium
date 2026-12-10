@@ -118,7 +118,8 @@ fn source_at(config:&Path,id:&str,url:&str)->Result<Value,String>{
     if !crate::external::valid_id(id){return Err("Invalid tracked application ID.".into());}
     let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
     let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-    let mut matches=value["sources"].as_array().ok_or("Invalid catalog.")?.iter().filter(|s|s["id"].as_str()==Some(id));
+    if value["version"]!=1{return Err("Unsupported catalog schema.".into());}
+    let mut matches=value["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?.iter().filter(|s|s["id"].as_str()==Some(id));
     let row=matches.next().filter(|s|s["url"].as_str()==Some(url)).ok_or("Tracked source changed or is unavailable.")?;
     if matches.next().is_some(){return Err("Duplicate tracked source ID.".into());}Ok(row.clone())
 }

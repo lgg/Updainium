@@ -101,11 +101,13 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> { fs::rename(from, to) }
 
 fn read_settings_bytes(directory: &Path) -> Result<Option<Vec<u8>>, String> {
-    let file = match fs::File::open(directory.join("settings.json")) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Cannot read settings: {e}")),
-    };
+    let path=directory.join("settings.json");
+    match fs::symlink_metadata(&path){
+        Ok(_)=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(format!("Cannot inspect settings: {e}")),
+    }
+    let file=crate::open_regular_file(&path).map_err(|e|format!("Cannot read settings: {e}"))?;
     let mut bytes = Vec::new();
     file.take(MAX_SETTINGS + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_SETTINGS { return Err("Settings exceed the size limit.".into()); }
@@ -143,6 +145,12 @@ pub fn write_settings_atomic(directory: &Path, content: &str) -> Result<(), Stri
     let value: Value = serde_json::from_str(content).map_err(|_| "Invalid settings JSON.")?;
     if value["version"] != 1 || !value["sources"].is_array() { return Err("Invalid settings schema.".into()); }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let path=directory.join("settings.json");
+    match fs::symlink_metadata(&path){
+        Ok(_)=>crate::check_regular_file(&path)?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(format!("Cannot inspect settings: {e}")),
+    }
     let _shortcut_guard=crate::shortcuts::guard_catalog_write(directory,&value)?;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
