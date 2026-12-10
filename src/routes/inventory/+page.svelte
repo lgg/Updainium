@@ -2,9 +2,11 @@
   import {onMount} from "svelte";
   import {invoke} from "@tauri-apps/api/core";
   import {confirm} from "@tauri-apps/plugin-dialog";
-  import {getSetting,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
+  import {getSetting,getSettings,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
   import {t} from "#lib/i18n";
   import StoreInventory from "#lib/StoreInventory.svelte";
+  import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import {trackedAssociation} from "#lib/inventoryPackages";
   import NativeInventoryPreview from "#lib/NativeInventoryPreview.svelte";
   import {parseLocalInventory,importObservations,classifyEntries,forgetEntries,originOf,authorityOf,detectedOrigin,originChoices,authorityChoices,originName,type InventoryCandidate,type LocalInventory,type Origin,type Authority} from "#lib/localInventory";
   let inventory=$state<LocalInventory>({version:1,entries:[]}),ready=$state(false),busy=$state(false),error=$state(""),platform=$state(""),query=$state(""),originFilter=$state(""),authorityFilter=$state(""),page=$state(1);
@@ -37,6 +39,7 @@
   {#if ready}
     <section class="discovery">
       {#if platform==="windows"||platform==="macos"||platform==="linux"}<details><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
+      <details><summary>{t("localInventory.managerTitle")}</summary><ManagerDiscovery onObserve={add}/></details>
       <details><summary>{t("storeInventory.title")}</summary><StoreInventory onImport={add}/></details>
     </section>
     <section class="catalog">
@@ -55,9 +58,10 @@
       {/if}
       {#if !filtered.length}<p>{t("localInventory.empty")}</p>{/if}
       {#each filtered.slice((page-1)*50,page*50) as row (row.id)}
+        {@const association=trackedAssociation(row,getSettings().sources)}
         <article class="entry">
           <input type="checkbox" aria-label={t("localInventory.select",{name:row.name})} checked={selection.has(row.id)} disabled={busy||(!selection.has(row.id)&&selection.size>=100)} onchange={()=>toggle(row.id)}/>
-          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if row.path}<small>{row.path}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}</div>
+          <div class="entry-content"><strong>{row.name}</strong><small>{row.adapter} · {row.nativeId} · {row.scope}</small>{#if association.kind!=="none"}<small>{t(association.kind==="exact"?"localInventory.trackedAssociation":"localInventory.conflictingAssociation")}</small>{/if}{#if row.path}<small>{row.path}</small>{/if}{#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}<small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})}</small><div class="metadata"><span>{t("localInventory.origin")}: {originLabel(originOf(row))} ({t(row.originOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span><span>{t("localInventory.authority")}: {t("localInventory.authorities."+authorityOf(row))} ({t(row.authorityOverride!==undefined?"localInventory.assigned":"localInventory.detected")})</span></div>{#if row.originOverride!==undefined}<small>{t("localInventory.evidence",{origin:originLabel(detectedOrigin(row))})}</small>{/if}</div>
         </article>
       {/each}
       {#if filtered.length>50}<div class="actions"><button type="button" disabled={page<=1} onclick={()=>page--} aria-label={t("storeInventory.previous")}>←</button><span>{page} / {Math.ceil(filtered.length/50)}</span><button type="button" disabled={page*50>=filtered.length} onclick={()=>page++} aria-label={t("storeInventory.next")}>→</button></div>{/if}

@@ -2,11 +2,13 @@
   import { onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n";
+  import {packageObservations} from "./inventoryPackages.ts";
+  import type {InventoryCandidate} from "./localInventory.ts";
   import { getSettings, setSetting } from "./settings.svelte";
   import { enabledManagerIds, managerEnabled, nativeMigrationBinding } from "./packageIdentity";
   type Manager={id:string;platform:string;platformSupported:boolean;executableFound:boolean;executableName?:string;capabilities:string[];operations:Record<string,string[]>};
   import { identityFromRow,packageIdentityKey,packageUrlKey,uniqueInventoryIdentities,toggleInventorySelection,type PackageIdentity,type NativeQueryResult } from "./packageIdentity";
-  let {onImport,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
+  let {onImport,onObserve,existing=[],configure=false,single=false}:{onImport?:(items:PackageIdentity[])=>Promise<void>;onObserve?:(items:InventoryCandidate[])=>Promise<void>;existing?:string[];configure?:boolean;single?:boolean}=$props();
   const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers));
   async function toggle(id:string,checked:boolean){
     if(busy)return;busy=true;error="";
@@ -19,13 +21,17 @@
   let resultPage=$state(1);
   const pageSize=100;
   const visibleRows=$derived((result?.packages??[]).slice((resultPage-1)*pageSize,resultPage*pageSize));
-  const importable=$derived(result?uniqueInventoryIdentities(result):[]);
+  const importable=$derived(result&&(!onObserve||!result.truncated)?uniqueInventoryIdentities(result):[]);
   const importableKeys=$derived(new Set(importable.map(packageIdentityKey)));
   const existingKeys=$derived(new Set(existing.map(url=>{try{return packageUrlKey(url);}catch{return url;}})));
   async function importSelected(){
-    if(!onImport||busy||!selectedKeys.length||(single&&selectedKeys.length!==1))return;
+    if((!onImport&&!onObserve)||busy||!selectedKeys.length||(single&&selectedKeys.length!==1))return;
     busy=true;error="";
-    try{await onImport(importable.filter(row=>selectedKeys.includes(packageIdentityKey(row))&&!existingKeys.has(packageIdentityKey(row))));selectedKeys=[];}
+    try{
+      if(onObserve&&result&&kind==="installed")await onObserve(packageObservations(result).filter(row=>selectedKeys.includes(row.nativeId)));
+      else if(onImport)await onImport(importable.filter(row=>selectedKeys.includes(packageIdentityKey(row))&&!existingKeys.has(packageIdentityKey(row))));
+      selectedKeys=[];
+    }
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   let managers=$state<Manager[]>([]);
@@ -94,11 +100,11 @@
       <div class="rows" role="region" aria-label={t("nativeManagers.results")}>
         {#each visibleRows as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if onImport && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if (onImport||onObserve) && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))||!!onObserve&&selectedKeys.length>=100&&!selectedKeys.includes(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
         {/each}
       </div>
-      {#if onImport && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
-      {#if onImport}<p>{t("nativeManagers.importHint")}</p>{/if}
+      {#if (onImport||onObserve) && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{onObserve?t("localInventory.importCount",{count:selectedKeys.length}):single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
+      {#if onObserve}<p>{t("localInventory.managerHint")}</p>{:else if onImport}<p>{t("nativeManagers.importHint")}</p>{/if}
     {/if}
   {/if}
 </div>

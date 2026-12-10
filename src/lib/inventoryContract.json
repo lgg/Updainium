@@ -6,6 +6,7 @@
     "macos-bundle": "unknown",
     "macos-system": "os",
     "linux-desktop": "unknown",
+    "native-package": "unknown",
     "steam": "steam",
     "epic": "epic"
   },
