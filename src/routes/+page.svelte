@@ -17,6 +17,9 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
   import { selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
   import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
+  import LibraryFilterSheet from "#lib/LibraryFilterSheet.svelte";
+  import LibraryActionsSheet from "#lib/LibraryActionsSheet.svelte";
+  import NativePackagePanel from "#lib/NativePackagePanel.svelte";
   import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
   import {parseResumeSessions, type ResumeSession} from "#lib/resumeSessions";
   import {observeNativePackage} from "#lib/nativeObservation";
@@ -25,7 +28,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
-  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, nativeOptionSupported, managerEnabled, installedPackageVersion, nativeUpdateManagers, nativeActionSupported, nativeArchitectures, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeArchitecture, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, managerEnabled, installedPackageVersion, nativeUpdateManagers, nativeActionSupported, validNativeOptions, nativeInstallAllowed, nativeMutationReady, nativeVersionState, nativeVersionBlocked, type NativeOptions, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
   import ReleaseHistory from "#lib/ReleaseHistory.svelte";
   import ExistingLink from "#lib/ExistingLink.svelte";
   import PortableAdoption from "#lib/PortableAdoption.svelte";
@@ -257,6 +260,14 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let selectionMode = $state(false);
   let selectedAppIds = $state<Set<string>>(new Set());
   let showActionsSheet = $state(false);
+  let batchBusy=$state(false);
+  async function runSelectedBatch(action:()=>Promise<void>):Promise<void>{
+    if(batchBusy||anyOperationInFlight()||scheduledCheckRunning)return;
+    batchBusy=true;
+    try{await action();}
+    catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{batchBusy=false;}
+  }
 
   let removeConfirmOpen = $state(false);
   let removeConfirmTitle = $state(t("dialogs.confirm"));
@@ -3191,26 +3202,14 @@ const downloadStatusLabel = $derived(
         <section class="app-detail" aria-labelledby="native-detail-title">
           <div class="detail-identity"><button class="back-button" type="button" onclick={()=>selectedSourceId=null}>{t("dialogs.backToApps")}</button><div class="detail-name"><h1 id="native-detail-title">{selectedSource.packageIdentity.id}</h1><span>{selectedSource.packageIdentity.manager} · {selectedSource.packageIdentity.source} · {selectedSource.packageIdentity.scope}</span></div></div>
           <section class="detail-card">
-            <h2>{t("nativeManagers.installedVersion")}</h2>
-            <p>{installedVersions[selectedSource.id]??t(installedVersions[selectedSource.id]===null?"sourceStatus.notInstalled":"nativeManagers.unknownInstalled")}</p>
-            {#if selectedSource.error}<p role="alert">{selectedSource.error}</p>{/if}
-            <p>{t("nativeManagers.noReleaseAsset")}</p>
-            {#if !nativeEnabled}<p role="status">{t("nativeManagers.disabled")}</p>{/if}
-            {#if nativeOptionSupported(selectedSource.packageIdentity,"architecture")}<label>{t("nativeManagers.architecture")}<select disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.architecture??"auto"} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,architecture:event.currentTarget.value as NativeArchitecture})}>{#each nativeArchitectures as architecture}<option value={architecture}>{architecture}</option>{/each}</select></label><label><input type="checkbox" checked={selectedSource.nativeOptions?.interactive===true} disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,interactive:event.currentTarget.checked})}/>{t("nativeManagers.interactive")}</label>{/if}
-            {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"installVersion")}<label>{t("nativeManagers.installVersion")}<input type="text" maxlength="256" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.installVersion??""} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,installVersion:event.currentTarget.value.trim()||undefined})}/></label>{/if}
-            {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"installLocation")}<label>{t("nativeManagers.installLocation")}<input type="text" maxlength="240" placeholder="C:\Apps\Example" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.installLocation??""} onchange={event=>changeNativeOptions(selectedSource,{...selectedSource.nativeOptions,installLocation:event.currentTarget.value.trim()||undefined})}/></label>{/if}
-            {#if installedVersions[selectedSource.id]===null&&nativeOptionSupported(selectedSource.packageIdentity,"channel")}<label>{t("nativeManagers.channel")}<input type="text" maxlength="128" placeholder="latest/stable" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} value={selectedSource.nativeOptions?.channel??""} onchange={event=>changeNativeOptions(selectedSource,{channel:event.currentTarget.value.trim()||undefined})}/></label>{/if}
-            {#if selectedSource.releaseCheckSucceeded&&selectedSource.version&&installedVersions[selectedSource.id]&&selectedSource.version!==installedVersions[selectedSource.id]}<p>{t("nativeManagers.availableVersion",{version:selectedSource.version})}</p>{#if nativeVersionBlocked(selectedSource,selectedSource.version)}<p>{t("detail.releaseBlocked")}</p>{/if}{:else if nativeVersionState(selectedSource,installedVersions[selectedSource.id])==="up-to-date"}<p>{t("nativeManagers.noReportedUpdates")}</p>{/if}
-            {#if installedVersions[selectedSource.id]||selectedSource.pinnedVersion}<button type="button" disabled={anyOperationInFlight()||checking.includes(selectedSource.id)||(!nativeEnabled&&!selectedSource.pinnedVersion)} onclick={()=>setNativePin(selectedSource,!selectedSource.pinnedVersion)}>{t(selectedSource.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>{/if}
-            {#if hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>skipThisVersion(selectedSource)}>{t("nativeManagers.skip")}</button>{/if}
-            {#each skippedReleaseIdentities(selectedSource) as version}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||checking.includes(selectedSource.id)} onclick={()=>reconsiderSkippedVersion(selectedSource,version)}>{t("nativeManagers.unskip",{version})}</button>{/each}
-            <button type="button" disabled={!nativeEnabled||checking.includes(selectedSource.id)||installedChecks.has(selectedSource.id)||anyOperationInFlight()} onclick={()=>checkSource(selectedSource.id)}>{t("cards.checkAgain")}</button>
-            {#if nativeActionSupported(selectedSource.packageIdentity,"install")&&installedVersions[selectedSource.id]===null}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||scheduledCheckRunning||checking.includes(selectedSource.id)||!nativeOperationReady(selectedSource,"install")||!nativeInstallAllowed(selectedSource)} onclick={()=>performNativeAction(selectedSource,"install")}>{t("actions.install")}</button>{#if !nativeInstallAllowed(selectedSource)}<p>{t("detail.releaseBlockedHint")}</p>{/if}{/if}
-            {#if nativeActionSupported(selectedSource.packageIdentity,"update")&&hasUpdate(selectedSource)}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||scheduledCheckRunning||checking.includes(selectedSource.id)||!nativeOperationReady(selectedSource,"update")} onclick={()=>performNativeAction(selectedSource,"update")}>{t("actions.update")}</button>{/if}
-            {#if nativeActionSupported(selectedSource.packageIdentity,"uninstall")&&installedVersions[selectedSource.id]}<button type="button" disabled={!nativeEnabled||anyOperationInFlight()||scheduledCheckRunning||checking.includes(selectedSource.id)||!nativeOperationReady(selectedSource,"uninstall")} onclick={()=>performNativeAction(selectedSource,"uninstall")}>{t("actions.uninstall")}</button>{/if}
-            {#if nativeEnabled&&!checking.includes(selectedSource.id)&&installedVersions[selectedSource.id]!==undefined&&(!nativeInstalledComplete[selectedSource.id]||(hasUpdate(selectedSource)&&!nativeUpdatesComplete[selectedSource.id]))}<p role="status">{t("nativeManagers.incompleteMutation")}</p>{/if}
-            {#if nativeActionId===selectedSource.id}<p role="status">{t("nativeManagers.actionRunning")}</p>{/if}
-            <button type="button" disabled={operationInFlight(selectedSource)} onclick={async()=>{if(await removeSource(selectedSource))selectedSourceId=null;}}>{t("nativeManagers.removeTracking")}</button>
+            <NativePackagePanel source={selectedSource} identity={selectedSource.packageIdentity} enabled={nativeEnabled}
+              installed={installedVersions[selectedSource.id]} installedComplete={nativeInstalledComplete[selectedSource.id]===true} updatesComplete={nativeUpdatesComplete[selectedSource.id]===true}
+              checking={checking.includes(selectedSource.id)} checkingInstalled={installedChecks.has(selectedSource.id)} busy={anyOperationInFlight()} scheduled={scheduledCheckRunning}
+              actionRunning={nativeActionId===selectedSource.id} hasUpdate={hasUpdate(selectedSource)}
+              onOptions={options=>changeNativeOptions(selectedSource,options)} onPin={pin=>setNativePin(selectedSource,pin)}
+              onSkip={()=>skipThisVersion(selectedSource)} onUnskip={version=>reconsiderSkippedVersion(selectedSource,version)}
+              onCheck={()=>checkSource(selectedSource.id)} onAction={kind=>performNativeAction(selectedSource,kind)}
+              onRemove={async()=>{if(await removeSource(selectedSource))selectedSourceId=null;}}/>
           </section>
           {@render sharedDetailCards(selectedSource)}
         </section>
@@ -3811,123 +3810,16 @@ aria-label={t("dialogs.checkForUpdates")}
   </main>
 
   {#if showFilterSheet}
-    <button class="bottom-sheet-overlay" onclick={closeFilterSheet} aria-label={t("dialogs.closeFilterSheet")}></button>
-    <section class="bottom-sheet filter-sheet" aria-labelledby="filter-title">
-      <div class="sheet-header">
-        <h2 id="filter-title">{t("dialogs.filterApps")}</h2>
-        <button class="close-button" type="button" onclick={closeFilterSheet} aria-label={t("dialogs.closeFilter")} data-tooltip={t("actions.close")}>
-          <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg>
-        </button>
-      </div>
-      <div class="sheet-content">
-        <div class="filter-section">
-          <h3>{t("filters.searchBy")}</h3>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.appName")}</span>
-            <input bind:value={filterName} placeholder={t("filters.byName")} type="text" />
-          </label>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.author")}</span>
-            <input bind:value={filterAuthor} placeholder={t("filters.byAuthor")} type="text" />
-          </label>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.appId")}</span>
-            <input bind:value={filterAppId} placeholder={t("filters.byAppId")} type="text" />
-          </label>
-        </div>
-        <div class="filter-section">
-          <h3>{t("filters.status")}</h3>
-          <label class="filter-toggle">
-            <input type="checkbox" bind:checked={filterUpdatedOnly} />
-            <span>{t("filters.updatedApps")}</span>
-          </label>
-          <label class="filter-toggle">
-            <input type="checkbox" bind:checked={filterNotInstalledOnly} />
-            <span>{t("filters.notInstalled")}</span>
-          </label>
-        </div>
-        <div class="filter-section">
-          <h3>{t("filters.filterBySource")}</h3>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.source")}</span>
-            <select bind:value={filterSource}>
-              <option value="">{t("filters.allSources")}</option>
-              {#each allSources as src}
-                <option value={src}>{src}</option>
-              {/each}
-            </select>
-          </label>
-        </div>
-        <div class="filter-section">
-          <h3>{t("filters.categoryTag")}</h3>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.category")}</span>
-            <select bind:value={filterCategory}>
-              <option value="">{t("filters.allCategories")}</option>
-              {#each allCategories as cat}
-                <option value={cat}>{cat}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="filter-field"><span class="filter-label">{t("organization.tags")}</span><select bind:value={filterTag}><option value="">{t("organization.allTags")}</option>{#each allTags as tag}<option value={tag}>{tag}</option>{/each}</select></label>
-          <div class="category-chips">
-            {#each allCategories as cat}
-              <button class="category-chip" class:active={filterCategory === cat} type="button" onclick={() => { filterCategory = filterCategory === cat ? "" : cat; }}>
-                {cat}
-              </button>
-            {/each}
-          </div>
-        </div>
-      </div>
-      <div class="sheet-actions">
-        <button class="secondary-button" type="button" onclick={clearFilters}>{t("actions.cancel")}</button>
-        <Button class="primary-button" variant="unelevated" type="button" onclick={applyFilters}>{t("dialogs.continue")}</Button>
-      </div>
-    </section>
+    <LibraryFilterSheet bind:filterName bind:filterAuthor bind:filterAppId bind:filterUpdatedOnly bind:filterNotInstalledOnly bind:filterSource bind:filterCategory bind:filterTag {allSources} {allCategories} {allTags} {closeFilterSheet} {clearFilters} {applyFilters}/>
   {/if}
 
-{#if showActionsSheet && selectionMode && selectedAppIds.size > 0}
-    <button class="bottom-sheet-overlay" onclick={() => { showActionsSheet = false; }} aria-label={t("dialogs.closeActionsSheet")}></button>
-    <section class="bottom-sheet actions-sheet" aria-labelledby="actions-title">
-      <div class="sheet-header">
-        <h2 id="actions-title">{t("dialogs.actionsTitle", { count: selectedAppIds.size })}</h2>
-        <button class="close-button" type="button" onclick={() => { showActionsSheet = false; }} aria-label={t("dialogs.closeActions")} data-tooltip={t("actions.close")}>
-          <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg>
-        </button>
-      </div>
-      <div class="sheet-content">
-        <div class="action-list">
-          <button class="action-item destructive" type="button" onclick={batchDelete}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 -960 960 960" width="20px" fill="currentColor" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
-            <span>{t("cards.delete")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchCheckRelease}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 -960 960 960" width="20px" fill="currentColor" aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
-            <span>{t("cards.recheckRelease")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchInstallOrUpdate}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 -960 960 960" width="20px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
-            <span>{t("cards.installOrUpdate")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchPin}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M16,12l2,2v2H13v6l-1,1l-1-1V16H6V14l2-2V5H7V3H17V5H16v7ZM8.85,14h6.3L14,12.85V5H10v7.85L8.85,14ZM12,14Z"/></svg>
-            <span>{t("cards.pinToTop")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchUnpin}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M17,3V5H16v8.17l-2-2V5H10V7.18L7.83,5L7,4.17V3H17ZM12,23l-1-1V16H6V14l2-2V10.85L1.4,4.2L2.8,2.8L21.2,21.2l-1.45,1.4L13.15,16H13v6l-1,1ZM8.85,14h2.3l-1.1-1.1L10,12.85L8.85,14ZM12,9.17ZM10.05,12.9Z"/></svg>
-            <span>{t("cards.unpin")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchFavorite}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M11,11.48ZM11,21L7.83,18.15q-1.8-1.63-3.09-2.9t-2.12-2.4T1.39,10.68Q1,9.63 1,8.48Q1,6.13 2.58,4.56T6.5,3Q7.8,3 8.98,3.55T11,5.1q0.85-1 2.03-1.55T15.5,3q2.03,0 3.4,1.14T20.78,7q0,0-0.34,0T19.71,7T18.99,7T18.65,7Q18.2,6 17.33,5.5T15.5,5q-1.27,0-2.2,0.69T11.58,7.5H10.43Q9.65,6.38 8.66,5.69Q7.68,5 6.5,5Q5.08,5 4.04,5.99Q3,6.97 3,8.48Q3,9.3 3.35,10.15T4.6,12.11q0.9,1.11 2.45,2.6T11,18.3q0.65-0.57 1.53-1.32t1.4-1.32t1.4-1.25q0,0 0.22,0.22q0.22,0.23 0.49,0.49t0.49,0.49t0.23,0.22q-0.55,0.5-1.4,1.24t-1.5,1.31L11,21Zm7-4V14H15V12h3V9h2v3h3v2H20v3H18Z"/></svg>
-            <span>{t("cards.markFavorite")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchUnfavorite}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M11,11.48ZM11,21L7.83,18.15q-1.8-1.63-3.09-2.9t-2.12-2.4T1.39,10.68Q1,9.63 1,8.48Q1,6.13 2.58,4.56T6.5,3Q7.8,3 8.98,3.55T11,5.1q0.85-1 2.03-1.55T15.5,3q2.1,0 3.83,1.47t1.72,4q0,0.35-0.05,0.74T20.85,10q0,0-0.34,0t-0.73,0t-0.73,0q-0.34,0-0.34,0q0.13-0.45 0.2-0.85T19,8.4q0-1.88-1.25-2.64T15.5,5q-1.27,0-2.2,0.69T11.58,7.5H10.43Q9.65,6.38 8.66,5.69Q7.68,5 6.5,5Q5.08,5 4.04,5.99Q3,6.97 3,8.48Q3,6.97 3,8.48Q3,9.3 3.35,10.15T4.6,12.11q0.9,1.11 2.45,2.6T11,18.3q0.65-0.57 1.53-1.32t1.4-1.32t1.4-1.25q0,0 0.22,0.22q0.22,0.23 0.49,0.49t0.49,0.49t0.23,0.22q-0.55,0.5-1.4,1.24t-1.5,1.31L11,21Zm4-7V12h8v2H15Z"/></svg>
-            <span>{t("cards.removeFavorite")}</span>
-          </button>
-        </div>
-      </div>
-    </section>
+  {#if showActionsSheet && selectionMode && selectedAppIds.size > 0}
+    <LibraryActionsSheet count={selectedAppIds.size} busy={batchBusy||anyOperationInFlight()||scheduledCheckRunning}
+      onClose={()=>{showActionsSheet=false;}}
+      batchDelete={()=>runSelectedBatch(batchDelete)} batchCheckRelease={()=>runSelectedBatch(batchCheckRelease)}
+      batchInstallOrUpdate={()=>runSelectedBatch(batchInstallOrUpdate)} batchPin={()=>runSelectedBatch(batchPin)}
+      batchUnpin={()=>runSelectedBatch(batchUnpin)} batchFavorite={()=>runSelectedBatch(batchFavorite)}
+      batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)}/>
   {/if}
 
   <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={() => resolveConfirm(false)} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
@@ -4841,89 +4733,6 @@ aria-label={t("dialogs.checkForUpdates")}
     white-space: nowrap;
   }
 
-  .bottom-sheet-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.3);
-    z-index: 100;
-    animation: fade-in 0.2s ease-out;
-    border: none;
-    padding: 0;
-    margin: 0;
-    cursor: pointer;
-  }
-  .bottom-sheet {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    z-index: 101;
-    background: var(--surface-raised, #fffaff);
-    border-radius: 24px 24px 0 0;
-    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.15);
-    animation: slide-up 0.3s ease-out;
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-  }
-  .filter-sheet {
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-  }
-  .actions-sheet {
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-  }
-  .sheet-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 20px 24px;
-    border-bottom: 1px solid var(--border, #e9e0ec);
-  }
-  .sheet-header h2 {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-    color: var(--text, #24212a);
-  }
-  .close-button {
-    display: grid;
-    width: 40px;
-    height: 40px;
-    place-items: center;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--muted, #56515d);
-    cursor: pointer;
-    transition: background 0.16s ease, color 0.16s ease;
-  }
-  .close-button:hover {
-    background: var(--surface-muted, #eee7f0);
-    color: var(--accent, #705394);
-  }
-  .sheet-content {
-    padding: 20px 24px;
-    overflow-y: auto;
-    flex: 1;
-  }
-  .filter-section {
-    margin-bottom: 24px;
-  }
-  .filter-section:last-child {
-    margin-bottom: 0;
-  }
-  .filter-section h3 {
-    margin: 0 0 12px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--subtle, #817b87);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
   .filter-field {
     display: grid;
     gap: 6px;
@@ -4992,74 +4801,5 @@ aria-label={t("dialogs.checkForUpdates")}
     background: var(--accent, #705394);
     border-color: var(--accent, #705394);
     color: white;
-  }
-  .sheet-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 12px;
-    padding: 16px 24px;
-    border-top: 1px solid var(--border, #e9e0ec);
-    background: var(--surface, #f7f0f8);
-    border-radius: 0 0 24px 24px;
-  }
-  .secondary-button {
-    padding: 10px 20px;
-    border: 1px solid var(--border, #e9e0ec);
-    border-radius: 10px;
-    background: var(--surface-raised, #fffaff);
-    color: var(--text, #24212a);
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.16s ease;
-  }
-  .secondary-button:hover {
-    background: var(--surface-muted, #eee7f0);
-    border-color: var(--accent, #705394);
-  }
-  .action-list {
-    display: grid;
-    gap: 4px;
-  }
-  .action-item {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: 100%;
-    padding: 14px 16px;
-    border: 0;
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text, #24212a);
-    font-size: 14px;
-    font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-    transition: background 0.16s ease;
-  }
-  .action-item:hover {
-    background: var(--surface-muted, #eee7f0);
-  }
-  .action-item.destructive {
-    color: #b84b48;
-  }
-  .action-item.destructive:hover {
-    background: color-mix(in srgb, #b84b48 10%, transparent);
-  }
-  .action-item svg {
-    flex: 0 0 auto;
-    color: var(--muted, #56515d);
-  }
-  .action-item.destructive svg {
-    color: #b84b48;
-  }
-
-  @keyframes fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
-  }
-  @keyframes slide-up {
-    from { transform: translateY(100%); opacity: 0; }
-    to { transform: translateY(0); opacity: 1; }
   }
 </style>
