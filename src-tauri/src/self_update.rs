@@ -129,7 +129,7 @@ mod windows {
         }
         let retired=retire(txn,"completed")?;
         let known=["old","new","lock","plan.json"];
-        let entries=fs::read_dir(&retired).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+        let entries=fs::read_dir(&retired).map_err(err)?.take(known.len()+1).collect::<Result<Vec<_>,_>>().map_err(err)?;
         if entries.len()!=known.len()||entries.iter().any(|entry|!known.contains(&entry.file_name().to_string_lossy().as_ref())){
             // Unknown entries and interrupted replacement copies stay in the
             // retired directory; there is no recursive cleanup.
@@ -140,6 +140,7 @@ mod windows {
         let loaded=load_plan(&retired)?;
         if loaded.repository!=plan.repository||loaded.parent_pid!=plan.parent_pid||loaded.old!=plan.old||loaded.new!=plan.new{return Ok(());}
         regular(&retired.join("lock"))?;
+        if fs::metadata(retired.join("lock")).map_err(err)?.len()!=0{return Ok(());}
         for (dir,expected) in [("old",&plan.old),("new",&plan.new)]{
             let folder=retired.join(dir);
             for (index,name) in FILES.iter().enumerate(){
@@ -295,7 +296,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let row=crate::tracked_authority::source(&config,&id)?;
         let root=std::path::PathBuf::from(info.directory);
         let saved_root=row["portableDirectory"].as_str().ok_or("Self-update catalog path is missing.")?;
-        if std::fs::canonicalize(saved_root).ok()!=std::fs::canonicalize(&root).ok()||row["url"].as_str()!=Some(source_url.as_str())||
+        if std::fs::canonicalize(saved_root).map_err(|e|e.to_string())?!=std::fs::canonicalize(&root).map_err(|e|e.to_string())?||row["url"].as_str()!=Some(source_url.as_str())||
            row["releaseTag"].as_str().or_else(||row["version"].as_str())!=Some(tag.as_str())||row["assetName"].as_str()!=Some(asset_name.as_str())||
            row["sha256"].as_str().is_none_or(|v|!v.eq_ignore_ascii_case(&sha256)){
             return Err("Self-update catalog selection changed.".into());
@@ -308,7 +309,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         tauri::async_runtime::spawn_blocking(move||{
             let transfers=app_worker.state::<crate::DownloadsState>();
             let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
-            crate::tracked_authority::source(&config,&id)?;
+            if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
             windows::prepare(&root,&archive,&sha256,&source_url)
         }).await.map_err(|e|e.to_string())??;
         app.exit(0);

@@ -2,7 +2,7 @@
 //! callers must pass this same gate before invoking the managed lifecycle.
 use serde_json::Value;
 use std::path::Path;
-const BINDING_FIELDS:[&str;12]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource"];
+const BINDING_FIELDS:[&str;13]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority"];
 use crate::version_semantics::{same_major_upgrade,equivalent};
 pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
 fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
@@ -15,7 +15,7 @@ fn consent(root:&Value,req:&Request<'_>)->Result<bool,String>{
     let config=&root["plugins"]["automaticUpdates"];
     let entry=&config["apps"][req.id];
     let binding=entry["binding"].as_object().ok_or_else(refuse)?;
-    if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key]))||
+    if config["enabled"].as_bool()!=Some(true)||!BINDING_FIELDS.iter().all(|key|binding.get(*key)==Some(&row[*key])||(*key=="updateAuthority"&&!binding.contains_key(*key)&&row[*key].is_null()))||
         row["url"].as_str()!=Some(req.url)||row["portableDirectory"].as_str()!=Some(req.directory)||row["portableExecutable"].as_str()!=req.executable||
         row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||!row["pinnedVersion"].is_null()||
         row["ignoreIndefinitely"].as_bool()==Some(true)||!row["ignoredUntil"].is_null()||!row["versionExtractionPattern"].is_null()||

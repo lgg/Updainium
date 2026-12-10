@@ -5,7 +5,7 @@ import {isReleaseBlocked} from "./versionComparison.ts";
 
 // Device-local consent is bound to the reviewed installation and selection policy.
 // Never serialize it into portable backups.
-const fields=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource"] as const;
+const fields=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority"] as const;
 type Binding=Record<typeof fields[number],string|null>;
 type Consent={binding:Binding;allowUnsigned:boolean};
 function record(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==="object"&&!Array.isArray(value);}
@@ -13,11 +13,11 @@ export function automaticBinding(source:TrackedSource):Binding {
   return Object.fromEntries(fields.map(key=>[key,source[key]??null])) as Binding;
 }
 export function automaticConsent(raw:unknown,source:TrackedSource):Consent|undefined {
-  if(!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return;
+  if(!lifecycleAllowed(source)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return;
   const entry=raw.apps[source.id];
   if(!record(entry)||!record(entry.binding)||typeof entry.allowUnsigned!=="boolean")return;
   const binding=automaticBinding(source);
-  if(!fields.every(key=>entry.binding && (entry.binding as Record<string,unknown>)[key]===binding[key]))return;
+  if(!fields.every(key=>entry.binding && ((entry.binding as Record<string,unknown>)[key]===binding[key]||(key==="updateAuthority"&&!Object.hasOwn(entry.binding as object,key)&&binding[key]===null))))return;
   return {binding,allowUnsigned:entry.allowUnsigned};
 }
 export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boolean,allowUnsigned=false):Record<string,unknown>{
