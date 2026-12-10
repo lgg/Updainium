@@ -1773,21 +1773,17 @@ struct RemovedInstaller {
 fn remove_cached_installer(directory: &Path, file_name: &str) -> RemovedInstaller {
     if !storage::owned_cache_name(file_name){return RemovedInstaller{installer:false,bytes:0};}
     let installer_path = directory.join(file_name);
+    if check_regular_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
     let installer_size = file_size(&installer_path);
-    let installer = check_regular_file(&installer_path).is_ok()&&fs::remove_file(&installer_path).is_ok();
-    let mut bytes = if installer { installer_size } else { 0 };
-
-    for sidecar in [
-        partial_path(directory,file_name),
-        meta_path_for(directory, file_name),
-    ] {
-        let size = file_size(&sidecar);
-        if check_regular_file(&sidecar).is_ok()&&fs::remove_file(&sidecar).is_ok() {
-            bytes += size;
-        }
+    let Some(review)=storage::completed_sidecar_revision(directory,file_name,installer_size)else{return RemovedInstaller{installer:false,bytes:0};};
+    if fs::remove_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
+    let mut bytes=installer_size;
+    let sidecar=meta_path_for(directory,file_name);
+    if storage::completed_sidecar_revision(directory,file_name,installer_size).as_deref()==Some(review.as_str()){
+        let size=file_size(&sidecar);
+        if check_regular_file(&sidecar).is_ok()&&fs::remove_file(sidecar).is_ok(){bytes=bytes.saturating_add(size);}
     }
-
-    RemovedInstaller { installer, bytes }
+    RemovedInstaller { installer:true, bytes }
 }
 
 fn cleanup_previous_installer_path(
@@ -2008,7 +2004,7 @@ mod tests {
         let meta = DownloadMeta {
             etag: None,
             last_modified: None,
-            received: 0,
+            received: file_size(&directory.join(file_name)),
             source_id: Some(source_id.to_owned()),
         };
         fs::write(
@@ -2161,7 +2157,14 @@ mod tests {
         assert_eq!(cleanup_previous_installer_path(&directory,directory.join(&other).to_str().unwrap(),&current,Some("source-1")),0);
         fs::write(directory.join("unrelated.txt"),b"keep").unwrap();
         write_download_meta(&directory,"unrelated.txt","source-1");
+        let resumable=verified_cache_name("https://example.com/4","app.msi","unverified",Some("source-1")).unwrap();
+        fs::write(directory.join(&resumable),b"old").unwrap();
+        write_download_meta(&directory,&resumable,"source-1");
+        fs::write(partial_path(&directory,&resumable),b"partial").unwrap();
         let freed = cleanup_previous_installers_for_source(&directory, &current, "source-1");
+        assert!(directory.join(&resumable).exists());
+        assert!(partial_path(&directory,&resumable).exists());
+        assert!(meta_path_for(&directory,&resumable).exists());
 
         assert!(freed >= 3);
         assert!(!directory.join(&old).exists());

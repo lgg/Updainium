@@ -44,6 +44,11 @@ fn settings(dir:&Path)->Result<Vec<Value>,String>{
     let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
     if value["version"]!=1{return Err("Unsupported catalog schema.".into());}
     let rows=value.get("sources").and_then(Value::as_array).filter(|a|a.len()<=1000).ok_or("Invalid catalog.")?;
+    let mut ids=HashSet::new();
+    if rows.iter().any(|row|!row.is_object()||!row["id"].as_str().is_some_and(|id|crate::external::valid_id(id)&&ids.insert(id))||
+        (!row["downloadPath"].is_null()&&!row["downloadPath"].as_str().is_some_and(|path|!path.is_empty()&&path.len()<=4096&&!path.chars().any(char::is_control)))){
+        return Err("Invalid or ambiguous storage catalog.".into());
+    }
     Ok(rows.clone())
 }
 fn safe_meta(path:&Path)->Result<fs::Metadata,String>{
@@ -363,8 +368,9 @@ pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_fil
             apps.push(item);
             let _=app.emit("storage-progress",serde_json::json!({"requestId":request_id,"completed":apps.len(),"total":count}));
         }
-        let complete=apps.len()==count&&apps.iter().all(|a|a.error.is_none()&&a.managed.as_ref().is_none_or(|s|s.complete)&&a.rollback.as_ref().is_none_or(|s|s.complete)&&a.native_measured.as_ref().is_none_or(|s|s.complete)&&a.integrity.as_ref().is_none_or(|s|s.complete));
-        Ok(StorageInventory{apps,cancelled:lease.flag.load(Ordering::Acquire),complete})
+        let cancelled=lease.flag.load(Ordering::Acquire);
+        let complete=!cancelled&&budget.check().is_ok()&&apps.len()==count&&apps.iter().all(|a|a.error.is_none()&&a.managed.as_ref().is_none_or(|s|s.complete)&&a.rollback.as_ref().is_none_or(|s|s.complete)&&a.native_measured.as_ref().is_none_or(|s|s.complete)&&a.integrity.as_ref().is_none_or(|s|s.complete));
+        Ok(StorageInventory{apps,cancelled,complete})
     }).await.map_err(|_|"Storage worker failed.".to_owned())?
 }
 #[tauri::command]
@@ -395,19 +401,36 @@ fn stale_prefetch(meta:&fs::Metadata,now:std::time::SystemTime)->bool{
 }
 fn revision(meta:&fs::Metadata)->Option<String>{
     let time=meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(format!("{:x}",Sha256::digest(format!("{}:{}",meta.len(),time.as_nanos()).as_bytes())))
+    let mut evidence=format!("{}:{}",meta.len(),time.as_nanos());
+    if let Some(created)=meta.created().ok().and_then(|v|v.duration_since(UNIX_EPOCH).ok()){evidence.push_str(&format!(":{}",created.as_nanos()));}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        evidence.push_str(&format!(":{}:{}:{}:{}",meta.dev(),meta.ino(),meta.ctime(),meta.ctime_nsec()));
+    }
+    Some(format!("{:x}",Sha256::digest(evidence.as_bytes())))
 }
 fn exists_or_uncertain(path:&Path)->bool{
     match fs::symlink_metadata(path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,_=>true}
 }
-fn completed_sidecar(cache:&Path,name:&str,size:u64)->bool{
-    if exists_or_uncertain(&cache.join(format!("{name}.download")))||exists_or_uncertain(&cache.join(format!(".{name}.download"))){return false;}
+// Require positive completed, source-bound metadata rather than recognizing a
+// filename alone. Both explicit and automatic cleanup use this same contract.
+pub(crate) fn completed_sidecar_revision(cache:&Path,name:&str,size:u64)->Option<String>{
+    if !owned_cache_name(name)||exists_or_uncertain(&cache.join(format!("{name}.download")))||exists_or_uncertain(&cache.join(format!(".{name}.download"))){return None;}
     let path=cache.join(format!("{name}.meta"));
-    if !exists_or_uncertain(&path){return true;}
-    if !safe_meta(&path).is_ok_and(|m|m.is_file()&&m.len()<=16*1024){return false;}
+    let meta=safe_meta(&path).ok().filter(|m|m.is_file()&&m.len()<=64*1024)?;
     let mut raw=Vec::new();
-    if crate::open_regular_file(&path).and_then(|f|f.take(16*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())).is_err()||raw.len()>16*1024{return false;}
-    serde_json::from_slice::<Value>(&raw).ok().and_then(|v|v.get("received").and_then(Value::as_u64))==Some(size)
+    crate::open_regular_file(&path).ok()?.take(64*1024+1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64!=meta.len(){return None;}
+    let binding:crate::DownloadMeta=serde_json::from_slice(&raw).ok()?;
+    if binding.received!=size||!binding.source_id.as_deref().is_some_and(crate::external::valid_id){return None;}
+    let stamp=revision(&meta)?;
+    if safe_meta(&path).ok().and_then(|m|revision(&m)).as_deref()!=Some(stamp.as_str()){return None;}
+    Some(format!("{:x}",Sha256::digest([stamp.as_bytes(),raw.as_slice()].concat())))
+}
+fn completed_revision(cache:&Path,name:&str,meta:&fs::Metadata)->Option<String>{
+    let file=revision(meta)?;
+    let sidecar=completed_sidecar_revision(cache,name,meta.len())?;
+    Some(format!("{:x}",Sha256::digest([file.as_bytes(),sidecar.as_bytes()].concat())))
 }
 fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
     let mut result=CachePreview{entries:vec![],protected_bytes:0,complete:true};
@@ -425,9 +448,10 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};if !meta.is_file(){continue;}
         let blocked=protected.contains(&name.to_lowercase())||if let Some(base)=interrupted{
             protected.contains(&base.to_lowercase())||!stale_prefetch(&meta,std::time::SystemTime::now())
-        }else if foreground_partial.is_some(){true}else{!completed_sidecar(cache,&name,meta.len())};
+        }else{foreground_partial.is_some()};
         if blocked{result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;}
-        let Some(rev)=revision(&meta)else{result.complete=false;continue;};
+        let rev=if interrupted.is_some(){revision(&meta)}else{completed_revision(cache,&name,&meta)};
+        let Some(rev)=rev else{result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;};
         let interrupted_prefetch=interrupted.is_some();
         result.entries.push(CacheCandidate{file_name:name,bytes:meta.len(),revision:rev,interrupted_prefetch});
     }
@@ -466,14 +490,15 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
             let current_rows=match settings(&dir){Ok(rows)=>rows,Err(_)=>{result.failed+=count-index;break;}};
             if Instant::now()>=deadline{result.failed+=count-index;break;}
             let protected=current_rows.iter().filter_map(|row|row["downloadPath"].as_str()).filter_map(|p|Path::new(p).file_name()?.to_str()).any(|name|name.eq_ignore_ascii_case(&e.file_name)||prefetch_partial_name(&e.file_name).is_some_and(|base|name.eq_ignore_ascii_case(base)));
-            let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&revision(&m).as_deref()==Some(e.revision.as_str())&&if e.interrupted_prefetch{
-                prefetch_partial_name(&e.file_name).is_some()&&stale_prefetch(&m,std::time::SystemTime::now())
-            }else{owned_cache_name(&e.file_name)&&completed_sidecar(&cache,&e.file_name,e.bytes)});
+            let sidecar_revision=if e.interrupted_prefetch{None}else{completed_sidecar_revision(&cache,&e.file_name,e.bytes)};
+            let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&m.len()==e.bytes&&if e.interrupted_prefetch{
+                revision(&m).as_deref()==Some(e.revision.as_str())&&prefetch_partial_name(&e.file_name).is_some()&&stale_prefetch(&m,std::time::SystemTime::now())
+            }else{sidecar_revision.is_some()&&completed_revision(&cache,&e.file_name,&m).as_deref()==Some(e.revision.as_str())});
             if !protected&&valid&&fs::remove_file(path).is_ok(){
                 result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);
                 if !e.interrupted_prefetch{
                     let sidecar=cache.join(format!("{}.meta",e.file_name));
-                    if safe_meta(&sidecar).is_ok_and(|m|m.is_file()){let _=fs::remove_file(sidecar);}
+                    if sidecar_revision.is_some()&&completed_sidecar_revision(&cache,&e.file_name,e.bytes)==sidecar_revision{let _=fs::remove_file(sidecar);}
                 }
             }else{result.failed+=1;}
         }
@@ -495,6 +520,28 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
     let modified=meta.modified().unwrap();
     assert!(!stale_prefetch(&meta,modified+Duration::from_secs(23*60*60)));
     assert!(stale_prefetch(&meta,modified+Duration::from_secs(24*60*60)));
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]fn cache_preview_protects_unbound_partial_and_changed_metadata(){
+    let dir=std::env::temp_dir().join(format!("updainium-cache-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let name=format!("asset-{}-app.zip","a".repeat(64));
+    let path=dir.join(&name);let sidecar=dir.join(format!("{name}.meta"));
+    fs::write(&path,b"payload").unwrap();
+    assert!(cache_preview(&dir,&[]).unwrap().entries.is_empty());
+    let metadata=|id:&str,received:u64|serde_json::json!({"etag":null,"lastModified":null,"received":received,"sourceId":id}).to_string();
+    fs::write(&sidecar,metadata("app",6)).unwrap();
+    assert!(cache_preview(&dir,&[]).unwrap().entries.is_empty());
+    fs::write(&sidecar,metadata("app",7)).unwrap();
+    let first=cache_preview(&dir,&[]).unwrap().entries.pop().unwrap();
+    fs::write(&sidecar,metadata("other",7)).unwrap();
+    let second=cache_preview(&dir,&[]).unwrap().entries.pop().unwrap();
+    assert_ne!(first.revision,second.revision);
+    let partial=dir.join(format!("{name}.download"));fs::write(&partial,b"resume").unwrap();
+    assert!(cache_preview(&dir,&[]).unwrap().entries.is_empty());
+    fs::remove_file(partial).unwrap();
+    let protected=serde_json::json!({"downloadPath":path.to_str().unwrap()});
+    assert!(cache_preview(&dir,&[protected]).unwrap().entries.is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]fn cancellation_is_checked_before_traversal(){let flag=AtomicBool::new(true);let mut b=Budget{deadline:Instant::now()+TIMEOUT,cancel:&flag,entries:0,hashed:0};assert!(b.entry().is_err());assert!(!measure(Path::new("not-used"),&mut b).complete);}

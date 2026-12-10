@@ -181,3 +181,8 @@ Local verification: 4/4 isolated batch-gate tests on exact Git blobs, plus stric
 
 - Native, launcher and package-manager previews preserve the scan start timestamp, not the later import-click time. Older observations cannot overwrite newer saved evidence. Cancelled native and launcher scans cannot be imported; completed partial evidence remains explicitly reviewable.
 - Classification and forget operations compare the exact reviewed observation and overrides inside the latest settings transaction. Package-manager responses and imports recheck manager identity, enablement and the entire selection. Added local inventory regression tests. Integrated Svelte and native acceptance remain unverified.
+
+### Storage and cache ownership audit
+
+- Completed-cache cleanup now requires bounded source-bound metadata, exact byte count and no pending transfer. Preview revision binds the selected file and metadata; missing/unbound/mismatched metadata and resumable partials remain protected. Automatic previous-version cleanup uses the same predicate and does not remove metadata when asset removal fails.
+- Storage rejects duplicate/invalid catalog IDs and malformed cache references. Cancelled or expired scans cannot report completeness. Added disposable native regression fixtures for sidecar replacement, missing evidence and protected partials. Rust tests remain unexecuted locally.
