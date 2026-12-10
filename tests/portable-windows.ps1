@@ -218,6 +218,11 @@ try {
     Run-Operation relocate '' '' $metadataDir $true '' 'App.exe' 'Alternate data streams' 1 '' $metadataDest
     Assert (!(Test-Path -LiteralPath $metadataDest)) 'Unsupported metadata was published'
     Assert (Test-Path -LiteralPath (Join-Path $metadataDir 'App.exe')) 'Rejected relocation deleted source'
+    # An update must not drop metadata from the active tree, even on an unchanged owned file.
+    Set-Content -LiteralPath (Join-Path $metadataDir 'App.exe') -Stream 'active-metadata' -Value 'active stream'
+    Run-Operation install $v2 'v2' $metadataDir $true '' 'App.exe' 'Alternate data streams'
+    Assert ((Run-Operation status '' '' $metadataDir).version -eq 'v3') 'Unsupported active metadata changed installation'
+    Assert ((Get-Content -LiteralPath (Join-Path $metadataDir 'App.exe') -Stream 'active-metadata') -eq 'active stream') 'Active stream was lost'
     # Relocation retains all originals, copies unique data and supports verified retry.
     $moveDest = Join-Path $root 'Relocated'
     $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest

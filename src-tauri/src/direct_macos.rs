@@ -16,10 +16,10 @@ pub(crate) fn find_bundles(identifier:&str)->Result<Vec<PathBuf>,String>{
         for value in raw.split('\0').filter(|v|!v.is_empty()){
             if result.len()>=100{return Err("Too many native bundle matches.".into());}
             let path=Path::new(value);
-            if path.extension().and_then(|v|v.to_str())!=Some("app")||!path.starts_with(&root){continue;}
+            if path.extension().and_then(|v|v.to_str())!=Some("app")||!path.starts_with(&root)||path.ancestors().skip(1).any(|p|p.extension().and_then(|v|v.to_str())==Some("app")){continue;}
             if fs::canonicalize(path).map_err(|e|e.to_string())?!=path{return Err("Linked or aliased bundle match.".into());}
             let (id,_,_)=crate::installed_inventory::bundle_evidence(path)?;
-            if id==identifier&&!result.iter().any(|p|p==path){result.push(path.to_path_buf());}
+            if id==identifier&&!result.iter().any(|p:&PathBuf|p.as_path()==path){result.push(path.to_path_buf());}
         }
         // Direct children are also checked because the Spotlight index can be incomplete.
         let mut count=0usize;
@@ -28,7 +28,7 @@ pub(crate) fn find_bundles(identifier:&str)->Result<Vec<PathBuf>,String>{
             let path=entry.map_err(|e|e.to_string())?.path();
             if path.extension().and_then(|v|v.to_str())!=Some("app"){continue;}
             let (id,_,_)=crate::installed_inventory::bundle_evidence(&path).map_err(|_|"Native bundle inventory is incomplete; exact identity cannot be guaranteed.")?;
-            if id==identifier&&!result.contains(&path){result.push(path);}
+            if id==identifier&&!result.contains(&path){if result.len()>=100{return Err("Too many native bundle matches.".into());}result.push(path);}
         }
     }
     result.sort();Ok(result)

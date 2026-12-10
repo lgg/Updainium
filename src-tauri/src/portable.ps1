@@ -121,10 +121,13 @@ function Copy-Safe([string]$from, [string]$to) {
 }
 function Preserve-Data([string]$old, $manifest, [string]$stage) {
     if (!$manifest) { return }
+    Initialize-ReclaimMetadata
+    $null=[UpdainiumNativeMetadata]::Verify($old,$true)
     $owned = @{}
     foreach ($f in $manifest.files) { $owned[[string]$f.path] = [string]$f.sha256 }
     foreach ($f in @(Safe-Entries $old)) {
         $relative = Rel $old $f.FullName
+        $null=[UpdainiumNativeMetadata]::Verify($f.FullName,$f.PSIsContainer)
         if ($relative -ieq $marker) { continue }
         $null = Relative-Path $relative
         $target = Join-Path $stage $relative

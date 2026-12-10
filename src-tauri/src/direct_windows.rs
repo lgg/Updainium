@@ -116,7 +116,7 @@ fn plan(id:&str,entry:&Entry)->Result<(PathBuf,Vec<String>),String>{
         if !matches!(name.as_str(),"msiexec"|"msiexec.exe"){return Err("Unrecognized MSI uninstall executable.".into());}
         msi_product(id,&args[1..])?;
         let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
-        return Ok((local_exe(&system.join("System32").join("msiexec.exe"))?,vec!["/x".into(),id.into()]));
+        return Ok((local_exe(&system.join("System32").join("msiexec.exe"))?,vec!["/x".into(),id.into(),"/norestart".into()]));
     }
     if matches!(name.as_str(),"cmd.exe"|"powershell.exe"|"pwsh.exe"|"wscript.exe"|"cscript.exe"|"mshta.exe"|"rundll32.exe"|"regsvr32.exe"|"msiexec.exe"|"explorer.exe"|"bash.exe"|"sh.exe"){return Err("Shell-based or indirect uninstall commands require native settings.".into());}
     Ok((local_exe(executable)?,args[1..].to_vec()))

@@ -5,7 +5,7 @@ enum Manager{Debian,Rpm}
 #[derive(Debug,PartialEq,Eq)]
 struct Installed{manager:Manager,id:String,version:String}
 type Reply=(Option<i32>,String,String);
-fn executable(names:&[&str])->Option<PathBuf>{names.iter().map(PathBuf::from).find(|p|p.is_file())}
+fn executable(names:&[&str])->Option<PathBuf>{names.iter().map(|name|PathBuf::from(*name)).find(|p|p.is_file())}
 fn dpkg()->Option<PathBuf>{executable(&["/usr/bin/dpkg-query","/bin/dpkg-query"])}
 fn rpm()->Option<PathBuf>{executable(&["/usr/bin/rpm","/bin/rpm"])}
 fn query(exe:&Path,args:&[&str],deadline:Instant)->Result<Reply,String>{
@@ -20,15 +20,16 @@ fn absent(reply:&Reply,expected:&str)->bool{
 }
 fn debian_observation(id:&str,reply:Reply)->Result<Option<Installed>,String>{
     if absent(&reply,&format!("dpkg-query: no packages found matching {id}")){return Ok(None);}
-    if reply.0!=Some(0){return Err("Debian package query failed; installation state is unknown.".into());}
-    let mut found=None;
+    if reply.0!=Some(0)||!reply.2.trim().is_empty(){return Err("Debian package query failed; installation state is unknown.".into());}
+    let mut found=None;let mut seen=false;
     for line in reply.1.lines().filter(|v|!v.is_empty()){
         let parts=line.split('\t').collect::<Vec<_>>();
         let [binary,arch,status,version]=parts.as_slice()else{return Err("Invalid Debian package metadata.".into());};
+        seen=true;
         let name=binary.split(':').next().ok_or("Missing Debian package name.")?;
         if !package_name(name)||!package_name(arch){return Err("Invalid Debian package identity.".into());}
         let full=format!("{name}:{arch}");
-        if (*binary!=name&&*binary!=full)||id!=name&&id!=full{return Err("Debian query returned a different package identity.".into());}
+        if (*binary!=name&&*binary!=full.as_str())||id!=name&&id!=full.as_str(){return Err("Debian query returned a different package identity.".into());}
         match *status{
             "not-installed"|"config-files"=>continue,
             "installed"=>{},
@@ -37,17 +38,18 @@ fn debian_observation(id:&str,reply:Reply)->Result<Option<Installed>,String>{
         if !field(version)||found.is_some(){return Err("Ambiguous or invalid Debian installed version.".into());}
         found=Some(Installed{manager:Manager::Debian,id:full,version:(*version).into()});
     }
+    if !seen{return Err("Debian returned no exact package metadata.".into());}
     Ok(found)
 }
 fn rpm_observation(id:&str,reply:Reply)->Result<Option<Installed>,String>{
     if absent(&reply,&format!("package {id} is not installed")){return Ok(None);}
-    if reply.0!=Some(0){return Err("RPM package query failed; installation state is unknown.".into());}
+    if reply.0!=Some(0)||!reply.2.trim().is_empty(){return Err("RPM package query failed; installation state is unknown.".into());}
     let mut found=None;
     for line in reply.1.lines().filter(|v|!v.is_empty()){
         let parts=line.split('\t').collect::<Vec<_>>();
         let [name,arch,version]=parts.as_slice()else{return Err("Invalid RPM package metadata.".into());};
         let full=format!("{name}.{arch}");
-        if !package_name(name)||!package_name(arch)||id!=*name&&id!=full||!field(version)||found.is_some(){return Err("Ambiguous or invalid RPM package identity.".into());}
+        if !package_name(name)||!package_name(arch)||id!=*name&&id!=full.as_str()||!field(version)||found.is_some(){return Err("Ambiguous or invalid RPM package identity.".into());}
         found=Some(Installed{manager:Manager::Rpm,id:full,version:(*version).into()});
     }
     if found.is_none(){return Err("RPM returned no exact package metadata.".into());}
@@ -55,6 +57,7 @@ fn rpm_observation(id:&str,reply:Reply)->Result<Option<Installed>,String>{
 }
 fn observe(id:&str,debian_only:bool,deadline:Instant)->Result<Option<Installed>,String>{
     crate::validate_identifier(id)?;
+    if !(package_name(id)||id.split_once(':').is_some_and(|(name,arch)|package_name(name)&&package_name(arch))){return Err("Unsupported native package identifier.".into());}
     let mut available=false;let mut found=None;
     if let Some(exe)=dpkg(){
         available=true;
@@ -74,7 +77,7 @@ pub(crate) fn version(id:&str,debian_only:bool)->Result<Option<String>,String>{
 }
 fn debian_owner(path:&str,reply:Reply)->Result<Option<String>,String>{
     if absent(&reply,&format!("dpkg-query: no path found matching pattern {path}")){return Ok(None);}
-    if reply.0!=Some(0){return Err("Debian file ownership query failed.".into());}
+    if reply.0!=Some(0)||!reply.2.trim().is_empty(){return Err("Debian file ownership query failed.".into());}
     let mut found=None;
     for line in reply.1.lines(){
         let (owner,observed)=line.split_once(": ").ok_or("Invalid Debian file ownership record.")?;
@@ -85,7 +88,7 @@ fn debian_owner(path:&str,reply:Reply)->Result<Option<String>,String>{
 }
 fn rpm_owner(path:&str,reply:Reply)->Result<Option<String>,String>{
     if absent(&reply,&format!("file {path} is not owned by any package")){return Ok(None);}
-    if reply.0!=Some(0){return Err("RPM file ownership query failed.".into());}
+    if reply.0!=Some(0)||!reply.2.trim().is_empty(){return Err("RPM file ownership query failed.".into());}
     let mut lines=reply.1.lines();
     let line=lines.next().ok_or("Missing RPM file ownership.")?;
     let (name,arch)=line.split_once('\t').ok_or("Invalid RPM file ownership.")?;
@@ -127,6 +130,9 @@ pub(crate) fn uninstall(id:&str)->Result<(),String>{
     assert!(debian_observation("app",(Some(0),format!("{row}app:arm64\tarm64\tinstalled\t1.2\n"),"".into())).is_err());
     assert!(debian_observation("app",(Some(1),"".into(),"dpkg-query: no packages found matching app\n".into())).unwrap().is_none());
     assert!(debian_observation("app",(Some(1),"".into(),"database unavailable".into())).is_err());
+    assert!(debian_observation("app",(Some(0),"".into(),"".into())).is_err());
+    assert!(debian_observation("app",(Some(0),row.into(),"database warning".into())).is_err());
+    assert!(debian_observation("app",(Some(0),"app\tamd64\tconfig-files\t1.2\n".into(),"".into())).unwrap().is_none());
     assert!(rpm_observation("app",(Some(0),"app\tx86_64\t1.2\napp\taarch64\t1.2\n".into(),"".into())).is_err());
     assert_eq!(rpm_observation("app",(Some(0),"app\tx86_64\t1.2\n".into(),"".into())).unwrap().unwrap().id,"app.x86_64");
  }
