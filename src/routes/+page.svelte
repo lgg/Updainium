@@ -280,6 +280,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let jobEditorSource=$state("");
   let jobClock=$state(Date.now());
   function weeklyJob(source:TrackedSource):WeeklyJob|undefined{return normalizeJobs(getSettings().plugins.automationJobs).find(j=>j.sourceId===source.id&&j.url===source.url);}
+  function hasScheduledInstall(source:TrackedSource):boolean{const job=weeklyJob(source);return job?.enabled===true&&job.install===true;}
   function openJobEditor(source:TrackedSource){
     const job=weeklyJob(source);
     jobEditorSource=source.id;jobWeekday=job?.weekday??1;jobTime=[job?.hour??23,job?.minute??0].map(n=>String(n).padStart(2,"0")).join(":");
@@ -389,7 +390,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||isIgnored(source))return false;
       const pref=appPreference(source.id),last=attempts?.[source.id];
       return scheduledSourceDue(source,pref,global,last,now)||
-        (pref.interval??global)!=="disabled"&&!weeklyJob(source)?.install&&!isSelfPortable(source)&&
+        (pref.interval??global)!=="disabled"&&!hasScheduledInstall(source)&&!isSelfPortable(source)&&
         windowRetryDue(automatic,source.id,last,now)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os);
     });
   }
@@ -2114,7 +2115,7 @@ const downloadStatusLabel = $derived(
           const source=sources.find(item=>item.id===id);
           const installed=source?installedVersions[id]:undefined;
           if(!source||!hasUpdate(source))continue;
-          if(!options.jobId&&weeklyJob(source)?.install)continue;
+          if(!options.jobId&&hasScheduledInstall(source))continue;
           const began=attempted.get(id)??Infinity;
           if(Date.parse(source.checkedAt)<began||!Number.isFinite(Date.parse(source.checkedAt))||(installedObservedAt[id]??0)<began){outcome="partial";continue;}
           if(!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os)){if(options.jobId&&outcome==="completed")outcome="review-required";continue;}

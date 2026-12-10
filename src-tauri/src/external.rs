@@ -82,7 +82,10 @@ fn release_review(payload:&str)->Result<ReleaseReview,String>{
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VersionPolicyRequest { id:String,operation:String,version:Option<String> }
+struct VersionPolicyRequest { id:String,operation:String,#[serde(default,deserialize_with="explicit_version")]version:Option<String> }
+fn explicit_version<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<String>,D::Error>{
+    String::deserialize(deserializer).map(Some)
+}
 fn version_policy(payload:&str)->Result<VersionPolicyRequest,String>{
     let value:VersionPolicyRequest=serde_json::from_str(payload).map_err(|_|"Invalid version policy request.")?;
     if !valid_id(&value.id)||!match value.operation.as_str(){
@@ -332,7 +335,7 @@ mod tests {
             let request=version_policy(action.payload.as_deref().unwrap()).unwrap();
             assert_eq!(request.operation,operation);
         }
-        for payload in [r#"{"id":"app","operation":"skip"}"#,r#"{"id":"app","operation":"unpin","version":"1"}"#,r#"{"id":"app","operation":"install","version":"1"}"#,r#"{"id":"../x","operation":"unpin"}"#,r#"{"id":"app","operation":"pin","version":"1","extra":true}"#]{
+        for payload in [r#"{"id":"app","operation":"skip"}"#,r#"{"id":"app","operation":"unpin","version":"1"}"#,r#"{"id":"app","operation":"unpin","version":null}"#,r#"{"id":"app","operation":"install","version":"1"}"#,r#"{"id":"../x","operation":"unpin"}"#,r#"{"id":"app","operation":"pin","version":"1","extra":true}"#]{
             assert!(Action::new(Kind::VersionPolicy,Some(payload.into())).is_err());
         }
     }
