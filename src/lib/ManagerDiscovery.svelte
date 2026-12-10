@@ -14,6 +14,7 @@
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   type Result=NativeQueryResult;
+  let result=$state<Result|null>(null);
   let selectedKeys=$state<string[]>([]);
   let resultPage=$state(1);
   const pageSize=100;
@@ -28,7 +29,6 @@
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   let managers=$state<Manager[]>([]);
-  let result=$state<Result|null>(null);
   let busy=$state(false);
   let loaded=$state(false);
   let selected=$state("");
@@ -91,7 +91,7 @@
     {:else}
       <p>{t("nativeManagers.count",{count:result.packages.length})}{result.truncated?" — "+t("nativeManagers.truncated"):""}</p>
       {#if result.packages.length>pageSize}<div class="controls"><button type="button" disabled={busy||resultPage<=1} onclick={()=>resultPage--}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page:resultPage})}</span><button type="button" disabled={busy||resultPage*pageSize>=result.packages.length} onclick={()=>resultPage++}>{t("repositorySearch.next")}</button></div>{/if}
-      <div class="rows" tabindex="0" role="region" aria-label={t("nativeManagers.results")}>
+      <div class="rows" role="region" aria-label={t("nativeManagers.results")}>
         {#each visibleRows as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
           <div class="package">{#if onImport && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
@@ -105,5 +105,5 @@
 <style>
   .native-manager{display:grid;gap:12px}.controls,form{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
   .manager-toggle{display:flex;align-items:center;gap:8px}label{display:grid;gap:4px}select,input,button{font:inherit;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
-  button:disabled{opacity:.55}.rows{max-height:300px;overflow:auto}.package{display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere;padding:6px;border-bottom:1px solid var(--border)}.package span{color:var(--muted)}
+  button:disabled{opacity:.55}.rows{display:grid;gap:0}.package{display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere;padding:6px;border-bottom:1px solid var(--border)}.package span{color:var(--muted)}
 </style>
