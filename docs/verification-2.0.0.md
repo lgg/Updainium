@@ -313,3 +313,7 @@ OpenPGP follow-up: bind credential scope and published checksum to the local res
 JSON/Gist exports include the rollback disk budget, with explicit bounds and backward-compatible absence. Replacement keeps the exact local source identity and both directions of credential scope; legacy device-directory hints restore tracking-only. Unattended consent revocation and orphan preference cleanup are independent of the optional portable preference import switch. Added restore regressions for these cases, duplicate local IDs and the budget round trip.
 
 Native JSON file I/O now refuses nonregular import files and linked export destinations, protects live configuration/cache paths, and stages a complete flushed export before replacing the selected file. Added disposable replacement, size-bound, symlink and protected-parent fixtures.
+
+### Public CLI evidence parity
+
+The public cached projection and live-check output share bounded exact version validation, including Homebrew comma-separated build versions and native epoch/revision formats. Credential markers and path-like values are withheld, not truncated; invalid/withheld evidence cannot become confirmed absence. Explicit live checks still observe ignored sources but do not offer their updates. History excludes conflicting IDs and invalid timestamps, with regressions for native versions and redaction.

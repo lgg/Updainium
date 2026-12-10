@@ -269,8 +269,25 @@ fn safe_text(value: &Value, max: usize) -> Option<String> {
     if v.is_empty() || v.len() > max || v.chars().any(char::is_control) { return None; }
     Some(v.to_owned())
 }
+fn credential_marker(value:&str)->bool{
+    let lower=value.to_ascii_lowercase();
+    ["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","glpat-","bearer "].iter().any(|prefix|lower.contains(prefix))
+}
+/// Public CLI evidence is deliberately narrower than native display text.
+/// Preserve complete version identities when safe; never truncate into a
+/// different version or turn a withheld observation into verified absence.
+pub(crate) fn public_version(value:&str,native:bool,opaque:bool)->bool{
+    if value.is_empty()||value.len()>256||!value.is_ascii()||!value.as_bytes()[0].is_ascii_alphanumeric()||value.trim()!=value||credential_marker(value){return false;}
+    if value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b)||native&&b==b','){return true;}
+    if native||!opaque{return false;}
+    let lower=value.to_ascii_lowercase();
+    value.bytes().all(|b|b.is_ascii_alphanumeric()||b" .+~_-/".contains(&b))&&
+        !value.split('/').any(|p|p.is_empty()||matches!(p,"."|".."))&&
+        !["token","secret","password"].iter().any(|p|lower.contains(p))
+}
 fn safe_source_url(value: &Value) -> Option<String> {
     let raw = value.as_str()?;
+    if credential_marker(raw){return None;}
     let url = repository_url(raw).ok()?;
     if !matches!(url.host_str()?, "github.com" | "gitlab.com" | "codeberg.org") || url.port().is_some() { return None; }
     let parts: Vec<_> = url.path_segments()?.collect();
@@ -303,19 +320,25 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let id = safe_text(&source["id"], 128)?;
     if !valid_id(&id) { return None; }
     let name = safe_text(&source["repo"], 1024)?.rsplit('/').next()?.to_owned();
-    if name.is_empty() { return None; }
+    if name.is_empty()||credential_marker(&name) { return None; }
     let state = &source["externalStatus"];
-    let latest = safe_text(&source["version"], 256);
-    let installed = safe_text(&state["installedVersion"], 256);
+    let native_identity=public_package_identity(&source["packageIdentity"]);
+    let native=native_identity.is_some();
+    let opaque=!native&&source["versionExtractionPattern"].as_str().is_some_and(crate::version_semantics::template_supported);
+    let visible=|value:&Value|value.as_str().filter(|v|public_version(v,native,opaque)).map(str::to_owned);
+    let latest=visible(&source["version"]);
+    let installed=visible(&state["installedVersion"]);
+    let withheld=(!source["version"].is_null()&&source["version"].as_str()!=Some("")&&latest.is_none())||
+        (!state["installedVersion"].is_null()&&installed.is_none())||
+        (!state["latestVersion"].is_null()&&state["latestVersion"].as_str()!=Some("")&&visible(&state["latestVersion"]).is_none());
     let release_at = state["releaseCheckedAt"].as_u64();
     let installed_at = state["installedCheckedAt"].as_u64();
     let release_fresh = recent(release_at, now) && state["releaseSucceeded"] == true
         && state["latestVersion"].as_str() == latest.as_deref();
     let installed_fresh = recent(installed_at, now);
-    let native_identity=public_package_identity(&source["packageIdentity"]);
     let invalid_native = native_identity.is_none() && (!source["packageIdentity"].is_null() || source["url"].as_str().is_some_and(|url|url.starts_with("pkg:")));
-    let confirmed_absence=native_identity.is_some()&&installed_fresh&&installed.is_none()&&state["updateState"]=="not-installed";
-    let stale = invalid_native || !installed_fresh || (!release_fresh&&!confirmed_absence);
+    let confirmed_absence=native&&installed_fresh&&state["installedVersion"].is_null()&&state["updateState"]=="not-installed";
+    let stale = withheld || invalid_native || !installed_fresh || (!release_fresh&&!confirmed_absence);
     let tag=if native_identity.is_some(){latest.as_deref()}else{source["releaseTag"].as_str().or(latest.as_deref())};
     let policy_blocked=tag.is_some()&&!crate::version_semantics::policy_allows(source,tag,native_identity.is_some());
     let ignored=crate::version_semantics::policy_ignored(source,now);
@@ -323,7 +346,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
         match state["updateState"].as_str() {
             Some("update-available") if installed.is_some() && latest.is_some()&&!policy_blocked&&!ignored => "update-available",
             Some("up-to-date") if installed.is_some() && latest.is_some() => "up-to-date",
-            Some("not-installed") if installed.is_none() => "not-installed",
+            Some("not-installed") if state["installedVersion"].is_null() => "not-installed",
             _ => "unknown",
         }
     };
@@ -426,9 +449,10 @@ pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
     let rows = if root["operationHistory"].is_null() { &empty } else {
         root["operationHistory"].as_array().ok_or("Invalid operation history.")?
     };
-    let mut partial = false;
-    let mut result = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut partial=rows.len()>200;
+    let mut result=Vec::new();
+    let mut counts=std::collections::HashMap::<&str,usize>::new();
+    for row in rows.iter().rev().take(200){if let Some(id)=row["id"].as_str(){*counts.entry(id).or_default()+=1;}}
     for row in rows.iter().rev().take(200) {
         let (Some(entry_id), Some(source_id), Some(operation), Some(outcome), Some(at)) = (
             row["id"].as_str().filter(|v| valid_id(v)),
@@ -437,13 +461,10 @@ pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
         ) else { partial = true; continue; };
         if !matches!(operation,"install"|"update"|"rollback"|"uninstall"|"predownload"|"self-update")
             || !matches!(outcome,"completed"|"installer-opened"|"verified"|"failed"|"cancelled"|"downloaded"|"reconciliation-required")
-            || !seen.insert(entry_id) { partial = true; continue; }
+            || counts.get(entry_id)!=Some(&1)||at>8_640_000_000_000_000 { partial = true; continue; }
         if id.is_some_and(|id| id != source_id) { continue; }
         // Never expose sourceRef, raw errors, paths, or arbitrary version text.
-        let version = |key: &str| row[key].as_str().filter(|v| {
-            !v.is_empty() && v.len() <= 128 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+~:-".contains(&b))
-                && !["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().any(|prefix|v.to_ascii_lowercase().contains(*prefix))
-        });
+        let version = |key: &str| row[key].as_str().filter(|v|public_version(v,true,false));
         let error = row["errorCode"].as_str().filter(|v| matches!(*v,"checksum"|"network"|"rate-limit"|"permission"|"conflict"|"running"|"unsupported"|"cancelled"|"other"));
         result.push(json!({"id":entry_id,"sourceId":source_id,"operation":operation,"outcome":outcome,"at":at,"from":version("from"),"to":version("to"),"errorCode":error}));
     }
@@ -466,6 +487,26 @@ mod tests {
         assert_eq!(project(&s, STALE_MS+11).unwrap().update_state, "unknown");
         assert!(safe_source_url(&json!("https://user:secret@github.com/a/b")).is_none());
         assert!(safe_source_url(&json!("https://example.com/a/b")).is_none());
+    }
+    #[test]
+    fn public_version_projection_preserves_native_formats_but_withholds_unsafe_evidence(){
+        for value in ["2:1.0-2","1.2.3,build42","1.0.0~rc1+vendor","v1.2.3"]{assert!(public_version(value,true,false),"{value}");}
+        for value in ["ghp_secret","glpat-secret","https://host/path","C:\\private","/home/private","foo\nbar"," 1.0"]{assert!(!public_version(value,true,false),"{value}");}
+        assert!(public_version("release/v1.2",false,true));
+        assert!(!public_version("release/v1.2",false,false));
+        let base=json!({"id":"native","repo":"homebrew/App","url":"pkg://homebrew/App","packageIdentity":{"manager":"homebrew","id":"app","source":"homebrew/cask","scope":"user","variant":"cask"},"version":"1.0,2","externalStatus":{"installedVersion":"1.0,1","latestVersion":"1.0,2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        // The text policy is independent of native identity validation.
+        let mut direct=json!({"id":"app","repo":"a/b","url":"https://github.com/a/b","version":"v2","externalStatus":{"installedVersion":"C:\\private","latestVersion":"v2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"not-installed"}});
+        let entry=project(&direct,11).unwrap();
+        assert_eq!(entry.update_state,"unknown");assert!(entry.installed_version.is_none());assert!(entry.stale);
+        direct["externalStatus"]["installedVersion"]=json!("v1");
+        direct["version"]=json!("ghp_secret");
+        direct["externalStatus"]["latestVersion"]=json!("ghp_secret");
+        let entry=project(&direct,11).unwrap();
+        assert!(entry.latest_version.is_none());assert_eq!(entry.update_state,"unknown");
+        assert!(!serde_json::to_string(&entry).unwrap().contains("ghp_secret"));
+        assert!(safe_source_url(&json!("https://github.com/a/ghp_secret")).is_none());
+        assert!(public_version(base["version"].as_str().unwrap(),true,false));
     }
     #[test]
     fn cached_offers_respect_current_policy_and_tracking_only_is_not_mutation_authority(){
@@ -580,6 +621,10 @@ mod tests {
         let serialized=data.to_string();
         assert!(!serialized.contains("private")&&!serialized.contains("secret"));
         assert_eq!(history(&dir,Some("a")).unwrap()["history"].as_array().unwrap().len(),1);
+        let mut repeated=value.clone();repeated["operationHistory"].as_array_mut().unwrap().push(value["operationHistory"][0].clone());
+        write_settings_atomic(&dir,&repeated.to_string()).unwrap();
+        let result=history(&dir,None).unwrap();assert_eq!(result["state"],"partial");assert!(result["history"].as_array().unwrap().iter().all(|row|row["id"]!="old"));
+        write_settings_atomic(&dir,&value.to_string()).unwrap();
         let duplicate = json!({"version":1,"sources":[{"id":"a"},{"id":"a"}]}).to_string();
         assert!(write_settings_atomic(&dir,&duplicate).is_err());
         assert_eq!(history(&dir,None).unwrap(),data);

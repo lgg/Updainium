@@ -6,15 +6,9 @@ use std::{path::Path,time::{Duration,Instant,SystemTime},collections::HashSet};
 fn response(code:u8,state:&str,reason:&str)->(u8,Value){
     (code,json!({"apiVersion":API_VERSION,"state":state,"reason":reason,"apps":[]}))
 }
-fn version(value:&str)->bool{
-    !value.is_empty()&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))&&
-        !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
-}
-fn safe_opaque_tag(value:&str)->bool{
-    !value.is_empty()&&value.len()<=256&&value.is_ascii()&&!value.chars().any(char::is_control)&&
-    value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b" .+~_-/".contains(&b))&&!value.split('/').any(|p|p.is_empty()||matches!(p,"."|".."))&&
-    !["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","bearer ","token","secret","password"].iter().any(|p|value.to_ascii_lowercase().contains(*p))
-}
+fn version(value:&str)->bool{external_store::public_version(value,false,false)}
+fn safe_opaque_tag(value:&str)->bool{external_store::public_version(value,false,true)}
+fn native_version(value:&str)->bool{external_store::public_version(value,true,false)}
 fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool,allow_opaque:bool)->(bool,Option<String>){
     match installed{
         Ok(value) if within_deadline&&value.as_deref().is_none_or(|v|version(v)||allow_opaque&&safe_opaque_tag(v))=>(true,value),
@@ -32,7 +26,7 @@ fn native_state(row:&Value,installed:Option<&str>,available:Option<&str>)->&'sta
         (None,Some(_))=>"unknown",
         (Some(_),None)=>"up-to-date",
         (Some(current),Some(target)) if current==target=>"up-to-date",
-        (Some(_),Some(target)) if blocked(row,target)=>"unknown",
+        (Some(_),Some(target)) if blocked(row,target)||version_semantics::policy_ignored(row,external_store::now_ms())=>"unknown",
         (Some(_),Some(_))=>"update-available",
     }
 }
@@ -112,7 +106,7 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     if !row["privateProvider"].is_null(){row.as_object_mut().expect("validated source").remove("iconUrl");}
     let latest=row["version"].as_str().unwrap_or("");
     let tag=row["releaseTag"].as_str().unwrap_or(latest);
-    let blocked=!version_semantics::policy_allows(row,Some(tag),false);
+    let blocked=!version_semantics::policy_allows(row,Some(tag),false)||version_semantics::policy_ignored(row,now);
     let allow_opaque=row["versionExtractionPattern"].as_str().is_some_and(version_semantics::template_supported)&&(row["portableDirectory"].is_string()||row["installedVersionSource"]=="manual");
     let (installed_confirmed,safe_installed)=confirmed_installed(installed,Instant::now()<deadline,allow_opaque);
     let state=if !installed_confirmed||blocked{"unknown"}else if let Some(i)=safe_installed.as_deref(){
@@ -174,7 +168,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         let row=&mut sources[index];
         let now=external_store::now_ms();
         let (installed,available)=match result {
-            Ok((i,a)) if Instant::now()<deadline&&i.as_deref().map_or(true,version)&&a.as_deref().map_or(true,version)=>(i,a),
+            Ok((i,a)) if Instant::now()<deadline&&i.as_deref().map_or(true,native_version)&&a.as_deref().map_or(true,native_version)=>(i,a),
             _=>{
                 partial=true;changed=true;
                 row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
@@ -235,6 +229,9 @@ mod tests{
         assert_eq!(native_state(&row,None,None),"not-installed");
         assert_eq!(native_state(&row,None,Some("2")),"unknown");
         assert_eq!(native_state(&row,Some("2:1.0-1"),Some("2:1.0-2")),"update-available");
+        assert!(native_version("1.2.3,build42"));
+        assert_eq!(native_state(&row,Some("1.0,1"),Some("1.0,2")),"update-available");
+        assert_eq!(native_state(&json!({"ignoreIndefinitely":true}),Some("1"),Some("2")),"unknown");
         assert_eq!(native_state(&row,Some("2:1.0-1"),None),"up-to-date");
         assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2")),"unknown");
     }
