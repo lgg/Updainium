@@ -76,7 +76,7 @@ fn powershell(script:&str)->Result<String,String>{
 }
 #[cfg(windows)]
 fn root(location:&str,_create:bool)->Result<PathBuf,String>{
-    let name=match location{"desktop"=>"DesktopDirectory","applications"=>"Programs",_=>return Err("Unsupported shortcut location.".into())};
+    let name=match location{"desktop"=>"DesktopDirectory","applications"=>"Programs","startup"=>"Startup",_=>return Err("Unsupported shortcut location.".into())};
     let text=powershell(&format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);[Environment]::GetFolderPath('{}')",name))?;
     let path=PathBuf::from(text.trim());safe_dir(&path)?;
     use std::{path::Prefix,os::windows::ffi::OsStrExt};
@@ -139,10 +139,14 @@ fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
 }
 fn create_file_with_args(path:&Path,name:&str,argument:&str,startup:bool)->Result<(),String>{
     let uri=argument;
-    if startup&&!cfg!(target_os="linux"){return Err("Managed startup creation is unavailable on this platform.".into());}
+    if startup&&!cfg!(any(windows,target_os="linux")){return Err("Managed startup creation is unavailable on this platform.".into());}
     #[cfg(windows)]{
         let target=launcher()?;
-        let data=serde_json::json!({"path":path.to_str().ok_or("Invalid shortcut path.")?,"target":target.to_str().ok_or("Invalid launcher path.")?,"uri":uri,"description":name});
+        let argument=if startup{
+            if !crate::external::valid_id(uri){return Err("Invalid managed startup identity.".into());}
+            format!("--internal-managed-startup {uri}")
+        }else{uri.to_owned()};
+        let data=serde_json::json!({"path":path.to_str().ok_or("Invalid shortcut path.")?,"target":target.to_str().ok_or("Invalid launcher path.")?,"uri":argument,"description":name});
         let json=serde_json::to_vec(&data).map_err(|e|e.to_string())?.iter().map(|b|b.to_string()).collect::<Vec<_>>().join(",");
         let script=format!(r#"$ErrorActionPreference='Stop';$d=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([byte[]]@({})));if(Test-Path -LiteralPath $d.path){{throw 'Staging file already exists'}};$w=New-Object -ComObject WScript.Shell;$s=$w.CreateShortcut($d.path);$s.TargetPath=$d.target;$s.Arguments=$d.uri;$s.Description=$d.description;$s.Save();$v=$w.CreateShortcut($d.path);if($v.TargetPath -ne $d.target -or $v.Arguments -cne $d.uri){{throw 'Shortcut read-back failed'}}"#,json);
         powershell(&script)?;Ok(())
@@ -192,7 +196,7 @@ fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<Shortcut
 }
 #[tauri::command]
 pub fn shortcut_locations()->Vec<ShortcutLocation>{
-    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu")]}else if cfg!(target_os="linux"){&[("applications","Applications menu"),("startup","Managed application at login")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)")]}else{&[]};
+    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu"),("startup","Managed application at login")]}else if cfg!(target_os="linux"){&[("applications","Applications menu"),("startup","Managed application at login")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)")]}else{&[]};
     choices.iter().map(|(id,label)|ShortcutLocation{id:(*id).into(),label:(*label).into()}).collect()
 }
 #[tauri::command]
@@ -293,6 +297,14 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
                 let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
                 if config!=crate::external_store::device_config_dir()?{return Err("The startup helper cannot locate this catalog reliably.".into());}
                 let directory=startup_binding(&row)?;
+                #[cfg(windows)]{
+                    let profile=std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or("User profile unavailable.")?;
+                    let profile=fs::canonicalize(profile).map_err(|e|e.to_string())?;
+                    if !fs::canonicalize(&config).map_err(|e|e.to_string())?.starts_with(&profile)||
+                       !fs::canonicalize(root("startup",false)?).map_err(|e|e.to_string())?.starts_with(&profile){
+                        return Err("Startup folder and consent must be inside the current user profile.".into());
+                    }
+                }
                 crate::portable::check_startup_installation(directory,&source_id,&source_url)?;
                 Some(directory.to_owned())
             }else{None};
@@ -329,7 +341,7 @@ fn startup_binding(row:&Value)->Result<&str,String>{
     }
     row["portableDirectory"].as_str().filter(|v|!v.trim().is_empty()).ok_or("A managed installation is required.".into())
 }
-#[cfg(target_os="linux")]
+#[cfg(any(windows,target_os="linux"))]
 fn authorized_startup(config:&Path,id:&str)->Result<(String,String),String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
     let record=committed_startup_record(config,id)?;
@@ -344,30 +356,52 @@ fn check_startup_binding(record:&Record,row:&Value)->Result<String,String>{
     }
     Ok(directory.into())
 }
-#[cfg(target_os="linux")]
+#[cfg(any(windows,target_os="linux"))]
 fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
-    use std::os::unix::fs::MetadataExt;
     let records=config_records_at(config,false)?;
+    #[cfg(target_os="linux")]{
+    use std::os::unix::fs::MetadataExt;
     for dir in [config,records.as_path()]{
         let meta=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
         if !meta.is_dir()||meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o022!=0{return Err("Startup consent directory is not safely user-owned.".into());}
     }
+    }
     let record_path=records.join(record_name(id,"startup"));
-    let meta=fs::symlink_metadata(&record_path).map_err(|e|e.to_string())?;
-    if !meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1||meta.mode()&0o022!=0{return Err("Startup consent record is not safely user-owned.".into());}
+    #[cfg(target_os="linux")]{
+        use std::os::unix::fs::MetadataExt;
+        let meta=fs::symlink_metadata(&record_path).map_err(|e|e.to_string())?;
+        if !meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1||meta.mode()&0o022!=0{return Err("Startup consent record is not safely user-owned.".into());}
+    }
+    #[cfg(windows)]{
+        crate::check_regular_file(&record_path)?;
+        // Restrict device-local consent to the current user's own profile.
+        let profile=std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or("User profile unavailable.")?;
+        let canonical=fs::canonicalize(&profile).map_err(|e|e.to_string())?;
+        for dir in [config,records.as_path()]{
+            if !fs::canonicalize(dir).map_err(|e|e.to_string())?.starts_with(&canonical){return Err("Startup consent must be stored below the current user profile.".into());}
+        }
+    }
     let record=get_record(&record_path,id,"startup")?.ok_or("No device-local startup consent.")?;
     let folder=root("startup",false)?;
     let path=folder.join(startup_entry_name(id));
-    if record.pending.is_some()||record.path!=path_text(&path)?||!crate::startup::xdg_owned_file(&path)||digest(&path)?!=record.digest{
+    #[cfg(target_os="linux")]
+    if !crate::startup::xdg_owned_file(&path){return Err("Unsafe startup entry.".into());}
+    #[cfg(windows)]
+    {
+        crate::check_regular_file(&path)?;
+        let profile=std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or("User profile unavailable.")?;
+        if !fs::canonicalize(&folder).map_err(|e|e.to_string())?.starts_with(fs::canonicalize(&profile).map_err(|e|e.to_string())?){return Err("Startup folder is not in the current user profile.".into());}
+    }
+    if record.pending.is_some()||record.path!=path_text(&path)?||digest(&path)?!=record.digest{
         return Err("Managed startup entry is missing, disabled, changed or not fully committed.".into());
     }
     Ok(record)
 }
-fn startup_entry_name(id:&str)->String{format!("Updainium-{}.desktop",&hash(id)[..24])}
+fn startup_entry_name(id:&str)->String{format!("Updainium-{}.{}",&hash(id)[..24],extension())}
 pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String)>,String>{
     let mut result=std::collections::HashMap::new();
-    #[cfg(target_os="linux")]{
+    #[cfg(any(windows,target_os="linux"))]{
         if entries.is_empty(){return Ok(result);}
         let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -380,25 +414,26 @@ pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collectio
             check()?;
             let Some(id)=row["id"].as_str().filter(|id|crate::external::valid_id(id))else{continue;};
             if !seen.insert(id){return Err("Duplicate source identity prevents startup association.".into());}
-            let entry=startup_entry_name(id);
+            let filename=startup_entry_name(id);
+            let entry=if cfg!(windows){format!("user/{filename}")}else{filename};
             if !entries.contains(&entry){continue;}
             if let Ok(record)=committed_startup_record(&config,id){
                 if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row)));}
             }
         }
     }
-    #[cfg(not(target_os="linux"))]{let _=(app,entries,check);}
+    #[cfg(not(any(windows,target_os="linux")))]{let _=(app,entries,check);}
     Ok(result)
 }
 pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
-    #[cfg(target_os="linux")]{
+    #[cfg(any(windows,target_os="linux"))]{
         let config=crate::external_store::device_config_dir()?;
         let (url,directory)=authorized_startup(&config,id)?;
         crate::portable::launch_startup_installation(&directory,id,&url,||{
             if authorized_startup(&config,id)?!=(url.clone(),directory.clone()){return Err("Startup consent changed.".into());}Ok(())
         })
     }
-    #[cfg(not(target_os="linux"))]{let _=id;Err("Managed startup launch requires Linux.".into())}
+    #[cfg(not(any(windows,target_os="linux")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
 }
 #[cfg(test)]mod startup_tests{use super::*;
 #[test]fn startup_binding_never_accepts_tracking_native_or_custom_commands(){

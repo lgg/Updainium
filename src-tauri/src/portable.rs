@@ -481,15 +481,17 @@ pub async fn portable_uninstall(directory: String, source_id: String, source_url
 }
 
 pub(crate) fn check_startup_installation(directory:&str,id:&str,url:&str)->Result<(),String>{
-    if !cfg!(target_os="linux"){return Err("Managed startup requires Linux.".into());}
-    let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url}))?;
+    if !cfg!(any(windows,target_os="linux")){return Err("Managed startup unavailable.".into());}
+    ensure_not_current_directory(directory)?;
+    let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
     if state.version.is_none()||state.executable.is_none(){return Err("No verified managed executable.".into());}Ok(())
 }
-#[cfg(target_os="linux")]
+#[cfg(any(windows,target_os="linux"))]
 pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,authorized:impl FnOnce()->Result<(),String>)->Result<(),String>{
     crate::external::repository_url(url)?;
+    ensure_not_current_directory(directory)?;
     let lock=directory_lock(directory)?;let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
-    let state=run_locked(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url}))?;
+    let state=run_locked(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
     let executable=state.executable.ok_or("No verified managed executable.")?;
     if state.running==Some(true){return Ok(());}
     authorized()?;
@@ -498,7 +500,9 @@ pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,author
     let mut command=std::process::Command::new(path);
     if let Some(parent)=path.parent(){command.current_dir(parent);}
     use std::process::Stdio;
-    command.env_remove("APPIMAGE").env_remove("APPDIR").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+    #[cfg(target_os="linux")]
+    command.env_remove("APPIMAGE").env_remove("APPDIR");
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
     Ok(())
 }
 #[tauri::command]

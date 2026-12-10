@@ -84,8 +84,8 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>)->Inventory{
                 let mut complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
                 entries.truncate(MAX_ROWS);
                 let mut error=None;
-                if let Some(app)=app.filter(|_|a.id=="xdg"&&complete){
-                    let candidates=entries.iter().filter(|row|row.scope=="user"&&row.id.starts_with("Updainium-")).map(|row|row.id.clone()).collect();
+                if let Some(app)=app.filter(|_|matches!(a.id,"xdg"|"windows-startup-folder")&&complete){
+                    let candidates=entries.iter().filter(|row|row.scope=="user"&&(row.id.starts_with("Updainium-")||row.id.starts_with("user/Updainium-"))).map(|row|row.id.clone()).collect();
                     match crate::shortcuts::startup_associations(app,&candidates,||ctx.check()){
                         Ok(mut links)=>for row in &mut entries{if let Some((id,name))=links.remove(&row.id){row.tracked_source_id=Some(id);row.tracked_source_name=Some(name);}},
                         Err(reason)=>{complete=false;error=Some(reason);}
