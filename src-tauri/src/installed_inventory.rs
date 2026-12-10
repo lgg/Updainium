@@ -37,7 +37,7 @@ impl Context<'_>{
 fn text(s:&str)->bool{!s.is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)}
 fn mark_ambiguity(rows:&mut [InstalledRow],complete:bool){
     let mut ids=BTreeMap::<String,usize>::new();
-    let direct=|row:&InstalledRow|!matches!(row.source.as_str(),"msix"|"ubisoft"|"gog-distribution"|"desktop-entry"|"system-bundle");
+    let direct=|row:&InstalledRow|!matches!(row.source.as_str(),"msix"|"ubisoft"|"gog-distribution"|"rockstar"|"desktop-entry"|"system-bundle");
     for row in rows.iter().filter(|row|direct(row)){*ids.entry(row.id.to_lowercase()).or_default()+=1;}
     for row in rows{
         if !direct(row)||!row.can_link{continue;}

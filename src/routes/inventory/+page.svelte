@@ -50,7 +50,7 @@
     <section class="discovery">
       {#if platform==="windows"||platform==="macos"||platform==="linux"}<details><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
       <details><summary>{t("localInventory.managerTitle")}</summary><ManagerDiscovery onObserve={add}/></details>
-      <details><summary>{t("storeInventory.title")}</summary><StoreInventory onImport={add}/></details>
+      <details><summary>{t("storeInventory.title")}</summary><StoreInventory onImport={add} {platform}/></details>
     </section>
     <section class="catalog">
       <h2>{t("localInventory.saved",{count:inventory.entries.length})}</h2>

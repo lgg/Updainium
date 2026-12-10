@@ -7,7 +7,8 @@
   import contract from "./inventoryContract.json" with {type:"json"};
   const adapters=contract.launcherAdapters;
   type LauncherAdapter=keyof typeof adapters;
-  let {onImport}:{onImport?:(items:InventoryCandidate[])=>Promise<void>}=$props();
+  let {onImport,platform}:{onImport?:(items:InventoryCandidate[])=>Promise<void>;platform?:string}=$props();
+  const available=$derived(Object.entries(adapters).filter(([,descriptor])=>!("platforms" in descriptor)||(descriptor.platforms as string[]).includes(platform??"")));
   type Row={productId:string;name:string;path:string;build?:string|null};
   type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number;rootsInspected:number};
   let adapter=$state<LauncherAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
@@ -20,7 +21,7 @@
   async function importSelected(){if(!onImport||!result||busy||!selected.size)return;busy=true;error="";try{await onImport(result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row))));selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
   const filtered=$derived(result?.rows.filter(row=>[row.name,row.productId,row.path].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))??[]);
   async function inspect(){
-    if(busy)return;
+    if(busy||!available.some(([id])=>id===adapter))return;
     const selectedAdapter=adapter;
     const id=crypto.randomUUID();
     busy=true;error="";result=null;query="";page=1;selected=new Set();
@@ -41,8 +42,8 @@
 <section class="inventory">
   <p>{t("storeInventory.hint")}</p>
   <div class="controls">
-    <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}>{#each Object.entries(adapters) as [id,descriptor]}<option value={id}>{descriptor.label}</option>{/each}</select></label>
-    <button type="button" disabled={busy} onclick={inspect}>{t(request?"storeInventory.scanning":"storeInventory.scan")}</button>
+    <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}>{#each available as [id,descriptor]}<option value={id}>{descriptor.label}</option>{/each}</select></label>
+    <button type="button" disabled={busy||!available.some(([id])=>id===adapter)} onclick={inspect}>{t(request?"storeInventory.scanning":"storeInventory.scan")}</button>
     {#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}
   </div>
   {#if error}<p role="alert">{error}</p>{/if}

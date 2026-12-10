@@ -19,7 +19,7 @@
       const candidates=new Map<string,InventoryCandidate|null>();
       for(const row of data.rows){
         try{
-          const adapter=platform==="linux"?"linux-desktop":platform==="windows"?(row.source==="msix"?"windows-msix":row.source==="ubisoft"?"ubisoft":row.source==="gog-distribution"?"gog-distribution":"windows-registry"):(row.source==="system-bundle"?"macos-system":"macos-bundle");
+          const adapter=platform==="linux"?"linux-desktop":platform==="windows"?(row.source==="msix"?"windows-msix":row.source==="ubisoft"?"ubisoft":row.source==="gog-distribution"?"gog-distribution":row.source==="rockstar"?"rockstar":"windows-registry"):(row.source==="system-bundle"?"macos-system":"macos-bundle");
           const path=row.source==="msix"?row.installLocation:row.path;
           const entry=candidate({adapter,nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(path?{path}:{}),...(row.version?{build:row.version}:{}),...(validEvidence(row.evidence)?{evidence:row.evidence}:{})});
           const key=candidateKey(entry);

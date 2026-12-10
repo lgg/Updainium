@@ -19,7 +19,8 @@
     "battle-net": "battle-net",
     "ea": "ea",
     "amazon-games": "amazon-games",
-    "lutris": "lutris"
+    "lutris": "lutris",
+    "rockstar": "rockstar"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -116,7 +117,10 @@
     },
     "lutris": {
       "label": "Lutris (local Linux / Wine games)",
-      "directory": "lutris data directory"
+      "directory": "lutris data directory",
+      "platforms": [
+        "linux"
+      ]
     }
   },
   "evidence": {
@@ -189,6 +193,7 @@
     "battle-net": "battle-net",
     "ea": "ea",
     "amazon-games": "amazon-games",
-    "lutris": "lutris"
+    "lutris": "lutris",
+    "rockstar": "rockstar"
   }
 }

@@ -80,6 +80,7 @@ fn read_manifest(path:&Path,remaining:&mut u64)->Result<String,String>{
     *remaining-=len;
     String::from_utf8(data).map_err(|_|"Manifest is not UTF-8.".into())
 }
+pub(crate) fn check_payload_file(root:&Path,raw:&str)->Result<(),String>{checked_relative_file(root,raw)}
 fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
     if !valid_text(raw,1024){return Err("Invalid application file path.".into());}
     let relative=raw.replace('\\',"/");

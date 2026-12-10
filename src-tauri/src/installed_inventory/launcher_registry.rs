@@ -3,6 +3,7 @@
 use super::{Context,InstalledRow,MAX_ROWS,text};
 use std::path::{Path,PathBuf};
 const REGISTRY_LIMIT:usize=1024;
+mod rockstar;
 pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
     let exe=system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
@@ -38,7 +39,10 @@ foreach($view in $views){
 ConvertTo-Json -InputObject @{rows=@($rows.ToArray());partial=$partial} -Depth 4 -Compress
 "#;
     let raw=ctx.command(&exe,&["-NoLogo","-NoProfile","-NonInteractive","-Command",script])?;
-    parse(&raw,ctx)
+    let (mut rows,mut complete)=parse(&raw,ctx)?;
+    match rockstar::scan(ctx){Ok((extra,ok))=>{rows.extend(extra);complete&=ok;},Err(_)=>complete=false}
+    if rows.len()>REGISTRY_LIMIT{rows.truncate(REGISTRY_LIMIT);complete=false;}
+    Ok((rows,complete))
 }
 fn parse(raw:&str,ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
     let data:serde_json::Value=serde_json::from_str(raw).map_err(|_|"Invalid launcher registry inventory.")?;
