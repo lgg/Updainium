@@ -371,6 +371,8 @@ pub fn run() {
             fetch_release_metadata,
             release_native::select_builtin_release,
             automation_schedule::plan_weekly_job,
+            os_scheduler::os_scheduler_status,
+            os_scheduler::os_scheduler_set,
             provider_http::fetch_provider_page,
             provider_http::search_github_repositories,
             fetch_repository_icon,

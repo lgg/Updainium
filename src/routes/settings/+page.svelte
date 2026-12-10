@@ -7,7 +7,7 @@
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
+  import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
   import { portableBackupContent } from "#lib/portableBackup.svelte";
@@ -64,6 +64,21 @@ import { locale, locales, t } from "#lib/i18n";
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
   let notifyUpdates = $state(false);
   let automaticUpdatesEnabled=$state(false);
+  type SchedulerStatus={backend:string;state:string;enabled:boolean;available:boolean;detail:string};
+  let osScheduler=$state<SchedulerStatus|null>(null);
+  let osSchedulerBusy=$state(false);
+  async function refreshOsScheduler(){
+    try{osScheduler=await invoke<SchedulerStatus>("os_scheduler_status");}
+    catch(error){osScheduler={backend:"unknown",state:"unavailable",enabled:false,available:false,detail:messageOf(error)};}
+  }
+  async function changeOsScheduler(enabled:boolean){
+    if(osSchedulerBusy||busy||!ready||!isSettingsFileValid())return;
+    if(!await confirmDialog(t(enabled?"jobs.osEnableConfirm":"jobs.osDisableConfirm")))return;
+    osSchedulerBusy=true;
+    try{osScheduler=await invoke<SchedulerStatus>("os_scheduler_set",{enabled});}
+    catch(error){showSnackbar(messageOf(error),6000,"error");await refreshOsScheduler();}
+    finally{osSchedulerBusy=false;}
+  }
   let prefetchUpdates = $state(false);
   let releaseNotesTranslationEnabled = $state(false);
   let releaseNotesTranslationLanguage = $state("en");
@@ -538,6 +553,7 @@ import { locale, locales, t } from "#lib/i18n";
     syncInterval=getSyncConfig()?.interval??"daily";
     void checkAtomicGit().catch(cause=>showSnackbar(messageOf(cause),6000,"error"));
     void refreshInstallerCache();
+    void refreshOsScheduler();
     backgroundEnabled = getSettings().backgroundEnabled;
     portableRoot = getSettings().portableRoot ?? "";
     portableRetention = getSettings().portableRollbackRetention ?? 1;
@@ -714,6 +730,16 @@ import { locale, locales, t } from "#lib/i18n";
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
+        <div class="setting-row">
+          <span class="setting-copy"><strong>{t("jobs.osMode")}</strong><span>{t("jobs.osModeHint")}</span>
+            {#if osScheduler}<span>{osScheduler.backend} · {osScheduler.state}</span>{#if osScheduler.detail}<span role="status">{osScheduler.detail}</span>{/if}{/if}
+          </span>
+          <div class="action-row">
+            {#if osScheduler?.enabled||osScheduler?.state==="inactive"}<button type="button" disabled={osSchedulerBusy||busy||!ready} onclick={()=>changeOsScheduler(false)}>{t("jobs.osDisable")}</button>
+            {:else}<button type="button" disabled={osSchedulerBusy||busy||!ready||!osScheduler?.available||osScheduler?.state!=="missing"} onclick={()=>changeOsScheduler(true)}>{t("jobs.osEnable")}</button>{/if}
+            <button type="button" disabled={osSchedulerBusy||busy} onclick={refreshOsScheduler}>{t("jobs.osRefresh")}</button>
+          </div>
+        </div>
         <div class="setting-row interval-row">
           <span class="setting-copy">
             <strong>{t("settingsPage.frequency")}: {updateCheckLabels[updateCheckInterval]}</strong>

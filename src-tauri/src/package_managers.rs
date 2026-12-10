@@ -2,7 +2,7 @@
 use serde::Serialize;
 use tauri::Manager;
 pub(crate) mod query;
-mod process;
+pub(crate) mod process;
 mod adapters;
 mod actions;
 pub use actions::{NativeActionRequest,NativeActionResult};

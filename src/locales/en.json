@@ -1330,6 +1330,13 @@
       "review-required": "Manual review required",
       "cancelled": "Cancelled",
       "interrupted": "Interrupted"
-    }
+    },
+    "osMode": "System scheduling",
+    "osModeHint": "Optional user-session task runs saved weekly jobs when Updainium is closed. While the app is open its internal scheduler runs; one catalog writer prevents duplicate execution.",
+    "osEnableConfirm": "Register an Updainium-owned user scheduler to execute your saved weekly jobs even when the GUI is closed? Automatic installation still requires existing explicit per-app consent. No elevation or wake-up is requested.",
+    "osDisableConfirm": "Disable execution and remove only the verified Updainium-owned system scheduler? Weekly jobs remain available while the application is open.",
+    "osEnable": "Enable",
+    "osDisable": "Remove",
+    "osRefresh": "Refresh status"
   }
 }
