@@ -433,6 +433,25 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,destination);Err("Managed relocation is unavailable on this platform.".into())}
 }
 
+pub(crate) struct RetiredCandidate{pub id:String,pub path:std::path::PathBuf,pub bytes:u64,pub revision:String}
+pub(crate) fn retired_candidates(directory:&str,url:&str)->Result<Vec<RetiredCandidate>,String>{
+    #[cfg(target_os="linux")]{
+        if std::path::Path::new(directory).join(unix_archive::MARKER).exists(){return unix_archive::retired_candidates(directory,url);}
+        return appimage::retired_candidates(directory,url)
+    }
+    #[cfg(target_os="macos")]{return unix_archive::retired_candidates(directory,url)}
+    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(directory,url);Ok(vec![])}
+}
+pub(crate) fn remove_retired(directory:&str,url:&str,id:&str,revision:&str)->Result<(),String>{
+    if id.len()!=64||revision.len()!=64||!id.bytes().chain(revision.bytes()).all(|b|b.is_ascii_hexdigit()){return Err("Invalid retired package selection.".into());}
+    ensure_not_current_directory(directory)?;
+    #[cfg(target_os="linux")]{
+        if std::path::Path::new(directory).join(unix_archive::MARKER).exists(){return unix_archive::remove_retired(directory,url,id,revision);}
+        return appimage::remove_retired(directory,url,id,revision)
+    }
+    #[cfg(target_os="macos")]{return unix_archive::remove_retired(directory,url,id,revision)}
+    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(url,id,revision);Err("Verified retired package cleanup is unavailable.".into())}
+}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ReclaimPreview{original_path:String,bytes:u64,files:usize,revision:String,recovering:bool}

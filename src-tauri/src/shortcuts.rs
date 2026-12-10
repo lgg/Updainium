@@ -219,8 +219,18 @@ fn leftover_inventory(app:&tauri::AppHandle,id:&str,url:&str,directory:&str)->Re
     let row=source(app,id,url)?;
     if row["portableDirectory"].as_str()!=Some(directory)||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){return Err("Exact managed source is unavailable.".into());}
     let mut result=LeftoverInventory{rows:vec![],complete:true,errors:vec![]};
-    for path in crate::storage::uninstalled_paths(directory,url,id)?{
-        result.rows.push(LeftoverRow{path:path_text(&path)?,kind:"protected-data".into(),bytes:fs::symlink_metadata(&path).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()).map(|m|m.len()),location:None,revision:None,reason:Some("User data, managed metadata or retained recovery package; excluded from automatic cleanup.".into())});
+    let paths=crate::storage::uninstalled_paths(directory,url,id)?;
+    let candidates=match crate::portable::retired_candidates(directory,url){
+        Ok(rows)=>rows,
+        Err(e)=>{result.complete=false;result.errors.push(e);vec![]}
+    };
+    let mut candidates=candidates.into_iter().map(|c|(c.path.clone(),c)).collect::<std::collections::HashMap<_,_>>();
+    for path in paths{
+        if let Some(c)=candidates.remove(&path){
+            result.rows.push(LeftoverRow{path:path_text(&path)?,kind:"managed-retired-package".into(),bytes:Some(c.bytes),location:Some(format!("retired:{}",c.id)),revision:Some(c.revision),reason:None});
+        }else{
+            result.rows.push(LeftoverRow{path:path_text(&path)?,kind:"protected-data".into(),bytes:fs::symlink_metadata(&path).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()).map(|m|m.len()),location:None,revision:None,reason:Some("User data, managed metadata, retained rollback or unverified retired package; excluded from cleanup.".into())});
+        }
     }
     for location in shortcut_locations(){
         match status(app,id,url,&location.id){
@@ -238,11 +248,11 @@ fn leftover_inventory(app:&tauri::AppHandle,id:&str,url:&str,directory:&str)->Re
     Ok(result)
 }
 fn selected_rows<'a>(inventory:&'a LeftoverInventory,selection:&[LeftoverSelection])->Result<Vec<&'a LeftoverRow>,String>{
-    if !inventory.complete||selection.is_empty()||selection.len()>8{return Err("Review a complete inventory and select owned shortcuts.".into());}
+    if !inventory.complete||selection.is_empty()||selection.len()>8{return Err("Review a complete inventory and select verified owned leftovers.".into());}
     let mut seen=std::collections::HashSet::new();
     selection.iter().map(|s|{
         if !seen.insert(s.location.as_str())||s.revision.len()!=64||!s.revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid or duplicate cleanup selection.".into());}
-        inventory.rows.iter().find(|row|row.kind=="managed-shortcut"&&row.location.as_deref()==Some(s.location.as_str())&&row.revision.as_deref()==Some(s.revision.as_str())).ok_or_else(||"Selected shortcut changed; refresh the inventory.".into())
+        inventory.rows.iter().find(|row|matches!(row.kind.as_str(),"managed-shortcut"|"managed-retired-package")&&row.location.as_deref()==Some(s.location.as_str())&&row.revision.as_deref()==Some(s.revision.as_str())).ok_or_else(||"Selected shortcut changed; refresh the inventory.".into())
     }).collect()
 }
 #[tauri::command]
@@ -261,7 +271,14 @@ pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:St
         let inventory=leftover_inventory(&app,&source_id,&source_url,&directory)?;
         let chosen=selected_rows(&inventory,&selection)?;
         for row in chosen{
-            let location=row.location.as_deref().ok_or("Missing shortcut location.")?;
+            let location=row.location.as_deref().ok_or("Missing cleanup identity.")?;
+            if row.kind=="managed-retired-package"{
+                let id=location.strip_prefix("retired:").ok_or("Invalid retired package identity.")?;
+                let revision=row.revision.as_deref().ok_or("Missing retired package review.")?;
+                source(&app,&source_id,&source_url)?.get("portableDirectory").and_then(Value::as_str).filter(|v|*v==directory.as_str()).ok_or("Catalog changed during cleanup.")?;
+                crate::portable::remove_retired(&directory,&source_url,id,revision)?;
+                continue;
+            }
             let before=status(&app,&source_id,&source_url,location)?;
             if before.state!="owned"||before.reason.is_some()||before.path!=row.path||before.revision!=row.revision{return Err("Shortcut changed during cleanup; refresh before retrying.".into());}
             remove_owned(&app,&source_id,location,&before)?;

@@ -276,10 +276,14 @@ fn relocate_verified(root:&Path,dest:&Path,url:&str,marker:&str,store:&str,targe
 
 fn digest_shape(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
 fn plan_packages(plan:&Plan)->Result<HashSet<String>,String>{
-    if plan.schema!=1||plan.entries.is_empty()||plan.entries.len()>MAX_ENTRIES||!digest_shape(&plan.source_digest)||!digest_shape(&plan.target_digest){return Err("Invalid relocation plan.".into());}
+    if plan.schema!=1||!digest_shape(&plan.source_digest)||!digest_shape(&plan.target_digest){return Err("Invalid relocation plan.".into());}
+    validated_entries(&plan.store,&plan.entries)
+}
+fn validated_entries(store:&str,entries:&[Entry])->Result<HashSet<String>,String>{
+    if entries.is_empty()||entries.len()>MAX_ENTRIES{return Err("Invalid package plan size.".into());}
     let mut dirs=HashSet::new();let mut packages=HashSet::new();let mut prior=None;let mut total=0u64;
-    let store=Path::new(&plan.store);
-    for e in &plan.entries{
+    let store=Path::new(store);
+    for e in entries{
         let path=Path::new(&e.path);
         if safe_relative(path)?!=e.path||!path.starts_with(store)||prior.is_some_and(|p:&str|p>=e.path.as_str())||
            e.mode&!0o777!=0||e.mode&0o022!=0||e.directory&&(e.bytes!=0||e.digest.is_some())||
@@ -312,7 +316,10 @@ fn check_reclaim_tree(root:&Path,plan:&Plan,dev:u64,original:bool,partial:bool,d
     if if partial{!subset(&actual,&plan.entries)}else{actual!=plan.entries}{return Err("Relocation copy contains changed, missing or additional data.".into());}
     Ok(actual)
 }
-fn reclaim_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::File>,String>{
+pub(super) fn reclaim_lock(root:&Path,store:&str,dev:u64)->Result<Option<fs::File>,String>{
+    directory(root,dev)?;
+    #[cfg(target_os="linux")]
+    super::appimage::reject_nested_mounts(root)?;
     let folder=root.join(store);
     if absent(&folder)?{return Ok(None);}
     directory(&folder,dev)?;
@@ -415,6 +422,7 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     let _dst=reclaim_lock(dest,&plan.store,dest_dev)?.ok_or("Destination store is missing.")?;
     if known_packages(dest,&plan,deadline)?!=packages{return Err("Destination package identities changed.".into());}
     check_reclaim_tree(dest,&plan,dest_dev,false,false,deadline)?;
+    if let Some(old)=old{check_reclaim_tree(old,&plan,source_dev,true,quarantined,deadline)?;}
     let _src=if let Some(old)=old{reclaim_lock(old,&plan.store,source_dev)?}else{None};
     let entries=if let Some(old)=old{check_reclaim_tree(old,&plan,source_dev,true,quarantined,deadline)?}else{vec![]};
     stopped(dest,&plan,&packages,deadline)?;
@@ -448,5 +456,104 @@ pub(super) fn reclaim(source:&Path,dest:&Path,id:&str,url:&str,expected:Option<&
     p.entries.push(file.clone());assert!(plan_packages(&p).is_err());
     p.entries=vec![store.clone(),Entry{path:"store/missing/file".into(),..file.clone()}];assert!(plan_packages(&p).is_err());
     p.entries=vec![store,Entry{path:"other/file".into(),..file}];assert!(plan_packages(&p).is_err());
+ }
+}
+
+pub(super) fn retired_file_evidence(path:&Path,expected:&str,deadline:Instant)->Result<(u64,String),String>{
+    let root=path.parent().ok_or("Missing package store.")?;
+    let dev=fs::metadata(root).map_err(|e|e.to_string())?.dev();
+    directory(root,dev)?;
+    let e=inspect(path,root,dev,deadline)?;
+    if e.directory||e.digest.as_deref()!=Some(expected){return Err("Retired package is modified or unverified.".into());}
+    let raw=serde_json::to_vec(&e).map_err(|e|e.to_string())?;
+    Ok((e.bytes,hash(&raw)))
+}
+#[derive(Serialize,Deserialize)]
+struct RetirementPlan{schema:u32,digest:String,tree_digest:String,entries:Vec<Entry>}
+fn retirement_plan(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<(RetirementPlan,Vec<u8>,Vec<Entry>,bool),String>{
+    if !digest_shape(digest)||!digest_shape(tree_digest){return Err("Invalid retirement identity.".into());}
+    let dev=fs::metadata(store).map_err(|e|e.to_string())?.dev();
+    directory(store,dev)?;
+    #[cfg(target_os="linux")]
+    super::appimage::reject_nested_mounts(store)?;
+    let journal=store.join(format!(".cleanup-{digest}.json"));
+    let dir=store.join(digest);
+    let pending=!absent(&journal)?;
+    let (plan,raw)=if pending{
+        let raw=read_bounded(&journal,dev,MAX_PLAN)?;
+        let plan:RetirementPlan=serde_json::from_slice(&raw).map_err(|_|"Invalid retirement plan.")?;
+        (plan,raw)
+    }else{
+        verify()?;
+        let entries=inventory(store,digest,dev,deadline)?;
+        let plan=RetirementPlan{schema:1,digest:digest.into(),tree_digest:tree_digest.into(),entries};
+        let raw=serde_json::to_vec(&plan).map_err(|e|e.to_string())?;
+        (plan,raw)
+    };
+    if raw.len() as u64>MAX_PLAN||plan.schema!=1||plan.digest!=digest||plan.tree_digest!=tree_digest||
+       validated_entries(digest,&plan.entries)?!=HashSet::from(["payload".into(),"tree.json".into()])||
+       !plan.entries.iter().any(|e|e.path==format!("{digest}/tree.json")&&!e.directory&&e.digest.as_deref()==Some(tree_digest))||
+       !plan.entries.iter().any(|e|e.path==format!("{digest}/payload")&&e.directory){
+        return Err("Retirement plan is not bound to the exact package tree.".into());
+    }
+    if !absent(&dir)?{
+        let items=names(&dir,3)?;
+        if !items.iter().all(|n|matches!(n.as_str(),"payload"|"tree.json"))||!pending&&items.len()!=2{return Err("Additional package data is protected.".into());}
+    }
+    let actual=inventory(store,digest,dev,deadline)?;
+    if if pending{!subset(&actual,&plan.entries)}else{actual!=plan.entries}{return Err("Retired package changed; cleanup is protected.".into());}
+    Ok((plan,raw,actual,pending))
+}
+pub(super) fn retired_tree_evidence(store:&Path,digest:&str,tree_digest:&str,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<(u64,String),String>{
+    let (_,raw,actual,_)=retirement_plan(store,digest,tree_digest,deadline,verify)?;
+    Ok((actual.iter().map(|e|e.bytes).sum(),hash(&raw)))
+}
+pub(super) fn retired_tree_remove(store:&Path,digest:&str,tree_digest:&str,revision:&str,deadline:Instant,verify:impl Fn()->Result<(),String>)->Result<(),String>{
+    let (plan,raw,actual,pending)=retirement_plan(store,digest,tree_digest,deadline,verify)?;
+    if hash(&raw)!=revision{return Err("Retired package review changed.".into());}
+    let dev=fs::metadata(store).map_err(|e|e.to_string())?.dev();
+    let journal=store.join(format!(".cleanup-{digest}.json"));
+    if !pending{write_new(&journal,&raw)?;sync_dir(store)?;}
+    let dir=store.join(digest);
+    // Keep tree.json until all reviewed payload paths have been removed.
+    let tree=format!("{digest}/tree.json");
+    for e in actual.iter().rev().filter(|e|e.path!=digest&&e.path!=tree){
+        check(deadline)?;
+        let path=store.join(&e.path);
+        for ancestor in path.ancestors().skip(1).take_while(|p|p.starts_with(store)){directory(ancestor,dev)?;}
+        if inspect(&path,store,dev,deadline)?!=*e{return Err("Retired file changed during cleanup.".into());}
+        if e.directory{fs::remove_dir(&path)}else{fs::remove_file(&path)}.map_err(|e|e.to_string())?;
+    }
+    if !absent(&dir)?{
+        let path=dir.join("tree.json");
+        if !absent(&path)?{
+            let expected=plan.entries.iter().find(|e|e.path==tree).ok_or("Missing tree evidence.")?;
+            if inspect(&path,store,dev,deadline)?!=*expected{return Err("Retired tree record changed.".into());}
+            fs::remove_file(&path).map_err(|e|e.to_string())?;
+        }
+        fs::remove_dir(&dir).map_err(|e|e.to_string())?;
+    }
+    sync_dir(store)?;
+    if read_bounded(&journal,dev,MAX_PLAN)?!=raw{return Err("Retirement journal changed.".into());}
+    fs::remove_file(&journal).map_err(|e|e.to_string())?;sync_dir(store)
+}
+#[cfg(test)]mod retirement_tests{use super::*;
+ #[test]fn retired_tree_rejects_unknown_file_and_resumes_exact_subset(){
+    let base=fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("updainium-retire-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let digest="a".repeat(64);let dir=base.join(&digest);
+    fs::create_dir(&dir).unwrap();fs::create_dir(dir.join("payload")).unwrap();
+    fs::write(dir.join("payload/app"),b"package").unwrap();fs::write(dir.join("tree.json"),b"manifest").unwrap();
+    let td=hash(b"manifest");let deadline=Instant::now()+Duration::from_secs(30);
+    let (plan,raw,_,_)=retirement_plan(&base,&digest,&td,deadline,||Ok(())).unwrap();
+    assert_eq!(plan.entries.len(),4);
+    let revision=hash(&raw);write_new(&base.join(format!(".cleanup-{digest}.json")),&raw).unwrap();
+    fs::remove_file(dir.join("payload/app")).unwrap();fs::write(dir.join("payload/new-data"),b"keep").unwrap();
+    assert!(retired_tree_remove(&base,&digest,&td,&revision,deadline,||Err("must not re-read missing payload".into())).is_err());
+    assert_eq!(fs::read(dir.join("payload/new-data")).unwrap(),b"keep");
+    fs::remove_file(dir.join("payload/new-data")).unwrap();
+    retired_tree_remove(&base,&digest,&td,&revision,deadline,||Err("pending plan must be used".into())).unwrap();
+    assert!(!dir.exists());assert!(!base.join(format!(".cleanup-{digest}.json")).exists());
+    fs::remove_dir(base).unwrap();
  }
 }

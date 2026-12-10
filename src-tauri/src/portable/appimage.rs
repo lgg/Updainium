@@ -215,17 +215,59 @@ pub(super) fn running(path:&Path)->Result<bool,String>{
     }
     if unknown{Err("Cannot confirm that the managed AppImage is stopped.".into())}else{Ok(false)}
 }
+fn retired_evidence(store:&Path,p:&Package,deadline:Instant)->Result<(u64,String),String>{
+    let path=package_path(store,&p.digest);
+    if running(&path)?{return Err("Retired AppImage is still running.".into());}
+    let mut file=crate::open_regular_file(&path)?;let mut header=[0u8;20];file.read_exact(&mut header).map_err(|e|e.to_string())?;
+    if !header_valid(&header){return Err("Invalid retired AppImage header.".into());}
+    super::relocate_unix::retired_file_evidence(&path,&p.digest,deadline)
+}
+fn remove_retired_file(store:&Path,p:&Package,revision:&str,deadline:Instant)->Result<(),String>{
+    let path=package_path(store,&p.digest);
+    if retired_evidence(store,p,deadline)?.1!=revision{return Err("Retired AppImage changed; review again.".into());}
+    fs::remove_file(&path).map_err(|e|e.to_string())?;
+    fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())
+}
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
-    let old=m.retired.clone();
-    for p in old.into_iter().take(2){
-        let path=package_path(store,&p.digest);
-        if path.exists(){
-            if running(&path)!=Ok(false)||verified(&path,&p.digest)!=Ok(true){continue;}
-            if fs::remove_file(&path).is_err(){continue;}
+    let deadline=Instant::now()+Duration::from_secs(30);
+    for p in m.retired.clone().into_iter().take(2){
+        if Instant::now()>=deadline{break;}
+        match fs::symlink_metadata(package_path(store,&p.digest)){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Ok(_)=>{
+                let Ok((_,revision))=retired_evidence(store,&p,deadline)else{continue;};
+                if remove_retired_file(store,&p,&revision,deadline).is_err(){continue;}
+            },
+            _=>continue,
         }
         m.retired.retain(|r|r.digest!=p.digest);
     }
     write_manifest(root,m)
+}
+fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manifest),String>{
+    let root=directory(raw,false)?;let store=root.join(STORE);
+    let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
+    let lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed package store is missing.")?;
+    let m=read_manifest(&root,url)?;
+    if m.current.is_some()||m.pending.is_some(){return Err("Verified uninstall and no pending transaction are required.".into());}
+    Ok((root,store,lock,m))
+}
+pub(super) fn retired_candidates(raw:&str,url:&str)->Result<Vec<super::RetiredCandidate>,String>{
+    let (_root,store,_lock,m)=locked_uninstalled(raw,url)?;
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let mut rows=vec![];
+    for p in m.retired.iter().take(8){
+        if Instant::now()>=deadline{break;}
+        if let Ok((bytes,revision))=retired_evidence(&store,p,deadline){
+            rows.push(super::RetiredCandidate{id:p.digest.clone(),path:package_path(&store,&p.digest),bytes,revision});
+        }
+    }Ok(rows)
+}
+pub(super) fn remove_retired(raw:&str,url:&str,id:&str,revision:&str)->Result<(),String>{
+    let (root,store,_lock,mut m)=locked_uninstalled(raw,url)?;
+    let p=m.retired.iter().find(|p|p.digest==id).cloned().ok_or("Retired package is not eligible.")?;
+    remove_retired_file(&store,&p,revision,Instant::now()+Duration::from_secs(120))?;
+    m.retired.retain(|p|p.digest!=id);write_manifest(&root,&m)
 }
 pub(crate) struct StoragePackage{pub path:PathBuf,pub digest:String,pub active:bool}
 pub(crate) struct StorageInfo{pub root:PathBuf,pub store:PathBuf,pub packages:Vec<StoragePackage>}

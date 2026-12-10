@@ -412,25 +412,55 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
     launch_evidence(&target.join("payload"),&p.package.launch,deadline)?;
     promote(m,p.package,p.retention,p.budget);write_manifest(root,m)
 }
+fn retired_evidence(store:&Path,p:&Package,deadline:Instant)->Result<(u64,String),String>{
+    let dir=package_dir(store,&p.digest);
+    if fs::symlink_metadata(&dir).is_ok()&&running(&dir)?{return Err("Retired package is running.".into());}
+    super::relocate_unix::retired_tree_evidence(store,&p.digest,&p.tree_digest,deadline,||verify(&dir,p,deadline,true).map(|_|()))
+}
+fn remove_retired_tree(store:&Path,p:&Package,revision:&str,deadline:Instant)->Result<(),String>{
+    let dir=package_dir(store,&p.digest);
+    if fs::symlink_metadata(&dir).is_ok()&&running(&dir)?{return Err("Retired package is running.".into());}
+    super::relocate_unix::retired_tree_remove(store,&p.digest,&p.tree_digest,revision,deadline,||verify(&dir,p,deadline,true).map(|_|()))
+}
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
-    // Bundle xattrs/resource forks are not represented by the byte manifest.
-    // Keep retired macOS bundles protected rather than discard unverified metadata.
-    if cfg!(target_os="macos"){return write_manifest(root,m);}
     for p in m.retired.clone().into_iter().take(2){
         if Instant::now()>=deadline{break;}
         let dir=package_dir(store,&p.digest);
-        match fs::symlink_metadata(&dir){
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-            Ok(_) if running(&dir)==Ok(false)&&verify(&dir,&p,deadline,true).is_ok()=>{
-                let Ok(items)=fs::read_dir(&dir).and_then(|v|v.take(3).collect::<Result<Vec<_>,_>>())else{continue;};
-                if items.len()!=2||items.iter().any(|e|!matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){continue;}
-                if fs::remove_dir_all(&dir).is_err(){continue;}
-            },
-            _=>continue,
+        let journal=store.join(format!(".cleanup-{}.json",p.digest));
+        let absent=matches!(fs::symlink_metadata(&dir),Err(e) if e.kind()==std::io::ErrorKind::NotFound)&&
+            matches!(fs::symlink_metadata(&journal),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+        if !absent{
+            let Ok((_,revision))=retired_evidence(store,&p,deadline)else{continue;};
+            if remove_retired_tree(store,&p,&revision,deadline).is_err(){continue;}
         }
         m.retired.retain(|v|v.digest!=p.digest);
     }
     write_manifest(root,m)
+}
+fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manifest),String>{
+    let root=directory(raw,false)?;let store=root.join(STORE);
+    let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
+    let lock=super::relocate_unix::reclaim_lock(&root,STORE,dev)?.ok_or("Managed archive store is missing.")?;
+    let m=read_manifest(&root,url)?;
+    if m.current.is_some()||m.pending.is_some(){return Err("Verified uninstall and no pending transaction are required.".into());}
+    Ok((root,store,lock,m))
+}
+pub(super) fn retired_candidates(raw:&str,url:&str)->Result<Vec<super::RetiredCandidate>,String>{
+    let (_root,store,_lock,m)=locked_uninstalled(raw,url)?;
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let mut rows=vec![];
+    for p in m.retired.iter().take(8){
+        if Instant::now()>=deadline{break;}
+        if let Ok((bytes,revision))=retired_evidence(&store,p,deadline){
+            rows.push(super::RetiredCandidate{id:p.digest.clone(),path:package_dir(&store,&p.digest),bytes,revision});
+        }
+    }Ok(rows)
+}
+pub(super) fn remove_retired(raw:&str,url:&str,id:&str,revision:&str)->Result<(),String>{
+    let (root,store,_lock,mut m)=locked_uninstalled(raw,url)?;
+    let p=m.retired.iter().find(|p|p.digest==id).cloned().ok_or("Retired package is not eligible.")?;
+    remove_retired_tree(&store,&p,revision,Instant::now()+Duration::from_secs(180))?;
+    m.retired.retain(|p|p.digest!=id);write_manifest(&root,&m)
 }
 fn empty()->PortableState{PortableState{version:None,executable:None,rollback:false,snapshots:vec![],is_self:None,running:None,process_ids:vec![],cleanup_pending:None}}
 fn state(store:&Path,m:&Manifest)->PortableState{
@@ -541,7 +571,7 @@ pub(crate) fn storage_info(raw:&str,url:&str,deadline:Instant)->Result<StorageIn
     if m.pending.is_some(){return Err("Archive transaction requires recovery.".into());}
     let store=root.join(STORE);owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let mut packages=vec![];
-    for p in m.packages.iter().chain(&m.retired){check(deadline)?;let path=package_dir(&store,&p.digest);let tree=read_tree(&path,p)?;let active=m.current.as_ref()==Some(&p.digest);packages.push(StoragePackage{path,active,entries:if active{tree.entries}else{vec![]}});}
+    for p in m.packages.iter().chain(&m.retired){check(deadline)?;let path=package_dir(&store,&p.digest);let active=m.current.as_ref()==Some(&p.digest);let entries=if active{read_tree(&path,p)?.entries}else{vec![]};packages.push(StoragePackage{path,active,entries});}
     Ok(StorageInfo{root,store,packages})
 }
 #[cfg(test)]
