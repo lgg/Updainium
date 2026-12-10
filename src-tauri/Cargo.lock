@@ -5251,6 +5251,7 @@ dependencies = [
  "keyring",
  "libc",
  "plist",
+ "quick-xml",
  "regex",
  "reqwest",
  "serde",

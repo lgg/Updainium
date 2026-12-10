@@ -16,7 +16,10 @@
     "itch": "itch",
     "ubisoft": "ubisoft",
     "riot": "riot",
-    "battle-net": "battle-net"
+    "battle-net": "battle-net",
+    "ea": "ea",
+    "amazon-games": "amazon-games",
+    "lutris": "lutris"
   },
   "origins": {
     "unknown": "Unclassified",
@@ -102,6 +105,18 @@
     "battle-net": {
       "label": "Battle.net (World of Warcraft)",
       "directory": "World of Warcraft installation"
+    },
+    "ea": {
+      "label": "EA / Origin distribution files",
+      "directory": "game installation"
+    },
+    "amazon-games": {
+      "label": "Amazon Games",
+      "directory": "Library"
+    },
+    "lutris": {
+      "label": "Lutris (local Linux / Wine games)",
+      "directory": "lutris data directory"
     }
   },
   "evidence": {
@@ -171,6 +186,9 @@
     "macos-system": "macos-bundle",
     "windows-msix": "msix",
     "riot": "riot",
-    "battle-net": "battle-net"
+    "battle-net": "battle-net",
+    "ea": "ea",
+    "amazon-games": "amazon-games",
+    "lutris": "lutris"
   }
 }

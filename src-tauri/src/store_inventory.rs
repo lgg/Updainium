@@ -9,6 +9,10 @@ mod heroic;
 mod itch;
 mod riot;
 mod battle_net;
+mod ea;
+mod amazon;
+#[cfg(target_os="linux")]
+mod lutris;
 
 const MAX_ENTRIES:usize=4096;
 const MAX_MANIFEST:u64=512*1024;
@@ -88,16 +92,17 @@ fn checked_relative_file(root:&Path,raw:&str)->Result<(),String>{
     crate::check_regular_file(&file)
 }
 #[derive(Clone,Copy)]
-enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog,Itch,Riot,BattleNet}
+enum Adapter{Steam,Epic,Gog,Legendary,HeroicEpic,HeroicGog,Itch,Riot,BattleNet,Ea,Amazon,Lutris}
 impl Adapter{
     fn parse(id:&str)->Result<Self,String>{
-        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),"itch"=>Ok(Self::Itch),"riot"=>Ok(Self::Riot),"battle-net"=>Ok(Self::BattleNet),_=>Err("Unsupported launcher adapter.".into())}
+        match id{"steam"=>Ok(Self::Steam),"epic"=>Ok(Self::Epic),"gog-distribution"=>Ok(Self::Gog),"legendary"=>Ok(Self::Legendary),"heroic-epic"=>Ok(Self::HeroicEpic),"heroic-gog"=>Ok(Self::HeroicGog),"itch"=>Ok(Self::Itch),"riot"=>Ok(Self::Riot),"battle-net"=>Ok(Self::BattleNet),"ea"=>Ok(Self::Ea),"amazon-games"=>Ok(Self::Amazon),"lutris" if cfg!(target_os="linux")=>Ok(Self::Lutris),_=>Err("Unsupported launcher adapter.".into())}
     }
     fn check_root(self,root:&Path)->Result<(),String>{
         local_directory(root)?;
         let name=|p:&Path,n:&str|p.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case(n));
         let valid=match self{
-            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog|Self::Itch|Self::BattleNet=>true,
+            Self::Steam=>name(root,"steamapps"),Self::Epic=>name(root,"Manifests"),Self::Gog|Self::Itch|Self::BattleNet|Self::Ea=>true,
+            Self::Amazon=>name(root,"Library"),Self::Lutris=>name(root,"lutris"),
             Self::Riot=>name(root,"Metadata")&&root.parent().is_some_and(|p|name(p,"Riot Games")),
             Self::Legendary=>name(root,"legendary"),
             Self::HeroicEpic=>name(root,"legendary")&&root.parent().is_some_and(|p|name(p,"legendaryConfig")),
@@ -136,10 +141,14 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candi
     };
     if matches!(adapter,Adapter::Itch){
         if !scan.interrupted(){scan.visited+=1;let result=itch::candidate(root,scan);insert(result,scan);}
-    }else if matches!(adapter,Adapter::Riot|Adapter::BattleNet){
+    }else if matches!(adapter,Adapter::Ea|Adapter::Amazon|Adapter::Lutris|Adapter::Riot|Adapter::BattleNet){
         let rows=match adapter{
             Adapter::Riot=>riot::candidates(root,scan)?,
             Adapter::BattleNet=>battle_net::candidates(root,scan)?,
+            Adapter::Ea=>ea::candidates(root,scan)?,
+            Adapter::Amazon=>amazon::candidates(root,scan)?,
+            #[cfg(target_os="linux")]
+            Adapter::Lutris=>lutris::candidates(root,scan)?,
             _=>unreachable!(),
         };
         for result in rows{insert(result,scan);}
