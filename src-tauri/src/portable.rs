@@ -490,24 +490,52 @@ pub(crate) fn remove_retired(directory:&str,url:&str,id:&str,revision:&str)->Res
     #[cfg(target_os="macos")]{return unix_archive::remove_retired(directory,url,id,revision)}
     #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(url,id,revision);Err("Verified retired package cleanup is unavailable.".into())}
 }
-#[derive(Serialize)]
+#[derive(Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct ReclaimPreview{original_path:String,bytes:u64,files:usize,revision:String,recovering:bool}
-#[cfg(any(target_os="linux",target_os="macos"))]
+#[cfg(windows)]
+fn windows_reclaim_path(raw:&str,allow_missing:bool)->Result<std::path::PathBuf,String>{
+    use std::{fs,path::{Path,Component},os::windows::fs::MetadataExt};
+    let text=raw.replace('/',"\\");
+    let path=Path::new(text.trim_end_matches('\\'));
+    crate::storage::fixed_drive(path)?;
+    if !path.is_absolute()||path.file_name().is_none()||path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir)){return Err("Use an app-specific absolute local path.".into());}
+    for c in path.components(){if let Component::Normal(v)=c{
+        let v=v.to_str().ok_or("Non-Unicode recovery path.")?;
+        if v.to_ascii_lowercase().starts_with(".updainium-")||v.ends_with(['.',' '])||v.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c)){return Err("Invalid recovery path component.".into());}
+    }}
+    let canonical=|p:&Path|->Result<(),String>{
+        for a in p.ancestors(){let m=fs::symlink_metadata(a).map_err(|e|e.to_string())?;if !m.is_dir()||m.file_attributes()&0x400!=0{return Err("Unsafe recovery path.".into());}}
+        let observed=fs::canonicalize(p).map_err(|e|e.to_string())?;
+        let observed=observed.to_str().and_then(|v|v.strip_prefix(r"\\?\")).ok_or("Canonical local path unavailable.")?;
+        if !observed.trim_end_matches('\\').eq_ignore_ascii_case(p.to_str().ok_or("Invalid path.")?.trim_end_matches('\\')){return Err("Recovery path uses an alias.".into());}Ok(())
+    };
+    match fs::symlink_metadata(path){Ok(_)=>canonical(path)?,Err(e) if allow_missing&&e.kind()==std::io::ErrorKind::NotFound=>canonical(path.parent().ok_or("Missing recovery parent.")?)?,Err(e)=>return Err(e.to_string())}
+    let normalized=path.to_string_lossy().to_lowercase();
+    for var in ["SystemRoot","ProgramFiles","ProgramFiles(x86)","ProgramData","USERPROFILE","APPDATA","LOCALAPPDATA"]{
+        if let Some(value)=std::env::var_os(var){let root=value.to_string_lossy().to_lowercase();if normalized==root||root.starts_with(&(normalized.clone()+"\\"))||matches!(var,"SystemRoot"|"ProgramFiles"|"ProgramFiles(x86)"|"ProgramData")&&normalized.starts_with(&(root+"\\")){return Err("Recovery overlaps protected system or shared paths.".into());}}
+    }
+    Ok(path.to_path_buf())
+}
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,original:String,revision:Option<String>)->Result<ReclaimPreview,String>{
     use tauri::Manager;
     use std::path::Path;
     if !crate::external::valid_id(&id){return Err("Invalid tracked application identity.".into());}
     crate::external::repository_url(&url)?;
     ensure_not_current_directory(&directory)?;ensure_not_current_directory(&original)?;
+    #[cfg(windows)]
+    let (source,dest)=(windows_reclaim_path(&original,true)?,windows_reclaim_path(&directory,false)?);
     #[cfg(target_os="linux")]
     let (source,dest)=(appimage::directory(&original,false)?,appimage::directory(&directory,false)?);
     #[cfg(target_os="macos")]
     let (source,dest)=(unix_archive::directory(&original,false)?,unix_archive::directory(&directory,false)?);
     let overlaps=|a:&Path,b:&Path|{
+        #[cfg(windows)]
+        let (a,b)=(a.to_string_lossy().replace('/',"\\").to_lowercase(),b.to_string_lossy().replace('/',"\\").to_lowercase());
         #[cfg(target_os="macos")]
         let (a,b)=(a.to_string_lossy().to_lowercase(),b.to_string_lossy().to_lowercase());
-        #[cfg(target_os="macos")]
+        #[cfg(any(windows,target_os="macos"))]
         let (a,b)=(Path::new(&a),Path::new(&b));
         a==b||a.starts_with(b)||b.starts_with(a)
     };
@@ -521,7 +549,7 @@ fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,
         let mut found=false;
         for row in rows{
             if row["id"].as_str()==Some(id.as_str()){
-                if found||row["url"].as_str()!=Some(url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["trackingOnly"].as_bool()==Some(true){return Err("Current catalog binding changed.".into());}
+                if found||row["url"].as_str()!=Some(url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Current catalog binding changed.".into());}
                 found=true;
             }else if let Some(path)=row["portableDirectory"].as_str(){
                 if overlaps(Path::new(path),&source)||overlaps(Path::new(path),&dest){return Err("Relocation paths overlap another tracked installation.".into());}
@@ -533,21 +561,28 @@ fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,
     let source_lock=directory_lock(&original)?;let dest_lock=directory_lock(&directory)?;
     let _src=source_lock.try_lock().map_err(|_|"Original directory is busy.")?;
     let _dst=dest_lock.try_lock().map_err(|_|"Current directory is busy.")?;
-    relocate_unix::reclaim(&source,&dest,&id,&url,revision.as_deref(),catalog)
+    #[cfg(windows)]{
+        let catalog_path=config.join("settings.json");
+        crate::check_regular_file(&catalog_path)?;
+        let result=run_windows_worker(serde_json::json!({"operation":if revision.is_some(){"reclaim-commit"}else{"reclaim-preview"},"directory":source,"destination":dest,"sourceId":id,"sourceUrl":url,"revision":revision,"catalogPath":catalog_path}))?;
+        catalog()?;Ok(result)
+    }
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {relocate_unix::reclaim(&source,&dest,&id,&url,revision.as_deref(),catalog)}
 }
 #[tauri::command]
 pub async fn portable_reclaim_preview(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,original:String)->Result<ReclaimPreview,String>{
-    #[cfg(any(target_os="linux",target_os="macos"))]{
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         tauri::async_runtime::spawn_blocking(move||reclaim_operation(app,source_id,source_url,directory,original,None)).await.map_err(|_|"Recovery review worker failed.".to_owned())?
     }
-    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original);Err("Verified relocation reclamation is unavailable on this platform.".into())}
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original);Err("Verified relocation reclamation is unavailable on this platform.".into())}
 }
 #[tauri::command]
 pub async fn portable_reclaim_commit(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,original:String,revision:String)->Result<(),String>{
-    #[cfg(any(target_os="linux",target_os="macos"))]{
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         tauri::async_runtime::spawn_blocking(move||reclaim_operation(app,source_id,source_url,directory,original,Some(revision)).map(|_|())).await.map_err(|_|"Recovery cleanup worker failed; review the original path again.".to_owned())?
     }
-    #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original,revision);Err("Verified relocation reclamation is unavailable on this platform.".into())}
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original,revision);Err("Verified relocation reclamation is unavailable on this platform.".into())}
 }
 #[tauri::command]
 pub async fn portable_open_folder(directory: String, source_id: String, source_url: String) -> Result<(), String> {

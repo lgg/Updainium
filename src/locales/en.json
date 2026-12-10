@@ -1201,7 +1201,7 @@
   },
   "relocation": {
     "reclaimTitle": "Reclaim a verified original relocation copy",
-    "reclaimHint": "Select the exact old directory after a successful catalog move. Only an unchanged, journal-matched copy with a complete unchanged destination is eligible. Close all versions. Modified files or user data remain protected. Interrupted cleanup can be reviewed again using the original path.",
+    "reclaimHint": "Select the exact old directory after a successful catalog move. Only an unchanged, journal-matched copy with a complete unchanged destination is eligible. Close all versions. Modified files, user data and unsupported ownership metadata remain protected. Interrupted cleanup can be reviewed again using the original path.",
     "original": "Original installation directory",
     "reclaimChoose": "Select original directory",
     "reclaimReview": "Review original copy",
