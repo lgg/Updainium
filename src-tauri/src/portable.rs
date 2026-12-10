@@ -568,12 +568,12 @@ pub async fn portable_uninstall(directory: String, source_id: String, source_url
 }
 
 pub(crate) fn check_startup_installation(directory:&str,id:&str,url:&str)->Result<(),String>{
-    if !cfg!(any(windows,target_os="linux")){return Err("Managed startup unavailable.".into());}
+    if !cfg!(any(windows,target_os="linux",target_os="macos")){return Err("Managed startup unavailable.".into());}
     ensure_not_current_directory(directory)?;
     let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
     if state.version.is_none()||state.executable.is_none(){return Err("No verified managed executable.".into());}Ok(())
 }
-#[cfg(any(windows,target_os="linux"))]
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,authorized:impl FnOnce()->Result<(),String>)->Result<(),String>{
     crate::external::repository_url(url)?;
     ensure_not_current_directory(directory)?;
@@ -582,6 +582,11 @@ pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,author
     let executable=state.executable.ok_or("No verified managed executable.")?;
     if state.running==Some(true){return Ok(());}
     authorized()?;
+    #[cfg(target_os="macos")]{
+        crate::package_managers::query::run(std::path::Path::new("/usr/bin/open"),&[executable],std::time::Instant::now()+std::time::Duration::from_secs(20),false,None)?;
+        return Ok(());
+    }
+    #[cfg(not(target_os="macos"))]{
     let path=std::path::Path::new(&executable);
     crate::check_regular_file(path)?;
     let mut command=std::process::Command::new(path);
@@ -591,6 +596,7 @@ pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,author
     command.env_remove("APPIMAGE").env_remove("APPDIR");
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
     Ok(())
+    }
 }
 #[tauri::command]
 pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<&'static str, String> {

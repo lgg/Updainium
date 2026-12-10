@@ -108,14 +108,44 @@ fn root(location:&str,create:bool)->Result<PathBuf,String>{
     }Ok(root)
 }
 #[cfg(target_os="macos")]
-fn root(location:&str,_create:bool)->Result<PathBuf,String>{
-    if location!="desktop"{return Err("Unsupported shortcut location.".into());}
-    let path=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?.join("Desktop");safe_dir(&path)?;Ok(path)
+fn root(location:&str,create:bool)->Result<PathBuf,String>{
+    let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
+    if location=="desktop"{let path=home.join("Desktop");safe_dir(&path)?;return Ok(path);}
+    if location!="startup"{return Err("Unsupported shortcut location.".into());}
+    let library=home.join("Library");mac_owned_dir(&library,&home)?;
+    let path=library.join("LaunchAgents");
+    if !exists(&path)?&&create{fs::create_dir(&path).map_err(|e|e.to_string())?;}
+    if exists(&path)?{mac_owned_dir(&path,&home)?;}Ok(path)
+}
+#[cfg(target_os="macos")]
+fn mac_owned_dir(path:&Path,home:&Path)->Result<(),String>{
+    use std::os::unix::fs::MetadataExt;
+    safe_dir(path)?;
+    if !path.starts_with(home)||fs::canonicalize(path).ok().as_deref()!=Some(path){return Err("Startup consent requires a canonical directory below the current home.".into());}
+    let uid=unsafe{libc::geteuid()};
+    for dir in path.ancestors().take_while(|d|d.starts_with(home)){
+        let m=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
+        if m.uid()!=uid||m.mode()&0o022!=0{return Err("Startup directory is not safely user-owned.".into());}
+    }Ok(())
 }
 #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn root(_:&str,_:bool)->Result<PathBuf,String>{Err("Shortcuts unavailable.".into())}
-fn extension()->&'static str{if cfg!(windows){"lnk"}else if cfg!(target_os="macos"){"webloc"}else{"desktop"}}
-#[cfg(any(windows,target_os="linux"))]
+fn extension(location:&str)->&'static str{if cfg!(windows){"lnk"}else if cfg!(target_os="macos"){if location=="startup"{"plist"}else{"webloc"}}else{"desktop"}}
+fn startup_label(id:&str)->String{format!("com.updainium.managed.{}",&hash(id)[..24])}
+fn shortcut_filename(id:&str,location:&str)->String{
+    if cfg!(target_os="macos")&&location=="startup"{format!("{}.plist",startup_label(id))}else{format!("Updainium-{}.{}",&hash(id)[..24],extension(location))}
+}
+fn xml_text(value:&str)->Result<String,String>{
+    if value.chars().any(char::is_control){return Err("Invalid XML shortcut argument.".into());}
+    Ok(value.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"))
+}
+fn launch_agent_xml(id:&str,executable:&str)->Result<String,String>{
+    if !crate::external::valid_id(id)||!Path::new(executable).is_absolute(){return Err("Invalid managed startup identity or launcher.".into());}
+    let executable=xml_text(executable)?;
+    let id_xml=xml_text(id)?;
+    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array><string>{executable}</string><string>--internal-managed-startup</string><string>{id_xml}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",startup_label(id)))
+}
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 fn launcher()->Result<PathBuf,String>{
     let executable=std::env::current_exe().map_err(|e|e.to_string())?;
     #[cfg(target_os="linux")]
@@ -126,6 +156,13 @@ fn launcher()->Result<PathBuf,String>{
     let canonical=PathBuf::from(canonical.to_str().and_then(|p|p.strip_prefix(r"\\?\")).ok_or("Local launcher path unavailable.")?);
     #[cfg(target_os="linux")]
     if canonical.starts_with("/tmp")||canonical.starts_with("/run")||canonical.starts_with("/var/tmp")||canonical.starts_with("/dev"){return Err("A transient executable cannot be a shortcut target. Install the application first.".into());}
+    #[cfg(target_os="macos")]
+    {
+        let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
+        let root=if canonical.starts_with("/Applications"){PathBuf::from("/Applications")}else{home.join("Applications")};
+        if !canonical.starts_with(&root)||!canonical.ancestors().any(|a|a.extension().and_then(|v|v.to_str())==Some("app")){return Err("Install Updainium in Applications before creating a managed login item.".into());}
+        safe_dir(canonical.parent().ok_or("Invalid launcher path.")?)?;
+    }
     Ok(canonical)
 }
 #[cfg(target_os="linux")]
@@ -139,7 +176,7 @@ fn create_file(path:&Path,name:&str,uri:&str)->Result<(),String>{
 }
 fn create_file_with_args(path:&Path,name:&str,argument:&str,startup:bool)->Result<(),String>{
     let uri=argument;
-    if startup&&!cfg!(any(windows,target_os="linux")){return Err("Managed startup creation is unavailable on this platform.".into());}
+    if startup&&!cfg!(any(windows,target_os="linux",target_os="macos")){return Err("Managed startup creation is unavailable on this platform.".into());}
     #[cfg(windows)]{
         let target=launcher()?;
         let argument=if startup{
@@ -162,7 +199,9 @@ fn create_file_with_args(path:&Path,name:&str,argument:&str,startup:bool)->Resul
         write_new(path,format!("[Desktop Entry]\nType=Application\nName=Updainium — {name}\nExec={executable} {args}\nTerminal=false\n{extra}").as_bytes())
     }
     #[cfg(target_os="macos")]{
-        let _=name;let uri=uri.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;");
+        let _=name;
+        if startup{let executable=launcher()?;return write_new(path,launch_agent_xml(uri,executable.to_str().ok_or("Invalid launcher path.")?)?.as_bytes());}
+        let uri=xml_text(uri)?;
         write_new(path,format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>URL</key><string>{uri}</string></dict></plist>\n").as_bytes())
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(path,name,uri);Err("Shortcuts unavailable.".into())}
@@ -180,7 +219,7 @@ fn get_record(path:&Path,id:&str,location:&str)->Result<Option<Record>,String>{
 fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<ShortcutStatus,String>{
     if !crate::external::valid_id(id){return Err("Invalid application ID.".into());}
     let folder=root(location,false)?;
-    let path=folder.join(format!("Updainium-{}.{}",&hash(id)[..24],extension()));
+    let path=folder.join(shortcut_filename(id,location));
     let record_path=record_path(app,id,location,false)?;
     let record=get_record(&record_path,id,location)?;
     let actual=if exists(&path)?{Some(digest(&path)?)}else{None};
@@ -196,7 +235,7 @@ fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<Shortcut
 }
 #[tauri::command]
 pub fn shortcut_locations()->Vec<ShortcutLocation>{
-    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu"),("startup","Managed application at login")]}else if cfg!(target_os="linux"){&[("applications","Applications menu"),("startup","Managed application at login")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)")]}else{&[]};
+    let choices:&[(&str,&str)]=if cfg!(windows){&[("desktop","Desktop"),("applications","Start menu"),("startup","Managed application at login")]}else if cfg!(target_os="linux"){&[("applications","Applications menu"),("startup","Managed application at login")]}else if cfg!(target_os="macos"){&[("desktop","Desktop (URL shortcut)"),("startup","Managed application at login")]}else{&[]};
     choices.iter().map(|(id,label)|ShortcutLocation{id:(*id).into(),label:(*label).into()}).collect()
 }
 #[tauri::command]
@@ -322,12 +361,16 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
                         return Err("Startup folder and consent must be inside the current user profile.".into());
                     }
                 }
+                #[cfg(target_os="macos")]{
+                    let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
+                    mac_owned_dir(&config,&home)?;
+                }
                 crate::portable::check_startup_installation(directory,&source_id,&source_url)?;
                 Some(directory.to_owned())
             }else{None};
             let folder=root(&location,true)?;
             if path.parent()!=Some(folder.as_path()){return Err("Shortcut location changed.".into());}
-            let temp=folder.join(format!(".updainium-shortcut-{}-{}.{}",std::process::id(),nonce()?,extension()));
+            let temp=folder.join(format!(".updainium-shortcut-{}-{}.{}",std::process::id(),nonce()?,if cfg!(target_os="macos")&&location=="startup"{"tmp"}else{extension(&location)}));
             let result=(||->Result<(),String>{
                 if startup_directory.is_some(){create_file_with_args(&temp,&label(&row),&source_id,true)?;}
                 else{create_file(&temp,&label(&row),&action(&row,&source_id)?)?;}
@@ -358,7 +401,7 @@ fn startup_binding(row:&Value)->Result<&str,String>{
     }
     row["portableDirectory"].as_str().filter(|v|!v.trim().is_empty()).ok_or("A managed installation is required.".into())
 }
-#[cfg(any(windows,target_os="linux"))]
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 fn authorized_startup(config:&Path,id:&str)->Result<(String,String),String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
     let record=committed_startup_record(config,id)?;
@@ -373,11 +416,15 @@ fn check_startup_binding(record:&Record,row:&Value)->Result<String,String>{
     }
     Ok(directory.into())
 }
-#[cfg(any(windows,target_os="linux"))]
+#[cfg(any(windows,target_os="linux",target_os="macos"))]
 fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     if !crate::external::valid_id(id){return Err("Invalid managed startup identity.".into());}
     let records=config_records_at(config,false)?;
-    #[cfg(target_os="linux")]{
+    #[cfg(target_os="macos")]{
+        let home=std::env::var_os("HOME").map(PathBuf::from).ok_or("Home unavailable.")?;
+        for dir in [config,records.as_path()]{mac_owned_dir(dir,&home)?;}
+    }
+    #[cfg(unix)]{
     use std::os::unix::fs::MetadataExt;
     for dir in [config,records.as_path()]{
         let meta=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
@@ -385,7 +432,7 @@ fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     }
     }
     let record_path=records.join(record_name(id,"startup"));
-    #[cfg(target_os="linux")]{
+    #[cfg(unix)]{
         use std::os::unix::fs::MetadataExt;
         let meta=fs::symlink_metadata(&record_path).map_err(|e|e.to_string())?;
         if !meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1||meta.mode()&0o022!=0{return Err("Startup consent record is not safely user-owned.".into());}
@@ -404,6 +451,11 @@ fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     let path=folder.join(startup_entry_name(id));
     #[cfg(target_os="linux")]
     if !crate::startup::xdg_owned_file(&path){return Err("Unsafe startup entry.".into());}
+    #[cfg(target_os="macos")]{
+        use std::os::unix::fs::MetadataExt;
+        let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+        if !m.is_file()||m.file_type().is_symlink()||m.uid()!=unsafe{libc::geteuid()}||m.nlink()!=1||m.mode()&0o022!=0{return Err("Unsafe startup entry.".into());}
+    }
     #[cfg(windows)]
     {
         crate::check_regular_file(&path)?;
@@ -415,10 +467,10 @@ fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     }
     Ok(record)
 }
-fn startup_entry_name(id:&str)->String{format!("Updainium-{}.{}",&hash(id)[..24],extension())}
+fn startup_entry_name(id:&str)->String{shortcut_filename(id,"startup")}
 pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String)>,String>{
     let mut result=std::collections::HashMap::new();
-    #[cfg(any(windows,target_os="linux"))]{
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         if entries.is_empty(){return Ok(result);}
         let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -432,25 +484,25 @@ pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collectio
             let Some(id)=row["id"].as_str().filter(|id|crate::external::valid_id(id))else{continue;};
             if !seen.insert(id){return Err("Duplicate source identity prevents startup association.".into());}
             let filename=startup_entry_name(id);
-            let entry=if cfg!(windows){format!("user/{filename}")}else{filename};
+            let entry=if cfg!(windows){format!("user/{filename}")}else if cfg!(target_os="macos"){format!("user/{}",startup_label(id))}else{filename};
             if !entries.contains(&entry){continue;}
             if let Ok(record)=committed_startup_record(&config,id){
                 if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row)));}
             }
         }
     }
-    #[cfg(not(any(windows,target_os="linux")))]{let _=(app,entries,check);}
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,entries,check);}
     Ok(result)
 }
 pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
-    #[cfg(any(windows,target_os="linux"))]{
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         let config=crate::external_store::device_config_dir()?;
         let (url,directory)=authorized_startup(&config,id)?;
         crate::portable::launch_startup_installation(&directory,id,&url,||{
             if authorized_startup(&config,id)?!=(url.clone(),directory.clone()){return Err("Startup consent changed.".into());}Ok(())
         })
     }
-    #[cfg(not(any(windows,target_os="linux")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
+    #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
 }
 #[cfg(test)]mod startup_tests{use super::*;
 #[test]fn startup_binding_never_accepts_tracking_native_or_custom_commands(){
@@ -458,4 +510,9 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     for (key,value) in [("trackingOnly",serde_json::json!(true)),("packageIdentity",serde_json::json!({"id":"a"})),("appIdentifier",serde_json::json!("another")),("launchArguments",serde_json::json!("--flag")),("launchEnvironment",serde_json::json!("TOKEN=value")),("launchArguments",serde_json::json!([1])),("portableDirectory",serde_json::json!(""))]{
         let mut row=valid.clone();row[key]=value;assert!(startup_binding(&row).is_err(),"{key}");
     }
+}}
+
+#[cfg(test)]mod launch_agent_tests{use super::*;#[test]fn agent_is_one_shot_and_arguments_are_xml_escaped(){
+ let raw=launch_agent_xml("app-id","/Applications/A & B.app/Contents/MacOS/A").unwrap();
+ assert!(raw.contains("A &amp; B.app"));assert!(raw.contains("--internal-managed-startup"));assert!(raw.contains("<key>RunAtLoad</key><true/>"));assert!(!raw.contains("KeepAlive"));assert!(launch_agent_xml("../other","/Applications/App").is_err());assert!(launch_agent_xml("app-id","relative").is_err());
 }}
