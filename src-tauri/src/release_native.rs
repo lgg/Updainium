@@ -279,7 +279,7 @@ pub(crate) fn prove_historical_payload(source:&Value,payload:&Value,tag:&str,url
     let access=access(source)?;
     let scope=access.as_ref().map(Scope::from_access).transpose()?;
     let private_github=access.as_ref().is_some_and(|a|a.provider==Provider::Github);
-    let matching=safe_assets(&release,scope.as_ref(),private_github).into_iter().filter(|(asset,endpoint)|asset.name==name&&endpoint==url&&asset.sha256.as_deref()==digest).count();
+    let matching=safe_assets(&release,scope.as_ref(),private_github).into_iter().filter(|(asset,endpoint)|asset.name.as_str()==name&&endpoint.as_str()==url&&asset.sha256.as_deref()==digest).count();
     if matching!=1{return Err(refuse());}
     Ok(HistoricalProof{binding:historical_binding(source),tag:tag.into(),asset_url:url.into(),name:name.into(),digest:digest.map(str::to_owned),reviewed:std::time::Instant::now()})
 }

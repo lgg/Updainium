@@ -155,7 +155,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
   function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
   let queueExpanded=$state(false);
-  let queueRoot:HTMLElement|undefined;
+  let queueRoot:HTMLElement|undefined=$state();
   function revealQueue(){showLibrary("",true);queueExpanded=true;void tick().then(()=>queueRoot?.scrollIntoView({block:"start"}));}
   let verifying = $state<string | null>(null);
   type SignatureReport={status:"trusted"|"untrusted"|"trust-unknown"|"unsigned"|"unsupported"|"unavailable"|"invalid";method:string;signer?:string|null;detail:string};
@@ -195,6 +195,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     if(pageDisposed||!matches(sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
     await persistSources(true);
     if(pageDisposed||!matches(sources.find(item=>item.id===source.id))||!matches(getSettings().sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+    if(historical){
+      await invoke("review_historical_release",{sourceId:source.id,sourceUrl:source.url,version:source.version,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null});
+      if(pageDisposed||!matches(sources.find(item=>item.id===source.id))||!matches(getSettings().sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+    }
   }
   async function openInstaller(path:string,sha256:string,source?:TrackedSource,historical=false):Promise<void>{
     if(!source||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
@@ -468,6 +472,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     removeConfirmDecision = false;
     removeConfirmOpen = false;
     resolve?.(decision);
+    notifyExternalReady();
   }
 
   let organization = $state<Organization>({categories:[],assignments:{},tags:{}});

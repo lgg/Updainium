@@ -381,6 +381,7 @@ pub fn run() {
             provider_http::search_github_repositories,
             fetch_repository_icon,
             open_cached_installer,
+            review_historical_release,
             installation_link::inspect_existing_installation,
             store_inventory::inspect_store_inventory,
             store_inventory::cancel_store_inventory,
@@ -504,6 +505,16 @@ fn historical_proof(app:&tauri::AppHandle,config:&Path,source_id:&str,source_url
         tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,asset_url,file_name,expected.as_deref(),cache.inner(),tokens.inner())).await
     }).map_err(|_|"Historical release verification timed out.")??;
     Ok(Some(proof))
+}
+#[tauri::command]
+async fn review_historical_release(app:tauri::AppHandle,source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let proof=historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),true)?;
+        let row=tracked_authority::source(&config,&source_id)?;
+        let expected=normalize_expected_sha256(expected_sha256)?;
+        require_reviewed_release(&row,&version,&asset_url,&file_name,expected.as_deref(),proof.as_ref())
+    }).await.map_err(|_|"Historical release review worker failed.".to_owned())?
 }
 fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
     let tag=version;

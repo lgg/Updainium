@@ -43,7 +43,7 @@
     const original = identity;
     busy = true; error = "";
     if(exact!==tag||tag!==undefined||requestedPage!==page){result=undefined;selected={};}
-    exact=tag;
+    exact=tag;page=requestedPage;
     try {
       const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source)});
       const response = tag===undefined?await fetchHistoryPage(source,platform,requestedPage,fetchPage):await fetchHistoryTag(source,platform,tag,fetchPage);
