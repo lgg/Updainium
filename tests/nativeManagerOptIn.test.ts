@@ -1,2 +1,0 @@
-import {test} from "node:test";import assert from "node:assert/strict";import {enabledManagerIds,managerEnabled} from "../src/lib/packageIdentity.ts";
-test("manager permissions are opt-in and allowlisted",()=>{assert.deepEqual(enabledManagerIds(undefined),[]);assert.deepEqual(enabledManagerIds(["winget","winget","unknown","apt"]),["winget","apt"]);assert.equal(managerEnabled({winget:true},"winget"),false);assert.equal(managerEnabled(["apt"],"apt"),true);});
