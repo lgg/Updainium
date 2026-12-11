@@ -13,9 +13,13 @@ export class BatchGate {
   resume(){this.paused=false;this.wake();}
   cancel(){this.cancelled=true;this.resume();}
   skip(id:string){if(this.cancelled||this.skipped.has(id))return false;this.skipped.add(id);this.wake();return true;}
+  private decision(id:string,externalCancelled?:()=>boolean):"proceed"|"pause"|"skip"|"cancel"{
+    try{if(externalCancelled?.())this.cancel();}catch{this.cancel();}
+    return this.cancelled?"cancel":this.skipped.has(id)?"skip":this.paused?"pause":"proceed";
+  }
   async wait(id:string,externalCancelled?:()=>boolean):Promise<"proceed"|"skip"|"cancel">{
-    while(this.paused&&!this.cancelled&&!this.skipped.has(id)){
-      if(externalCancelled?.()){this.cancel();break;}
+    let decision=this.decision(id,externalCancelled);
+    while(decision==="pause"){
       await new Promise<void>(resolve=>{
         let timer:ReturnType<typeof setTimeout>|undefined;
         const wake=()=>{this.waiters.delete(wake);if(timer!==undefined)clearTimeout(timer);resolve();};
@@ -24,8 +28,24 @@ export class BatchGate {
         // while a paused queue is waiting on one of these external signals.
         if(externalCancelled)timer=setTimeout(wake,250);
       });
+      decision=this.decision(id,externalCancelled);
     }
-    if(externalCancelled?.())this.cancel();
-    return this.cancelled?"cancel":this.skipped.has(id)?"skip":"proceed";
+    return decision;
+  }
+
+  /** Recheck after eligibility observers and publish ownership before yielding. */
+  async claim(id:string,eligible:()=>boolean,onClaim:()=>void,externalCancelled?:()=>boolean):Promise<"proceed"|"skip"|"cancel"|"ineligible">{
+    for(;;){
+      let decision=this.decision(id,externalCancelled);
+      if(decision==="pause"){await this.wait(id,externalCancelled);continue;}
+      if(decision!=="proceed")return decision;
+      const accepted=eligible();
+      decision=this.decision(id,externalCancelled);
+      if(decision==="pause"){await this.wait(id,externalCancelled);continue;}
+      if(decision!=="proceed")return decision;
+      if(!accepted)return "ineligible";
+      onClaim();
+      return "proceed";
+    }
   }
 }
