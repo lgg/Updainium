@@ -67,6 +67,23 @@ export function setCachedReleaseNotesTranslation(entry: ReleaseNotesTranslationC
 }
 
 const engineCache = new Map<string, TranslationEngine>();
+const engineLoads=new Map<string,Promise<TranslationEngine>>();
+async function translationEngine(source:string,target:string,onProgress?:(status:string)=>void):Promise<TranslationEngine>{
+  const key=`${source}-${target}`;
+  const cached=engineCache.get(key);
+  if(cached?.isLoaded())return cached;
+  const pending=engineLoads.get(key);if(pending)return pending;
+  if(engineLoads.size>=4)throw Error("Translation model request queue is full.");
+  const engine=cached??new TranslationEngine();
+  const loading=(async()=>{
+    onProgress?.(t("releaseNotes.downloadingModel"));
+    await engine.load(source,target,(name,done,total)=>onProgress?.(total?`Downloading ${name}: ${Math.round(done/total*100)}%`:`Downloading ${name}...`));
+    engineCache.clear();engineCache.set(key,engine);
+    return engine;
+  })();
+  engineLoads.set(key,loading);
+  try{return await loading;}finally{if(engineLoads.get(key)===loading)engineLoads.delete(key);}
+}
 
 const DOWNLOADED_PAIRS_KEY = "updainium.translated.pairs";
 function getDownloadedPairs(): Set<string> {
@@ -85,7 +102,7 @@ function saveDownloadedPairs(pairs: Set<string>): void {
 
 export function isTranslationModelLoaded(sourceLanguage: string, targetLanguage: string): boolean {
   const key = `${sourceLanguage}-${targetLanguage}`;
-  return engineCache.has(key) || getDownloadedPairs().has(key);
+  return engineCache.get(key)?.isLoaded()===true || getDownloadedPairs().has(key);
 }
 
 export async function preloadTranslationModel(
@@ -96,20 +113,8 @@ export async function preloadTranslationModel(
   if (sourceLanguage === targetLanguage) return;
 
   const engineKey = `${sourceLanguage}-${targetLanguage}`;
-  if (engineCache.has(engineKey)) return;
-
   try {
-    const engine = new TranslationEngine();
-    onProgress?.(t("releaseNotes.downloadingModel"));
-    await engine.load(sourceLanguage, targetLanguage, (name, done, total) => {
-      if (total) {
-        const pct = Math.round((done / total) * 100);
-        onProgress?.(`Downloading ${name}: ${pct}%`);
-      } else {
-        onProgress?.(`Downloading ${name}...`);
-      }
-    });
-    engineCache.set(engineKey, engine);
+    await translationEngine(sourceLanguage,targetLanguage,onProgress);
     const pairs = getDownloadedPairs();
     pairs.add(engineKey);
     saveDownloadedPairs(pairs);
@@ -138,22 +143,7 @@ export async function translateReleaseNotes(
   }
 
   try {
-    const engineKey = `${sourceLanguage}-${targetLanguage}`;
-    let engine = engineCache.get(engineKey);
-
-    if (!engine) {
-      engine = new TranslationEngine();
-      onProgress?.(t("releaseNotes.downloadingModel"));
-      await engine.load(sourceLanguage, targetLanguage, (name, done, total) => {
-        if (total) {
-          const pct = Math.round((done / total) * 100);
-          onProgress?.(`Downloading ${name}: ${pct}%`);
-        } else {
-          onProgress?.(`Downloading ${name}...`);
-        }
-      });
-      engineCache.set(engineKey, engine);
-    }
+    const engine=await translationEngine(sourceLanguage,targetLanguage,onProgress);
 
     onProgress?.(t("releaseNotes.translating"));
     const [cleanText, imagePlaceholders] = preserveImageReferences(text);
