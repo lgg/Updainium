@@ -762,7 +762,7 @@ import { locale, locales, t } from "#lib/i18n";
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
-        <AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/>
+        <div class="group-body"><AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/></div>
         <div class="setting-row">
           <span class="setting-copy"><strong>{t("jobs.osMode")}</strong><span>{t("jobs.osModeHint")}</span>
             {#if osScheduler}<span>{osScheduler.backend} · {osScheduler.state}</span>{#if osScheduler.detail}<span role="status">{osScheduler.detail}</span>{/if}{/if}
@@ -1187,7 +1187,7 @@ import { locale, locales, t } from "#lib/i18n";
   .group-body .warning { color: #b45309; }
   .busy-status { color: var(--muted); }
   .content { width: min(880px, 100%); margin: 0 auto; padding: 72px 52px 60px; }
-  .page-heading { display: flex; align-items: center; gap: 15px; margin-bottom: 34px; }
+  .page-heading { position:sticky; top:0; z-index:2; background:var(--page); display:flex; align-items:center; gap:15px; padding:12px 0; margin-bottom:22px; }
   .back-button { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--text); text-decoration: none; transition: background .16s ease, transform .16s ease; }
   .back-button:hover { background: var(--surface-muted); }
   .back-button:active { transform: translateX(-2px); }
@@ -1195,7 +1195,10 @@ import { locale, locales, t } from "#lib/i18n";
   h1 { margin: 0; color: var(--text); font-size: 36px; font-weight: 500; letter-spacing: -.8px; }
   .page-heading p { margin: 9px 0 0; color: var(--muted); font-size: 14px; }
   .settings-group { max-width: 760px; overflow: hidden; border: 1px solid transparent; border-radius: 24px; background: var(--surface); }
-  .settings-group { transition: opacity .2s ease; }
+  .settings-group { transition: opacity .2s ease; min-width: 0; }
+  .settings-group + .settings-group { margin-top: 24px; }
+  .setting-row > input[type="checkbox"], .check-field input[type="checkbox"] { width:18px; height:18px; flex:none; margin:0; accent-color:var(--accent); }
+  .group-body select:not(.field select) { max-width:100%; min-width:0; padding:8px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-raised); color:var(--text); font:inherit; }
   .release-notes-translation-legend { margin: 12px 0 0; padding: 0; color: var(--muted, #56515d); font-size: 13px; line-height: 1.5; }
   .settings-group .field { margin-top: 12px; }
   .release-notes-translation-dialog { width: min(480px, calc(100vw - 40px)); padding: 0; border: 1px solid var(--border); border-radius: 24px; color: var(--text); background: var(--surface-raised); box-shadow: 0 16px 64px #0004; }
@@ -1230,7 +1233,7 @@ import { locale, locales, t } from "#lib/i18n";
 
 
   .interval-stops .active { color: var(--accent); font-weight: 600; }
-  .setting-copy { display: grid; gap: 6px; }
+  .setting-copy { display: grid; gap: 6px; min-width:0; overflow-wrap:anywhere; }
   .setting-copy strong { color: var(--text); font-size: 15px; font-weight: 500; }
   .setting-copy span { color: var(--muted); font-size: 13px; line-height: 1.45; }
   .material-switch { position: relative; display: grid; width: 52px; height: 32px; flex: 0 0 auto; place-items: center; }

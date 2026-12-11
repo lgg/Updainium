@@ -3933,6 +3933,37 @@ const downloadStatusLabel = $derived(
             </div>
           </div>
 
+          <div class="detail-actions">
+            <button class="detail-icon-button" type="button" aria-label={t("dialogs.editAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.editApp")} onclick={() => editSource(selectedSource)} disabled={checking.includes(selectedSource.id) || operationInFlight(selectedSource)}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l528-527q12-11 26.5-17t30.5-6q16 0 31 6t26 18l55 56q12 11 17.5 26t5.5 30q0 16-5.5 30.5T817-647L290-120H120Zm640-584-56-56 56 56Zm-141 85-28-29 57 57-29-28Z"/></svg>
+            </button>
+            <button class="detail-icon-button" type="button" aria-label={t("cards.checkAgain")} data-tooltip={t("cards.checkAgain")} onclick={() => refreshSource(selectedSource)} disabled={checking.includes(selectedSource.id)}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" class:spinning={checking.includes(selectedSource.id)} aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
+            </button>
+
+            <button class="detail-icon-button" type="button" aria-label={t("dialogs.removeAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.removeApp")} onclick={async () => { if (await removeSource(selectedSource)) selectedSourceId = null; }}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
+            </button>
+            <div class="detail-primary-actions">
+              {#if isInstalled(selectedSource)}
+                <button class="detail-open-button" type="button" disabled={!canOpenInstalled(selectedSource)} onclick={() => void launchInstalledApp(selectedSource)}>
+                  {#if launchingApp === selectedSource.id}<span class="button-spinner"></span>{/if}
+                  {t("actions.open")}
+                </button>
+              {/if}
+            <button
+              class="detail-install-button"
+              class:destructive={!isReleaseBlocked(selectedSource) && !isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !needsManualVersionReview(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
+              type="button"
+              onclick={() => runPrimaryAction(selectedSource)}
+              disabled={isReleaseBlocked(selectedSource) || (selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource))}
+            >
+              {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
+              {installActionLabel(selectedSource)}
+            </button>
+            </div>
+          </div>
+
           {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
@@ -4230,36 +4261,7 @@ const downloadStatusLabel = $derived(
             {/if}
           </section>
 
-          <div class="detail-actions">
-            <button class="detail-icon-button" type="button" aria-label={t("dialogs.editAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.editApp")} onclick={() => editSource(selectedSource)} disabled={checking.includes(selectedSource.id) || operationInFlight(selectedSource)}>
-              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l528-527q12-11 26.5-17t30.5-6q16 0 31 6t26 18l55 56q12 11 17.5 26t5.5 30q0 16-5.5 30.5T817-647L290-120H120Zm640-584-56-56 56 56Zm-141 85-28-29 57 57-29-28Z"/></svg>
-            </button>
-            <button class="detail-icon-button" type="button" aria-label={t("cards.checkAgain")} data-tooltip={t("cards.checkAgain")} onclick={() => refreshSource(selectedSource)} disabled={checking.includes(selectedSource.id)}>
-              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" class:spinning={checking.includes(selectedSource.id)} aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
-            </button>
 
-            <button class="detail-icon-button" type="button" aria-label={t("dialogs.removeAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.removeApp")} onclick={async () => { if (await removeSource(selectedSource)) selectedSourceId = null; }}>
-              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
-            </button>
-            <div class="detail-primary-actions">
-              {#if isInstalled(selectedSource)}
-                <button class="detail-open-button" type="button" disabled={!canOpenInstalled(selectedSource)} onclick={() => void launchInstalledApp(selectedSource)}>
-                  {#if launchingApp === selectedSource.id}<span class="button-spinner"></span>{/if}
-                  {t("actions.open")}
-                </button>
-              {/if}
-            <button
-              class="detail-install-button"
-              class:destructive={!isReleaseBlocked(selectedSource) && !isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !needsManualVersionReview(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
-              type="button"
-              onclick={() => runPrimaryAction(selectedSource)}
-              disabled={isReleaseBlocked(selectedSource) || (selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource))}
-            >
-              {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
-              {installActionLabel(selectedSource)}
-            </button>
-            </div>
-          </div>
         </section>
       {:else}
       <div class="page-heading">
@@ -4633,8 +4635,8 @@ aria-label={t("dialogs.checkForUpdates")}
   .sync-button svg { width: 21px; height: 21px; fill: currentColor; stroke: none; }
   @keyframes sync-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
   .content { width: min(1120px, 100%); margin: 0 auto; padding: 39px 48px 54px; }
-  .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-  .heading-actions { display: flex; align-items: center; gap: 8px; }
+  .page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+  .heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
   .settings-button { display: grid; width: 40px; height: 40px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--accent); transition: color .16s ease; }
   .settings-button:hover { color: var(--accent-strong, var(--accent)); }
   .settings-button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 2px; }
@@ -4960,7 +4962,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .add-actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 7px; }
   .back-link { padding: 10px 14px; border: 0; border-radius: 20px; background: transparent; color: var(--muted, #56515d); cursor: pointer; transition: background .16s ease; }
   .back-link:hover { background: var(--surface-muted, #eee7f0); }
-  .app-detail { width: 100%; animation: section-enter .2s ease-out both; }
+  .app-detail { width: 100%; min-width: 0; animation: section-enter .2s ease-out both; }
   .detail-identity { display: flex; min-height: 118px; align-items: center; gap: 17px; padding: 20px 23px; border-radius: 23px; background: var(--surface, #f7f0f8); }
   .detail-avatar { position: relative; display: grid; width: 68px; height: 68px; flex: 0 0 auto; place-items: center; border-radius: 21px; color: var(--accent, #705394); font-size: 27px; }
   .detail-name { min-width: 0; }
@@ -4968,7 +4970,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .detail-name span { color: var(--muted, #56515d); font-size: 14px; }
   .native-recovery { display:grid;gap:8px;margin:12px 0;padding:16px;border:1px solid var(--border,#e9e0ec);border-radius:16px;background:var(--surface,#f7f0f8);color:var(--text,#24212a);overflow-wrap:anywhere; }
   .native-recovery p { margin:0; }
-  .detail-card { overflow: hidden; margin-top: 17px; border-radius: 22px; background: var(--surface, #f7f0f8); color: var(--text, #24212a); }
+  .detail-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; overflow: hidden; margin-top: 17px; border-radius: 22px; background: var(--surface, #f7f0f8); color: var(--text, #24212a); }
   .release-card { padding: 23px 24px; }
   .release-notes-card { padding: 21px 24px; }
   .release-notes-card h2 { margin: 0; color: var(--text, #24212a); font-size: 17px; font-weight: 500; }
@@ -5541,7 +5543,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .update-queue-list{display:grid;gap:6px;max-height:18rem;overflow:auto;padding:8px 0}
   .update-queue-list>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border-color, currentColor)}
   .update-queue-list>div>span{overflow-wrap:anywhere;min-width:0}
-  .inventory-entry { width:auto; min-width:0; padding:0 10px; gap:6px; white-space:normal; text-decoration:none; }
+  .inventory-entry { display:inline-flex; align-items:center; width:auto; min-width:0; padding:0 10px; gap:6px; white-space:normal; text-decoration:none; border-radius:10px; }
   .inventory-entry span { font-size:12px; line-height:1.2; }
-  .inventory-entry svg { flex:none; }
+  .inventory-entry svg { flex:none; fill:none; }
 </style>

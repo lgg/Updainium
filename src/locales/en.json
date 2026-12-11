@@ -1277,7 +1277,7 @@
     "disable": "Disable",
     "unsupported": "Unsupported startup contract version.",
     "confirm": "Change startup for {name} from {from} to {to}? This does not start or stop the application.",
-    "review": "Review exact service eligibility",
+    "review": "Check available actions",
     "runtimeConfirm": "{action} {name}? This changes its current runtime state, not its startup configuration. The service may perform work when started or stopped.",
     "runtimeActions": {
       "start": "Start",

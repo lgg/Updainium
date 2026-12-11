@@ -53,11 +53,14 @@
   <button type="button" onclick={save} disabled={disabled||saving}>{t("actions.save")}</button>
 </fieldset>
 <style>
-  .policy-editor{display:grid;gap:10px;min-width:0;border:1px solid var(--border-color, currentColor);border-radius:8px;padding:12px;margin:8px 0}
+  .policy-editor{display:grid;gap:12px;min-width:0;border:1px solid var(--border);border-radius:12px;padding:14px;margin:8px 0;background:var(--surface-raised);color:var(--text)}
+  legend{padding:0 6px;font-weight:600}
   label{display:grid;gap:4px;min-width:0;font-size:.9em}
-  select,input{font:inherit;min-width:0;max-width:100%;padding:5px}
-  .times{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  select,input{box-sizing:border-box;font:inherit;min-width:0;max-width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--text)}
+  select:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .times{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px}
   small{opacity:.8;line-height:1.4}
   p{margin:0}
-  button{justify-self:start}
+  button{justify-self:start;border:1px solid var(--border);border-radius:9px;padding:9px 14px;font:inherit;color:var(--text);background:var(--surface);cursor:pointer}
+  button:disabled{opacity:.5;cursor:default}
 </style>

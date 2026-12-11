@@ -45,7 +45,8 @@
   const originLabel=(value:Origin)=>["unknown","manual","os","updainium"].includes(value)?t("localInventory.origins."+value):originName(value);
 </script>
 <main class="inventory-page">
-  <header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("localInventory.title")}</h1><p>{t("localInventory.description")}</p></header>
+  <header><a href="/"><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("localInventory.title")}</h1></header>
+  <p>{t("localInventory.description")}</p>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if ready}
     <section class="discovery">
@@ -90,9 +91,9 @@
 </main>
 <style>
   .inventory-page{max-width:980px;margin:0 auto;padding:24px;display:grid;gap:24px;color:var(--text);overflow-wrap:anywhere}
-  header{display:grid;gap:8px}header a{color:var(--accent);width:fit-content}h1,h2,p{margin:0}p,small{color:var(--muted)}h2{font-size:18px}
+  header{position:sticky;top:0;z-index:2;display:grid;gap:6px;padding:10px 0;background:var(--page);border-bottom:1px solid var(--border)}header a{color:var(--accent);width:fit-content;text-decoration:none}h1,h2,p{margin:0}p,small{color:var(--muted)}h2{font-size:18px}
   .discovery,.catalog{display:grid;gap:14px}details,.batch{padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-raised)}summary{cursor:pointer;font-weight:600}
   .filters,.actions{display:flex;align-items:end;gap:10px;flex-wrap:wrap}.actions{align-items:center}label{display:grid;gap:5px;color:var(--muted);font-size:13px}
-  input[type=search],select,button{font:inherit;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);padding:8px 10px;max-width:100%}button:disabled{opacity:.5}
+  input[type=search],select,button{font:inherit;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);padding:8px 10px;max-width:100%}button:disabled{opacity:.5}button:not(:disabled){cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}input[type=checkbox]{width:16px;height:16px;flex:none;accent-color:var(--accent)}
   .review-filter{display:flex;align-items:center;gap:6px}.batch{display:grid;gap:10px}.entry{display:flex;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--border)}.entry-content{display:grid;gap:5px;min-width:0}.metadata{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:13px}
 </style>
