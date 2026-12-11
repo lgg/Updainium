@@ -30,7 +30,7 @@ export function isPreviewRelease(tag: string, prerelease?: boolean): boolean {
     (prerelease !== false && /^v?\d+(?:\.\d+)*-/i.test(value));
 }
 export function releaseMatchesPreferences(source: ReleasePreferences, tag: string, prerelease?: boolean): boolean {
-  if(!validReleasePreferences(source)||!validVersionIdentity(tag)||prerelease!==undefined&&typeof prerelease!=="boolean")return false;
+  if(!validReleasePreferences(source)||!validVersionIdentity(tag)||prerelease!=null&&typeof prerelease!=="boolean")return false;
   const pattern = source.releaseTagPattern?.trim();
   if (pattern && !safePatternMatches(pattern,tag)) return false;
   const channel = normalizeUpdateChannel(source.updateChannel);
@@ -47,7 +47,7 @@ export function validReleasePreferences(source: ReleasePreferences): boolean {
     (source.versionExtractionPattern===undefined||validVersionPattern(source.versionExtractionPattern));
 }
 export function comparableVersion(value: string | null | undefined): boolean {
-  if (typeof value!=="string"||!value||value.length>1024||/[\x00-\x1f\x7f-\x9f]/.test(value)) return false;
+  if (!validVersionIdentity(value)) return false;
   const text = value.trim();
   return text.length <= 512 &&
     /^v?\d{1,32}(?:\.\d{1,32}){0,7}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/i.test(text);

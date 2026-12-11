@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { isIgnored } from "./updateChannels.ts";
+import { isIgnored } from "./ignorePolicy.ts";
 
 export type ApplicationView = "all" | "ignored" | "active";
 export type ApplicationFilterName =
@@ -104,6 +104,8 @@ export function isFavoriteSource(
   favorites?: unknown,
 ): boolean {
   if (!source) return false;
+  const favoriteIds=normalizeIdSet(favorites);
+  if(favoriteIds!==null)return favoriteIds.has(source.id);
   if (
     source.favorite === true ||
     source.favorited === true ||
@@ -114,8 +116,6 @@ export function isFavoriteSource(
   ) {
     return true;
   }
-  const favoriteIds = normalizeIdSet(favorites);
-  if (favoriteIds?.has(source.id)) return true;
   return false;
 }
 
@@ -440,8 +440,8 @@ export function getFavoriteIdsFromSettings(settingsLike: unknown): string[] {
 export function applyFavoriteIdsToSources(sources: TrackedSource[] | null | undefined, favoriteIds: unknown): TrackedSource[] {
   const ids = normalizeIdSet(favoriteIds);
   return (sources ?? []).map((source) => {
-    const favorite = Boolean(ids?.has(source.id) || source.favorite || source.favorited || source.isFavorite);
-    return { ...source, favorite };
+    const favorite = ids===null?isFavoriteSource(source):ids.has(source.id);
+    return { ...source, favorite,favorited:undefined,favourite:undefined,isFavorite:undefined,isFavorited:undefined,isFavourite:undefined };
   });
 }
 
@@ -449,7 +449,7 @@ export function mergeFavoritePreference(
   source: TrackedSource,
   favorite: boolean,
 ): TrackedSource {
-  return { ...source, favorite: Boolean(favorite) };
+  return { ...source, favorite: Boolean(favorite),favorited:undefined,favourite:undefined,isFavorite:undefined,isFavorited:undefined,isFavourite:undefined };
 }
 
 export function toggleFavoriteSource(source: TrackedSource): TrackedSource {
@@ -473,4 +473,10 @@ export function filterPreferenceKey(): string {
   return "plugins.applicationFilters";
 }
 
-export { isIgnored, getIgnoredApps, getActiveApps } from "./updateChannels.ts";
+export {isIgnored} from "./ignorePolicy.ts";
+export function getIgnoredApps(sources:TrackedSource[],now?:Date):TrackedSource[]{
+  return (sources??[]).filter(source=>isIgnored(source,now??new Date()));
+}
+export function getActiveApps(sources:TrackedSource[],now?:Date):TrackedSource[]{
+  return (sources??[]).filter(source=>!isIgnored(source,now??new Date()));
+}

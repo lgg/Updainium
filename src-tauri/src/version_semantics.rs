@@ -24,6 +24,7 @@ pub(crate) fn same_major_upgrade(from:&str,to:&str)->bool{
 }
 fn parse(raw:&str)->Option<(Vec<&str>,Option<&str>)>{
     static RE:OnceLock<Regex>=OnceLock::new();
+    if !valid_policy_identity(raw){return None;}
     let raw=raw.trim();if raw.len()>512{return None;}
     let re=RE.get_or_init(||Regex::new(r"\A([vV]?[0-9]{1,32}(?:\.[0-9]{1,32}){0,7})(?:-([0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*))?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z").expect("fixed version pattern"));
     let c=re.captures(raw)?;
@@ -90,7 +91,7 @@ pub(crate) fn compare(a:&str,b:&str)->Option<Ordering>{
     })
 }
 pub(crate) fn equivalent(a:&str,b:&str)->bool{
-    !a.trim().is_empty()&&!b.trim().is_empty()&&compare(a,b).map_or_else(||a.trim()==b.trim(),|order|order.is_eq())
+    valid_policy_identity(a)&&valid_policy_identity(b)&&compare(a,b).map_or_else(||a.trim()==b.trim(),|order|order.is_eq())
 }
 /// Exact tags/native versions remain distinct; only the legacy direct single
 /// skip field used display-version equivalence. Malformed persisted policy
@@ -177,6 +178,12 @@ pub(crate) fn policy_ignored(row:&serde_json::Value,now:u64)->bool{
         assert_eq!(compare("1.9007199254740992","1.9007199254740993"),Some(Ordering::Less));
         assert_eq!(compare("build-123","build-124"),None);
         assert!(equivalent("nightly","nightly"));
+        for malformed in ["1.2\n","1.2\u{85}","1.2\0"]{
+            assert!(!comparable(malformed));
+            assert!(!equivalent(malformed,"1.2"));
+            assert!(!equivalent(malformed,malformed));
+        }
+        assert!(!valid_policy_identity(&"é".repeat(513)));
         assert_eq!(compare("1.0.0-alpha.2","1.0.0-beta.1"),Some(Ordering::Less));
         assert_eq!(compare("1.0.0+build.2","1.0.0+build.9"),Some(Ordering::Equal));
     }

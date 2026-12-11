@@ -140,7 +140,7 @@ export function resolveInstalledVersion(
 }
 
 export function versionsEqual(left: string | null | undefined, right: string | null | undefined): boolean {
-  if (!left?.trim() || !right?.trim()) return false;
+  if (!validVersionIdentity(left)||!validVersionIdentity(right)) return false;
   if (!comparableVersion(left) || !comparableVersion(right)) return left.trim() === right.trim();
   return compareVersions(left, right) === 0;
 }

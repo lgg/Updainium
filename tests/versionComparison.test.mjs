@@ -101,3 +101,12 @@ test("numeric core comparison preserves arbitrary precision, trailing zeros and 
   assert.equal(hasUpdate("nightly","1.2"),false);
   assert.equal(versionsEqual("nightly","nightly"),true);
 });
+
+test("malformed numeric or opaque version text cannot prove an installed match",()=>{
+ for(const bad of ["1.2\n","1.2\u0085","1.2\u0000","1.2\ud800","é".repeat(513)]){
+   assert.ok(Number.isNaN(compareVersions(bad,"1.2")));
+   assert.equal(versionsEqual(bad,bad),false);
+   assert.equal(versionsEqual(bad,"1.2"),false);
+ }
+ assert.equal(versionsEqual(" 1.2 ","v1.2"),true);
+});
