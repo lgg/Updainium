@@ -25,10 +25,16 @@ At the start of this audit the repository had exactly three branches: `master`, 
 
 Compile and run the actual test suites and review the remaining roadmap acceptance criteria. Do not delete the old reference or claim its history has merged until this is done.
 
-This document records a source audit, not a passing build or test report. CI is manually dispatched after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.
+This document records a source audit, not a passing build or test report. CI is explicitly requested after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.
 
 Backup restore/recovery now acquires the shared transfer interlock and refuses a pending native journal. Catalog writes also preserve the pending exact source/history binding until explicit reconciliation, with final native journal publication serialized against settings changes. This retains operation evidence across failed installs, removal of tracked entries, and merge/replace restores.
 
 Final adapter reconciliation follow-up: all MacPorts installed versions are scanned, WinGet requires positive global source evidence, and AUR manual review excludes existing official Pacman installations using independent local evidence.
 
 The RPM repository evidence filter now has a dedicated frontend module and corresponding native validation, including malformed source/scope, newline/wildcard IDs, ambiguous version and partial inventory regressions.
+
+## Candidate audit boundary
+
+The reference branch was reviewed by its 53 unique commit subjects and changed-file set. Its backup, Gist, provider and history changes have newer equivalents in this integration architecture, while its package-manager features were individually reconciled above. The old unknown-scope WinGet and repository-specific RPM identity shapes are not reintroduced as duplicate catalog slots. The current native WinGet table parser supports recognized English and Russian output, fails closed on other unrecognized output, and does not require installing the PowerShell WinGet module. External adapters are explicitly approved manual read-only providers, not executable catalog authority. AUR remains a manual command review; unsupported or ambiguous native operations and unsafe cross-source switches remain blocked. These are deliberate compatibility/safety boundaries, not claims that all native platform combinations have been tested.
+
+The five focused TypeScript RPM repository evidence tests passed on the exact source and test Git blobs at 2ff0657a8f6d1dc3cc84536082c8240c269fe305. This is not a full frontend or Rust verification result. The old branch remains available until the candidate is verified and owner review is complete. A final explicitly requested portable CI builds the trusted integration branch on the designated self-hosted runner; it is a development candidate, not full cross-platform release authorization.

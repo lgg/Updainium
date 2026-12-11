@@ -1,6 +1,6 @@
 # Features
 
-Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **SvelteKit 5 + Vite + TypeScript** for the frontend. Project version: `2.0.0` (development candidate, GPL-3.0-only).
+Updainium is an open-source update manager for tracked applications. It is built with **Tauri v2 (Rust)** for the native backend and **Svelte 5 + SvelteKit + Vite + TypeScript** for the frontend. Project version: `2.0.0` (development candidate, GPL-3.0-only).
 
 ## Release tracking
 
@@ -52,8 +52,8 @@ Provider definitions live in `src/lib/providers/` and are registered in `src/lib
 
 ### Installation policy
 
-- **No automatic installation.** Direct downloads open the reviewed installer; opt-in native operations use structured manager arguments after explicit confirmation and verify the resulting inventory.
-- **Graceful update flow** — if the tracked app is running, Updainium can close it before the download and reopen it after the update.
+- **Explicit installation authority.** Direct downloads open the reviewed installer; native operations use structured manager arguments after explicit confirmation and verify the resulting inventory. Unattended updates remain off by default and require separate global and exact local per-app authorization for supported verified managed installations.
+- **Graceful update flow** — a confirmed manual update verifies the exact downloaded artifact before requesting supported graceful closure. Reopening requires the corresponding local consent and verified installed identity; unattended operations never force a running app to close.
 - **Self-update:** supported Windows portable builds can stage a verified replacement after confirmation. Other distributions use manual installers.
 - **Reopen downloaded installers** without re-downloading them.
 

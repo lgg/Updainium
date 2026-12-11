@@ -1,6 +1,10 @@
 name: CI
 
 on:
+  # Only an isolated explicit candidate request can trigger portable CI on push.
+  push:
+    branches: [develop/v1.8.0-core-management]
+    paths: [.github/ci-request.json]
   workflow_dispatch:
     inputs:
       profile:
@@ -19,7 +23,7 @@ concurrency:
 jobs:
   portable-development:
     name: Windows portable development
-    if: ${{ inputs.profile == 'portable' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.profile == 'portable') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify portable]')) }}
     runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
     timeout-minutes: 60
     defaults:
@@ -28,7 +32,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Verify the explicit candidate request
+        if: github.event_name == 'push'
+        env:
+          REQUEST_PARENT: ${{ github.event.before }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $request = Get-Content -LiteralPath '.github/ci-request.json' -Raw | ConvertFrom-Json
+          $parent = (git rev-parse HEAD^).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate parent is unavailable.' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -cne '.github/ci-request.json' -or
+              $request.schema -ne 1 -or $request.profile -cne 'portable' -or
+              $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
+              $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
+            throw 'The verification request must be a separate explicit commit for the exact preceding code candidate.'
+          }
       - name: Check existing Windows toolchain (no installation)
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - name: Cache Rust dependencies and build output
@@ -78,7 +99,7 @@ jobs:
 
   frontend:
     name: Frontend checks
-    if: ${{ inputs.profile == 'full' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
