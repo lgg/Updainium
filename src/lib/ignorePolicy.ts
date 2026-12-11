@@ -8,7 +8,7 @@ function validDay(year:number,month:number,day:number):boolean{
 /** Native timestamps accept RFC3339, ISO date-only, and HTTP-date. Reject
  * locale-dependent or silently normalized dates rather than resuming updates. */
 export function ignoreTimestamp(value:unknown):number|undefined{
-  if(typeof value!=="string"||value.length>64)return;
+  if(typeof value!=="string"||value.length>64||value.trim()!==value)return;
   const iso=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2}))?$/);
   let normalized=value;
   if(iso){

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   availableUpdateSignature,
+  appUpdatePreference,
   patchAppUpdatePreference,
   scheduledSourceDue,
   isUpdateCheckDue,
@@ -109,4 +110,13 @@ test("invalid timestamps and disabled or ignored schedules cannot authorize back
 test("notification signatures preserve exact tags and cannot collide through delimiters",()=>{
  assert.notEqual(availableUpdateSignature([{id:"a",version:"display",releaseTag:"v1"}]),availableUpdateSignature([{id:"a",version:"display",releaseTag:"v2"}]));
  assert.notEqual(availableUpdateSignature([{id:"a",version:"v1|b@v2"}]),availableUpdateSignature([{id:"a",version:"v1"},{id:"b",version:"v2"}]));
+});
+
+test("malformed explicit app overrides never inherit enabled background behavior",()=>{
+ assert.deepEqual(appUpdatePreference("invalid"),{interval:"disabled",notify:false,prefetch:false});
+ assert.deepEqual(appUpdatePreference({interval:"unknown",notify:"true",prefetch:1}),{interval:"disabled",notify:false,prefetch:false});
+ assert.equal(appUpdatePreference({notify:false}).notify,false);
+ assert.equal(appUpdatePreference({}).prefetch,undefined);
+ assert.throws(()=>patchAppUpdatePreference({},"constructor",{notify:true}));
+ assert.throws(()=>patchAppUpdatePreference({},"app",{prefetch:"true"}));
 });

@@ -1,5 +1,6 @@
 import {lifecycleAllowed} from "./lifecycleAuthority.ts";
 import {isIgnored} from "./ignorePolicy.ts";
+import {validSourceId} from "./sourceId.ts";
 import type { TrackedSource } from "./catalog";
 
 export const updateCheckIntervals = ["disabled", "hourly", "daily", "weekly", "monthly"] as const;
@@ -35,11 +36,16 @@ export function availableUpdateSignature(updates: TrackedSource[]): string {
 
 export type AppUpdatePreference = { interval?: UpdateCheckInterval; notify?: boolean; prefetch?: boolean };
 export function appUpdatePreference(value: unknown): AppUpdatePreference {
-  const raw = value && typeof value === "object" ? value as Record<string,unknown> : {};
+  if(value==null)return {};
+  if(typeof value!=="object"||Array.isArray(value))return {interval:"disabled",notify:false,prefetch:false};
+  const raw=value as Record<string,unknown>;
   return { interval: raw.interval === undefined ? undefined : normalizeUpdateCheckInterval(raw.interval),
-    notify: typeof raw.notify === "boolean" ? raw.notify : undefined, prefetch:typeof raw.prefetch === "boolean" ? raw.prefetch : undefined };
+    notify: raw.notify==null?undefined:raw.notify===true,
+    prefetch: raw.prefetch==null?undefined:raw.prefetch===true };
 }
 export function patchAppUpdatePreference(input:unknown,id:string,patch:AppUpdatePreference):Record<string,unknown>{
+  if(!validSourceId(id))throw Error("Invalid source identity.");
+  if(patch.interval!==undefined&&!updateCheckIntervals.includes(patch.interval)||patch.notify!==undefined&&typeof patch.notify!=="boolean"||patch.prefetch!==undefined&&typeof patch.prefetch!=="boolean")throw Error("Invalid update check preference.");
   const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
   const checks=record(input)?input:{};
   const apps=record(checks.apps)?checks.apps:{};

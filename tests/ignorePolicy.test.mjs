@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {ignoreTimestamp,isIgnored,isIgnoreExpired} from "../src/lib/ignorePolicy.ts";
 const now=new Date("2026-12-10T00:00:00Z");
 test("ignore policy fails closed on malformed or locale-dependent timestamps",()=>{
- for(const value of ["","invalid","12/09/2026","2026-02-30","2026-12-09T25:00:00Z","2026-12-09T00:00:00","2026-12-09T00:00:00+99:00","Wed, 09 Dec 2025 00:00:00 GMT",false]){
+ for(const value of ["","invalid","2026-12-09\n","12/09/2026","2026-02-30","2026-12-09T25:00:00Z","2026-12-09T00:00:00","2026-12-09T00:00:00+99:00","Wed, 09 Dec 2025 00:00:00 GMT",false]){
    assert.equal(ignoreTimestamp(value),undefined,value);
    assert.equal(isIgnored({ignoredUntil:value},now),true,value);
    assert.equal(isIgnoreExpired({ignoredUntil:value},now),false,value);
