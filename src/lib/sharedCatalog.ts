@@ -30,5 +30,44 @@ export function compatible(v:Variant,os:string,arch:string,enabled:readonly stri
 export function variantsFor(c:Catalog,group:string){const ids=collectionApps(c,group);return c.apps.filter(a=>ids.has(a.id)).flatMap(app=>app.variants.map(variant=>({app,variant,key:app.id+"/"+variant.id})));}
 export function selectedSources(c:Catalog,keys:ReadonlySet<string>,os:string,arch:string,enabled:readonly string[],nextId:()=>string):TrackedSource[]{const rows=variantsFor(c,"").filter(row=>keys.has(row.key));if(rows.length!==keys.size||rows.length>100)throw Error("Review at most 100 current entries.");const seen=new Set<string>();return rows.flatMap(({variant:v,app})=>{if(!compatible(v,os,arch,enabled))throw Error("Selected package is unavailable on this device.");const key=variantKey(v);if(seen.has(key))return [];seen.add(key);const base={id:nextId(),repo:v.packageIdentity?v.packageIdentity.manager+"/"+v.packageIdentity.id:new URL(v.url!).hostname+new URL(v.url!).pathname,url:v.packageIdentity?packageUrl(v.packageIdentity):v.url!,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};if(v.packageIdentity)return [{...base,packageIdentity:v.packageIdentity}];return [{...base,assetExtension:v.extension,assetPattern:v.asset,assetPatternMode:v.asset?"exact" as const:undefined,updateChannel:v.channel,assetArchitecture:["x86_64","aarch64","x86","arm"].includes(v.arch)?v.arch as TrackedSource["assetArchitecture"]:undefined}];});}
 export function diffCatalog(old:Catalog,next:Catalog){if(old.id!==next.id)throw Error("Publisher changed catalog identity; review a new subscription.");const a=new Map(variantsFor(old,"").map(r=>[r.key,JSON.stringify(r.variant)])),b=new Map(variantsFor(next,"").map(r=>[r.key,JSON.stringify(r.variant)]));return {added:[...b.keys()].filter(k=>!a.has(k)),removed:[...a.keys()].filter(k=>!b.has(k)),changed:[...b.keys()].filter(k=>a.has(k)&&a.get(k)!==b.get(k)),metadata:JSON.stringify(old)!==JSON.stringify(next)};}
-export function publicSubscriptions(input:unknown):Subscription[]{if(!Array.isArray(input))return [];const result:Subscription[]=[];let budget=0;for(const value of input.slice(0,MAX_SUBSCRIPTIONS)){try{const r=object(value),location=catalogLocation(r.location);if(location.kind!=="public")continue;if(result.some(s=>locationKey(s.location)===locationKey(location)))continue;let catalog:Catalog|undefined;if(r.catalog){const text=JSON.stringify(r.catalog);if(budget+new TextEncoder().encode(text).length<=MAX_CATALOG_BYTES){catalog=parseCatalog(text);budget+=new TextEncoder().encode(text).length;}}result.push({location,paused:r.paused!==false,intervalHours:typeof r.intervalHours==="number"&&Number.isInteger(r.intervalHours)&&r.intervalHours>=1&&r.intervalHours<=720?r.intervalHours:24,catalog,checkedAt:typeof r.checkedAt==="number"&&Number.isSafeInteger(r.checkedAt)?r.checkedAt:undefined,error:typeof r.error==="string"?r.error.slice(0,300):undefined});}catch{/* Corrupt subscription records cannot grant access or start refresh. */}}return result;}
+export function localSubscriptions(input:unknown):Subscription[]{if(!Array.isArray(input))return [];const result:Subscription[]=[];let budget=0;for(const value of input.slice(0,MAX_SUBSCRIPTIONS)){try{const r=object(value),location=catalogLocation(r.location);if(result.some(s=>locationKey(s.location)===locationKey(location)))continue;let catalog:Catalog|undefined;if(location.kind==="public"&&r.catalog){const text=JSON.stringify(r.catalog);if(budget+new TextEncoder().encode(text).length<=MAX_CATALOG_BYTES){catalog=parseCatalog(text);budget+=new TextEncoder().encode(text).length;}}result.push({location,paused:location.kind==="github"||r.paused!==false,intervalHours:typeof r.intervalHours==="number"&&Number.isInteger(r.intervalHours)&&r.intervalHours>=1&&r.intervalHours<=720?r.intervalHours:24,catalog,checkedAt:typeof r.checkedAt==="number"&&Number.isSafeInteger(r.checkedAt)?r.checkedAt:undefined,error:typeof r.error==="string"?r.error.slice(0,300):undefined});}catch{/* Corrupt subscription records cannot grant access or start refresh. */}}return result;}
+export function publicSubscriptions(input:unknown):Subscription[]{return localSubscriptions(input).filter(row=>row.location.kind==="public");}
 export function portableSubscriptions(input:unknown){return publicSubscriptions(input).map(({location,intervalHours})=>({location,intervalHours,paused:true}));}
+
+export function publicExport(sources:readonly TrackedSource[],name:string,makeId:()=>string):Catalog{
+  const apps:CatalogApp[]=[];
+  for(const source of sources){
+    if(source.privateProvider||source.trackingOnly||source.updateAuthority&&source.updateAuthority!=="updainium")continue;
+    let v:Variant;
+    if(source.packageIdentity){
+      const identity=packageIdentity(source.packageIdentity);
+      if(!identity)continue;
+      const os=Object.entries(platformManagers).find(([,ids])=>ids.includes(identity.manager))?.[0];
+      if(!os)continue;
+      v={id:"native",platform:os,arch:"any",provider:"native",packageIdentity:identity};
+    }else{
+      let url:URL;try{url=new URL(source.url);}catch{continue;}
+      const provider=url.hostname==="github.com"?"github":url.hostname==="gitlab.com"?"gitlab":url.hostname==="codeberg.org"?"gitea":null;
+      if(!provider)continue;
+      try{v={id:"release",platform:"any",arch:"any",provider,url:repoUrl(source.url,provider)};}catch{continue;}
+      // Do not export machine-specific installation format, asset path,
+      // private credential references, or saved execution preferences.
+    }
+    apps.push({id:makeId(),name:source.repo.slice(0,120),description:"",tags:[],variants:[v]});
+    if(apps.length>=500)break;
+  }
+  return parseCatalog(JSON.stringify({format:"updainium-catalog",version:1,id:makeId(),name,author:"Local collection",description:"",apps,collections:[{id:"apps",name,apps:apps.map(a=>a.id),groups:[]}]}));
+}
+export function mergeCatalogSelection(current:readonly TrackedSource[],incoming:readonly TrackedSource[]):{sources:TrackedSource[];added:number;skipped:number}{
+  const keys=new Set<string>(),ids=new Set(current.map(s=>s.id));
+  for(const row of current){try{keys.add(row.packageIdentity?packageIdentityKey(row.packageIdentity):sourceKey(row.url));}catch{/* Existing legacy invalid identity is not a match. */}}
+  const added:TrackedSource[]=[];
+  for(const source of incoming){
+    const key=source.packageIdentity?packageIdentityKey(source.packageIdentity):sourceKey(source.url);
+    if(keys.has(key))continue;
+    if(ids.has(source.id))throw Error("Duplicate local source ID.");
+    ids.add(source.id);keys.add(key);added.push(source);
+  }
+  if(current.length+added.length>1000)throw Error("The catalog limit of 1000 applications has been reached.");
+  return {sources:[...current,...added],added:added.length,skipped:incoming.length-added.length};
+}
