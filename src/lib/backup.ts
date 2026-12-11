@@ -1,4 +1,4 @@
-import {portableSubscriptions} from "./sharedCatalog.ts";
+import {portableSubscriptions,localSubscriptions} from "./sharedCatalog.ts";
 import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
@@ -361,7 +361,7 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
     result.libraryOrganization = normalizeOrganization({ categories, assignments: Object.fromEntries(assignments), tags: Object.fromEntries(tags) }, ids);
   }
   if(Array.isArray(incoming.sharedCatalogs)){
-    const existing=portableSubscriptions(current.sharedCatalogs);
+    const existing=localSubscriptions(current.sharedCatalogs);
     const restored=portableSubscriptions(incoming.sharedCatalogs);
     const byLocation=new Map(existing.map(row=>[JSON.stringify(row.location),row]));
     for(const row of restored)if(!byLocation.has(JSON.stringify(row.location)))byLocation.set(JSON.stringify(row.location),row);
