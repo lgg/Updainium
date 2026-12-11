@@ -307,6 +307,33 @@ try {
     } finally {[IO.File]::WriteAllBytes($pendingPath,$pendingBytes)}
     Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'reappeared' 1 '' $newClean $false $catalogPath $review.revision
     Assert ((Run-Operation status '' '' $oldClean).version -eq 'v2') 'Stale recovery authorization deleted a new installation'
+    # The pending plan must also round-trip multiple independent owned trees.
+    $sourceUrl='https://github.com/example/reclaim-multiple';$sourceId='reclaim-multiple'
+    $oldMulti=Join-Path $root 'MultiOld';$newMulti=Join-Path $root 'MultiNew'
+    $null=Run-Operation install $v1 'v1' $oldMulti
+    $null=Run-Operation install $v2 'v2' $oldMulti
+    $null=Run-Operation relocate '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti
+    @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newMulti})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
+    $oldManifest=Get-Content -LiteralPath (Join-Path $oldMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $newManifest=Get-Content -LiteralPath (Join-Path $newMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $oldPrevious=Join-Path $root ('.updainium-previous-'+$oldManifest.directoryKey)
+    $newPrevious=Join-Path $root ('.updainium-previous-'+$newManifest.directoryKey)
+    foreach($folder in @($oldMulti,$newMulti,$oldPrevious,$newPrevious)){
+        $paths=@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force)
+        foreach($entry in $paths){$acl=Get-Acl -LiteralPath $entry.FullName;$acl.SetOwner($sid);Set-Acl -LiteralPath $entry.FullName -AclObject $acl}
+    }
+    $multiReview=Run-Operation reclaim-preview '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath
+    Assert ($multiReview.files -ge 5) 'Multiple original trees were not reviewed'
+    $null=Run-Operation reclaim-commit '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath $multiReview.revision
+    Assert (!(Test-Path -LiteralPath $oldMulti) -and !(Test-Path -LiteralPath $oldPrevious)) 'Multi-tree reclamation left originals'
+    $multiStage=Join-Path $root ('.updainium-move-'+$newManifest.directoryKey)
+    Remove-Item -LiteralPath (Join-Path $multiStage 'reclaim.done')
+    $multiRecovery=Run-Operation reclaim-preview '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath
+    Assert ($multiRecovery.recovering -and $multiRecovery.revision -ceq $multiReview.revision -and $multiRecovery.files -eq 0) 'Multi-tree receipts did not recover'
+    $null=Run-Operation reclaim-commit '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath $multiReview.revision
+    $multiState=Run-Operation status '' '' $newMulti
+    Assert ($multiState.version -eq 'v2' -and $multiState.rollback) 'Reclamation lost relocated rollback'
+    Assert ((Run-Operation rollback '' '' $newMulti).version -eq 'v1') 'Relocated rollback did not survive reclamation'
     Write-Output 'Portable integration checks passed.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
