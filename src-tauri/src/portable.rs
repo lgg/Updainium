@@ -154,9 +154,9 @@ fn read_current_portable() -> Result<Option<SelfPortableInfo>, String> {
 }
 
 #[tauri::command]
-pub fn portable_self_info() -> Result<Option<SelfPortableInfo>, String> {
+pub async fn portable_self_info() -> Result<Option<SelfPortableInfo>, String> {
     #[cfg(windows)]
-    { read_current_portable() }
+    { tauri::async_runtime::spawn_blocking(read_current_portable).await.map_err(|_|"Portable package identity worker failed.".to_owned())? }
     #[cfg(not(windows))]
     { Ok(None) }
 }
