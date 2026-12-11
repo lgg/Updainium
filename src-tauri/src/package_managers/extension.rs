@@ -3,7 +3,7 @@
 use super::{query::{ManagerQuery,Package,QueryResult},process};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{fs,io::{Read,Write},path::{Path,PathBuf},process::Command,sync::{Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{Duration,Instant}};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},process::Command,sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::{Duration,Instant}};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 
@@ -14,8 +14,7 @@ const MAX_ROWS:usize=10_000;
 const UPDATE_LIMIT:usize=25;
 static LEASE:Mutex<()>=Mutex::new(());
 static NEXT:AtomicU64=AtomicU64::new(0);
-static CANCEL:AtomicBool=AtomicBool::new(false);
-static QUERY_ACTIVE:AtomicBool=AtomicBool::new(false);
+static ACTIVE_QUERY:Mutex<Option<ActiveQuery>>=Mutex::new(None);
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -205,8 +204,8 @@ fn same_approval(dir:&Path,row:&Registration)->Result<(),String>{
     if fingerprint!=row.fingerprint{return Err("Adapter binary changed during query.".into());}
     Ok(())
 }
-fn execute(dir:&Path,row:&Registration,action:&str,fields:&[&str],deadline:Instant)->Result<String,String>{
-    if CANCEL.load(Ordering::Acquire)||Instant::now()>=deadline{return Err("External adapter query cancelled or timed out.".into());}
+fn execute(dir:&Path,row:&Registration,action:&str,fields:&[&str],deadline:Instant,cancel:&AtomicBool)->Result<String,String>{
+    if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{return Err("External adapter query cancelled or timed out.".into());}
     let (fingerprint,_binary)=reviewed_binary(&row.manifest)?;
     if fingerprint!=row.fingerprint{return Err("Adapter binary changed before query.".into());}
     let mut command=Command::new(&row.manifest.executable);
@@ -217,7 +216,7 @@ fn execute(dir:&Path,row:&Registration,action:&str,fields:&[&str],deadline:Insta
     }
     command.env("LC_ALL","C").env("LANG","C").current_dir(row.manifest.executable.parent().ok_or("Adapter directory unavailable.")?);
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-    let (status,stdout,stderr)=process::capture_prepared(command,deadline,Some(&CANCEL))?;
+    let (status,stdout,stderr)=process::capture_prepared(command,deadline,Some(cancel))?;
     if !status.success()||stderr.len()?!=0{return Err("External adapter query failed; inspect the adapter outside Updainium.".into());}
     same_approval(dir,row)?;
     stdout.read()
@@ -242,41 +241,65 @@ fn candidate(text:&str,installed:&Item)->Result<(Option<String>,bool),String>{
         _=>Err("Invalid external update evidence.".into())
     }
 }
-struct Active;
-impl Drop for Active{fn drop(&mut self){QUERY_ACTIVE.store(false,Ordering::Release);}}
-pub fn query_manual(dir:&Path,id:&str,request:ManagerQuery)->Result<QueryResult,String>{
+
+struct ActiveQuery{id:String,flag:Arc<AtomicBool>}
+struct Active{flag:Arc<AtomicBool>}
+fn register_active(slot:&mut Option<ActiveQuery>,id:String)->Result<Arc<AtomicBool>,String>{
+    if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid external adapter query identifier.".into());}
+    if slot.is_some(){return Err("An external adapter query is active.".into());}
+    let flag=Arc::new(AtomicBool::new(false));
+    *slot=Some(ActiveQuery{id,flag:flag.clone()});
+    Ok(flag)
+}
+fn cancel_matching(slot:&Option<ActiveQuery>,id:&str)->bool{
+    if let Some(active)=slot.as_ref().filter(|query|query.id==id){active.flag.store(true,Ordering::Release);true}else{false}
+}
+impl Active{
+    fn begin(id:String)->Result<Self,String>{
+        let mut slot=ACTIVE_QUERY.lock().map_err(|_|"External adapter query registry unavailable.")?;
+        Ok(Self{flag:register_active(&mut slot,id)?})
+    }
+}
+impl Drop for Active{
+    fn drop(&mut self){
+        if let Ok(mut slot)=ACTIVE_QUERY.lock(){
+            if slot.as_ref().is_some_and(|query|Arc::ptr_eq(&query.flag,&self.flag)){*slot=None;}
+        }
+    }
+}
+fn query_manual(dir:&Path,id:&str,request:ManagerQuery,cancel:&AtomicBool)->Result<QueryResult,String>{
     // Never invoked by scheduled library checks or mutation planners.
     let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
-    CANCEL.store(false,Ordering::Release);QUERY_ACTIVE.store(true,Ordering::Release);let _active=Active;
+    if cancel.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
     let (row,_binary)=approved(dir,id)?;
     let deadline=Instant::now()+Duration::from_secs(30);
     let mut result=QueryResult{manager:id.into(),version:None,packages:vec![],truncated:false};
     match request{
         ManagerQuery::Version=>{
-            let value:VersionReply=serde_json::from_str(&execute(dir,&row,"version",&[],deadline)?).map_err(|_|"Invalid external adapter version response.")?;
+            let value:VersionReply=serde_json::from_str(&execute(dir,&row,"version",&[],deadline,cancel)?).map_err(|_|"Invalid external adapter version response.")?;
             if value.contract_version!=super::CONTRACT_VERSION||!crate::external_store::public_version(&value.version,true,false){return Err("Invalid external adapter version.".into());}
             result.version=Some(value.version);
         },
-        ManagerQuery::Installed if row.manifest.inventory=>result.packages=parse_items(&execute(dir,&row,"inventory",&[],deadline)?,id,MAX_ROWS)?.into_iter().map(package).collect(),
+        ManagerQuery::Installed if row.manifest.inventory=>result.packages=parse_items(&execute(dir,&row,"inventory",&[],deadline,cancel)?,id,MAX_ROWS)?.into_iter().map(package).collect(),
         ManagerQuery::Search{query} if row.manifest.search=>{
             if !super::query::valid_search(&query){return Err("Enter a bounded literal search term.".into());}
-            result.packages=parse_items(&execute(dir,&row,"search",&[&query],deadline)?,id,500)?.into_iter().map(package).collect();
+            result.packages=parse_items(&execute(dir,&row,"search",&[&query],deadline,cancel)?,id,500)?.into_iter().map(package).collect();
         },
         ManagerQuery::Updates if row.manifest.update_check=>{
-            let items=parse_items(&execute(dir,&row,"inventory",&[],deadline)?,id,MAX_ROWS)?;
+            let items=parse_items(&execute(dir,&row,"inventory",&[],deadline,cancel)?,id,MAX_ROWS)?;
             result.truncated=items.len()>UPDATE_LIMIT;
             for installed in items.into_iter().take(UPDATE_LIMIT){
-                if CANCEL.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
+                if cancel.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
                 if Instant::now()>=deadline{result.truncated=true;break;}
-                let proof=execute(dir,&row,"check-update",&[&installed.identity.source,&installed.identity.scope,&installed.identity.id],deadline);
-                let proof=match proof{Ok(v)=>v,Err(_) if Instant::now()>=deadline&&!CANCEL.load(Ordering::Acquire)=>{result.truncated=true;break;},Err(e)=>return Err(e)};
+                let proof=execute(dir,&row,"check-update",&[&installed.identity.source,&installed.identity.scope,&installed.identity.id],deadline,cancel);
+                let proof=match proof{Ok(v)=>v,Err(_) if Instant::now()>=deadline&&!cancel.load(Ordering::Acquire)=>{result.truncated=true;break;},Err(e)=>return Err(e)};
                 let (version,partial)=candidate(&proof,&installed)?;result.truncated|=partial;
                 if let Some(version)=version{result.packages.push(package(Item{version,..installed}));}
             }
         },
         _=>return Err("Unsupported external adapter query. No mutation or arbitrary command is permitted.".into())
     }
-    if CANCEL.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
+    if cancel.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
     same_approval(dir,&row)?;
     Ok(result)
 }
@@ -329,17 +352,36 @@ pub async fn package_adapter_remove(app:tauri::AppHandle,id:String)->Result<(),S
     }).await.map_err(|_|"External adapter removal failed.".to_owned())?
 }
 #[tauri::command]
-pub async fn package_adapter_query(app:tauri::AppHandle,id:String,request:ManagerQuery)->Result<QueryResult,String>{
-    tauri::async_runtime::spawn_blocking(move||query_manual(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request)).await.map_err(|_|"External adapter query failed.".to_owned())?
+pub async fn package_adapter_query(app:tauri::AppHandle,id:String,request:ManagerQuery,request_id:String)->Result<QueryResult,String>{
+    let active=Active::begin(request_id)?;
+    tauri::async_runtime::spawn_blocking(move||query_manual(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)).await.map_err(|_|"External adapter query failed.".to_owned())?
 }
 #[tauri::command]
-pub fn package_adapter_cancel()->bool{
-    if QUERY_ACTIVE.load(Ordering::Acquire){CANCEL.store(true,Ordering::Release);true}else{false}
+pub fn package_adapter_cancel(request_id:String)->Result<bool,String>{
+    let slot=ACTIVE_QUERY.lock().map_err(|_|"External adapter query registry unavailable.")?;
+    Ok(cancel_matching(&slot,&request_id))
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     fn item()->Item{Item{identity:Identity{manager:"ext-example".into(),source:"local".into(),scope:"user".into(),id:"example".into()},version:"1".into()}}
+    #[test]fn cancellation_is_bound_to_exact_query_identity(){
+        let mut slot=None;
+        let old=register_active(&mut slot,"old-request".into()).unwrap();
+        assert!(register_active(&mut slot,"new-request".into()).is_err());
+        assert!(!cancel_matching(&slot,"wrong-request"));
+        assert!(!old.load(Ordering::Acquire));
+        assert!(cancel_matching(&slot,"old-request"));
+        assert!(old.load(Ordering::Acquire));
+        slot=None;
+        let new=register_active(&mut slot,"new-request".into()).unwrap();
+        assert!(!cancel_matching(&slot,"old-request"));
+        assert!(!new.load(Ordering::Acquire));
+        assert!(cancel_matching(&slot,"new-request"));
+        assert!(new.load(Ordering::Acquire));
+        slot=None;
+        assert!(register_active(&mut slot,"../invalid".into()).is_err());
+    }
     #[test]fn extension_protocol_rejects_foreign_duplicates_secrets_and_unsafe_versions(){
         let row=item();
         let data=serde_json::json!({"contractVersion":1,"items":[row.clone()]});

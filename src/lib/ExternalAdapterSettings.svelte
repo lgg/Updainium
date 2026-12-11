@@ -8,10 +8,10 @@
   type Review={manifestPath:string;registration:Registration};
   let rows=$state<Entry[]>([]),review=$state<Review|null>(null),busy=$state(false),querying=$state(false),error=$state(""),selected=$state(""),term=$state(""),result=$state<NativeQueryResult|null>(null);
   let page=$state(1),disposed=false;
-  let discarded=$state(false),cancelPending=$state(false),generation=0;
+  let discarded=$state(false),cancelPending=$state(false),requestId=$state<string|null>(null);
   async function load(){rows=await invoke<Entry[]>("package_adapter_list");if(selected&&!rows.some(row=>row.id===selected)){selected="";result=null;}}
   async function run(action:()=>Promise<void>){if(busy)return;busy=true;error="";try{await action();}catch(cause){if(!disposed)error=String(cause);}finally{if(!disposed)busy=false;}}
-  onMount(()=>{void run(load);return()=>{disposed=true;if(querying)void invoke("package_adapter_cancel").catch(cause=>console.error("Could not cancel disposed adapter query",cause));};});
+  onMount(()=>{void run(load);return()=>{disposed=true;if(requestId)void invoke("package_adapter_cancel",{requestId}).catch(cause=>console.error("Could not cancel disposed adapter query",cause));};});
   const current=$derived(rows.find(row=>row.id===selected)?.registration);
   async function choose(){await run(async()=>{review=await invoke<Review|null>("package_adapter_preview");});}
   async function approve(){const value=review;if(!value)return;await run(async()=>{if(await invoke<boolean>("package_adapter_register",{manifestPath:value.manifestPath,fingerprint:value.registration.fingerprint})){review=null;await load();}});}
@@ -19,14 +19,14 @@
   async function remove(row:Entry){await run(async()=>{await invoke("package_adapter_remove",{id:row.id});await load();});}
   async function cancelQuery(){
     if(!querying||cancelPending)return;
-    const request=generation;discarded=true;cancelPending=true;error="";
-    try{await invoke("package_adapter_cancel");}
-    catch(cause){if(!disposed&&querying&&generation===request)error=String(cause);}
-    finally{if(!disposed&&generation===request)cancelPending=false;}
+    const request=requestId;if(!request)return;discarded=true;cancelPending=true;error="";
+    try{await invoke("package_adapter_cancel",{requestId:request});}
+    catch(cause){if(!disposed&&querying&&requestId===request)error=String(cause);}
+    finally{if(!disposed&&requestId===request)cancelPending=false;}
   }
   async function query(kind:"version"|"installed"|"updates"|"search"){
     const id=selected;if(!current?.enabled||!id||busy)return;
-    await run(async()=>{generation++;querying=true;discarded=false;cancelPending=false;result=null;page=1;try{const data=await invoke<NativeQueryResult>("package_adapter_query",{id,request:kind==="search"?{kind,query:term.trim()}:{kind}});if(!disposed&&selected===id&&!discarded)result=data;}catch(cause){if(!discarded)throw cause;}finally{querying=false;cancelPending=false;}});
+    await run(async()=>{const token=crypto.randomUUID();requestId=token;querying=true;discarded=false;cancelPending=false;result=null;page=1;try{const data=await invoke<NativeQueryResult>("package_adapter_query",{id,requestId:token,request:kind==="search"?{kind,query:term.trim()}:{kind}});if(!disposed&&requestId===token&&selected===id&&!discarded)result=data;}catch(cause){if(!discarded)throw cause;}finally{if(requestId===token){requestId=null;querying=false;cancelPending=false;}}});
   }
 </script>
 <div class="adapter-panel">
