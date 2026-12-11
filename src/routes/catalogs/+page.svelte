@@ -1,0 +1,177 @@
+<script lang="ts">
+  import {onMount} from "svelte";
+  import {beforeNavigate} from "$app/navigation";
+  import {invoke} from "@tauri-apps/api/core";
+  import {confirm} from "@tauri-apps/plugin-dialog";
+  import {getSettings,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
+  import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
+  import {sourceKey} from "#lib/sourceIdentity";
+  import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription} from "#lib/sharedCatalog";
+  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription} from "#lib/sharedCatalogStore";
+  let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
+  let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
+  let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
+  let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
+  let group=$state(""),query=$state(""),allPlatforms=$state(false),pageNumber=$state(1),selected=$state<Set<string>>(new Set());
+  let exportName=$state("My applications"),exportScope=$state("all"),exportText=$state(""),interval=$state(24);
+  const subscriptions=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs));
+  const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers).filter(id=>managers.includes(id)));
+  const existing=$derived(new Set(getSettings().sources.flatMap(s=>{try{return [s.packageIdentity?packageIdentityKey(s.packageIdentity):sourceKey(s.url)];}catch{return [];}})));
+  const rows=$derived(manifest?variantsFor(manifest,group).filter(({app,variant})=>(allPlatforms||variant.platform===os||variant.platform==="any")&&(!query.trim()||[app.name,app.description,...app.tags,variant.provider,variant.url??"",variant.packageIdentity?.id??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))):[]);
+  const currentSubscription=$derived(previewLocation?subscriptions.find(s=>locationKey(s.location)===locationKey(previewLocation!)):undefined);
+  $effect(()=>{group;query;allPlatforms;pageNumber=1;selected=new Set();});
+  onMount(()=>{
+    void (async()=>{try{await loadSettings();if(!isSettingsFileValid())throw Error("Repair the local catalog before using subscriptions.");const device=await invoke<{os:string;arch:string}>("get_platform");if(!disposed){os=device.os;arch=device.arch;ready=true;}}catch(e){if(!disposed)error=String(e);}})();
+    return()=>{disposed=true;if(requestId)void cancelCatalog(requestId).catch(()=>{});};
+  });
+  beforeNavigate(event=>{if(writing)event.cancel();});
+  function resetPreview(){manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
+  function location():Location{return mode==="public"?catalogLocation({kind:"public",url:url.trim()}):catalogLocation({kind:"github",repo:repo.trim(),ref:reference.trim(),path:path.trim()});}
+  function githubBlob(){
+    try{const u=new URL(url.trim());const parts=u.pathname.split("/").filter(Boolean);if(u.origin!=="https://github.com"||u.search||u.hash||parts.length<5||parts[2]!=="blob")throw Error("Use a GitHub file URL, or enter repository, ref and path explicitly.");
+      repo=parts.slice(0,2).join("/");reference=decodeURIComponent(parts[3]);path=parts.slice(4).map(decodeURIComponent).join("/");mode="github";message="Review the ref and path; refs containing slashes must be entered explicitly.";
+    }catch(e){error=String(e);}
+  }
+  async function load(target?:Location,subscription?:Subscription){
+    if(!ready||busy||writing)return;
+    const id=crypto.randomUUID();requestId=id;busy=true;error="";resetPreview();
+    try{
+      const loc=target??location();
+      previewLocation=loc;
+      const result=subscription?await refreshSubscription(subscription,id,()=>!disposed&&requestId===id):await fetchCatalog(loc,id);
+      if(!disposed&&requestId===id){manifest=result;message="Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
+    }catch(e){
+      if(!disposed&&requestId===id){error=String(e);if(subscription?.location.kind==="public"&&subscription.catalog){manifest=subscription.catalog;message="Showing last-known-good public contents.";}}
+    }finally{if(!disposed&&requestId===id){requestId=null;busy=false;}}
+  }
+  async function cancel(){const id=requestId;if(!id)return;requestId=null;busy=false;resetPreview();error="Refresh cancelled.";try{await cancelCatalog(id);}catch(e){error=String(e);}}
+  async function localFile(event:Event){
+    const target=event.currentTarget as HTMLInputElement;const file=target.files?.[0];target.value="";
+    if(!file||busy||writing)return;resetPreview();error="";
+    try{if(file.size>MAX_CATALOG_BYTES)throw Error("Catalog exceeds 512 KiB.");const text=await file.text();if(!disposed)manifest=parseCatalog(text);}
+    catch(e){if(!disposed)error=String(e);}
+  }
+  function openCached(row:Subscription){
+    if(busy||writing)return;resetPreview();error="";previewLocation=row.location;interval=row.intervalHours;
+    if(row.location.kind==="public"&&row.catalog){manifest=row.catalog;message="Cached public contents. Refresh to check the publisher.";}
+    else void load(row.location,row);
+  }
+  async function discover(){
+    if(busy||writing)return;busy=true;error="";
+    try{const list=await invoke<{id:string;platformSupported:boolean;executableFound:boolean}[]>("discover_package_managers");if(!disposed){managers=list.filter(r=>r.platformSupported&&r.executableFound).map(r=>r.id);selected=new Set();message="Native manager availability checked.";}}
+    catch(e){if(!disposed)error=String(e);}finally{if(!disposed)busy=false;}
+  }
+  function allowed(row:typeof rows[number]){return compatible(row.variant,os,arch,enabled)&&!existing.has(variantKey(row.variant));}
+  function toggle(key:string,checked:boolean){
+    const next=new Set(selected);if(!checked)next.delete(key);
+    else{const app=key.split("/")[0];for(const k of next)if(k.split("/")[0]===app)next.delete(k);if(next.size>=100){error="Review at most 100 entries per batch.";return;}next.add(key);}
+    selected=next;
+  }
+  function selectAll(){
+    const candidates=rows.filter(allowed),byApp=new Map<string,typeof candidates>();
+    for(const row of candidates){const list=byApp.get(row.app.id)??[];list.push(row);byApp.set(row.app.id,list);}
+    selected=new Set([...byApp.values()].filter(r=>r.length===1).slice(0,100).map(r=>r[0].key));
+    message="Selected unambiguous compatible entries; choose alternatives manually.";
+  }
+  async function add(){
+    if(!manifest||!selected.size||busy||writing)return;
+    const reviewed=manifest,keys=new Set(selected),location=previewLocation,available=[...enabled];
+    writing=true;error="";
+    try{
+      let entries=selectedSources(reviewed,keys,os,arch,available,()=>crypto.randomUUID());
+      if(location?.kind==="github")entries=entries.map(s=>s.url.startsWith("https://github.com/")?{...s,privateProvider:"github" as const}:s);
+      if(!await confirm("Add "+entries.length+" reviewed sources to the library? No applications will be installed. Existing sources and their settings will remain unchanged. Review source visibility before sharing.",{title:"Add catalog applications",kind:"warning"}))return;
+      if(disposed||manifest!==reviewed)throw Error("Catalog preview changed.");
+      let count=0,skipped=0;
+      await updateSettings(current=>{
+        if(entries.some(s=>s.packageIdentity&&!enabledManagerIds(current.plugins.nativeManagers).includes(s.packageIdentity.manager)))throw Error("A selected native manager is disabled.");
+        const result=mergeCatalogSelection(current.sources,entries);count=result.added;skipped=result.skipped;
+        return {...current,sources:result.sources};
+      });
+      selected=new Set();message="Added "+count+"; skipped "+skipped+" already tracked. Open the library to check updates.";
+    }catch(e){error=String(e);}finally{writing=false;}
+  }
+  async function subscribe(){
+    if(!manifest||!previewLocation||busy||writing)return;writing=true;error="";
+    try{await saveSubscription(previewLocation,manifest,interval);message="Subscribed. Refresh is manual by default.";}
+    catch(e){error=String(e);}finally{writing=false;}
+  }
+  async function configure(row:Subscription,paused:boolean,hours:number){
+    if(writing||busy)return;writing=true;error="";
+    try{await changeSubscription(row.location,{paused,intervalHours:hours});message=paused?"Automatic refresh paused.":"Automatic refresh enabled.";}
+    catch(e){error=String(e);}finally{writing=false;}
+  }
+  async function unsubscribe(row:Subscription){
+    if(writing||busy)return;writing=true;error="";
+    try{if(await confirm("Unsubscribe? Tracked applications will not be removed.",{title:"Remove subscription",kind:"warning"})){await changeSubscription(row.location,null);if(previewLocation&&locationKey(previewLocation)===locationKey(row.location))resetPreview();}}
+    catch(e){error=String(e);}finally{writing=false;}
+  }
+  function buildExport(){
+    error="";exportText="";
+    try{let sources=getSettings().sources;if(exportScope==="favorites"){const favorites=getSettings().plugins.favorites;sources=sources.filter(s=>Array.isArray(favorites)&&favorites.includes(s.id));}
+      const catalog=publicExport(sources,exportName.trim(),()=>crypto.randomUUID());exportText=JSON.stringify(catalog,null,2);message="Review every source URL before sharing. Explicit private sources, local paths and execution preferences are excluded.";}
+    catch(e){error=String(e);}
+  }
+  async function copy(value:string){try{await navigator.clipboard.writeText(value);message="Copied.";}catch(e){error=String(e);}}
+</script>
+
+<main class="catalog-screen">
+  <header><div><a href="/">← Library</a><h1>Catalogs</h1><p>Discover collections without installing or tracking anything automatically.</p></div></header>
+  {#if error}<p class="notice" role="alert">{error}</p>{/if}
+  {#if message}<p class="notice" role="status">{message}</p>{/if}
+  <section>
+    <h2>Open a catalog</h2>
+    <label>Source type <select bind:value={mode} disabled={busy||writing}><option value="public">Public HTTPS</option><option value="github">Private GitHub file</option></select></label>
+    {#if mode==="public"}
+      <label>HTTPS JSON URL <input bind:value={url} placeholder="https://example.com/catalog.json" disabled={busy||writing}/></label>
+      <button onclick={githubBlob} disabled={busy||writing||!url}>Use GitHub file URL</button>
+    {:else}
+      <p>Uses the GitHub API token from Settings. The private manifest is not saved to disk or exported.</p>
+      <label>Repository <input bind:value={repo} placeholder="owner/repository" disabled={busy||writing}/></label>
+      <label>Branch, tag or ref <input bind:value={reference} disabled={busy||writing}/></label>
+      <label>JSON path <input bind:value={path} disabled={busy||writing}/></label>
+    {/if}
+    <div class="actions"><button disabled={!ready||busy||writing} onclick={()=>load()}>Preview</button>{#if requestId}<button onclick={cancel}>Cancel</button>{/if}<label class="file">Import local JSON <input type="file" accept=".json,application/json" onchange={localFile} disabled={!ready||busy||writing}/></label></div>
+  </section>
+  <section>
+    <h2>Subscriptions ({subscriptions.length})</h2>
+    {#each subscriptions as row (locationKey(row.location))}
+      <article class="subscription">
+        <strong>{row.location.kind==="public"?row.catalog?.name??row.location.url:"Private GitHub catalog"}</strong>
+        <small>{row.checkedAt?new Date(row.checkedAt).toLocaleString():"Not checked"} · {row.paused?"Manual refresh":"Every "+row.intervalHours+"h"}</small>
+        {#if row.error}<small role="status">{row.error}</small>{/if}
+        {#if row.changes}<small>Last changes: +{row.changes.added} / −{row.changes.removed} / {row.changes.changed} changed</small>{/if}
+        {#if Number.isFinite(nextRefresh(row))}<small>Next check: {new Date(nextRefresh(row)).toLocaleString()}</small>{/if}
+        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}<button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
+      </article>
+    {:else}<p>No subscriptions yet.</p>{/each}
+  </section>
+  {#if manifest}
+    <section>
+      <h2>{manifest.name}</h2><p>{manifest.author} · {manifest.description}</p>
+      <div class="actions">
+        {#if previewLocation&&!currentSubscription}<button disabled={busy||writing} onclick={subscribe}>Subscribe</button>{/if}
+        {#if currentSubscription?.location.kind==="public"}<label>Refresh interval (hours) <input type="number" min="1" max="720" bind:value={interval}/></label><button disabled={busy||writing} onclick={()=>currentSubscription&&configure(currentSubscription,currentSubscription.paused,interval)}>Save interval</button>{/if}
+        <button disabled={busy||writing} onclick={discover}>Check native managers</button>
+        {#if previewLocation?.kind==="public"}<button onclick={()=>previewLocation?.kind==="public"&&copy(previewLocation.url)}>Copy catalog URL</button>{/if}
+      </div>
+      <div class="filters"><label>Collection <select bind:value={group}><option value="">All applications</option>{#each manifest.collections as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>Search <input bind:value={query}/></label><label class="inline"><input type="checkbox" bind:checked={allPlatforms}/> All platforms</label></div>
+      <div class="actions"><button disabled={busy||writing} onclick={selectAll}>Select compatible</button><button disabled={busy||writing||!selected.size} onclick={add}>Review and add ({selected.size})</button></div>
+      {#each rows.slice((pageNumber-1)*50,pageNumber*50) as row (row.key)}
+        <article class="app"><label class="inline"><input type="checkbox" checked={selected.has(row.key)} disabled={busy||writing||!allowed(row)} onchange={e=>toggle(row.key,e.currentTarget.checked)}/><strong>{row.app.name}</strong></label><p>{row.app.description}</p><small>{row.variant.platform} · {row.variant.arch} · {row.variant.provider} · {existing.has(variantKey(row.variant))?"Already tracked":allowed(row)?"Available for review":"Unavailable on this device"}</small><small class="identity">{row.variant.url??row.variant.packageIdentity?.id}</small></article>
+      {:else}<p>No matching entries.</p>{/each}
+      <div class="actions"><button disabled={pageNumber<=1} onclick={()=>pageNumber--}>Previous</button><span>Page {pageNumber} / {Math.max(1,Math.ceil(rows.length/50))}</span><button disabled={pageNumber*50>=rows.length} onclick={()=>pageNumber++}>Next</button></div>
+    </section>
+  {/if}
+  <section><h2>Share a collection</h2><label>Name <input bind:value={exportName}/></label><label>Scope <select bind:value={exportScope}><option value="all">Portable library</option><option value="favorites">Favorites</option></select></label><button disabled={!ready||busy||writing} onclick={buildExport}>Preview export</button>
+    {#if exportText}<label>Review JSON before sharing <textarea rows="8" readonly value={exportText}></textarea></label><button onclick={()=>copy(exportText)}>Copy JSON</button>{/if}
+  </section>
+</main>
+<style>
+  .catalog-screen{max-width:900px;margin:0 auto;padding:24px;display:grid;gap:18px}
+  header h1{margin:8px 0} h2{margin:0 0 12px;font-size:1.15rem} p{margin:6px 0;line-height:1.45}
+  section{padding:18px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:12px;display:grid;gap:12px}
+  label{display:grid;gap:4px;font-size:.9rem} input:not([type=checkbox]),select,textarea{max-width:100%;min-width:0;padding:8px;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:6px;color:inherit;background:transparent}
+  .actions,.filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.inline{display:flex;align-items:center;gap:6px}.actions button{padding:8px 12px} .subscription,.app{display:grid;gap:5px;padding:12px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
+  small{opacity:.8}.identity{font-family:monospace}.notice{padding:10px;border:1px solid currentColor;border-radius:8px} textarea{font-family:monospace;resize:vertical}.file{max-width:100%} @media(max-width:600px){.catalog-screen{padding:12px}section{padding:12px}}
+</style>
