@@ -10,6 +10,7 @@ use std::{
 };
 pub mod archive;
 mod provider_http;
+mod shared_catalog;
 mod private_provider;
 mod backup;
 mod cache_permissions;
@@ -237,6 +238,7 @@ pub fn run() {
         .manage(github::GistSyncRequest::default())
         .manage(github::ApiTokenState::default())
         .manage(provider_http::PageCache::default())
+        .manage(shared_catalog::CatalogFetch::default())
         .manage(deep_link::PendingDeepLinks::default())
         .manage(WindowLifecycle::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -450,6 +452,7 @@ pub fn run() {
             os_scheduler::os_scheduler_status,
             os_scheduler::os_scheduler_set,
             provider_http::fetch_provider_page,
+            shared_catalog::fetch_shared_catalog,
             provider_http::search_github_repositories,
             fetch_repository_icon,
             open_cached_installer,
