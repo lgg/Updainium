@@ -1,4 +1,4 @@
-import type {SyncConfig} from "./gistSyncConfig.ts";
+import {observeSyncChange,type SyncConfig} from "./gistSyncConfig.ts";
 import {gistRevision,gistWritePaused} from "./gistSyncJournal.ts";
 
 export function syncDecision(local:string,remote:string,base?:string):"synced"|"upload"|"review"|"incoming"|"conflict"{
@@ -22,7 +22,7 @@ export type SyncCycleDependencies={
   privateSources:(content:string)=>boolean;
 };
 /** One bounded sync cycle. All I/O is injected so conflict and cancellation behavior can be tested without GitHub. */
-export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Promise<Partial<SyncConfig>|undefined>{
+export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies,debounce=false):Promise<Partial<SyncConfig>|undefined>{
   const {active,now,account,local,snapshot,beginWrite,upload,hash,privateSources}=deps;
   if(!active())return;
   let writeAttempted=false;
@@ -33,11 +33,17 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     const content=await local();
     if(!active())return;
     if(!config.allowPrivateSources&&privateSources(content))throw new Error("Private repository identities require separate Gist synchronization consent.");
+    const localHash=await hash(content);
+    if(!active())return;
+    if(debounce){
+      const observation=observeSyncChange(config,localHash,now());
+      if(!observation.ready)return {pendingChange:observation.pendingChange,status:"idle",failures:0,error:undefined};
+    }
     const remote=await snapshot();
     if(!active())return;
     if(!gistRevision(remote.revision))throw new Error("Invalid Gist revision.");
     if(!config.allowPrivateSources&&privateSources(remote.content))throw new Error("Private repository identities require separate Gist synchronization consent.");
-    const [localHash,remoteHash]=await Promise.all([hash(content),hash(remote.content)]);
+    const remoteHash=await hash(remote.content);
     if(!active())return;
     const decision=syncDecision(localHash,remoteHash,config.baselineHash);
     const checked=now();
@@ -54,7 +60,7 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     if(!active())return;
     const latestHash=await hash(latest);
     if(!active())return;
-    if(latestHash!==localHash)return {status:"idle",lastChecked:checked,failures:0,error:undefined};
+    if(latestHash!==localHash)return {status:"idle",lastChecked:checked,failures:0,error:undefined,...(debounce?{pendingChange:{hash:latestHash,observedAt:now()}}:{})};
     writeAttempted=true;
     // Persist uncertainty before issuing the native request. A cancelled UI
     // generation or crashed process cannot erase the pending write review.
@@ -64,7 +70,7 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     if(!active())return;
     const afterReviewHash=await hash(afterReview);
     if(!active())return;
-    if(afterReviewHash!==localHash)return {status:"idle",pendingWrite:undefined,lastChecked:now(),failures:0,error:undefined};
+    if(afterReviewHash!==localHash)return {status:"idle",pendingWrite:undefined,lastChecked:now(),failures:0,error:undefined,...(debounce?{pendingChange:{hash:afterReviewHash,observedAt:now()}}:{})};
     await upload(content,remote.revision);
     if(!active())return;
     const confirmed=await snapshot();

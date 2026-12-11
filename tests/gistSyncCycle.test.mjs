@@ -162,3 +162,35 @@ test("invalid scheduling clocks and newline-terminated account identifiers canno
  assert.equal(normalizeSyncConfig({...raw,gistId:"abc\n"}),null);
  assert.equal(normalizeSyncConfig({...raw,lastChecked:1.5}).lastChecked,undefined);
 });
+
+
+test("automatic changes must settle before remote access, including restart and clock rollback",async()=>{
+ const old="a".repeat(64),next="b".repeat(64),newer="c".repeat(64);
+ const mock=cycleMock({local:next,remote:old,baseline:old});
+ let config={...mock.config,lastChecked:0};
+ const first=await syncCycle(config,mock.deps,true);
+ assert.equal(first.status,"idle");assert.deepEqual(mock.events,["local"]);
+ config=normalizeSyncConfig({...config,...first});
+ assert.equal(syncDue(config,60099),false);assert.equal(syncDue(config,60100),true);
+ mock.advance(60000);mock.setLocal(newer);
+ const changed=await syncCycle(config,mock.deps,true);
+ assert.equal(changed.pendingChange.hash,newer);assert.ok(!mock.events.includes("snapshot"));
+ config=normalizeSyncConfig({...config,...changed});
+ mock.advance(-60001);
+ assert.equal(syncDue(config,99),true);
+ const rolled=await syncCycle(config,mock.deps,true);assert.equal(rolled.pendingChange.observedAt,99);
+ config=normalizeSyncConfig({...config,...rolled});
+ mock.advance(60000);
+ const result=await syncCycle(config,mock.deps,true);
+ assert.equal(result.status,"synced");assert.equal(result.baselineHash,newer);
+ assert.equal(mock.events.filter(e=>e==="upload").length,1);
+ assert.equal(syncAfterRestore(config).pendingChange,undefined);
+});
+test("manual check bypasses debounce but not a remote conflict; failures retain interval backoff",async()=>{
+ const old="a".repeat(64),next="b".repeat(64),remote="c".repeat(64);
+ const mock=cycleMock({local:next,remote,baseline:old});
+ assert.equal((await syncCycle(mock.config,mock.deps)).status,"conflict");
+ assert.ok(!mock.events.includes("upload"));
+ const config=normalizeSyncConfig({...mock.config,lastChecked:100,failures:1,pendingChange:{hash:next,observedAt:100}});
+ assert.equal(config.pendingChange,undefined);assert.equal(syncDue(config,60100),false);
+});

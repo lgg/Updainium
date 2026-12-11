@@ -22,7 +22,7 @@ async function patch(identity:string,attempt:number,changes:Partial<SyncConfig>)
   await updateSettings(settings=>{
     const config=normalizeSyncConfig(settings.plugins.gistSync);
     if(!config||attempt!==generation||!syncTargetsMain(config,settings.mainBackups)||syncIdentity(config)!==identity)return settings;
-    return {...settings,plugins:{...settings.plugins,gistSync:{...config,...changes}}};
+    return {...settings,plugins:{...settings.plugins,gistSync:{...config,pendingChange:undefined,...changes}}};
   });
 }
 export async function stopSync(){
@@ -46,7 +46,7 @@ export async function configureSync(login:string,gistId:string,interval:SyncInte
     if(!isSettingsFileValid()||!syncTargetsMain(candidate,getSettings().mainBackups))throw new Error("Synchronization requires the selected main Gist.");
     const old=getSyncConfig();
     const same=old?.login===candidate.login&&old?.gistId===candidate.gistId;
-    await setSetting(key,same?{...old,interval,allowPrivateSources}:candidate);
+    await setSetting(key,same?{...old,interval,allowPrivateSources,pendingChange:undefined}:candidate);
   });
 }
 export async function runSync(force=false):Promise<void>{
@@ -75,14 +75,14 @@ export async function runSync(force=false):Promise<void>{
              latest.baselineHash!==config.baselineHash||latest.baselineRevision!==config.baselineRevision||gistWritePaused(latest.status)||latest.pendingWrite){
             throw Error("Gist write authorization changed before the backup could be saved.");
           }
-          return {...settings,plugins:{...settings.plugins,gistSync:{...latest,status:"writing",pendingWrite}}};
+          return {...settings,plugins:{...settings.plugins,gistSync:{...latest,status:"writing",pendingChange:undefined,pendingWrite}}};
         });
         if(!current(identity,attempt)||!isSettingsFileValid())throw Error("Gist write review was superseded.");
       },
       upload:async(content,expectedRevision)=>{await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});},
       hash:backupHash,
       privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider),
-    });
+    },!force);
     if(changes)await patch(identity,attempt,changes);
   };
   running=work();
