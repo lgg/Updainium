@@ -27,7 +27,7 @@ fn public_url(raw:&str)->Result<Url,String>{
     if raw.len()>2048{return Err("Catalog URL is too long.".into());}
     let url=Url::parse(raw).map_err(|_|"Invalid catalog URL.")?;
     let host=url.host_str().ok_or("Missing catalog host.")?;
-    if url.scheme()!="https"||url.port().is_some()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||host.ends_with('.')||!host.contains('.')||host.parse::<IpAddr>().is_ok()||[".local",".localhost",".internal",".test",".invalid"].iter().any(|suffix|host.ends_with(suffix)){
+    if url.scheme()!="https"||url.port().is_some()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||host.ends_with('.')||!host.contains('.')||host.starts_with('[')||host.parse::<IpAddr>().is_ok()||[".local",".localhost",".internal",".test",".invalid"].iter().any(|suffix|host.ends_with(suffix)){
         return Err("Catalogs require a public HTTPS hostname without credentials, query or fragment.".into());
     }
     Ok(url)
