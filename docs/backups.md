@@ -105,3 +105,6 @@ Backup application (merge, replace, and invalid-catalog recovery) is blocked dur
 
 
 Automatic Gist synchronization also requires the exact previously synchronized Git revision before uploading a local change. Equivalent portable settings are not sufficient if the remote revision changed: the projection excludes timestamps and unrecognized fields. Such a change pauses upload for explicit review. If the local and remote portable contents already agree, a read-only check can establish a new revision baseline without writing.
+
+
+Appearance restore rejects case-insensitive theme filename collisions and filesystem aliases rather than silently replacing a differently named local theme. Theme inventory has a bounded entry count. If a failed restore encounters a file changed independently after it was written, rollback preserves that newer edit and reports the incomplete rollback rather than overwriting it. The existing multi-file restore remains a best-effort transaction across files; arbitrary external edits or a process crash can still require manual reconciliation.

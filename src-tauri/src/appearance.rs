@@ -4,6 +4,7 @@ use tauri::Manager;
 const CSS_LIMIT:usize=128*1024;
 const TOTAL_LIMIT:usize=1024*1024;
 const MAX_THEMES:usize=32;
+const MAX_THEME_ENTRIES:usize=1024;
 static NEXT:AtomicU64=AtomicU64::new(0);
 
 #[derive(Debug,Default,Deserialize,Serialize)]
@@ -21,7 +22,7 @@ pub struct Appearance {
 }
 fn name_valid(name:&str)->bool{
     name.len()>=5&&name.len()<=124&&name.as_bytes()[0].is_ascii_alphanumeric()&&name.to_ascii_lowercase().ends_with(".css")&&!name.contains("..")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._ -".contains(&b))&&
-    !matches!(name.split('.').next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
+    !matches!(name.split(['.',' ']).next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
 }
 fn css_valid(css:&str)->bool{
     if css.len()>CSS_LIMIT||css.chars().any(|c|c=='\\'||(c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))){return false;}
@@ -57,13 +58,22 @@ impl Appearance{
 }
 fn checked_dir(dir:&Path)->Result<(),String>{
     let meta=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
-    if !meta.is_dir()||meta.file_type().is_symlink(){return Err("Appearance directory is not a regular directory.".into());}Ok(())
+    if !meta.is_dir()||meta.file_type().is_symlink(){return Err("Appearance directory is not a regular directory.".into());}
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()&0x400!=0{return Err("Linked appearance directories are not supported.".into());}
+    }
+    Ok(())
 }
 fn read(path:&Path,limit:usize)->Result<Option<Vec<u8>>,String>{
     let meta=match fs::symlink_metadata(path){Ok(meta)=>meta,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e.to_string())};
     if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>limit as u64{return Err("Appearance file is unsafe or exceeds its size limit.".into());}
-    let mut bytes=Vec::new();fs::File::open(path).and_then(|file|file.take(limit as u64+1).read_to_end(&mut bytes)).map_err(|e|e.to_string())?;
-    if bytes.len()>limit{return Err("Appearance file exceeds its size limit.".into());}Ok(Some(bytes))
+    let file=crate::open_regular_file(path)?;
+    let length=file.metadata().map_err(|e|e.to_string())?.len();
+    if length>limit as u64||length!=meta.len(){return Err("Appearance file changed or exceeds its size limit.".into());}
+    let mut bytes=Vec::new();file.take(limit as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len() as u64!=length{return Err("Appearance file changed while being read.".into());}
+    Ok(Some(bytes))
 }
 fn read_text(path:&Path,limit:usize)->Result<Option<String>,String>{
     read(path,limit)?.map(|bytes|String::from_utf8(bytes).map_err(|_|"Appearance file is not UTF-8.".to_owned())).transpose()
@@ -73,7 +83,8 @@ fn snapshot(dir:&Path)->Result<Appearance,String>{
     let mut out=Appearance{theme:Some(read_text(&dir.join("theme"),1024)?.unwrap_or_default().trim().to_owned()),custom_css:Some(read_text(&dir.join("styles.css"),CSS_LIMIT)?.unwrap_or_default()),keymap:Some(match read_text(&dir.join("keymap.json"),CSS_LIMIT)?{Some(text)=>serde_json::from_str(&text).map_err(|_|"Invalid local keymap.")?,None=>BTreeMap::new()}),..Default::default()};
     let themes=dir.join("themes");
     match fs::symlink_metadata(&themes){
-        Ok(_)=>{checked_dir(&themes)?;let mut total=0;for entry in fs::read_dir(&themes).map_err(|e|e.to_string())?{
+        Ok(_)=>{checked_dir(&themes)?;let mut total=0;for (index,entry) in fs::read_dir(&themes).map_err(|e|e.to_string())?.enumerate(){
+            if index>=MAX_THEME_ENTRIES{return Err("Appearance directory exceeds its entry limit.".into());}
             let entry=entry.map_err(|e|e.to_string())?;
             let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
             if !name.to_ascii_lowercase().ends_with(".css"){continue;}
@@ -116,6 +127,30 @@ pub fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl Fn
             Err(e)=>return Err(e.to_string()),
         }
     }
+    if !appearance.themes.is_empty(){
+        let mut existing=BTreeMap::new();
+        for (index,entry) in fs::read_dir(&theme_dir).map_err(|e|e.to_string())?.enumerate(){
+            if index>=MAX_THEME_ENTRIES{return Err("Appearance directory exceeds its entry limit.".into());}
+            let entry=entry.map_err(|e|e.to_string())?;
+            let name=entry.file_name();
+            if let Some(name)=name.to_str(){
+                if name.to_ascii_lowercase().ends_with(".css")&&existing.insert(name.to_ascii_lowercase(),name.to_owned()).is_some(){
+                    return Err("Local theme names collide; resolve them before restoring.".into());
+                }
+            }
+        }
+        for name in appearance.themes.keys(){
+            if let Some(local)=existing.get(&name.to_ascii_lowercase()){
+                if local!=name{return Err("Imported theme name conflicts with an existing local theme.".into());}
+            }else{
+                match fs::symlink_metadata(theme_dir.join(name)){
+                    Ok(_)=>return Err("Imported theme name resolves to an existing filesystem alias.".into()),
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                    Err(e)=>return Err(e.to_string()),
+                }
+            }
+        }
+    }
     let mut files:Vec<(PathBuf,Vec<u8>)>=appearance.themes.into_iter().map(|(name,css)|(theme_dir.join(name),css.into_bytes())).collect();
     if let Some(css)=appearance.custom_css{files.push((dir.join("styles.css"),css.into_bytes()));}
     if let Some(keys)=appearance.keymap{files.push((dir.join("keymap.json"),serde_json::to_vec_pretty(&keys).map_err(|e|e.to_string())?));}
@@ -128,10 +163,20 @@ pub fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl Fn
         previous.push(original);
     }
     let mut changed=0usize;
-    let result=(||{for (path,data) in &files{atomic(path,data)?;changed+=1;}commit()})();
+    let result=(||{
+        for ((path,data),old) in files.iter().zip(&previous){
+            if read(path,CSS_LIMIT)?.as_ref()!=old.as_ref(){return Err("Local appearance changed during restore; review again.".into());}
+            atomic(path,data)?;changed+=1;
+        }
+        commit()
+    })();
     if let Err(error)=result{
         let mut failures=0;
-        for ((path,_),old) in files.iter().zip(previous).take(changed).rev(){
+        for ((path,installed),old) in files.iter().zip(previous).take(changed).rev(){
+            // Never undo an unrelated edit made after this transaction wrote the file.
+            if !read(path,CSS_LIMIT).is_ok_and(|current|current.as_ref()==Some(installed)){
+                failures+=1;continue;
+            }
             let restored=match old{Some(data)=>atomic(path,&data),None=>fs::remove_file(path).map_err(|e|e.to_string())};
             if restored.is_err(){failures+=1;}
         }
@@ -145,7 +190,22 @@ mod tests{
     #[test]fn rejects_external_css_and_path_traversal(){
         for value in ["@import 'https://x';","body{background:u/**/rl(x)}","a{background:u\\72l(x)}","a{background:image-set('https://x' 1x)}"]{assert!(!css_valid(value));}
         assert!(css_valid("/* local */ :root{--accent:#abc;}"));
-        for value in ["../a.css","CON.css","x/other.css","a..b.css"]{assert!(!name_valid(value));}
+        for value in ["../a.css","CON.css","CON .css","COM1 .css","LPT9 extra.css","x/other.css","a..b.css"]{assert!(!name_valid(value));}
+    }
+    #[test]fn restore_rejects_case_collisions_and_preserves_a_concurrent_local_edit(){
+        let dir=std::env::temp_dir().join(format!("updainium-appearance-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();fs::create_dir(dir.join("themes")).unwrap();
+        fs::write(dir.join("themes/Local.css"),"body{color:blue}").unwrap();
+        let data=Appearance{themes:BTreeMap::from([("local.css".into(),"body{color:red}".into())]),..Default::default()};
+        assert!(with_appearance(&dir,Some(data),||Ok(())).is_err());
+        assert_eq!(fs::read_to_string(dir.join("themes/Local.css")).unwrap(),"body{color:blue}");
+        assert_eq!(fs::read_dir(dir.join("themes")).unwrap().count(),1);
+        let style=dir.join("styles.css");fs::write(&style,"old").unwrap();
+        let data=Appearance{custom_css:Some("body{color:red}".into()),..Default::default()};
+        let result=with_appearance(&dir,Some(data),||{fs::write(&style,"new local edit").unwrap();Err::<(),_>("catalog write failed".into())});
+        assert!(result.unwrap_err().contains("Appearance rollback failed"));
+        assert_eq!(fs::read_to_string(&style).unwrap(),"new local edit");
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn failed_catalog_commit_restores_original_appearance(){
         let dir=std::env::temp_dir().join(format!("updainium-appearance-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
