@@ -27,11 +27,24 @@ export function automaticConsent(raw:unknown,source:TrackedSource):Consent|undef
   if(!matchesBinding(entry.binding,binding))return;
   return {binding,allowUnsigned:entry.allowUnsigned};
 }
+/** Keep an interrupted attempt as a restriction, without retaining any
+ * authorization that could become active again after a later edit. */
+export function reviewOnlyEntry(raw:unknown,id:string):{pendingAttempt:unknown}|undefined{
+  if(!validSourceId(id)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,id))return;
+  const entry=raw.apps[id];
+  if(record(entry)&&Object.hasOwn(entry,"pendingAttempt"))return {pendingAttempt:entry.pendingAttempt};
+}
+export function automaticReviewToken(raw:unknown,id:string):string|undefined{
+  const entry=reviewOnlyEntry(raw,id);
+  return entry===undefined?undefined:JSON.stringify([entry.pendingAttempt]);
+}
 export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boolean,allowUnsigned=false):Record<string,unknown>{
   if(!validSourceId(source.id))throw Error("Invalid source identity.");
   const previous=record(raw)?raw:{};
   const apps=record(previous.apps)?{...previous.apps}:{};
   delete apps[source.id];
+  const pending=reviewOnlyEntry(raw,source.id);
+  if(!enabled&&pending)Object.defineProperty(apps,source.id,{value:pending,enumerable:true,writable:true,configurable:true});
   if(enabled){
     if(!managedAutomaticRoute(source))throw Error("Only unambiguous managed portable applications are eligible.");
     Object.defineProperty(apps,source.id,{value:{binding:automaticBinding(source),allowUnsigned},enumerable:true,writable:true,configurable:true});
@@ -41,9 +54,7 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
 /** A durable claim survives process loss and history retention. Only a
  * verified result or an explicit new user authorization can clear it. */
 export function automaticReviewRequired(raw:unknown,id:string):boolean{
-  if(!validSourceId(id)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,id))return false;
-  const entry=raw.apps[id];
-  return record(entry)&&Object.hasOwn(entry,"pendingAttempt");
+  return reviewOnlyEntry(raw,id)!==undefined;
 }
 export function beginAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,from:string):Record<string,unknown>{
   if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!validSourceId(id)||!sameMajorUpgrade(from,source.version)||!source.assetUrl||!source.assetName||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))throw Error("Automatic update requires a current reviewed authorization.");
@@ -51,7 +62,7 @@ export function beginAutomaticAttempt(raw:unknown,source:TrackedSource,id:string
   return {...raw,apps:{...apps,[source.id]:{...apps[source.id],pendingAttempt:{id,from,to:source.version,sha256:source.sha256.toLowerCase(),assetUrl:source.assetUrl,assetName:source.assetName}}}};
 }
 export function finishAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,from:string|null|undefined,completed:boolean):unknown{
-  if(!completed||!from||!validSourceId(id)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return raw;
+  if(!completed||!from||!managedAutomaticRoute(source)||!validSourceId(id)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return raw;
   const entry=raw.apps[source.id];
   if(!record(entry)||!record(entry.pendingAttempt)||Object.keys(entry.pendingAttempt).length!==6||entry.pendingAttempt.id!==id||entry.pendingAttempt.from!==from||entry.pendingAttempt.to!==source.version||entry.pendingAttempt.sha256!==source.sha256?.toLowerCase()||entry.pendingAttempt.assetUrl!==source.assetUrl||entry.pendingAttempt.assetName!==source.assetName||!record(entry.binding))return raw;
   const binding=automaticBinding(source);

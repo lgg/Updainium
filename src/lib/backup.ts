@@ -1,3 +1,4 @@
+import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import {sourceKey} from "./sourceIdentity.ts";
@@ -316,7 +317,14 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
   const incoming = applyPortable?safePreferences(backup.settings.plugins, backup.sources.map(source => source.id)):{};
   const result = { ...current };
   // Replacing a catalog must not resurrect device-local unattended consent.
-  if(mode==="replace"){delete result.automaticUpdates;delete result.automationJobs;delete result.resumeSessions;}
+  if(mode==="replace"){
+    const reviewEntries=Object.fromEntries(ids.flatMap(id=>{
+      const entry=reviewOnlyEntry(current.automaticUpdates,id);
+      return entry?[[id,entry] as const]:[];
+    }));
+    delete result.automaticUpdates;delete result.automationJobs;delete result.resumeSessions;
+    if(Object.keys(reviewEntries).length)result.automaticUpdates={enabled:false,apps:reviewEntries};
+  }
   // Local restrictions may survive a matched ID, but never an orphaned entry.
   if(record(result.detachedSignatures))result.detachedSignatures=Object.fromEntries(Object.entries(result.detachedSignatures).filter(([id])=>idSet.has(id)));
   if(record(result.updateChecks)){

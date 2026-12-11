@@ -339,3 +339,8 @@ The unattended claim now includes the exact asset endpoint and filename as well 
 ### Catalog conflict handling
 
 A rejected settings write now probes the current byte revision without adopting it. A changed or unreadable revision moves the GUI into a persistent restart-required state, blocks further catalog changes and destructive recovery, stops scheduled Gist synchronization, and allows a full application exit even in tray mode. Invalid settings that were actually read remain recoverable against their exact revision. An ambiguous recovery read-back also requires restart; successful migration remains valid if obsolete localStorage cleanup fails. Added isolated revision-state regression tests.
+
+
+### Interrupted automatic-operation review survives revocation
+
+Disabling an app, changing its execution binding, or replacing the catalog removes its prior unattended authorization but retains a review-only marker for a still-matched local ID. A late completion cannot activate that marker or clear it from an ineligible route. Renewal requires the same interrupted-attempt token and an unchanged healthy installation observation no more than five minutes old; unsigned permission remains separately reviewed. The marker is never exported in a portable backup. Removed IDs do not inherit old local markers. Added regression cases for disable/re-enable, route changes and replacement restore; integrated and native verification remain pending.

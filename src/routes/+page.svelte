@@ -1,6 +1,6 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
-  import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
+  import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired, automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
   import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
@@ -425,8 +425,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
     if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
     const binding=executionBinding(source);
-    const interrupted=enabled&&automaticReviewRequired(getSettings().plugins.automaticUpdates,source.id);
+    const reviewToken=enabled?automaticReviewToken(getSettings().plugins.automaticUpdates,source.id):undefined;
+    const interrupted=reviewToken!==undefined;
     let reviewedInstalled:string|undefined;
+    let reviewedAt:number|undefined;
     if(interrupted){
       const began=Date.now();
       await checkInstalled(source,true);
@@ -435,6 +437,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         showSnackbar(t("automatic.reviewUnavailable"),6000,"error");return;
       }
       reviewedInstalled=detected;
+      reviewedAt=installedObservedAt[source.id];
     }
     const confirmation=interrupted?t("automatic.reviewConfirm",{version:reviewedInstalled??""}):t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm");
     if(enabled&&!await requestConfirm(confirmation,{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
@@ -443,7 +446,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       await updateSettings(current=>{
         const item=current.sources.find(item=>item.id===source.id);
         if(!item||executionBinding(item)!==binding||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
-        if(enabled&&automaticReviewRequired(current.plugins.automaticUpdates,item.id)&&(!reviewedInstalled||installedVersions[item.id]!==reviewedInstalled||!managedReadbackMatches(portableStates[item.id],reviewedInstalled,reviewedInstalled)))throw Error(t("automatic.reviewUnavailable"));
+        if(enabled&&(automaticReviewToken(current.plugins.automaticUpdates,item.id)!==reviewToken||
+          interrupted&&(!reviewedInstalled||reviewedAt===undefined||installedObservedAt[item.id]!==reviewedAt||Date.now()<reviewedAt||Date.now()-reviewedAt>300_000||installedCheckErrors.includes(item.id)||installedVersions[item.id]!==reviewedInstalled||!managedReadbackMatches(portableStates[item.id],reviewedInstalled,reviewedInstalled))))throw Error(t("automatic.reviewUnavailable"));
         return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,interrupted?false:allowUnsigned)}};
       });
     }catch(error){showSnackbar(messageOf(error),6000,"error");}

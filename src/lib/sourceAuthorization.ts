@@ -1,4 +1,5 @@
 import type {TrackedSource} from "./catalog.ts";
+import {reviewOnlyEntry} from "./automaticConsent.ts";
 type Catalog = {sources:TrackedSource[];plugins:Record<string,unknown>};
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 
@@ -34,11 +35,17 @@ export function revokeChangedBindings<T extends Catalog>(previous:Catalog,next:T
   const membership=new Set([...changed].filter(id=>!old.has(id)||!nextBindings.has(id)));
   if(record(plugins.detachedSignatures))plugins.detachedSignatures=omitKeys(plugins.detachedSignatures,membership);
   if(record(plugins.resumeSessions))plugins.resumeSessions=omitKeys(plugins.resumeSessions,changed);
-  if(record(plugins.automaticUpdates)){
-    const automatic={...plugins.automaticUpdates};
+  const interrupted=Object.fromEntries([...changed].flatMap(id=>{
+    if(!old.has(id)||!nextBindings.has(id))return [];
+    const entry=reviewOnlyEntry(previous.plugins.automaticUpdates,id);
+    return entry?[[id,entry] as const]:[];
+  }));
+  if(record(plugins.automaticUpdates)||Object.keys(interrupted).length){
+    const automatic=record(plugins.automaticUpdates)?{...plugins.automaticUpdates}:{};
     for(const key of ["apps","appPolicies"]){
       if(record(automatic[key]))automatic[key]=omitKeys(automatic[key],changed);
     }
+    if(Object.keys(interrupted).length)automatic.apps={...(record(automatic.apps)?automatic.apps:{}),...interrupted};
     plugins.automaticUpdates=automatic;
   }
   if(Array.isArray(plugins.automationJobs)){

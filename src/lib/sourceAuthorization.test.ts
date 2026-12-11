@@ -44,3 +44,14 @@ test("local signature restrictions survive route edits but not removal or ID reu
  const added=revokeChangedBindings(removed,{...removed,sources:[source,other],plugins:previous.plugins});
  assert.deepEqual(added.plugins.detachedSignatures,{other:rule});
 });
+
+test("route edits preserve interrupted review without resurrecting consent",()=>{
+ const pendingAttempt={id:"attempt",from:"1",to:"2"};
+ const previous={sources:[source,other],plugins:{...plugins,automaticUpdates:{enabled:true,apps:{app:{binding:"old",allowUnsigned:true,pendingAttempt},other:{binding:"other"}}}}};
+ const changed=revokeChangedBindings(previous,{...previous,sources:[{...source,portableDirectory:"D:/App"},other]});
+ assert.deepEqual(changed.plugins.automaticUpdates.apps,{app:{pendingAttempt},other:{binding:"other"}});
+ const reverted=revokeChangedBindings(changed,{...changed,sources:previous.sources});
+ assert.deepEqual(reverted.plugins.automaticUpdates.apps,{app:{pendingAttempt},other:{binding:"other"}});
+ const removed=revokeChangedBindings(reverted,{...reverted,sources:[other]});
+ assert.deepEqual(removed.plugins.automaticUpdates.apps,{other:{binding:"other"}});
+});

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {automaticConsent,setAutomaticConsent,automaticReviewRequired,beginAutomaticAttempt,finishAutomaticAttempt} from "../src/lib/automaticConsent.ts";
+import {automaticConsent,setAutomaticConsent,automaticReviewRequired,automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "../src/lib/automaticConsent.ts";
 const app={id:"app",url:"https://github.com/a/b",portableDirectory:"/apps/a",version:"1.3.0",assetName:"app.zip",assetUrl:"https://github.com/a/b/releases/download/1.3.0/app.zip",sha256:"a".repeat(64)};
 const configured=()=>setAutomaticConsent({enabled:true},app,true,true);
 test("automatic journal survives JSON persistence and rejects a second claim",()=>{
@@ -35,4 +35,21 @@ test("disabled or malformed consent and ambiguous routes cannot create automatic
   }
   assert.throws(()=>beginAutomaticAttempt(consent,app,"constructor","1.2.3"));
   assert.throws(()=>beginAutomaticAttempt(consent,app,"attempt","0.1.0"));
+});
+
+test("disabling a pending automatic operation revokes consent but preserves review",()=>{
+ const pending=beginAutomaticAttempt(configured(),app,"attempt","1.2.3");
+ const disabled=setAutomaticConsent(pending,app,false);
+ assert.equal(automaticConsent(disabled,app),undefined);
+ assert.equal(automaticReviewRequired(disabled,app.id),true);
+ assert.equal(automaticReviewToken(disabled,app.id),automaticReviewToken(pending,app.id));
+ assert.deepEqual(Object.keys(disabled.apps.app),["pendingAttempt"]);
+ assert.equal(finishAutomaticAttempt(disabled,app,"attempt","1.2.3",true),disabled);
+ assert.notEqual(automaticReviewToken(beginAutomaticAttempt(configured(),app,"new-attempt","1.2.3"),app.id),automaticReviewToken(disabled,app.id));
+ assert.equal(automaticReviewRequired(setAutomaticConsent(disabled,app,true),app.id),false);
+});
+test("late completion cannot clear a claim on a route no longer eligible for automation",()=>{
+ const pending=beginAutomaticAttempt(configured(),app,"attempt","1.2.3");
+ for(const patch of [{trackingOnly:true},{appIdentifier:"different"},{installerDirectory:"/other"}])
+  assert.equal(finishAutomaticAttempt(pending,{...app,...patch},"attempt","1.2.3",true),pending);
 });

@@ -291,3 +291,13 @@ test("replace revokes local unattended consent even without applying portable pr
  assert.deepEqual(restored.updateChecks,{interval:"disabled",apps:{local:{notify:false}},attempts:{},notified:{}});
  assert.throws(()=>restoreSources(backup,[local,{...local,url:"https://github.com/a/b"}],"replace"),/Duplicate local application IDs/);
 });
+
+test("replace restore keeps matching interrupted review local while revoking all consent",()=>{
+ const backup=fixture();
+ const local={...backup.sources[0],id:"local"};
+ const pendingAttempt={id:"attempt",from:"1",to:"2"};
+ const plugins={automaticUpdates:{enabled:true,apps:{local:{binding:{},allowUnsigned:true,pendingAttempt},removed:{pendingAttempt},another:{binding:{}}}}};
+ const restored=restoreLibraryPreferences(backup,[local],plugins,"replace",false,false);
+ assert.deepEqual(restored.automaticUpdates,{enabled:false,apps:{local:{pendingAttempt}}});
+ assert.equal(restoreLibraryPreferences(backup,[],plugins,"replace",false,false).automaticUpdates,undefined);
+});
