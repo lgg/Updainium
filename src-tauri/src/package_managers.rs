@@ -26,6 +26,23 @@ impl Drop for QueryLease{
     }
 }
 
+fn insert_active_query(active:&mut HashMap<String,ActiveQuery>,id:&str,manager:&str)->Result<Arc<AtomicBool>,String>{
+    if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid package query identifier.".into());}
+    if active.len()>=4{return Err("Too many active package queries. Try again after a query completes.".into());}
+    if active.contains_key(id){return Err("Package query identifier is already active.".into());}
+    let flag=Arc::new(AtomicBool::new(false));
+    active.insert(id.to_owned(),ActiveQuery{manager:manager.to_owned(),flag:flag.clone()});
+    Ok(flag)
+}
+fn register_query(manager:&str,request_id:Option<String>)->Result<QueryLease,String>{
+    let id=request_id.unwrap_or_else(||format!("internal-{}",NEXT_QUERY.fetch_add(1,Ordering::Relaxed)));
+    let flag={
+        let mut active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
+        insert_active_query(&mut active,&id,manager)?
+    };
+    Ok(QueryLease{id,flag})
+}
+
 fn cancel_disabled(active:&HashMap<String,ActiveQuery>,enabled:&[String]){
     for query in active.values(){
         if !enabled.iter().any(|id|id==&query.manager){query.flag.store(true,Ordering::Release);}
@@ -184,27 +201,32 @@ fn aur_local_version(output:&str,id:&str)->Result<Option<String>,String>{
     Ok(found)
 }
 #[tauri::command]
-pub async fn review_aur_package(app:tauri::AppHandle,id:String)->Result<AurReview,String>{
+pub async fn review_aur_package(app:tauri::AppHandle,id:String,request_id:Option<String>)->Result<AurReview,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    let lease=register_query("aur",request_id)?;
+    let flag=lease.flag.clone();
     tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
         require_enabled(&directory,"aur")?;
         if std::env::consts::OS!="linux"{return Err("AUR review is supported on Linux only.".into());}
         let dirs=directories(std::env::var_os("PATH"),"linux");
         let program=["paru","yay"].into_iter().find(|name|query::find_executable(name,&dirs).is_ok()).ok_or("AUR helper is unavailable.")?;
         let arguments=aur_review_arguments(program,&id)?;
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
-        let result=query::query_until("aur",ManagerQuery::Search{query:id.clone()},None,deadline)?;
+        let result=query::query_until("aur",ManagerQuery::Search{query:id.clone()},Some(&flag),deadline)?;
         let candidate=aur_review_row(&result,&id,"aur")?.ok_or("Exact AUR candidate is unavailable.")?;
-        let installed=query::query_until("aur",ManagerQuery::Installed,None,deadline)?;
+        let installed=query::query_until("aur",ManagerQuery::Installed,Some(&flag),deadline)?;
         let installed=aur_review_row(&installed,&id,"foreign")?;
         // An official repository package in the local database must not be
         // offered as a fresh AUR installation just because it is not foreign.
         let pacman=query::find_executable("pacman",&dirs)?;
-        let local=query::run(&pacman,&["-Q".into()],deadline,false,None)?;
+        let local=query::run(&pacman,&["-Q".into()],deadline,false,Some(&flag))?;
         let local_version=aur_local_version(&local,&id)?;
         if local_version!=installed{return Err("The installed package is not an unambiguous foreign package; review source ownership in Pacman.".into());}
         // Never start the helper or infer that a foreign package came from AUR.
         require_enabled(&directory,"aur")?;
+        if flag.load(Ordering::Acquire){return Err("Package query cancelled.".into());}
+        if std::time::Instant::now()>=deadline{return Err("Package query deadline exceeded.".into());}
         Ok(AurReview{program:program.into(),arguments,candidate,installed})
     }).await.map_err(|_|"AUR review failed.".to_owned())?
 }
@@ -216,18 +238,10 @@ pub async fn discover_package_managers() -> Result<Vec<Discovery>, String> {
 #[tauri::command]
 pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request: ManagerQuery, request_id:Option<String>) -> Result<QueryResult, String> {
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    let id=request_id.unwrap_or_else(||format!("internal-{}",NEXT_QUERY.fetch_add(1,Ordering::Relaxed)));
-    if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid package query identifier.".into());}
-    let flag=Arc::new(AtomicBool::new(false));
-    {
-        let mut active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
-        if active.len()>=4{return Err("Too many active package queries. Try again after a query completes.".into());}
-        if active.contains_key(&id){return Err("Package query identifier is already active.".into());}
-        active.insert(id.clone(),ActiveQuery{manager:manager.clone(),flag:flag.clone()});
-    }
     // The blocking worker owns its registration until it actually settles,
     // even if the awaiting IPC request is dropped or the worker unwinds.
-    let lease=QueryLease{id,flag:flag.clone()};
+    let lease=register_query(&manager,request_id)?;
+    let flag=lease.flag.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease=lease;
         require_enabled(&directory,&manager)?;
@@ -284,6 +298,26 @@ mod tests {
         assert_eq!(aur_local_version("bar 3-1","foo").unwrap(),None);
         assert!(aur_local_version("foo 1\nfoo 2","foo").is_err());
         assert!(aur_local_version("unexpected diagnostic here","foo").is_err());
+    }
+    #[test]
+    fn shared_query_registration_bounds_aur_reviews_and_preserves_existing_owners(){
+        let mut active=HashMap::new();
+        let aur=insert_active_query(&mut active,"review-1","aur").unwrap();
+        let winget=insert_active_query(&mut active,"query-2","winget").unwrap();
+        assert!(insert_active_query(&mut active,"review-1","winget").is_err());
+        assert!(Arc::ptr_eq(&aur,&active["review-1"].flag));
+        assert!(insert_active_query(&mut active,"bad id","aur").is_err());
+        insert_active_query(&mut active,"review-3","aur").unwrap();
+        insert_active_query(&mut active,"query-4","apt").unwrap();
+        assert!(insert_active_query(&mut active,"review-5","aur").is_err());
+        cancel_disabled(&active,&["winget".into(),"apt".into()]);
+        assert!(aur.load(Ordering::Acquire));
+        assert!(active["review-3"].flag.load(Ordering::Acquire));
+        assert!(!winget.load(Ordering::Acquire));
+        // Cancellation does not release a worker's slot prematurely.
+        assert!(insert_active_query(&mut active,"review-5","aur").is_err());
+        active.remove("review-1");
+        assert!(insert_active_query(&mut active,"review-5","aur").is_ok());
     }
     #[test]
     fn disabling_one_manager_cancels_only_its_active_queries(){
