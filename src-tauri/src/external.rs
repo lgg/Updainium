@@ -128,8 +128,15 @@ impl Action {
             Kind::App | Kind::Apps => {
                 let v: serde_json::Value = serde_json::from_str(p.ok_or("Missing import JSON.")?)
                     .map_err(|_| "Invalid import JSON.")?;
-                if (kind == Kind::App && !v.is_object()) || (kind == Kind::Apps && !v.is_array()) {
-                    return Err("Invalid import payload shape.".into());
+                let entries=if kind==Kind::App {
+                    if !v.is_object(){return Err("Invalid import payload shape.".into());}
+                    std::slice::from_ref(&v)
+                }else{
+                    v.as_array().map(Vec::as_slice).ok_or("Invalid import payload shape.")?
+                };
+                if entries.is_empty()||entries.len()>1000{return Err("Import must contain 1–1000 repositories.".into());}
+                for entry in entries {
+                    repository_url(entry.as_object().and_then(|row|row.get("url")).and_then(serde_json::Value::as_str).ok_or("Every imported application must include a repository URL.")?)?;
                 }
             }
             _ => { if p.is_some() { return Err("Unexpected action argument.".into()); } }
@@ -315,6 +322,20 @@ mod tests {
             "updainium://action/app?json=%5B%5D",
         ] { assert!(parse_uri(uri).is_err(), "{uri}"); }
         assert!(parse_uri(&format!("updainium://action/search?q={}", "x".repeat(4097))).is_err());
+    }
+    #[test]
+    fn import_payload_is_validated_before_queue_delivery(){
+        use serde_json::json;
+        let url="https://github.com/a/b";
+        assert!(Action::new(Kind::App,Some(json!({"url":url,"launchEnvironment":"TOKEN=x"}).to_string())).is_ok());
+        for raw in [format!("{url}?"),format!("{url}#"),format!("{url}\n"),format!("{url}\u{0085}"),format!("{url}/{}","x".repeat(4096)),"https://user:token@github.com/a/b".into(),"http://github.com/a/b".into(),"https://github.com/a".into()]{
+            assert!(Action::new(Kind::App,Some(json!({"url":raw}).to_string())).is_err());
+        }
+        for value in [json!([]),json!([{}]),json!([null]),json!([{"url":url},{}]),json!(vec![json!({"url":url});1001])]{
+            assert!(Action::new(Kind::Apps,Some(value.to_string())).is_err());
+        }
+        assert!(Action::new(Kind::Apps,Some(json!(vec![json!({"url":url});1000]).to_string())).is_ok());
+        assert!(Action::new(Kind::App,Some(json!({"url":url,"extra":"x".repeat(MAX_PAYLOAD)}).to_string())).is_err());
     }
     #[test]
     fn exact_release_review_is_an_opaque_gui_request(){

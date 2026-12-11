@@ -25,19 +25,4 @@ export function dispatchToLibrary(action: ExternalAction): Promise<boolean> {
 
 export {createExternalConsumer} from "./externalConsumer.ts";
 
-export function externalImportUrls(action: ExternalAction): string[] {
-  if (action.kind !== "app" && action.kind !== "apps") throw Error("Not an import action.");
-  const data: unknown = JSON.parse(action.payload ?? "");
-  const entries = action.kind === "app" ? [data] : data;
-  if (!Array.isArray(entries) || !entries.length || entries.length > 1000) throw Error("Import must contain 1–1000 repositories.");
-  return entries.map((item) => {
-    if (!item || typeof item !== "object" || typeof (item as {url?: unknown}).url !== "string") {
-      throw Error("Every imported application must include a repository URL.");
-    }
-    const url = new URL((item as {url:string}).url);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
-        url.pathname.split("/").filter(Boolean).length < 2) throw Error("Invalid imported repository URL.");
-    // Untrusted imports never carry install paths, launch commands, credentials or environment.
-    return url.href;
-  });
-}
+export {externalImportUrls} from "./externalImport.ts";
