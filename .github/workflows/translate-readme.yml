@@ -13,8 +13,9 @@ concurrency:
 
 jobs:
   translate:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     name: Translate README
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
 
     steps:
       - name: Checkout repository
