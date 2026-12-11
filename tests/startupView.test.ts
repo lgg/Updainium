@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createStartupViewCache, startupRowsForView, type StartupView } from "../src/lib/startupView.ts";
+import { createStartupViewCache, startupRowsForView, acceptStartupScan, type StartupView } from "../src/lib/startupView.ts";
 import { startupContractVersion, canToggleStartup, type StartupEntry } from "../src/lib/startupContract.ts";
 
 const row: StartupEntry = { adapter:"xdg",id:"app",name:"App",scope:"user",kind:"application",trigger:"login",configured:"enabled",runtime:"unknown",canToggle:true,revision:"a".repeat(64) };
@@ -45,4 +45,26 @@ test("retained service rows cannot review eligibility or control runtime",()=>{
  assert.equal(retained.canReview,false);
  assert.equal(retained.canToggle,false);
  assert.deepEqual(retained.runtimeActions,[]);
+});
+
+test("cancelled refresh retains prior results without granting mutation authority",()=>{
+ const previous=view.result!;
+ const next=acceptStartupScan(previous,{contractVersion:startupContractVersion,cancelled:true,adapters:[]});
+ assert.equal(next.result,previous);
+ assert.equal(next.stale,true);
+ assert.equal(next.cancelled,true);
+ assert.equal(canToggleStartup(startupRowsForView(next.result,"all","",{},next.stale)[0]),false);
+});
+test("first cancelled scan remains partial and a subsequent complete scan replaces it",()=>{
+ const partial={...view.result!,cancelled:true};
+ const first=acceptStartupScan(null,partial);
+ assert.equal(first.result,partial);
+ assert.equal(canToggleStartup(startupRowsForView(first.result,"all","",{},first.stale)[0]),false);
+ const refreshed=acceptStartupScan(first.result,view.result!);
+ assert.equal(refreshed.stale,false);
+ assert.equal(refreshed.cancelled,false);
+ assert.equal(canToggleStartup(startupRowsForView(refreshed.result,"all","",{},refreshed.stale)[0]),true);
+});
+test("malformed startup scan envelope is rejected before replacing prior data",()=>{
+ assert.throws(()=>acceptStartupScan(view.result,{contractVersion:startupContractVersion,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:null as unknown as StartupEntry[]}]}));
 });

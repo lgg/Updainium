@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {watchForInstalledVersion} from "../src/lib/installedDetection.ts";
+import {watchForInstalledVersion,confirmedInstallReadback} from "../src/lib/installedDetection.ts";
 const source={id:"a",repo:"github.com/a/b",appIdentifier:"app",version:"2.0.0"};
 test("an update watcher waits for the intended version rather than accepting an older installation",async()=>{
   const versions=["1.0.0","1.0.0","2.0.0"];let calls=0;
@@ -44,4 +44,12 @@ test("an unsuccessful installation observation exposes the last native detection
  assert.equal(result.detected,false);
  assert.equal(result.attempts,2);
  assert.equal(result.error,"registry unavailable");
+});
+
+test("installer completion requires fresh authoritative read-back rather than watcher result",()=>{
+ assert.equal(confirmedInstallReadback("2.0.0","2.0.0",100,false),true);
+ assert.equal(confirmedInstallReadback("2.0.0","2.0.0",undefined,false),false);
+ assert.equal(confirmedInstallReadback("2.0.0","2.0.0",100,true),false);
+ assert.equal(confirmedInstallReadback("1.0.0","2.0.0",100,false),false);
+ assert.equal(confirmedInstallReadback(null,"2.0.0",100,false),false);
 });

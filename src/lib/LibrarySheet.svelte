@@ -4,13 +4,15 @@
   let {title,id,closeLabel,overlayLabel,onClose,children,footer}:{
     title:string; id:string; closeLabel:string; overlayLabel:string; onClose:()=>void; children:Snippet; footer?:Snippet;
   }=$props();
-  let dialog:HTMLDialogElement;
+  let dialog=$state<HTMLDialogElement>();
   onMount(()=>{
+    const node=dialog;
+    if(!node)return;
     const previous=document.activeElement;
-    dialog.showModal();
-    const backdrop=(event:MouseEvent)=>{if(event.target===dialog){const bounds=dialog.getBoundingClientRect();if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)onClose();}};
-    dialog.addEventListener("click",backdrop);
-    return()=>{dialog.removeEventListener("click",backdrop);if(dialog.open)dialog.close();if(previous instanceof HTMLElement&&previous.isConnected&&document.activeElement===document.body)previous.focus();};
+    node.showModal();
+    const backdrop=(event:MouseEvent)=>{if(event.target===node){const bounds=node.getBoundingClientRect();if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)onClose();}};
+    node.addEventListener("click",backdrop);
+    return()=>{node.removeEventListener("click",backdrop);if(node.open)node.close();if(previous instanceof HTMLElement&&previous.isConnected&&document.activeElement===document.body)previous.focus();};
   });
 </script>
 

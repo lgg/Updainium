@@ -1,18 +1,18 @@
 <script lang="ts">
  import {onDestroy,onMount,tick} from "svelte";
  import {page as routePage} from "$app/state";
- import {startupViewCache,startupRowsForView,type StartupSection} from "#lib/startupView";
+ import {startupViewCache,startupRowsForView,acceptStartupScan,type StartupSection} from "#lib/startupView";
  import {invoke} from "@tauri-apps/api/core";
  import {confirm} from "@tauri-apps/plugin-dialog";
  import {startupContractVersion,startupAdapterComplete,startupRows,startupFilterOptions,startupFilterFields,startupSourceFilter,replaceStartupEntry,canToggleStartup,canControlStartupRuntime,type StartupEntry,type StartupInventory,type StartupFilters} from "#lib/startupContract";
  import {t} from "#lib/i18n";
  const cached=startupViewCache.read();
  let result=$state<StartupInventory|null>(cached?.result??null),query=$state(cached?.query??""),section=$state<StartupSection>(cached?.section??"all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
- let stale=$state(!!cached?.result),scrollArea=$state<HTMLDivElement>();
+ let stale=$state(!!cached?.result),cancelledRefresh=$state(false),scrollArea=$state<HTMLDivElement>();
  let scrollTop=cached?.scrollTop??0;
  let disposed=false;
  let nativeSettings=$state(false),includeDiagnostics=$state(cached?.includeDiagnostics??false);
- onMount(()=>{void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=scrollTop;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
+ onMount(()=>{void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=cached?.scrollTop??0;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
  async function openNativeSettings(){stale=!!result;try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}}
  let page=$state(cached?.page??1);const pageSize=100;
  let filters=$state<StartupFilters>(cached?.filters??{});
@@ -27,8 +27,8 @@
  $effect(()=>{if(page>Math.max(1,Math.ceil(rows.length/pageSize)))page=Math.max(1,Math.ceil(rows.length/pageSize));});
  async function refresh(){
   if(request||mutating)return;
-  const id=crypto.randomUUID();request=id;error="";stale=!!result;
-  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(!disposed&&request===id){if(response.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));result=response;stale=false;}}
+  const id=crypto.randomUUID();request=id;error="";cancelledRefresh=false;stale=!!result;
+  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(!disposed&&request===id){if(response?.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));const next=acceptStartupScan(result,response);result=next.result;stale=next.stale;cancelledRefresh=next.cancelled&&next.stale;}}
   catch(e){if(!disposed&&request===id)error=String(e);}
   finally{if(request===id)request=null;}
  }
@@ -37,7 +37,7 @@
  async function review(row:StartupEntry){
   if(request||mutating||stale||!row.canReview)return;mutating=true;error="";
   try{const updated=await invoke<StartupEntry>("startup_review_entry",{adapter:row.adapter,id:row.id});if(!disposed&&result){if(!updated.canToggle&&!updated.runtimeActions?.length)throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}}
-  catch(e){if(!disposed){error=String(e);result=null;}}finally{mutating=false;}
+  catch(e){if(!disposed){error=String(e);stale=!!result;}}finally{mutating=false;}
  }
  async function runtimeAction(row:StartupEntry,action:string){
   if(request||mutating||stale||!canControlStartupRuntime(row,action))return;
@@ -47,7 +47,7 @@
    if(disposed)return;
    const updated=await invoke<StartupEntry>("startup_runtime_action",{adapter:row.adapter,id:row.id,revision:row.revision,expectedRuntime:row.runtime,action});
    if(!disposed&&result){if(updated.configured!==row.configured||updated.revision!==row.revision||updated.trigger!==row.trigger||updated.runtime!==(action==="stop"?"inactive":"active"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}
-  }catch(e){if(!disposed){error=String(e);result=null;}}
+  }catch(e){if(!disposed){error=String(e);stale=!!result;}}
   finally{mutating=false;}
  }
  async function toggle(row:StartupEntry){
@@ -58,7 +58,7 @@
    if(disposed)return;
    const updated=await invoke<StartupEntry>("startup_set_enabled",{adapter:row.adapter,id:row.id,revision:row.revision,enabled});
    if(!disposed&&result){if(updated.configured!==(enabled?"enabled":"disabled"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated,true);}
-  }catch(e){if(!disposed){error=String(e);result=null;}}
+  }catch(e){if(!disposed){error=String(e);stale=!!result;}}
   finally{mutating=false;}
  }
 </script>
@@ -69,6 +69,7 @@
  <div class="controls">{#if nativeSettings}<button type="button" disabled={!!request||mutating} onclick={openNativeSettings}>{t("startup.nativeSettings")} ↗</button><label class="check"><input type="checkbox" checked={includeDiagnostics} onchange={event=>{includeDiagnostics=event.currentTarget.checked;stale=!!result;}} disabled={!!request||mutating}/>{t("startup.diagnostics")}</label>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
  {#if filters.sourceId}<p role="status">{t("startup.sourceFocus",{id:filters.sourceId})} <button type="button" onclick={()=>filters={...filters,sourceId:undefined}}>{t("startup.clearSourceFocus")}</button></p>{/if}
  {#if error}<p role="alert">{error}</p>{/if}
+ {#if cancelledRefresh}<p role="status">{t("startup.cancelledRefresh")}</p>{/if}
  {#if stale}<p class="notice" role="status">{t("startup.cachedResults")}</p>{/if}
  {#if result}
   <details class="filter-panel"><summary>{t("startup.moreFilters")}{#if filterCount} ({filterCount}){/if}</summary><div class="controls">

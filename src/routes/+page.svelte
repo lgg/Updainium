@@ -57,7 +57,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
-  import { watchForInstalledVersion } from "#lib/installedDetection";
+  import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
   import { directStatus, confirmedAbsent, cardActivation } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
@@ -527,6 +527,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let batchBusy=$state(false);
   async function runSelectedBatch(action:()=>Promise<void>):Promise<void>{
     if(batchBusy||weeklyRunning||anyOperationInFlight()||scheduledCheckRunning)return;
+    showActionsSheet=false;
     batchBusy=true;
     try{await action();}
     catch(error){showSnackbar(messageOf(error),6000,"error");}
@@ -3083,13 +3084,17 @@ const downloadStatusLabel = $derived(
         if(!result.cancelled)showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
         return;
       }
-      installedVersions[source.id]=result.installedVersion;
-      installedObservedAt[source.id]=Date.now();
-      rememberInstalledVersion(source.id,result.installedVersion,"detected");
-      await reconcileDetected(source,result.installedVersion);
+      // Serialize the final observation with normal refreshes: the watcher
+      // itself must never overwrite a newer check or grant mutation authority.
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||!isCurrent())return;
+      await checkInstalled(current,true);
+      if(!isCurrent())return;
+      if(!confirmedInstallReadback(installedVersions[source.id],target,installedObservedAt[source.id],checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))){
+        showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target}),10000,"error");
+        return;
+      }
       await persistSources();
-      const tracked=sources.find(item=>item.id===source.id);
-      if(tracked)await maybeResumeApp(tracked);
     } finally { if(installWatches.get(source.id)===token)installWatches.delete(source.id); }
   }
 

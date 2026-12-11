@@ -1,5 +1,5 @@
 import type { StartupFilters, StartupInventory } from "./startupContract.ts";
-import { startupRows } from "./startupContract.ts";
+import { startupRows, startupContractVersion } from "./startupContract.ts";
 
 export type StartupSection = "all" | "application" | "service";
 export type StartupView = {
@@ -36,4 +36,12 @@ export function startupRowsForView(
 ) {
   const rows = startupRows(inventory, section, query, filters);
   return stale ? rows.map(row => ({ ...row, canToggle: false, canReview: false, runtimeActions: [] })) : rows;
+}
+
+export function acceptStartupScan(previous:StartupInventory|null, next:StartupInventory):{result:StartupInventory;stale:boolean;cancelled:boolean} {
+  if(!next||next.contractVersion!==startupContractVersion||typeof next.cancelled!=="boolean"||!Array.isArray(next.adapters)||
+     next.adapters.some(adapter=>!adapter||typeof adapter.adapter!=="string"||typeof adapter.complete!=="boolean"||!Array.isArray(adapter.entries)))
+    throw Error("Invalid startup inventory response.");
+  if(next.cancelled&&previous)return {result:previous,stale:true,cancelled:true};
+  return {result:next,stale:false,cancelled:next.cancelled};
 }

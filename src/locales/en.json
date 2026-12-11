@@ -1299,7 +1299,8 @@
       "restart": "Restart"
     },
     "nativeSettings": "System startup settings",
-    "diagnostics": "Include packaged / background item diagnostics (read-only)"
+    "diagnostics": "Include packaged / background item diagnostics (read-only)",
+    "cancelledRefresh": "Refresh cancelled. The previous observations are retained."
   },
   "storage": {
     "title": "Application storage",

@@ -205,3 +205,7 @@ export async function checkInstalledFlow(
 export const detectInstalledApp = checkInstalledFlow;
 export const detectInstalledApplication = checkInstalledFlow;
 export const checkInstalledApp = checkInstalledFlow;
+
+export function confirmedInstallReadback(observed:string|null|undefined,target:string,observedAt:number|undefined,uncertain:boolean):boolean{
+  return !uncertain&&typeof observed==="string"&&!!observed.trim()&&typeof observedAt==="number"&&Number.isFinite(observedAt)&&observedAt>0&&versionsEqual(observed,target);
+}
