@@ -20,7 +20,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "node scripts/tauri.mjs",
-    "test": "node --test",
+    "test": "node --test --test-timeout=60000 --test-concurrency=4 \"tests/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}\" \"src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}\"",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:portable:windows": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/portable-windows.ps1 -ExtractorPath src-tauri/target/debug/updainium.exe"
   },
