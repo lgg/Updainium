@@ -1,0 +1,15 @@
+{
+  "format": "updainium-theme",
+  "schemaVersion": 1,
+  "id": "example-mocha",
+  "name": "Example Mocha",
+  "author": "Example publisher",
+  "version": "1.0.0",
+  "source": "https://github.com/example/updainium-theme",
+  "cssEntry": "palette.css",
+  "minAppVersion": "2.0.0",
+  "maxAppVersionExclusive": "3.0.0",
+  "files": {
+    "palette.css": ":root{--up-bg:#1e1e2e;--up-surface:#181825;--up-surface-raised:#313244;--up-surface-muted:#45475a;--up-text:#cdd6f4;--up-muted:#bac2de;--up-subtle:#a6adc8;--up-border:#585b70;--up-accent:#cba6f7;}"
+  }
+}

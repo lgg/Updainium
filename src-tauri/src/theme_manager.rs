@@ -10,7 +10,7 @@ const COUNT:usize=32;
 static NEXT:AtomicU64=AtomicU64::new(0);
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
-pub(crate) struct Theme {pub name:String,pub css:String,pub revision:String,pub valid:bool}
+pub(crate) struct Theme {pub name:String,pub css:String,pub revision:String,pub valid:bool,pub descriptor:Option<crate::theme_package::Descriptor>}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub(crate) struct ThemeState {pub active:Option<String>,pub themes:Vec<Theme>,pub warning:Option<String>}
@@ -41,7 +41,9 @@ pub(crate) fn snapshot(config:&Path)->Result<ThemeState,String>{
             if !name_valid(&name)||!names.insert(name.to_ascii_lowercase())||themes.len()>=COUNT{return Err("Invalid, duplicate or excessive local theme names.".into());}
             let css=read_text(&entry.path(),LIMIT)?.ok_or("Theme disappeared during review.")?;
             total+=css.len();if total>TOTAL{return Err("Theme collection exceeds 1 MiB.".into());}
-            themes.push(Theme{name,revision:revision(&css),valid:css_valid(&css),css});
+            let parsed=crate::theme_package::stored_descriptor(&css);
+            let valid=css_valid(&css)&&parsed.is_ok();let descriptor=parsed.ok().flatten();
+            themes.push(Theme{name,revision:revision(&css),valid,css,descriptor});
         }
     }
     themes.sort_by(|a,b|a.name.cmp(&b.name));
@@ -79,7 +81,13 @@ pub(crate) fn install(config:&Path,name:&str,css:&str,expected:Option<&str>)->Re
         if read_text(&target,LIMIT)?.as_deref().map(revision).as_deref()!=Some(expected){return Err("Theme changed during review.".into());}
         atomic(&target,css.as_bytes())?;
     }else{write_new(&target,css)?;}
-    snapshot(config)
+    match snapshot(config){Ok(state)=>Ok(state),Err(error)=>{
+        if read_text(&target,LIMIT).is_ok_and(|v|v.as_deref()==Some(css)){
+            let restored=match found{Some(row)=>atomic(&target,row.css.as_bytes()),None=>fs::remove_file(&target).map_err(|e|e.to_string())};
+            if restored.is_err(){return Err(format!("{error}; theme rollback failed. Review local files."));}
+        }else{return Err(format!("{error}; theme state changed. Review local files."));}
+        Err(error)
+    }}
 }
 fn apply(config:&Path,name:Option<&str>,expected:Option<&str>)->Result<ThemeState,String>{
     directory(config,true)?;

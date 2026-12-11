@@ -18,6 +18,7 @@ mod download_control;
 use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod theme_manager;
+mod theme_package;
 mod deep_link;
 pub mod external;
 pub mod external_store;
@@ -406,6 +407,9 @@ pub fn run() {
             theme_manager::theme_apply,
             theme_manager::theme_uninstall,
             theme_manager::theme_custom_css,
+            theme_package::theme_discover,
+            theme_package::theme_preview_remote,
+            theme_package::theme_install_remote,
             recover_settings,
             write_settings_atomic,
             download_and_decompress_model,

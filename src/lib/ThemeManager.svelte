@@ -4,6 +4,7 @@
  import {t} from "./i18n";
  import {refreshThemes,subscribeThemes,installThemeCss,chooseThemeImport,setActiveTheme,uninstallTheme,type ThemeState,type InstalledTheme} from "./themes";
  import {bundledThemes,themePreview} from "./themePreview";
+ import RemoteThemeManager from "./RemoteThemeManager.svelte";
  let state=$state<ThemeState|null>(null),busy=$state(false),error=$state(""),review=$state<{name:string;css:string;revision?:string}|null>(null);
  let disposed=false;
  const palette=$derived(themePreview(review?.css??""));
@@ -34,6 +35,7 @@
  <div style:background={palette.surface??"#313244"}>{t("themes.sampleTitle")} <span style:color={palette.accent??"#cba6f7"}>●</span></div><p style:color={palette.muted??"#bac2de"}>{t("themes.sampleHint")}</p>
  </div><small>{t("themes.previewHint")}</small><div class="actions"><button disabled={busy} onclick={apply}>{t(review.revision?"themes.apply":"themes.installApply")}</button><button disabled={busy} onclick={()=>review=null}>{t("themes.cancel")}</button></div>
  </div>{/if}
+ <RemoteThemeManager {state} busy={busy}/>
 </div>
 <style>
  .theme-manager{display:flex;flex-direction:column;gap:12px;min-width:0}.theme-manager p,.theme-manager h3{margin:0}.actions{display:flex;flex-wrap:wrap;gap:8px}.theme-row,.review{border:1px solid var(--border);border-radius:8px;padding:12px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;overflow-wrap:anywhere}.review{display:grid}.theme-row .actions{margin-left:auto}.sample{border:1px solid;border-radius:8px;padding:12px}.sample div{padding:10px;border-radius:6px;display:flex;justify-content:space-between}.sample p{padding:10px 0 0}.theme-manager button{border:1px solid var(--border);border-radius:6px;padding:7px 12px;color:var(--text);background:var(--surface-raised);cursor:pointer}.theme-manager button:disabled{opacity:.5;cursor:default}

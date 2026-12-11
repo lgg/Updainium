@@ -111,7 +111,11 @@ export function injectCustomCss(css: string): void {
 }
 
 
-export type InstalledTheme={name:string;css:string;revision:string;valid:boolean};
+export type ThemeDescriptor={id:string;name:string;author:string;version:string;source:string;cssEntry:string;minAppVersion:string;maxAppVersionExclusive:string;tag:string;cssSha256:string};
+export type InstalledTheme={name:string;css:string;revision:string;valid:boolean;descriptor?:ThemeDescriptor|null};
+export type ThemeChoice={tag:string;version:string;asset:string;changelog:string;publishedSha256?:string|null};
+export type ThemeDiscovery={source:string;choices:ThemeChoice[]};
+export type RemoteThemePreview={descriptor:ThemeDescriptor;filename:string;css:string;packageSha256:string;publisherVerified:boolean;changelog:string};
 export type ThemeState={active:string|null;themes:InstalledTheme[];warning:string|null};
 let queue:Promise<unknown>=Promise.resolve();
 const listeners=new Set<(state:ThemeState)=>void>();
@@ -158,4 +162,10 @@ export async function initThemeSystem():Promise<void>{
   const results=await Promise.allSettled([loadActiveTheme(),loadCustomStyles()]);
   const errors=results.flatMap(r=>r.status==="rejected"?[String(r.reason)]:[]);
   if(errors.length)throw Error(errors.join("\n"));
+}
+
+export function discoverThemes(source:string):Promise<ThemeDiscovery>{return invoke("theme_discover",{source});}
+export function previewRemoteTheme(source:string,tag:string):Promise<RemoteThemePreview>{return invoke("theme_preview_remote",{source,tag});}
+export function installRemoteTheme(review:RemoteThemePreview,expected?:string):Promise<ThemeState>{
+  return serial(async()=>publish(await invoke<ThemeState>("theme_install_remote",{source:review.descriptor.source,tag:review.descriptor.tag,packageSha256:review.packageSha256,expected:expected??null})));
 }
