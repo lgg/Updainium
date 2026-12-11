@@ -597,3 +597,26 @@ test("a failing external cancellation predicate fails closed before any transfer
  assert.equal(result.ok,false);assert.equal(result.source.downloadPath,undefined);
  assert.equal(manager.getState(source.id).status,"idle");
 });
+
+test("queued downloads retain their reviewed source ID, URL and operation options",async()=>{
+ let finish,started;
+ const ready=new Promise(resolve=>{started=resolve;});
+ const blocker=createDownloadManager({invoke:async()=>new Promise(resolve=>{finish=resolve;started();}),openPath:async()=>{}});
+ const active=blocker.downloadAndOpen(source);await ready;
+ const reviewed={...source,id:"snapshot-target"},options={downloadOnly:false};
+ const requests=[],opened=[];
+ const manager=createDownloadManager({invoke:async(command,args)=>{requests.push([command,args]);return {path:"/tmp/queued.msi",sha256:source.sha256,verified:true};},openPath:async path=>opened.push(path)});
+ const queued=manager.downloadAndOpen(reviewed,options);
+ reviewed.id="changed-id";reviewed.assetUrl="https://different.invalid/file";options.downloadOnly=true;
+ try{
+   assert.equal(manager.getState("changed-id").status,"idle");
+ }finally{
+   finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+   await Promise.allSettled([active,queued]);
+ }
+ const result=await queued;
+ assert.equal(result.ok,true);assert.equal(result.source.id,"snapshot-target");
+ assert.equal(requests[0][1].sourceId,"snapshot-target");assert.equal(requests[0][1].url,source.assetUrl);
+ assert.deepEqual(opened,["/tmp/queued.msi"]);
+ assert.equal((await manager.downloadAndOpen({...source,id:"snapshot-target"})).ok,true);
+});
