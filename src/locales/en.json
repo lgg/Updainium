@@ -143,7 +143,9 @@
   "navigation": {
     "apps": "Apps",
     "settings": "Settings",
-    "addApp": "Add app"
+    "addApp": "Add app",
+    "catalogs": "Catalogs",
+    "primary": "Main navigation"
   },
   "library": {
     "title": "Apps",
@@ -598,7 +600,10 @@
     "restoreAppearance": "Restore appearance, theme files, locale and key bindings",
     "appearanceWarning": "Only enable for a backup you trust. Existing matching theme files and key bindings will be replaced; unrelated themes stay installed. Executable scripts, remote CSS and unsafe paths are rejected.",
     "restoreSchedule": "Restore update-check intervals",
-    "scheduleWarning": "Off by default. This can enable periodic update checks on this device. Notification, pre-download and package-manager permissions remain local."
+    "scheduleWarning": "Off by default. This can enable periodic update checks on this device. Notification, pre-download and package-manager permissions remain local.",
+    "sections": "Settings sections",
+    "backgroundUnknown": "Current background mode could not be confirmed. Reopen settings to retry.",
+    "backgroundRollbackFailed": "Could not restore the previous background mode: {error}"
   },
   "status": {
     "upToDate": "Everything is up to date",
@@ -1339,7 +1344,8 @@
       "reclaimableBytes": "Eligible for selected cleanup",
       "metadataBytes": "Installer metadata",
       "unknownBytes": "Other files (not eligible)"
-    }
+    },
+    "cancelledScan": "Storage scan cancelled — results are incomplete"
   },
   "installerLocation": {
     "title": "Preferred initial installer location",

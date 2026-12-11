@@ -63,6 +63,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   let backgroundEnabled = $state(false);
+  let backgroundKnown=$state(false);
   let backgroundChanging = $state(false);
   let startOnLogin = $state(false);
   let startOnLoginChanging = $state(false);
@@ -570,8 +571,8 @@ import { locale, locales, t } from "#lib/i18n";
     void refreshOsScheduler();
     try {
       await invoke("set_background_mode",{enabled:isSettingsFileValid()&&getSettings().backgroundEnabled});
-      backgroundEnabled=await invoke<boolean>("get_background_mode");
-    } catch { backgroundEnabled=false; }
+      backgroundEnabled=await invoke<boolean>("get_background_mode");backgroundKnown=true;
+    } catch (cause) { backgroundKnown=false;showSnackbar(messageOf(cause),6000,"error"); }
     portableRoot = getSettings().portableRoot ?? "";
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
@@ -601,13 +602,13 @@ import { locale, locales, t } from "#lib/i18n";
       catch(error){
         // A failed catalog write cannot leave a hidden-on-close preference
         // enabled only in the native process.
-        await invoke("set_background_mode",{enabled:previous}).catch(()=>{});
+        try{await invoke("set_background_mode",{enabled:previous});}catch(rollback){throw Error(messageOf(error)+"\n"+t("settingsPage.backgroundRollbackFailed",{error:messageOf(rollback)}));}
         throw error;
       }
     } catch (cause) {
       showSnackbar(messageOf(cause), 6000, "error");
     } finally {
-      try{backgroundEnabled=await invoke<boolean>("get_background_mode");}catch{backgroundEnabled=false;}
+      try{backgroundEnabled=await invoke<boolean>("get_background_mode");backgroundKnown=true;}catch(cause){backgroundKnown=false;showSnackbar(messageOf(cause),6000,"error");}
       backgroundChanging=false;
     }
   }
@@ -712,7 +713,12 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </div>
 
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="language-heading" style="margin-bottom: 24px;">
+      <nav class="settings-jump" aria-label={t("settingsPage.sections")} inert={!!pendingBackup}>
+        {#each [["language-heading","settingsPage.language"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],["portable-root-heading","portable.defaultRoot"],["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
+          <button type="button" class="secondary" onclick={()=>document.getElementById(item[0])?.scrollIntoView({block:"start"})}>{t(item[1])}</button>
+        {/each}
+      </nav>
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="language-heading">
         <h2 id="language-heading">{t("settingsPage.language")}</h2>
         <div class="group-body">
           <label class="field">{t("settingsPage.interfaceLanguage")}
@@ -730,12 +736,13 @@ import { locale, locales, t } from "#lib/i18n";
           <span class="setting-copy">
             <strong>{t("settingsPage.background")}</strong>
             <span>{t("settingsPage.backgroundDesc")}</span>
+            {#if ready&&!backgroundKnown}<span role="status">{t("settingsPage.backgroundUnknown")}</span>{/if}
           </span>
           <span class="material-switch">
             <input
               type="checkbox"
               checked={backgroundEnabled}
-              disabled={!ready || busy || backgroundChanging}
+              disabled={!ready || busy || backgroundChanging || !backgroundKnown}
               onchange={(event) => {const enabled=event.currentTarget.checked;void run(()=>setBackgroundEnabled(enabled));}}
             />
             <span class="switch-track"></span>
@@ -757,7 +764,7 @@ import { locale, locales, t } from "#lib/i18n";
           </span>
         </label>
       </section>
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading">
         <h2 id="update-checks-heading">{t("settingsPage.updateChecks")}</h2>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
@@ -812,7 +819,7 @@ import { locale, locales, t } from "#lib/i18n";
           </div>
         </div>
       </section>
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="release-notes-translation-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="release-notes-translation-heading">
         <h2 id="release-notes-translation-heading">{t("settingsPage.releaseNotesTranslation")}</h2>
         <div class="group-body">
           <label class="setting-row">
@@ -904,7 +911,7 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </section>
       {#if portableSupported}
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading">
         <h2 id="portable-root-heading">{t("portable.defaultRoot")}</h2>
         <div class="group-body">
           <p>{t("portable.defaultRootHint")}</p>
@@ -919,7 +926,7 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </section>
       {/if}
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading">
         <h2 id="installer-cache-heading">{t("settingsPage.installerCache")}</h2>
         <div class="group-body">
           <p>{t("settingsPage.installerCacheDesc")}</p>
@@ -1152,7 +1159,7 @@ import { locale, locales, t } from "#lib/i18n";
   :global(*) { box-sizing: border-box; }
   :global(:root) { --page: #fff8ff; --surface: #f7f0f8; --surface-raised: #fffaff; --surface-muted: #eee7f0; --text: #24212a; --muted: #56515d; --subtle: #817b87; --border: #e9e0ec; --accent: #705394; }
   :global(body) { margin: 0; color: var(--text); background: var(--page); font-family: "Roboto", "Segoe UI", sans-serif; font-size: 14px; -webkit-font-smoothing: antialiased; }
-  .settings-page { min-height: 100vh; }
+  .settings-page { min-height: 0; height:100dvh; overflow:auto; scrollbar-gutter:stable; }
   .github-progress { width: min(440px, calc(100vw - 40px)); padding: 0; border: 1px solid var(--border); border-radius: 24px; color: var(--text); background: var(--surface-raised); box-shadow: 0 16px 64px #0004; }
   .github-progress::backdrop { background: #0006; }
   .progress-track { height: 4px; overflow: hidden; border-radius: 4px; background: var(--surface-muted); margin-top: 12px; }
@@ -1188,6 +1195,7 @@ import { locale, locales, t } from "#lib/i18n";
   .busy-status { color: var(--muted); }
   .content { width: min(880px, 100%); margin: 0 auto; padding: 72px 52px 60px; }
   .page-heading { position:sticky; top:0; z-index:2; background:var(--page); display:flex; align-items:center; gap:15px; padding:12px 0; margin-bottom:22px; }
+  .settings-jump{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}.settings-jump button{font-size:12px;padding:6px 10px;border-radius:8px}.settings-group h2{scroll-margin-top:128px}.settings-jump button:focus-visible,.back-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .back-button { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--text); text-decoration: none; transition: background .16s ease, transform .16s ease; }
   .back-button:hover { background: var(--surface-muted); }
   .back-button:active { transform: translateX(-2px); }
@@ -1215,7 +1223,7 @@ import { locale, locales, t } from "#lib/i18n";
   .setting-row { display: flex; min-height: 86px; align-items: center; justify-content: space-between; gap: 24px; padding: 17px 26px; cursor: pointer; }
   .setting-row + .setting-row { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
   .interval-row { align-items: flex-start; }
-  .interval-slider { display: grid; flex: 0 0 320px; gap: 6px; min-width: 220px; padding-top: 4px; }
+  .interval-slider { display: grid; flex: 0 1 320px; gap: 6px; min-width: min(220px,100%); max-width:100%; padding-top: 4px; }
   .interval-control { position: relative; height: 44px; }
   .interval-track { position: absolute; top: 50%; right: 0; left: 0; height: 16px; transform: translateY(-50%); border-radius: 999px; background: linear-gradient(to right, var(--accent, #705394) var(--fill), #e2ddf6 var(--fill)); }
   .interval-stop { position: absolute; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: var(--accent, #705394); }

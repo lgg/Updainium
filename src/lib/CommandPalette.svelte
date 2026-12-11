@@ -70,7 +70,7 @@
   }
 
   $effect(() => {
-    if (open) input?.focus();
+    if (open) input?.focus({preventScroll:true});
   });
 
   $effect(()=>{if(open&&commands[selected])document.getElementById(`command-${selected}`)?.scrollIntoView({block:"nearest"});});

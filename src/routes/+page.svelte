@@ -3652,7 +3652,18 @@ const downloadStatusLabel = $derived(
   </aside>
 
   <main class="main-content">
-    <header class="topbar" aria-label={t("status.syncStatus")}>
+    <header class="topbar">
+      <nav class="header-nav" aria-label={t("navigation.primary")}>
+        <button class="header-link" type="button" disabled={!selectedSourceId&&!showAddSection} onclick={()=>{selectedSourceId=null;showAddSection=false;editingSourceId=null;}}>{t("navigation.apps")}</button>
+          <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
+          <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/catalogs");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
+          <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
+          <a class="header-link" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span><span>{t("startup.title")}</span></a>
+          <a class="header-link" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
+            <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
+            <span>{t("cards.settings")}</span>
+          </a>
+      </nav>
       <div class="sync-indicator" class:checking={checking.length > 0} aria-live="polite" aria-atomic="true">
         <span class="sync-dot" aria-hidden="true"></span>
         <span class="sync-label">{syncLabel}</span>
@@ -3918,7 +3929,7 @@ const downloadStatusLabel = $derived(
       {:else if selectedSource?.packageIdentity}
         {@const nativeEnabled=managerEnabled(getSettings().plugins.nativeManagers,selectedSource.packageIdentity.manager)}
         <section class="app-detail" aria-labelledby="native-detail-title">
-          <div class="detail-identity"><button class="back-button" type="button" onclick={()=>selectedSourceId=null}>{t("dialogs.backToApps")}</button><div class="detail-name"><h1 id="native-detail-title">{selectedSource.packageIdentity.id}</h1><span>{selectedSource.packageIdentity.manager} · {selectedSource.packageIdentity.source} · {selectedSource.packageIdentity.scope}</span><p class="card-state">{sourceStatusLabel(selectedSource)}</p></div></div>
+          <div class="detail-identity native-identity"><button class="back-button" type="button" aria-label={t("dialogs.backToApps")} title={t("dialogs.backToApps")} onclick={()=>selectedSourceId=null}><span aria-hidden="true">←</span></button><div class="detail-name"><h1 id="native-detail-title">{selectedSource.packageIdentity.id}</h1><span>{selectedSource.packageIdentity.manager} · {selectedSource.packageIdentity.source} · {selectedSource.packageIdentity.scope}</span><p class="card-state">{sourceStatusLabel(selectedSource)}</p></div></div>
           <section class="detail-card">
             <NativePackagePanel source={selectedSource} identity={selectedSource.packageIdentity} enabled={nativeEnabled}
               installed={installedVersions[selectedSource.id]} installedComplete={nativeInstalledComplete[selectedSource.id]===true} updatesComplete={nativeUpdatesComplete[selectedSource.id]===true}
@@ -4313,13 +4324,6 @@ aria-label={t("dialogs.checkForUpdates")}
           >
             <svg class:spinning={checking.length > 0} xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
           </Button>
-          <a class="settings-button inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
-          <a class="settings-button" href="/catalogs" aria-label="Catalogs" title="Catalogs" onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/catalogs");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▦</span></a>
-          <a class="settings-button" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span></a>
-          <a class="settings-button" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span></a>
-          <a class="settings-button" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
-          </a>
           <Button class="primary-button add-button" variant="unelevated" type="button" onclick={() => {
             if (selectionMode) {
               showActionsSheet = true;
@@ -5278,13 +5282,13 @@ aria-label={t("dialogs.checkForUpdates")}
     background: var(--page);
     font-family: "Roboto", "Segoe UI", sans-serif;
   }
-  .sidebar, .topbar, .summary-row { display: none; }
+  .sidebar, .summary-row { display: none; }
   .main-content { margin: 0; }
   .content { width: min(940px, 100%); padding: 42px 34px 110px; }
   .page-heading { align-items: center; }
   h1 { color: var(--text); font-size: 34px; font-weight: 400; letter-spacing: -.5px; }
   .list-heading { margin: 22px 0 30px; }
-  .list-heading > .list-heading-title { display: none; }
+  .list-heading > .list-heading-title { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
   .search-box {
     width: 100%;
     height: 58px;
@@ -5591,6 +5595,16 @@ aria-label={t("dialogs.checkForUpdates")}
   .padded-detail .filter-field:has(input[type=checkbox]) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
   .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }
-  @media(max-width:740px){.detail-sticky{top:49px}.app-detail .padded-detail{padding:14px 16px}}
-  @media(max-height:500px){.detail-sticky{position:static}}
+  @media(max-width:740px){.app-detail .padded-detail{padding:14px 16px}}
+  .main-content{min-height:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+  .topbar{position:relative;flex:none;height:auto;min-height:49px;max-height:30dvh;overflow:auto;z-index:5;gap:8px;flex-wrap:wrap;padding:8px 18px;background:var(--page);border-color:var(--border)}
+  .header-nav{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
+  .header-link{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:6px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-raised);color:var(--text);text-decoration:none;font:inherit;font-size:12px;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+  .header-link svg{width:16px;height:16px;flex:none}.header-link:disabled{opacity:.7;cursor:default}.header-link:hover:not(:disabled){background:var(--surface-muted)}.header-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .sync-indicator{background:var(--surface);border-color:var(--border);color:var(--muted);max-width:100%;white-space:normal}.sync-button{width:30px;height:30px;flex:none;color:var(--muted)}
+  .content{flex:1;min-height:0;min-width:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
+  .app-detail{animation:none}.detail-sticky,.native-identity{position:sticky;top:0;z-index:2;background:var(--surface)}.detail-sticky{background:var(--page)}.native-identity h1{white-space:normal;overflow-wrap:anywhere}
+  .list-heading{flex-wrap:wrap}.list-heading-title{min-width:0}.search-box{min-width:0}.header-nav .inventory-entry{width:auto}
+  @media(max-width:600px){.topbar{padding:6px 10px}.header-link{font-size:11px;padding:4px 7px}.header-nav{gap:4px}}
+  @media(max-height:500px){.detail-sticky,.native-identity{position:static}}
 </style>

@@ -53,11 +53,11 @@
       setTimeout(() => {
         copied = false;
       }, 2000);
-    } catch {}
+    } catch (error) { showSnackbar(t("errors.couldNotCopyError",{error:String(error)}),6000,"error"); }
   }
 
   onMount(() => {
-    void initThemeSystem();
+    void initThemeSystem().catch(error=>showSnackbar(String(error),6000,"error"));
   });
 
   onMount(() => {
@@ -110,11 +110,11 @@
 
   onMount(() => {
     function onWindowKeydown(event: KeyboardEvent): void {
-      if (isEditableTarget(event.target)) return;
+      if (event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||document.querySelector("dialog[open], .mdc-dialog--open")) return;
       const command = findCommandForKeymap(getActiveKeymap(), eventToCombo(event));
       if (!command) return;
       event.preventDefault();
-      void executeCommand(command).catch(() => {});
+      void executeCommand(command).catch(error=>showSnackbar(String(error),6000,"error"));
     }
     window.addEventListener("keydown", onWindowKeydown);
     void initKeymap();
@@ -451,7 +451,9 @@
     font-size: 12px;
     font-weight: 500;
     line-height: 1.2;
-    white-space: nowrap;
+    white-space: normal;
+    max-width:min(360px,calc(100vw - 24px));
+    overflow-wrap:anywhere;
     pointer-events: none;
     box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
     animation: app-tooltip-in 0.15s ease;
@@ -463,7 +465,7 @@
   }
   .snackbar { position: fixed; right: 0; bottom: 24px; left: 0; z-index: 60; display: flex; width: fit-content; max-width: min(560px, calc(100vw - 40px)); max-height: 60vh; align-items: center; gap: 8px; margin: 0 auto; overflow-y: auto; padding: 12px 10px 12px 18px; border-radius: 10px; background: #2f2b36; box-shadow: 0 8px 24px rgb(24 19 32 / 28%); color: #f4f1f8; font: 13px/1.45 "Roboto", "Segoe UI", sans-serif; white-space: pre-line; }
   .snackbar.error { background: #7f2c2c; color: #fff; }
-  .snackbar-label { min-width: 0; }
+  .snackbar-label { min-width: 0; overflow-wrap:anywhere; }
   .snackbar-action { flex: 0 0 auto; padding: 8px 14px; border: 0; border-radius: 7px; background: transparent; color: #d2b7ff; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
   .snackbar.error .snackbar-action { color: #ffe0e0; }
   .snackbar-action:hover { background: rgb(255 255 255 / 10%); }
