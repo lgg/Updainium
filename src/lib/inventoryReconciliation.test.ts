@@ -60,3 +60,12 @@ test("a missing or invalid reconciliation clock never marks evidence fresh",()=>
    assert.equal(result?.needsReview,true);
  }
 });
+
+test("different scopes at the same directory remain separate observations",()=>{
+ const other:LocalEntry={...a,id:"other",scope:"machine"};
+ const result=reconcileInventory([a,other],now);
+ assert.equal(result.exactGroups,2);
+ assert.equal(result.byId.get("a")?.sameInstallation,0);
+ assert.equal(result.byId.get("a")?.sharedPath,1);
+ assert.equal(result.byId.get("other")?.needsReview,true);
+});

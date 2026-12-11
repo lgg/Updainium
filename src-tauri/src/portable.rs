@@ -564,16 +564,24 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             }
             for ancestor in target.ancestors().skip(1){if fs::symlink_metadata(ancestor.join(".updainium-portable.json")).is_ok(){return Err("Destination is nested inside a managed application.".into());}}
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+            let state=app.state::<crate::DownloadsState>();
+            let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+            crate::package_managers::require_native_idle(&config)?;
+            let config_key=canonical_dos(&config)?;
+            if overlaps(&config_key,&a)||overlaps(&config_key,&b){return Err("Relocation paths overlap application configuration.".into());}
             let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
             let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-            let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
+            if value["version"]!=1{return Err("Unsupported catalog schema.".into());}
+            let rows=value["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?;
             let matches:Vec<_>=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str())).collect();
-            if matches.len()!=1||matches[0]["url"].as_str()!=Some(source_url.as_str())||matches[0]["portableDirectory"].as_str()!=Some(directory.as_str()){return Err("Saved installation identity changed.".into());}
+            if matches.len()!=1{return Err("Saved installation identity changed.".into());}
             crate::tracked_authority::require(matches[0])?;
-            if matches[0]["trackingOnly"].as_bool()==Some(true)||!matches[0]["packageIdentity"].is_null(){return Err("Managed installation binding changed.".into());}
+            crate::tracked_authority::managed_binding(matches[0],&source_url,&directory)?;
             if rows.iter().filter(|row|row["id"].as_str()!=Some(source_id.as_str())).filter_map(|row|row["portableDirectory"].as_str()).any(|p|overlaps(&key(Path::new(p)),&b)){return Err("Destination overlaps another tracked installation.".into());}
             let src_lock=directory_lock(&directory)?;let dst_lock=directory_lock(&destination)?;
             let _src=src_lock.try_lock().map_err(|_|"Source is busy.")?;let _dst=dst_lock.try_lock().map_err(|_|"Destination is busy.")?;
+            crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
+            crate::package_managers::require_native_idle(&config)?;
             run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
         }).await.map_err(|_|"Relocation worker failed.".to_owned())?
     }
@@ -597,17 +605,23 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
             };
             if overlaps(&source,&target){return Err("Relocation paths overlap.".into());}
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-            if overlaps(&config,&target){return Err("Destination overlaps application configuration.".into());}
+            let state=app.state::<crate::DownloadsState>();
+            let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+            crate::package_managers::require_native_idle(&config)?;
+            if overlaps(&config,&source)||overlaps(&config,&target){return Err("Relocation paths overlap application configuration.".into());}
             let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
             let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-            let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
+            if value["version"]!=1{return Err("Unsupported catalog schema.".into());}
+            let rows=value["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?;
             let matches:Vec<_>=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str())).collect();
-            if matches.len()!=1||matches[0]["url"].as_str()!=Some(source_url.as_str())||matches[0]["portableDirectory"].as_str()!=Some(directory.as_str()){return Err("Saved installation identity changed.".into());}
+            if matches.len()!=1{return Err("Saved installation identity changed.".into());}
             crate::tracked_authority::require(matches[0])?;
-            if matches[0]["trackingOnly"].as_bool()==Some(true)||!matches[0]["packageIdentity"].is_null(){return Err("Managed installation binding changed.".into());}
+            crate::tracked_authority::managed_binding(matches[0],&source_url,&directory)?;
             if rows.iter().filter(|row|row["id"].as_str()!=Some(source_id.as_str())).filter_map(|row|row["portableDirectory"].as_str()).any(|p|overlaps(Path::new(p),&target)){return Err("Destination overlaps another tracked installation.".into());}
             let src_lock=directory_lock(&directory)?;let dst_lock=directory_lock(&destination)?;
             let _src=src_lock.try_lock().map_err(|_|"Source is busy.")?;let _dst=dst_lock.try_lock().map_err(|_|"Destination is busy.")?;
+            crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
+            crate::package_managers::require_native_idle(&config)?;
             run_locked(serde_json::json!({"operation":"relocate","directory":directory,"destination":destination,"sourceId":source_id,"sourceUrl":source_url}))
         }).await.map_err(|_|"Relocation worker failed.".to_owned())?
     }
@@ -684,15 +698,20 @@ fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,
     };
     if overlaps(&source,&dest){return Err("Original and current installation paths overlap.".into());}
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    let state=app.state::<crate::DownloadsState>();
+    let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+    crate::package_managers::require_native_idle(&config)?;
     if overlaps(&config,&source)||overlaps(&config,&dest){return Err("Relocation paths overlap application configuration.".into());}
     let catalog=||->Result<(),String>{
         let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
         let data:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-        let rows=data["sources"].as_array().ok_or("Invalid catalog.")?;
+        if data["version"]!=1{return Err("Unsupported catalog schema.".into());}
+        let rows=data["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?;
         let mut found=false;
         for row in rows{
             if row["id"].as_str()==Some(id.as_str()){
-                if found||row["url"].as_str()!=Some(url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Current catalog binding changed.".into());}
+                if found{return Err("Current catalog binding changed.".into());}
+                crate::tracked_authority::managed_binding(row,&url,&directory)?;
                 if revision.is_some(){crate::tracked_authority::require(row)?;}
                 found=true;
             }else if let Some(path)=row["portableDirectory"].as_str(){
@@ -705,6 +724,8 @@ fn reclaim_operation(app:tauri::AppHandle,id:String,url:String,directory:String,
     let source_lock=directory_lock(&original)?;let dest_lock=directory_lock(&directory)?;
     let _src=source_lock.try_lock().map_err(|_|"Original directory is busy.")?;
     let _dst=dest_lock.try_lock().map_err(|_|"Current directory is busy.")?;
+    catalog()?;
+    crate::package_managers::require_native_idle(&config)?;
     #[cfg(windows)]{
         let catalog_path=config.join("settings.json");
         crate::check_regular_file(&catalog_path)?;

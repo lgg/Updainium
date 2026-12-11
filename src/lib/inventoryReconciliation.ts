@@ -32,7 +32,7 @@ export function observedDirectory(row:InventoryCandidate):string|undefined{
 }
 export function exactObservationGroup(row:InventoryCandidate):string|undefined{
   const path=observedDirectory(row);
-  return path?JSON.stringify([productFamilies[row.adapter],row.nativeId,path]):undefined;
+  return path?JSON.stringify([productFamilies[row.adapter],row.nativeId,row.scope,path]):undefined;
 }
 export type Reconciliation={sameInstallation:number;sharedPath:number;conflictingBuild:boolean;stale:boolean;needsReview:boolean};
 export const OBSERVATION_REVIEW_AGE_MS=7*24*60*60*1000;

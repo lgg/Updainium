@@ -60,7 +60,7 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
     if !row["id"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid tracked native source ID.".into());}
     direct(row)
 }
-fn managed_binding(row:&Value,url:&str,directory:&str)->Result<(),String>{
+pub(crate) fn managed_binding(row:&Value,url:&str,directory:&str)->Result<(),String>{
     if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||directory.trim().is_empty()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||!matches!(row.get("trackingOnly"),None|Some(Value::Null)|Some(Value::Bool(false))){return Err("Managed catalog binding changed.".into());}
     Ok(())
 }

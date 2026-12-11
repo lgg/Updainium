@@ -852,7 +852,8 @@ function Reclaim-CheckCatalog([string]$root,[string]$dest){
     $catalog=(Reclaim-Read $path 64MB)|ConvertFrom-Json
     $rows=@($catalog.sources)
     $found=@($rows|Where-Object {$_.id -ceq $inputData.sourceId})
-    if($catalog.version -ne 1 -or $found.Count -ne 1 -or $found[0].url -cne $inputData.sourceUrl -or !$found[0].portableDirectory -or ([string]$found[0].portableDirectory).Replace('/','\').TrimEnd('\') -ine $dest -or $found[0].trackingOnly -eq $true -or $found[0].packageIdentity){Fail 'Current catalog binding changed.'}
+    if($catalog.version -ne 1 -or $rows.Count -gt 1000 -or $found.Count -ne 1 -or $found[0].url -cne $inputData.sourceUrl -or !$found[0].portableDirectory -or ([string]$found[0].portableDirectory).Replace('/','\').TrimEnd('\') -ine $dest -or ($null -ne $found[0].trackingOnly -and ($found[0].trackingOnly -isnot [bool] -or $found[0].trackingOnly)) -or $null -ne $found[0].packageIdentity -or $null -ne $found[0].appIdentifier){Fail 'Current catalog binding changed.'}
+    if($inputData.operation -ceq 'reclaim-commit' -and $null -ne $found[0].updateAuthority -and ($found[0].updateAuthority -isnot [string] -or $found[0].updateAuthority -cne 'updainium')){Fail 'Managed cleanup authority changed.'}
     foreach($row in $rows){
         if($row.id -ceq $inputData.sourceId -or !$row.portableDirectory){continue}
         $other=([string]$row.portableDirectory).Replace('/','\').TrimEnd('\')
