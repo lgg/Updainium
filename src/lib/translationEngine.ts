@@ -271,15 +271,4 @@ export class TranslationEngine {
   }
 }
 
-/**
- * Limpia secuencias de byte-fallback que el modelo emite cuando no conoce un
- * carácter (ej. emojis). Cada `<0xHH>` es un byte UTF-8, así que las secuencias
- * consecutivas se decodifican juntas: `<0xF0><0x9F><0x96><0xA4>` → 🖤.
- * Decodificar cada byte por separado produciría mojibake (ð¤).
- */
-export function cleanTranslationText(text: string): string {
-  return text.replace(/(?:<0x[0-9a-fA-F]{2}>)+/g, (run) => {
-    const bytes = Array.from(run.matchAll(/<0x([0-9a-fA-F]{2})>/g), (m) => parseInt(m[1], 16));
-    return new TextDecoder("utf-8").decode(new Uint8Array(bytes));
-  });
-}
+export { cleanTranslationText } from "./translationMetadata.ts";
