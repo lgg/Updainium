@@ -12,6 +12,8 @@ use zip::{CompressionMethod, ZipArchive};
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+// The encoded package may include headers and compression overhead beyond the output budget.
+const MAX_ZIP_ARCHIVE_BYTES: u64 = 9 * 1024 * 1024 * 1024;
 const MAX_LZMA_DICTIONARY: u32 = 128 * 1024 * 1024;
 const MAX_PATH_DEPTH: usize = 128;
 
@@ -151,6 +153,7 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
     check()?;
     check_stage(stage)?;
     let mut zip = ZipArchive::new(reader).map_err(|e| failure(format!("Invalid ZIP archive: {e}")))?;
+    if zip.len() == 0 { return Err(failure("Empty ZIP archive.")); }
     if zip.len() > max_entries { return Err(failure("ZIP has too many entries.")); }
     if zip.has_duplicate_names() { return Err(failure("Duplicate ZIP path.")); }
     zip.validate_header_consistency().map_err(|e| failure(format!("Invalid ZIP headers: {e}")))?;
@@ -215,6 +218,29 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
     Ok(())
 }
 
+fn verify_archive_bytes(reader: &mut impl Read, expected_length: u64, limit: u64, expected_hash: &str, check: &impl Fn() -> io::Result<()>) -> io::Result<()> {
+    if expected_length == 0 || expected_length > limit {
+        return Err(failure("ZIP archive is empty or exceeds the encoded size limit."));
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        check()?;
+        let count = reader.read(&mut buffer)?;
+        if count == 0 { break; }
+        bytes += count as u64;
+        if bytes > expected_length || bytes > limit {
+            return Err(failure("ZIP archive changed during verification or exceeds the encoded size limit."));
+        }
+        digest.update(&buffer[..count]);
+    }
+    if bytes != expected_length || !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected_hash) {
+        return Err(failure("Downloaded ZIP checksum or length changed."));
+    }
+    Ok(())
+}
+
 pub fn extract_verified(archive: &Path, stage: &Path, expected_hash: &str) -> io::Result<()> {extract_verified_control(archive,stage,expected_hash,&||Ok(()))}
 pub(crate) fn extract_verified_control(archive: &Path, stage: &Path, expected_hash: &str, check:&impl Fn()->io::Result<()>) -> io::Result<()> {
     check()?;
@@ -229,16 +255,21 @@ pub(crate) fn extract_verified_control(archive: &Path, stage: &Path, expected_ha
         options.share_mode(1); // FILE_SHARE_READ: the verified handle denies writers and deletion.
     }
     let file: File = options.open(archive)?;
-    if !file.metadata()?.is_file() { return Err(failure("ZIP archive is not a regular file.")); }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() { return Err(failure("ZIP archive is not a regular file.")); }
+    let length = metadata.len();
     let mut reader = BufReader::new(file);
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop { check()?; let count = reader.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
-    if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected_hash) {
-        return Err(failure("Downloaded ZIP checksum changed."));
-    }
+    verify_archive_bytes(&mut reader, length, MAX_ZIP_ARCHIVE_BYTES, expected_hash, check)?;
     reader.seek(SeekFrom::Start(0))?;
-    extract_into_control(reader, stage, MAX_ENTRIES, MAX_BYTES,check,false)
+    extract_into_control(&mut reader, stage, MAX_ENTRIES, MAX_BYTES,check,false)?;
+    // Windows denies concurrent writers through the open handle. Other platforms
+    // must recheck the same handle before publishing the extracted transaction.
+    #[cfg(not(windows))]
+    {
+        reader.seek(SeekFrom::Start(0))?;
+        verify_archive_bytes(&mut reader, length, MAX_ZIP_ARCHIVE_BYTES, expected_hash, check)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -416,6 +447,22 @@ mod tests {
             let stage = Stage::new();
             assert!(extract_into(Cursor::new(fixture(&[(names.0,0,0,0,data.clone(),1,crc),(names.1,0,0,0,data.clone(),1,crc)])),&stage.0,100,100).is_err());
         }
+    }
+
+    #[test]
+    fn encoded_archive_budget_and_exact_length_are_enforced() {
+        let bytes = b"encoded archive";
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let n = bytes.len() as u64;
+        assert!(verify_archive_bytes(&mut &bytes[..], n, n, &digest, &|| Ok(())).is_ok());
+        assert!(verify_archive_bytes(&mut &bytes[..], n, n - 1, &digest, &|| Ok(())).is_err());
+        assert!(verify_archive_bytes(&mut &bytes[..], n - 1, n, &digest, &|| Ok(())).is_err());
+        assert!(verify_archive_bytes(&mut &bytes[..], n + 1, n + 1, &digest, &|| Ok(())).is_err());
+        assert!(verify_archive_bytes(&mut &bytes[..], n, n, &"0".repeat(64), &|| Ok(())).is_err());
+        assert!(verify_archive_bytes(&mut &bytes[..], n, n, &digest, &|| Err(failure("Cancelled"))).is_err());
+        let stage = Stage::new();
+        assert!(extract_into(Cursor::new(fixture(&[])), &stage.0, 100, 100).is_err());
+        assert!(fs::read_dir(&stage.0).unwrap().next().is_none());
     }
 
     #[test]
