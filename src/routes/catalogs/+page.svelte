@@ -4,6 +4,7 @@
   import {page} from "$app/state";
   import {invoke} from "@tauri-apps/api/core";
   import {confirm} from "@tauri-apps/plugin-dialog";
+  import {isPermissionGranted,requestPermission} from "@tauri-apps/plugin-notification";
   import {getSettings,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
   import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
   import {sourceKey} from "#lib/sourceIdentity";
@@ -15,6 +16,7 @@
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
   let credentialRef=$state<CatalogCredentialRef>("global"),catalogToken=$state(""),allowOffline=$state(false);
   let preview=$state<CatalogPreview|null>(null);
+  let previewSubscriptionScope=$state<string|undefined>(undefined);
   let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
   let group=$state(""),query=$state(""),allPlatforms=$state(false),pageNumber=$state(1),selected=$state<Set<string>>(new Set());
   let exportName=$state("My applications"),exportScope=$state("all"),exportText=$state(""),exportIds=$state<string[]>([]),interval=$state(24);
@@ -31,7 +33,8 @@
     return()=>{disposed=true;if(requestId)void cancelCatalog(requestId).catch(()=>{});};
   });
   beforeNavigate(event=>{if(writing)event.cancel();});
-  function resetPreview(){preview=null;manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
+  $effect(()=>{if(previewSubscriptionScope&&previewLocation?.kind==="github"&&currentSubscription?.credentialScope!==previewSubscriptionScope){resetPreview();error="Private catalog access changed. Review access again.";}});
+  function resetPreview(){previewSubscriptionScope=undefined;preview=null;manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
   function location():Location{return mode==="public"?catalogLocation({kind:"public",url:url.trim()}):catalogLocation({kind:"github",repo:repo.trim(),ref:reference.trim(),path:path.trim()});}
   function githubBlob(){
     try{const u=new URL(url.trim());const parts=u.pathname.split("/").filter(Boolean);if(u.origin!=="https://github.com"||u.search||u.hash||parts.length<5||parts[2]!=="blob")throw Error("Use a GitHub file URL, or enter repository, ref and path explicitly.");
@@ -45,7 +48,7 @@
       const loc=target??location();
       previewLocation=loc;
       const result=subscription?await refreshSubscription(subscription,id,()=>!disposed&&requestId===id):await fetchCatalog(loc,id,undefined,loc.kind==="github"?credentialRef:undefined,allowOffline);
-      if(!disposed&&requestId===id){preview=result;manifest=result.catalog;message=result.stale?(result.warning??"Cached catalog contents."):"Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
+      if(!disposed&&requestId===id){preview=result;manifest=result.catalog;previewSubscriptionScope=subscription?.credentialScope;message=result.stale?(result.warning??"Cached catalog contents."):"Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
     }catch(e){
       if(!disposed&&requestId===id){error=String(e);if(subscription?.location.kind==="public"&&subscription.catalog){manifest=subscription.catalog;preview={catalog:subscription.catalog,stale:true};message="Showing last-known-good public contents.";}}
     }finally{if(!disposed&&requestId===id){requestId=null;busy=false;}}
@@ -56,6 +59,7 @@
     try{const loc=location();resetPreview();await invoke("save_catalog_credential",{location:loc,accessToken:token});credentialRef="dedicated";message="Credential saved for this exact repository/ref/path. Preview and reauthorize.";}
     catch(e){error=String(e);}finally{writing=false;}
   }
+  function reviewAccess(row:Subscription){if(busy||writing||row.location.kind!=="github")return;resetPreview();mode="github";repo=row.location.repo;reference=row.location.ref;path=row.location.path;credentialRef=row.credentialRef??"global";allowOffline=row.allowOffline===true;catalogToken="";message="Review the account or token, then Preview and Reauthorize.";}
   async function revokeCredential(row:Subscription){
     if(writing||busy||row.location.kind!=="github")return;
     writing=true;error="";
@@ -120,12 +124,12 @@
   }
   async function subscribe(){
     if(!manifest||!previewLocation||!preview||preview.stale||busy||writing)return;writing=true;error="";
-    try{const loc=previewLocation,review=preview;if(loc.kind==="github"){const verified=await fetchCatalog(loc,crypto.randomUUID(),review.credentialScope,review.credentialRef,false);if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(review.catalog)||disposed||preview!==review)throw Error("Private catalog changed or access is unavailable. Refresh and review again.");}await saveSubscription(loc,review,interval);message="Subscribed. Refresh is manual by default.";}
+    try{const loc=previewLocation,review=preview;if(loc.kind==="github"){const verified=await fetchCatalog(loc,crypto.randomUUID(),review.credentialScope,review.credentialRef,false);if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(review.catalog)||disposed||preview!==review)throw Error("Private catalog changed or access is unavailable. Refresh and review again.");}await saveSubscription(loc,review,interval);previewSubscriptionScope=loc.kind==="github"?review.credentialScope:undefined;message="Subscribed. Refresh is manual by default.";}
     catch(e){error=String(e);}finally{writing=false;}
   }
-  async function configure(row:Subscription,paused:boolean,hours:number){
+  async function configure(row:Subscription,paused:boolean,hours:number,notifyNew?:boolean){
     if(writing||busy)return;writing=true;error="";
-    try{await changeSubscription(row.location,{paused,intervalHours:hours});message=paused?"Automatic refresh paused.":"Automatic refresh enabled.";}
+    try{if(notifyNew===true&&!await isPermissionGranted()&&await requestPermission()!=="granted")throw Error("Notification permission was not granted.");await changeSubscription(row.location,{paused,intervalHours:hours,notifyNew});message=paused?"Automatic refresh paused.":"Automatic refresh enabled.";}
     catch(e){error=String(e);}finally{writing=false;}
   }
   async function unsubscribe(row:Subscription){
@@ -174,7 +178,7 @@
         {#if row.error}<small role="status">{row.error}</small>{/if}
         {#if row.changes}<small>Last changes: +{row.changes.added} / −{row.changes.removed} / {row.changes.changed} changed</small>{/if}
         {#if Number.isFinite(nextRefresh(row))}<small>Next check: {new Date(nextRefresh(row)).toLocaleString()}</small>{/if}
-        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}{#if row.location.kind==="github"}<button disabled={busy||writing} onclick={()=>revokeCredential(row)}>Revoke access</button>{/if}<button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
+        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}{#if row.location.kind==="github"}<button disabled={busy||writing} onclick={()=>reviewAccess(row)}>Review access</button><button disabled={busy||writing} onclick={()=>revokeCredential(row)}>Revoke access</button>{/if}<label class="inline"><input type="checkbox" checked={row.notifyNew===true} disabled={busy||writing} onchange={event=>configure(row,row.paused,row.intervalHours,event.currentTarget.checked)}/> Notify about additions</label><button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
       </article>
     {:else}<p>No subscriptions yet.</p>{/each}
   </section>
