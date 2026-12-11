@@ -2334,7 +2334,7 @@ const downloadStatusLabel = $derived(
         try{
           const asset=await operationCoordinator.run(source.id,"predownload",()=>{
             const current=sources.find(item=>item.id===source.id);
-            if(!current||executionBinding(current)!==executionBinding(source)||!sameReleaseAsset(current,source)||!needsVerifiedPrefetch(current)||isIgnored(current)||isReleaseBlocked(current))throw Error(t("operations.notCompleted"));
+            if(pageDisposed||options.cancelled?.()||!current||executionBinding(current)!==executionBinding(source)||!sameNotificationOffer(source,current)||!sameReleaseAsset(current,source)||!needsVerifiedPrefetch(current)||isIgnored(current)||isReleaseBlocked(current)||!(appPreference(current.id).prefetch??(getSetting("plugins.updateChecks.prefetch")===true)))throw Error(t("operations.notCompleted"));
             return invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)});
           });
           if(!asset.verified||asset.sha256.toLowerCase()!==source.sha256?.toLowerCase())throw new Error(t("operations.cachedInstallerInvalid"));

@@ -98,3 +98,15 @@ test("scheduled effects require a successful observation made for this exact att
   }
   assert.equal(freshScheduledObservation(target,observed,undefined,3000),false);
 });
+
+test("invalid timestamps and disabled or ignored schedules cannot authorize background checks",()=>{
+ assert.equal(isUpdateCheckDue("unknown",undefined,1000),false);
+ assert.equal(isUpdateCheckDue("daily",undefined,NaN),false);
+ assert.equal(scheduledSourceDue({ignoreIndefinitely:true},{},"daily",undefined,1000),false);
+ assert.equal(scheduledSourceDue({ignoredUntil:"invalid"},{},"daily",undefined,1000),false);
+ assert.equal(scheduledSourceDue({ignoredUntil:"1970-01-01T00:00:00Z"},{},"daily",undefined,1000),true);
+});
+test("notification signatures preserve exact tags and cannot collide through delimiters",()=>{
+ assert.notEqual(availableUpdateSignature([{id:"a",version:"display",releaseTag:"v1"}]),availableUpdateSignature([{id:"a",version:"display",releaseTag:"v2"}]));
+ assert.notEqual(availableUpdateSignature([{id:"a",version:"v1|b@v2"}]),availableUpdateSignature([{id:"a",version:"v1"},{id:"b",version:"v2"}]));
+});

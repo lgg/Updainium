@@ -44,3 +44,10 @@ test("scheduled comparisons require fresh installation evidence or an unchanged 
  const managed={...manual,portableDirectory:"/apps/a"};
  assert.equal(check(managed,undefined,"update-available",managed),false);
 });
+
+test("normalization or prerelease evidence changing during a notification invalidates the offer",()=>{
+ for(const changed of [{...offer,normalizedVersion:"2.1"},{...offer,releasePrerelease:true}]){
+   assert.equal(sameNotificationOffer(offer,changed),false);
+   assert.deepEqual(mergeScheduleRecords({notified:{app:"v1"}},[changed],"notified",[{source:offer,value:"v2"}]).notified,{app:"v1"});
+ }
+});

@@ -70,6 +70,7 @@ export function sameNotificationOffer(source:TrackedSource,row:TrackedSource|und
   return !!row&&row.id===source.id&&executionBinding(row)===executionBinding(source)&&
     source.releaseCheckSucceeded===true&&row.releaseCheckSucceeded===true&&
     (row.releaseTag||row.version)===(source.releaseTag||source.version)&&row.version===source.version&&
+    row.normalizedVersion===source.normalizedVersion&&row.releasePrerelease===source.releasePrerelease&&
     row.assetUrl===source.assetUrl&&row.assetName===source.assetName&&row.sha256===source.sha256&&
     row.pinnedVersion===source.pinnedVersion&&row.skippedVersion===source.skippedVersion&&
     JSON.stringify(row.skippedVersions??[])===JSON.stringify(source.skippedVersions??[])&&
