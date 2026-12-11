@@ -200,6 +200,7 @@ pub fn run() {
         .manage(github::ApiTokenState::default())
         .manage(provider_http::PageCache::default())
         .manage(deep_link::PendingDeepLinks::default())
+        .manage(WindowLifecycle::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // Raw process arguments are the sole delivery path for secondary instances.
             // OS URL events are consumed separately on macOS, where the plugin does
@@ -220,12 +221,28 @@ pub fn run() {
             if webview.label() != "main" || !matches!(payload.event(), PageLoadEvent::Finished) {
                 return;
             }
-            let window = webview.window();
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            #[cfg(target_os = "macos")]
-            let _ = webview.app_handle().set_dock_visibility(true);
+            // SPA reloads and background refreshes must not bring a hidden
+            // window to the foreground. Show only on the initial page load.
+            let state=webview.app_handle().state::<WindowLifecycle>();
+            if !state.shown.swap(true,Ordering::AcqRel){
+                show_main_window(webview.app_handle());
+            }
+        })
+        .on_window_event(|window,event|{
+            if window.label()!="main"{return;}
+            if let tauri::WindowEvent::CloseRequested{api,..}=event{
+                let app=window.app_handle();
+                let state=app.state::<WindowLifecycle>();
+                if !state.background.load(Ordering::Acquire){return;}
+                // Do not trap the main window when a tray cannot be shown.
+                let available=app.tray_by_id("main").is_some_and(|tray|tray.set_visible(true).is_ok());
+                if !available{state.background.store(false,Ordering::Release);return;}
+                if window.hide().is_ok(){
+                    api.prevent_close();
+                    #[cfg(target_os="macos")]
+                    let _=app.set_dock_visibility(false);
+                }
+            }
         })
         .setup(|app| {
             let dir=app.path().app_config_dir()?;
@@ -253,6 +270,8 @@ pub fn run() {
             }
             deep_link::handle_urls(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
 
+            // A missing tray host is not a reason to crash the desktop app.
+            let tray_result=(||->Result<(),Box<dyn std::error::Error>>{
             let status = MenuItem::with_id(
                 app,
                 "update-status",
@@ -281,13 +300,10 @@ pub fn run() {
                 app,
                 &[&status, &show_updates, &check_now, &separator, &open, &quit],
             )?;
-            app.manage(TrayStatusItem(status));
-            let icon = app
-                .default_window_icon()
-                .cloned()
-                .expect("default window icon is configured");
+            let icon = app.default_window_icon().cloned()
+                .ok_or_else(||std::io::Error::other("Default tray icon is unavailable."))?;
 
-            TrayIconBuilder::with_id("main")
+            let tray=TrayIconBuilder::with_id("main")
                 .icon(icon)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -315,9 +331,11 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
-            app.tray_by_id("main")
-                .expect("tray icon was just created")
-                .set_visible(false)?;
+            app.manage(TrayStatusItem(status));
+            tray.set_visible(false)?;
+            Ok(())
+            })();
+            if let Err(error)=tray_result{eprintln!("System tray unavailable: {error}");}
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -367,6 +385,7 @@ pub fn run() {
             private_provider::private_provider_clear,
             get_platform,
             set_background_mode,
+            get_background_mode,
             set_tray_update_status,
             process::get_running_app_state,
             process::quit_running_app,
@@ -835,26 +854,34 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
 }
 
 struct TrayStatusItem(MenuItem<tauri::Wry>);
+#[derive(Default)]
+struct WindowLifecycle{background:AtomicBool,shown:AtomicBool}
 
 #[tauri::command]
-fn set_tray_update_status(
-    status: tauri::State<'_, TrayStatusItem>,
-    count: usize,
-) -> Result<(), String> {
-    let text = match count {
-        0 => "Everything is up to date".to_string(),
-        1 => "1 update available".to_string(),
-        n => format!("{n} updates available"),
-    };
-    status.0.set_text(text).map_err(|error| error.to_string())
+fn set_tray_update_status(app:tauri::AppHandle,count:usize)->Result<(),String>{
+    let Some(status)=app.try_state::<TrayStatusItem>() else{return Ok(());};
+    let text=match count{0=>"Everything is up to date".to_string(),1=>"1 update available".to_string(),n=>format!("{n} updates available")};
+    status.0.set_text(text).map_err(|e|e.to_string())
 }
 
 #[tauri::command]
-fn set_background_mode(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    app.tray_by_id("main")
-        .ok_or_else(|| "The system tray is unavailable.".to_string())?
-        .set_visible(enabled)
-        .map_err(|error| error.to_string())
+fn get_background_mode(app:tauri::AppHandle)->bool{
+    app.state::<WindowLifecycle>().background.load(Ordering::Acquire)
+}
+
+#[tauri::command]
+fn set_background_mode(app:tauri::AppHandle,enabled:bool)->Result<(),String>{
+    let state=app.state::<WindowLifecycle>();
+    // Disable the hide-on-close policy immediately, even if the tray backend
+    // fails to remove its icon. Enabling requires positive tray evidence.
+    if !enabled{state.background.store(false,Ordering::Release);}
+    let Some(tray)=app.tray_by_id("main") else{
+        return if enabled{Err("The system tray is unavailable.".into())}else{Ok(())};
+    };
+    match tray.set_visible(enabled){
+        Ok(())=>{state.background.store(enabled,Ordering::Release);Ok(())}
+        Err(error)=>{state.background.store(false,Ordering::Release);Err(error.to_string())}
+    }
 }
 
 fn https_client() -> Result<reqwest::Client, String> {
