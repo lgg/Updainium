@@ -21,11 +21,11 @@ export function cachePage(entries:readonly CacheCandidate[],query:string,page:nu
  return {entries:filtered.slice((current-1)*pageSize,current*pageSize),count,current,total:filtered.length};
 }
 export function reviewedCacheSelection(preview:CachePreview,selected:readonly string[]):CacheCandidate[]{
- if(!preview.complete||selected.length===0||selected.length>maxCacheCleanupSelection||new Set(selected).size!==selected.length)throw Error("Cache selection is invalid or incomplete.");
+ if(preview.complete!==true||selected.length===0||selected.length>maxCacheCleanupSelection||new Set(selected).size!==selected.length)throw Error("Cache selection is invalid or incomplete.");
  const chosen=new Set(selected);
  const matches=preview.entries.filter(entry=>chosen.has(entry.fileName));
  if(matches.length!==selected.length||new Set(matches.map(entry=>entry.fileName.toLowerCase())).size!==matches.length||
-    matches.some(entry=>!validBytes(entry.bytes)||! /^[a-f0-9]{64}$/.test(entry.revision)||!entry.fileName||/[\\/\x00-\x1f\x7f-\x9f]/.test(entry.fileName)||entry.fileName==="."||entry.fileName===".."||entry.interruptedPrefetch!==undefined&&typeof entry.interruptedPrefetch!=="boolean"))throw Error("Cache selection changed; preview again.");
+    matches.some(entry=>!validBytes(entry.bytes)||!/^[a-f0-9]{64}$/.test(entry.revision)||!entry.fileName||/[\\/\x00-\x1f\x7f-\x9f]/.test(entry.fileName)||entry.fileName==="."||entry.fileName===".."||entry.interruptedPrefetch!==undefined&&typeof entry.interruptedPrefetch!=="boolean"))throw Error("Cache selection changed; preview again.");
  return matches.map(entry=>({...entry}));
 }
 export function storageTotals(apps:StorageApp[]){
