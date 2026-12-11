@@ -366,7 +366,9 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
 
 pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     let Some(bytes) = read_settings_bytes(directory)? else {
-        return Ok(json!({"apiVersion":API_VERSION,"state":"missing","total":0,"unknown":0,"updateCount":0,"apps":[]}));
+        let mut result=json!({"apiVersion":API_VERSION,"state":"missing","total":0,"unknown":0,"updateCount":0,"apps":[]});
+        if matches!(verb,"list"|"status"){result["localInventory"]=inventory_section(Ok(json!({"state":"missing","entries":[]})),verb=="list");}
+        return Ok(result);
     };
     let root: Value = serde_json::from_slice(&bytes).map_err(|_| "Library data is corrupt.")?;
     if !root.is_object() || (!root["version"].is_null() && root["version"] != 1) { return Err("Unsupported library schema.".into()); }
@@ -394,7 +396,13 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
         "list" => {}
         _ => return Err("Unknown read-only query.".into()),
     }
-    Ok(json!({"apiVersion":API_VERSION,"state":data_state,"total":total,"unknown":unknown,"updateCount":update_count,"apps":entries}))
+    let mut result=json!({"apiVersion":API_VERSION,"state":data_state,"total":total,"unknown":unknown,"updateCount":update_count,"apps":entries});
+    if matches!(verb,"list"|"status"){
+        let section=inventory_section(project_local_inventory(&root,now),verb=="list");
+        if section["state"]=="error"{result["state"]=json!("partial");}
+        result["localInventory"]=section;
+    }
+    Ok(result)
 }
 
 /// Separate read-only projection of device-local observations; no paths, native
@@ -412,8 +420,29 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
     let Some(bytes)=read_settings_bytes(directory)? else{return Ok(json!({"apiVersion":API_VERSION,"state":"missing","entries":[]}));};
     let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Library data is corrupt.")?;
     if root["version"]!=1||!root["sources"].is_array(){return Err("Unsupported library schema.".into());}
+    project_local_inventory(&root,now_ms())
+}
+
+const INVENTORY_STALE_MS:u64=7*86_400_000;
+
+fn inventory_section(projected:Result<Value,String>,include_entries:bool)->Value{
+    let (state,count,stale,entries)=match projected{
+        Ok(result)=>{
+            let entries=result["entries"].as_array().cloned().unwrap_or_default();
+            let stale=entries.iter().filter(|row|row["stale"]==true).count();
+            (result["state"].as_str().unwrap_or("error").to_owned(),json!(entries.len()),json!(stale),entries)
+        },
+        Err(_)=>("error".into(),Value::Null,Value::Null,Vec::new()),
+    };
+    let mut section=json!({"state":state,"observationCount":count,"staleCount":stale});
+    if include_entries{section["entries"]=json!(entries);}
+    section
+}
+
+fn project_local_inventory(root:&Value,now:u64)->Result<Value,String>{
     let data=&root["plugins"]["localInventory"];
     if data.is_null(){return Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":[]}));}
+    if root["version"]!=1{return Err("Unsupported library schema.".into());}
     let rows=data["entries"].as_array().filter(|a|a.len()<=1000).ok_or("Invalid local inventory schema.")?;
     if data["version"]!=1||serde_json::to_vec(data).map_err(|_|"Invalid local inventory schema.")?.len()>1024*1024{return Err("Invalid local inventory schema.".into());}
     let contract:Value=serde_json::from_str(include_str!("../../src/lib/inventoryContract.json")).map_err(|_|"Invalid inventory contract.")?;
@@ -435,9 +464,9 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
         let detected=adapters.get(adapter).and_then(Value::as_str).filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory contract.")?;
         let origin=if row.get("originOverride").is_none(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory origin.")?};
         let authority=if row.get("authorityOverride").is_none(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
-        let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now_ms().saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
+        let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now.saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
         let evidence=match row.get("evidence"){Some(v)=>Some(v.as_str().filter(|v|contract["evidence"].get(*v).is_some()).ok_or("Invalid local inventory evidence.")?),None=>None};
-        entries.push(json!({"evidence":evidence,"id":id,"name":inventory_public_name(name),"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
+        entries.push(json!({"evidence":evidence,"id":id,"name":inventory_public_name(name),"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"stale":observed_at>now||now.saturating_sub(observed_at)>=INVENTORY_STALE_MS,"installedState":"unknown","readOnly":true}));
     }
     Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":entries}))
 }
@@ -551,6 +580,18 @@ mod tests {
         let row=&result["entries"][0];
         assert_eq!(row["origin"],"steam");assert_eq!(row["authority"],"vendor");assert_eq!(row["installedState"],"unknown");assert_eq!(row["readOnly"],true);
         assert!(!result.to_string().contains("private"));
+        let now=data["plugins"]["localInventory"]["entries"][0]["observedAt"].as_u64().unwrap();
+        let list=query(&dir,"list",now).unwrap();
+        assert_eq!(list["total"],0);assert_eq!(list["updateCount"],0);assert_eq!(list["apps"],json!([]));
+        assert_eq!(list["localInventory"]["observationCount"],1);assert_eq!(list["localInventory"]["staleCount"],0);
+        assert_eq!(list["localInventory"]["entries"][0]["readOnly"],true);
+        assert!(!list.to_string().contains("private"));
+        let status=query(&dir,"status",now+INVENTORY_STALE_MS).unwrap();
+        assert_eq!(status["localInventory"]["staleCount"],1);
+        assert!(status["localInventory"].get("entries").is_none());
+        let future=query(&dir,"list",now-1).unwrap();
+        assert_eq!(future["localInventory"]["entries"][0]["stale"],true);
+        assert!(query(&dir,"updates",now).unwrap().get("localInventory").is_none());
         let mut duplicate=data.clone();
         let rows=duplicate["plugins"]["localInventory"]["entries"].as_array_mut().unwrap();
         let mut copy=rows[0].clone();
@@ -558,6 +599,9 @@ mod tests {
         rows.push(copy);
         write_settings_atomic(&dir,&duplicate.to_string()).unwrap();
         assert!(local_inventory(&dir).is_err());
+        let partial=query(&dir,"list",now).unwrap();
+        assert_eq!(partial["state"],"partial");assert_eq!(partial["localInventory"]["state"],"error");
+        assert!(partial["localInventory"]["observationCount"].is_null());assert_eq!(partial["localInventory"]["entries"],json!([]));
         for (field,value) in [("scope",json!(" ")),("path",Value::Null),("evidence",json!("invalid")),("originOverride",Value::Null)]{
             let mut invalid=data.clone();
             invalid["plugins"]["localInventory"]["entries"][0][field]=value;
