@@ -58,7 +58,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
-  import { directStatus } from "#lib/libraryStatus";
+  import { directStatus, confirmedAbsent, cardActivation } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
@@ -542,6 +542,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
 
   function requestConfirm(message: string, options?: { title?: string; actionLabel?: string }): Promise<boolean> {
     if (pageDisposed || removeConfirmResolver) return Promise.resolve(false);
+    showActionsSheet=false;
     removeConfirmDecision = false;
     removeConfirmTitle = options?.title ?? t("dialogs.confirm");
     removeConfirmMessage = message;
@@ -666,7 +667,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (filterUpdatedOnly && !hasUpdate(source)) {
           return false;
         }
-        if (filterNotInstalledOnly && (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||installedVersions[source.id]!==null : isInstalled(source))) {
+        if (filterNotInstalledOnly && !confirmedAbsent({
+          installed:installedVersions[source.id],
+          bound:!!(source.packageIdentity||source.portableDirectory||source.appIdentifier),
+          checking:checkingInstalledIds.includes(source.id),
+          failed:installedCheckErrors.includes(source.id),
+          manual:!source.packageIdentity&&!source.portableDirectory&&source.installedVersionSource==="manual"&&!!source.lastKnownInstalledVersion,
+          complete:source.packageIdentity ? managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&nativeInstalledComplete[source.id]===true : source.portableDirectory ? managedObservationComplete(portableStates[source.id]) : true,
+        })) {
           return false;
         }
         if (filterSource && (()=>{try{return new URL(source.url).hostname!==filterSource;}catch{return true;}})()) {
@@ -1779,7 +1787,7 @@ const downloadStatusLabel = $derived(
 
   function canOpenInstalled(source: TrackedSource): boolean {
     return lifecycleAllowed(source)&&!batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
-      && typeof installedVersions[source.id]==="string" && (source.portableDirectory ? Boolean(portableStates[source.id]?.executable) : Boolean(source.appIdentifier))
+      && typeof installedVersions[source.id]==="string" && !!installedVersions[source.id]?.trim() && (source.portableDirectory ? Boolean(portableStates[source.id]?.executable) : Boolean(source.appIdentifier))
       && !updateAllInProgress && !anyOperationInFlight();
   }
 
@@ -2539,6 +2547,7 @@ const downloadStatusLabel = $derived(
         identifier: source.appIdentifier,
       });
       if (!isCurrent()) return;
+      if(installedVersion!==null&&(!installedVersion||!installedVersion.trim()))throw Error(t("sourceStatus.versionUnavailable"));
       installedVersions[source.id] = installedVersion;
       if (installedVersion?.trim()) { rememberInstalledVersion(source.id, installedVersion, "detected"); await reconcileDetected(source,installedVersion); }
       await maybeResumeApp(source);
@@ -2788,14 +2797,11 @@ const downloadStatusLabel = $derived(
     if (uninstalling === source.id) return t("installAction.uninstalling");
     if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
     if (isSelfPortable(source)) return downloading === source.id ? t("installAction.updating") : hasUpdate(source) ? t("portable.selfDownload") : t("portable.selfTracked");
-    if (source.portableDirectory && installedVersions[source.id] === undefined && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
+    if ((source.portableDirectory||source.appIdentifier) && (checkingInstalledIds.includes(source.id)||installedVersions[source.id] === undefined) && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
     if (downloading === source.id) return hasUpdate(source) ? t("installAction.updating") : t("installAction.installing");
     if(needsManualVersionReview(source))return t("history.reviewUnknown");
-    if (installedCheckErrors.includes(source.id)) {
-      if (hasUpdate(source)) return t("actions.update");
-      return isInstalled(source) ? t("actions.uninstall") : t("actions.install");
-    }
+    if (installedCheckErrors.includes(source.id)) return t("sourceStatus.installationUnknown");
     if (installedVersions[source.id] === undefined) {
       if (isInstalled(source)) return hasUpdate(source) ? t("actions.update") : t("actions.uninstall");
       return source.appIdentifier ? t("installAction.checking") : t("actions.install");
@@ -2808,7 +2814,7 @@ const downloadStatusLabel = $derived(
     if (!lifecycleAllowed(source) || source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if(source.trackingOnly)return source.verificationStatus!=="failed"&&!(source.sha256&&source.hashVerified===false);
-    if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)))return false;
+    if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||(typeof installedVersions[source.id]==="string"&&!installedVersions[source.id]?.trim())))return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return canRepairPortable(source)||hasUpdate(source);
     return !(isInstalled(source) && !hasUpdate(source) && !needsManualVersionReview(source));
@@ -4474,7 +4480,7 @@ aria-label={t("dialogs.checkForUpdates")}
           {#each visibleSources as source (source.id)}
             {@const sourceError = source.error}
             {@const isSelectedSource = selectionMode && isSelected(source.id)}
-            <Card variant="outlined" role="button" tabindex={0} aria-label={(selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })) + ". " + sourceStatusLabel(source)} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
+            <Card variant="outlined" role="button" tabindex={0} aria-label={(selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })) + ". " + sourceStatusLabel(source)} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (cardActivation(event.key,event.target===event.currentTarget,event.repeat)) { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
               <article class="app-card-content">
                 <div class="avatar-status">
                   <span class="avatar-open-button" aria-hidden="true">

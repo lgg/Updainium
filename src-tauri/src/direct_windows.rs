@@ -57,9 +57,13 @@ pub(crate) fn version(id:&str,scope:Option<&str>)->Result<Option<String>,String>
     if scope.is_some_and(|v|!matches!(v,"user"|"machine")){return Err("Invalid Windows installation scope.".into());}
     match read_entry(id,false)?{
         Some(entry) if scope.is_some_and(|v|v!=entry.scope)=>Err("Installation scope differs from the selected package scope.".into()),
-        Some(entry)=>Ok(Some(entry.version)),
+        Some(entry)=>observed_version(entry.version),
         None=>Ok(None),
     }
+}
+fn observed_version(value:String)->Result<Option<String>,String>{
+    if value.trim().is_empty(){return Err("The application registry entry exists but reports no installed version. Review the installation before updating.".into());}
+    Ok(Some(value))
 }
 fn split_command(raw:&str)->Result<Vec<String>,String>{
     if raw.trim()!=raw||raw.is_empty()||raw.len()>32766||raw.chars().any(char::is_control){return Err("Invalid native uninstall command.".into());}
@@ -130,6 +134,11 @@ pub(crate) fn uninstall(id:&str)->Result<(),String>{
     if status.success()||entry.msi&&matches!(status.code(),Some(1641|3010)){Ok(())}else{Err(format!("Native uninstaller exited with {status}."))}
 }
 #[cfg(test)]mod tests{use super::*;
+ #[test]fn missing_display_version_is_unknown_not_absent(){
+    assert!(observed_version(String::new()).is_err());
+    assert!(observed_version(" ".into()).is_err());
+    assert_eq!(observed_version("4.0.0.9".into()).unwrap(),Some("4.0.0.9".into()));
+ }
  #[test]fn msi_uninstall_requires_exact_product_identity(){
     let id="{12345678-1234-1234-1234-123456789ABC}";
     assert!(msi_product(id,&[format!("/I{id}")]).is_ok());

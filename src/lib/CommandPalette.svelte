@@ -8,10 +8,13 @@
   let query = $state("");
   let selected = $state(0);
   let input = $state<HTMLInputElement>();
+  let previousFocus:HTMLElement|null=null;
 
   const commands = $derived(findCommands(query));
 
   function openPalette(): void {
+    if(document.querySelector("dialog[open], [role=dialog][aria-modal=true]"))return;
+    previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     query = "";
     selected = 0;
     open = true;
@@ -19,6 +22,8 @@
 
   function closePalette(): void {
     open = false;
+    if(previousFocus?.isConnected)previousFocus.focus();
+    previousFocus=null;
   }
 
   function togglePalette(): void {
@@ -41,6 +46,7 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    if(event.key==="Tab"){event.preventDefault();return;}
     if (event.key === "Escape") {
       event.preventDefault();
       closePalette();
@@ -66,6 +72,8 @@
   $effect(() => {
     if (open) input?.focus();
   });
+
+  $effect(()=>{if(open&&commands[selected])document.getElementById(`command-${selected}`)?.scrollIntoView({block:"nearest"});});
 
   onMount(() => {
     const dispose = registerCommand({
@@ -213,7 +221,7 @@
   }
 
   .palette-list {
-    max-height: 360px;
+    max-height: min(360px, 55vh);
     overflow-y: auto;
     padding: 6px;
   }
@@ -258,6 +266,7 @@
 
   .palette-footer {
     display: flex;
+    flex-wrap:wrap;
     gap: 16px;
     padding: 9px 16px;
     border-top: 1px solid var(--border, #e9e0ec);

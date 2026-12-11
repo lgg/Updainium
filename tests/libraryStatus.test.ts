@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {directStatus,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
+import {directStatus,confirmedAbsent,cardActivation,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
 const base:DirectStatusInput={installed:"4.0.0.9",manual:false,bound:true,checking:false,failed:false,releaseKnown:true,blocked:false,repair:false,update:false,current:true};
 test("an unknown or failed native observation never advertises an up-to-date app",()=>{
  assert.equal(directStatus({...base,installed:undefined}),"sourceStatus.installationUnknown");
@@ -19,4 +19,17 @@ test("four component versions retain update, current and uncertain state distinc
  assert.equal(directStatus({...base,blocked:true}),"detail.releaseBlocked");
  assert.equal(directStatus({...base,repair:true}),"portable.repairHint");
  assert.equal(directStatus({...base,checking:true}),"sourceStatus.checking");
+});
+
+test("not-installed filter never equates pending, partial or failed observations with absence",()=>{
+ const absent={installed:null,bound:true,checking:false,failed:false,manual:false,complete:true};
+ assert.equal(confirmedAbsent(absent),true);
+ for(const patch of [{installed:undefined},{installed:""},{installed:"4.0.0.9"},{bound:false},{checking:true},{failed:true},{manual:true},{complete:false}])assert.equal(confirmedAbsent({...absent,...patch}),false);
+});
+test("card keyboard activation ignores nested controls and key repeats",()=>{
+ assert.equal(cardActivation("Enter",true,false),true);
+ assert.equal(cardActivation(" ",true,false),true);
+ assert.equal(cardActivation("Enter",false,false),false);
+ assert.equal(cardActivation(" ",true,true),false);
+ assert.equal(cardActivation("Escape",true,false),false);
 });

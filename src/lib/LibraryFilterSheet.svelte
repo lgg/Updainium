@@ -17,6 +17,7 @@
 </script>
 
 <LibrarySheet title={t("dialogs.filterApps")} id="filter-title" closeLabel={t("dialogs.closeFilter")} overlayLabel={t("dialogs.closeFilterSheet")} onClose={closeFilterSheet}>
+        <p class="system-category-hint">{t("filters.liveHint")}</p>
         <div class="filter-section">
           <h3>{t("filters.searchBy")}</h3>
           <label class="filter-field">
@@ -86,8 +87,8 @@
           </div>
         </div>
   {#snippet footer()}
-        <button class="secondary-button" type="button" onclick={clearFilters}>{t("actions.cancel")}</button>
-        <Button class="primary-button" variant="unelevated" type="button" onclick={applyFilters}>{t("dialogs.continue")}</Button>
+        <button class="secondary-button" type="button" onclick={clearFilters}>{t("filters.reset")}</button>
+        <Button class="primary-button" variant="unelevated" type="button" onclick={applyFilters}>{t("actions.close")}</Button>
   {/snippet}
 </LibrarySheet>
 

@@ -1,16 +1,23 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { t } from "./i18n.ts";
   let {title,id,closeLabel,overlayLabel,onClose,children,footer}:{
     title:string; id:string; closeLabel:string; overlayLabel:string; onClose:()=>void; children:Snippet; footer?:Snippet;
   }=$props();
+  let dialog:HTMLDialogElement;
+  onMount(()=>{
+    const previous=document.activeElement;
+    dialog.showModal();
+    const backdrop=(event:MouseEvent)=>{if(event.target===dialog){const bounds=dialog.getBoundingClientRect();if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)onClose();}};
+    dialog.addEventListener("click",backdrop);
+    return()=>{dialog.removeEventListener("click",backdrop);if(dialog.open)dialog.close();if(previous instanceof HTMLElement&&previous.isConnected&&document.activeElement===document.body)previous.focus();};
+  });
 </script>
 
-<button class="bottom-sheet-overlay" type="button" onclick={onClose} aria-label={overlayLabel}></button>
-<section class="bottom-sheet" aria-labelledby={id}>
+<dialog class="bottom-sheet" bind:this={dialog} aria-labelledby={id} oncancel={event=>{event.preventDefault();onClose();}}>
   <div class="sheet-header">
     <h2 {id}>{title}</h2>
-    <button class="close-button" type="button" onclick={onClose} aria-label={closeLabel} data-tooltip={t("actions.close")}>
+    <button class="close-button" type="button" onclick={onClose} aria-label={closeLabel} title={overlayLabel} data-tooltip={t("actions.close")}>
       <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg>
     </button>
   </div>
@@ -18,35 +25,30 @@
     {@render children()}
   </div>
   {#if footer}<div class="sheet-actions">{@render footer()}</div>{/if}
-</section>
+</dialog>
 
 <style>
-  .bottom-sheet-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.3);
-    z-index: 100;
-    animation: fade-in 0.2s ease-out;
-    border: none;
-    padding: 0;
-    margin: 0;
-    cursor: pointer;
-  }
+  .bottom-sheet::backdrop { background:rgba(0,0,0,.3); }
   .bottom-sheet {
     position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
+    inset:auto 0 0;
+    padding:0;
+    border:0;
+    color:var(--text);
     z-index: 101;
     background: var(--surface-raised, #fffaff);
     border-radius: 24px 24px 0 0;
     box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.15);
     animation: slide-up 0.3s ease-out;
     max-height: 85vh;
-    display: flex;
     flex-direction: column;
   }
-  .bottom-sheet { width:100%; max-width:480px; margin:0 auto; }
+  .bottom-sheet { width:100%; max-width:min(560px,100%); margin:0 auto; }
+  .bottom-sheet[open]{display:flex}
+  .sheet-content{min-height:0;overscroll-behavior:contain}
+  .sheet-header,.sheet-actions{flex:none}
+  .sheet-actions{flex-wrap:wrap}
+  .close-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .sheet-header {
     display: flex;
     align-items: center;
@@ -89,10 +91,6 @@
     border-top: 1px solid var(--border, #e9e0ec);
     background: var(--surface, #f7f0f8);
     border-radius: 0 0 24px 24px;
-  }
-  @keyframes fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
   }
   @keyframes slide-up {
     from { transform: translateY(100%); opacity: 0; }

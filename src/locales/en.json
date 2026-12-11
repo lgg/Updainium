@@ -224,7 +224,9 @@
     "allSources": "All sources",
     "categoryTag": "Category / Tag",
     "category": "Category",
-    "allCategories": "All categories"
+    "allCategories": "All categories",
+    "reset": "Reset filters",
+    "liveHint": "Filters apply immediately. Close to keep the current selection, or reset filters to clear them."
   },
   "dialogs": {
     "backToApps": "Back to apps",
@@ -749,7 +751,8 @@
     "installationUnknown": "Installation not confirmed",
     "manualVersion": "Manually recorded version",
     "installedReleaseUnknown": "Installed · release not confirmed",
-    "installedVersionReview": "Installed · version needs review"
+    "installedVersionReview": "Installed · version needs review",
+    "versionUnavailable": "The installed application is registered, but no usable version was reported. Review the installation before updating."
   },
   "commands": {
     "plugins": {

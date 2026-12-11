@@ -25,3 +25,11 @@ export function directStatus(input: DirectStatusInput): string {
   if (input.current) return "sourceStatus.upToDate";
   return "sourceStatus.installedVersionReview";
 }
+
+export function confirmedAbsent(input: {installed:string|null|undefined; bound:boolean; checking:boolean; failed:boolean; manual:boolean; complete:boolean}): boolean {
+  return input.bound && input.complete && !input.checking && !input.failed && !input.manual && input.installed === null;
+}
+
+export function cardActivation(key: string, targetIsCard: boolean, repeat: boolean): boolean {
+  return targetIsCard && !repeat && (key === "Enter" || key === " ");
+}
