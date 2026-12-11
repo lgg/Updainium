@@ -1087,7 +1087,9 @@ const downloadStatusLabel = $derived(
       (options&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:options.architecture??"auto",mode:options.interactive?"interactive":"noninteractive"}):"")+
       (kind==="install"&&options?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+options.installLocation:"")+
       (kind==="install"&&options?.channel?"\n"+t("nativeManagers.channel")+": "+options.channel:"")+
-      (identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):"");
+      (identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):"")+
+      (identity.manager==="chocolatey"&&kind==="install"?"\n"+t("nativeManagers.chocolateyInstallReview"):"")+
+      (identity.manager==="dnf"&&kind==="install"?"\n"+t("nativeManagers.rpmInstallReview"):"");
   }
   type NativeActionOutcome="completed"|"cancelled"|"blocked"|"failed"|"reconciliation-required";
   async function performNativeAction(source:TrackedSource,kind:NativeActionKind,reviewed?:NativeActionReview):Promise<NativeActionOutcome>{

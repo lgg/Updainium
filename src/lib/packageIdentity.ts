@@ -128,7 +128,7 @@ export function nativeUpdateAllowed(identity:PackageIdentity,source:NativeVersio
   return managerContract(identity.manager).versionArguments.includes("updateTarget")||
     (!source.pinnedVersion&&!source.skippedVersion&&!(source.skippedVersions?.length));
 }
-export function nativeInitialVersionRequired(identity:PackageIdentity):boolean{return identity.manager==="apt";}
+export function nativeInitialVersionRequired(identity:PackageIdentity):boolean{return ["apt","chocolatey","dnf"].includes(identity.manager);}
 export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[];packageIdentity?:PackageIdentity}):boolean{
   const requested=source.nativeOptions?.installVersion;
   if(source.packageIdentity&&nativeInitialVersionRequired(source.packageIdentity)&&!nativeVersionValid(requested))return false;
@@ -138,6 +138,7 @@ export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinned
 }
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(!packageIdentity(identity)||!managerContract(identity.manager).operations[identity.scope]?.includes(kind))return false;
+  if(identity.manager==="chocolatey"&&/\.(?:config|nupkg|nuspec)$/i.test(identity.id))return false;
   return !managerContract(identity.manager).identity.blockedIds.includes(identity.id.toLowerCase());
 }
 export type DuplicateCandidate={repo:string;url?:string;packageIdentity?:PackageIdentity;appIdentifier?:string;portableDirectory?:string};

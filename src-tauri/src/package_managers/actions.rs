@@ -183,7 +183,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     Ok(())
 }
 pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&str)->Result<NativeActionResult,String>{
-    let arguments=args(&request)?;
+    let mut arguments=args(&request)?;
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
     super::journal::require_idle(directory)?;
     approved_catalog(directory,&request,attempt_id)?;
@@ -208,6 +208,23 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     if identity.manager=="apt"&&request.kind==Kind::Install{
         let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Select an exact APT version.")?;
         query::verify_apt_reference(&dirs,&identity.id,version)?;
+    }
+    let macports_target=if identity.manager=="macports"{
+        query::verify_macports_installed(&executable,&identity.id,before.as_deref(),request.kind==Kind::Uninstall)?;
+        if request.kind==Kind::Uninstall{None}else{
+            let candidate=query::macports_candidate(&executable,&identity.id)?;
+            if request.kind==Kind::Update&&request.target.as_deref()!=Some(candidate.as_str()){return Err("MacPorts candidate changed; refresh the reviewed version.".into());}
+            Some(candidate)
+        }
+    }else{None};
+    if identity.manager=="chocolatey"&&request.kind==Kind::Install{
+        let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Missing reviewed Chocolatey version.")?;
+        query::verify_chocolatey_candidate(&executable,&identity.id,version)?;
+    }
+    if identity.manager=="dnf"&&request.kind==Kind::Install{
+        let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Missing reviewed RPM version.")?;
+        let repository=query::verify_rpm_candidate(&executable,&identity.id,version)?;
+        arguments.insert(0,format!("--repo={repository}"));
     }
     if identity.manager=="homebrew"&&request.kind==Kind::Install{
         let resolved=query::query(&identity.manager,ManagerQuery::Resolve{id:identity.id.clone(),source:identity.source.clone()})?;
@@ -241,7 +258,15 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         Ok(version)=>version,
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
     };
-    let matches=match request.kind{
+    let matches=if identity.manager=="macports"{
+        // MacPorts reports active variants on installed versions, but catalog
+        // candidates contain only version and revision.
+        let exact=query::verify_macports_installed(&executable,&identity.id,after.as_deref(),request.kind==Kind::Uninstall).is_ok();
+        exact&&match request.kind{
+            Kind::Uninstall=>after.is_none(),
+            _=>after.as_deref().and_then(query::macports_base).is_some_and(|v|macports_target.as_deref()==Some(v)),
+        }
+    }else{match request.kind{
         Kind::Install=>{
             let version_matches=request.options.as_ref().and_then(|v|v.install_version.as_ref()).map_or(true,|version|after.as_ref()==Some(version));
             let channel_matches=request.options.as_ref().and_then(|v|v.channel.as_ref()).map_or(true,|channel|after_inventory.as_ref().ok().is_some_and(|result|result.packages.iter().any(|row|row.id==identity.id&&row.source.as_deref()==Some(identity.source.as_str())&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.channel.as_ref()==Some(channel))));
@@ -249,7 +274,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         },
         Kind::Update=>after==request.target,
         Kind::Uninstall=>after.is_none(),
-    };
+    }};
     if exit.success()&&matches{
         if super::journal::clear(directory,&token).is_err(){
             return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
@@ -275,7 +300,7 @@ mod tests{
                     let mut identity=identity.clone();identity.scope=scope.clone();
                     let expected=descriptor.operations.get(scope).is_some_and(|ops|ops.iter().any(|op|op==kind.name()));
                     let rpm=identity.manager=="dnf";
-                    let options=if identity.manager=="apt"&&kind==Kind::Install{Some(NativeOptions{install_version:Some("1:2.0-1".into()),..Default::default()})}else{None};
+                    let options=if matches!(identity.manager.as_str(),"apt"|"chocolatey"|"dnf")&&kind==Kind::Install{Some(NativeOptions{install_version:Some(if rpm{"0:2.0-1"}else{"1:2.0-1"}.into()),..Default::default()})}else{None};
                     let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else{"2.0"}.into())}else{None},options};
                     let result=args(&request);
                     assert_eq!(result.is_ok(),expected,"{}/{}/{}: {:?}",request.identity.manager,scope,kind.name(),result);
@@ -320,7 +345,7 @@ mod tests{
     }
     #[test]fn exact_user_flatpak_reference(){
         assert_eq!(args(&request()).unwrap(),vec!["update","--user","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
-        let mut r=request();r.identity.scope="system".into();assert!(args(&r).is_err());
+        let mut r=request();r.identity.scope="system".into();assert_eq!(args(&r).unwrap(),vec!["update","--system","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
     }
     #[test]fn install_options_are_exact_and_never_implicit_upgrade(){
         let mut r=request();r.identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};r.kind=Kind::Install;r.expected_installed=None;r.target=None;r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:Some("1.2.3".into()),channel:None,install_location:None});
@@ -399,6 +424,22 @@ mod tests{
         r.options=Some(NativeOptions{install_version:Some("1:2.0-1".into()),..Default::default()});
         assert_eq!(args(&r).unwrap(),vec!["--assume-yes","--no-remove","install","--no-upgrade","curl:amd64=1:2.0-1"]);
         r.options.as_mut().unwrap().install_version=Some("--force".into());assert!(args(&r).is_err());
+    }
+    #[test]fn restored_native_action_plans_are_scoped_and_version_reviewed(){
+        let mut r=request();r.identity=Identity{manager:"macports".into(),id:"curl".into(),source:"macports".into(),scope:"prefix".into(),variant:None};
+        r.kind=Kind::Uninstall;r.target=None;r.expected_installed=Some("1.0_0+ssl".into());
+        assert_eq!(args(&r).unwrap(),vec!["-N","uninstall","curl","@1.0_0+ssl"]);
+        r.kind=Kind::Install;r.expected_installed=None;assert_eq!(args(&r).unwrap(),vec!["-N","install","curl"]);
+        r.identity=Identity{manager:"chocolatey".into(),id:"git".into(),source:"local".into(),scope:"prefix".into(),variant:None};
+        assert!(args(&r).is_err());r.options=Some(NativeOptions{install_version:Some("2.0".into()),..Default::default()});
+        assert_eq!(args(&r).unwrap(),vec!["install","git","--version","2.0","--source","https://community.chocolatey.org/api/v2/","--yes","--no-progress"]);
+        for id in ["packages.config","evil.NUPKG","foo.nuspec"]{r.identity.id=id.into();assert!(args(&r).is_err());}
+        r.identity=Identity{manager:"dnf".into(),id:"curl.x86_64".into(),source:"rpm".into(),scope:"system".into(),variant:None};
+        r.options=Some(NativeOptions{install_version:Some("0:2.0-1".into()),..Default::default()});
+        assert_eq!(args(&r).unwrap(),vec!["--assumeyes","install","curl-0:2.0-1.x86_64"]);
+        r.identity=Identity{manager:"scoop".into(),id:"git".into(),source:"main".into(),scope:"machine".into(),variant:None};r.options=None;
+        assert_eq!(args(&r).unwrap(),vec!["install","main/git","--global"]);
+        r.kind=Kind::Uninstall;r.expected_installed=Some("1".into());assert_eq!(args(&r).unwrap(),vec!["uninstall","git","--global"]);
     }
     #[test]fn apt_removal_plan_never_purges_or_forces_dependencies(){
         let mut r=request();r.identity=Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None};

@@ -37,7 +37,7 @@ assert.equal(validNativeOptions({installVersion:"1.2.3"},winget),true);assert.eq
 import {nativeLocationValid} from "../src/lib/packageIdentity.ts";
 test("WinGet locations are local drive paths, not command lines, device names or UNC paths",()=>{assert.equal(nativeLocationValid(String.raw`C:\Apps\Example Folder`),true);for(const path of ["C:\\","C:\\..\\Other","C:\\Apps\\CON","\\\\server\\share","C:\\Apps\\name:stream","C:\\Apps\\trail.","C:\\Apps\\COM1 .txt"])assert.equal(nativeLocationValid(path),false,path);});
 
-test("RPM and native removal capabilities are scoped",()=>{const dnf=identityFromRow("dnf",{id:"curl.x86_64",scope:"system",source:"rpm"})!;assert.equal(nativeActionSupported(dnf,"update"),true);assert.equal(nativeActionSupported(dnf,"install"),false);assert.equal(identityFromRow("dnf",{id:"curl",scope:"system",source:"rpm"}),undefined);const pacman=identityFromRow("pacman",{id:"curl",scope:"system",source:"pacman"})!;assert.equal(nativeActionSupported(pacman,"update"),false);assert.equal(nativeActionSupported(pacman,"uninstall"),true);const scoop=identityFromRow("scoop",{id:"curl",scope:"user",source:"main"})!;assert.equal(nativeActionSupported(scoop,"install"),true);assert.equal(nativeActionSupported({...scoop,scope:"machine"},"install"),false);});
+test("RPM and native removal capabilities are scoped",()=>{const dnf=identityFromRow("dnf",{id:"curl.x86_64",scope:"system",source:"rpm"})!;assert.equal(nativeActionSupported(dnf,"update"),true);assert.equal(nativeActionSupported(dnf,"install"),true);assert.equal(identityFromRow("dnf",{id:"curl",scope:"system",source:"rpm"}),undefined);const pacman=identityFromRow("pacman",{id:"curl",scope:"system",source:"pacman"})!;assert.equal(nativeActionSupported(pacman,"update"),false);assert.equal(nativeActionSupported(pacman,"uninstall"),true);const scoop=identityFromRow("scoop",{id:"curl",scope:"user",source:"main"})!;assert.equal(nativeActionSupported(scoop,"install"),true);assert.equal(nativeActionSupported({...scoop,scope:"machine"},"install"),true);});
 
 test("native identities reject paths, remote URLs and incomplete qualified names",()=>{
 assert.equal(packageIdentity({manager:"winget",id:"Vendor:App",source:"winget",scope:"user"}),undefined);
@@ -116,5 +116,13 @@ test("native import previews exclude conflicting ownership and keep independent 
 test("native bulk and pseudo selectors remain read-only",()=>{
  for(const [manager,source,scope,ids] of [["macports","macports","prefix",["all","CURRENT","installed","outdated","leaves","and","macports"]],["chocolatey","local","prefix",["all","ALL","chocolatey"]]] as const){
   for(const id of ids){const identity=packageIdentity({manager,id,source,scope})!;assert.ok(identity);assert.equal(nativeActionSupported(identity,"update"),false);assert.equal(nativeActionSupported(identity,"uninstall"),false);}
+ }
+});
+
+test("Chocolatey file-like names cannot become mutation targets",()=>{
+ for(const id of ["packages.config","foo.NUPKG","foo.nuspec"]){
+  const p=packageIdentity({manager:"chocolatey",id,source:"local",scope:"prefix"})!;
+  assert.ok(p);
+  for(const kind of ["install","update","uninstall"] as const)assert.equal(nativeActionSupported(p,kind),false);
  }
 });

@@ -165,6 +165,91 @@ fn apt_removal_rejects_protected_held_ambiguous_and_stale_packages(){
     ]{assert!(exact_apt_removal_metadata(row,"curl:amd64","8.1").is_err(),"{row:?}");}
     assert!(exact_apt_removal_metadata(&format!("{valid}{valid}"),"curl:amd64","8.1").is_err());
 }
+fn strict_macports_version(value:&str)->Option<&str>{
+    if value.is_empty()||value.len()>256||!value.as_bytes()[0].is_ascii_alphanumeric()||
+        !value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b)){return None;}
+    let base=value.split('+').next()?;
+    let (version,revision)=base.rsplit_once('_')?;
+    if version.is_empty()||revision.is_empty()||!revision.bytes().all(|b|b.is_ascii_digit()){return None;}
+    Some(base)
+}
+pub(super) fn macports_base(value:&str)->Option<&str>{strict_macports_version(value)}
+fn macports_exact_installed(output:&str,id:&str)->Result<Vec<(String,bool)>,String>{
+    let mut rows=Vec::new();
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        if matches!(line.trim(),"The following ports are currently installed:"|"No ports are installed."|"None of the specified ports are installed."){continue;}
+        let fields:Vec<_>=line.split_whitespace().collect();
+        if !(fields.len()==2||fields.len()==3&&fields[2]=="(active)")||fields[0]!=id{return Err("Unexpected exact MacPorts inventory.".into());}
+        let version=fields[1].strip_prefix('@').filter(|v|strict_macports_version(v).is_some()).ok_or("Invalid MacPorts installed version.")?;
+        rows.push((version.to_owned(),fields.len()==3));
+        if rows.len()>100{return Err("Too many installed versions of this port.".into());}
+    }
+    Ok(rows)
+}
+pub(super) fn verify_macports_installed(executable:&Path,id:&str,expected:Option<&str>,remove:bool)->Result<(),String>{
+    let output=run(executable,&["-q".into(),"installed".into(),id.into()],Instant::now()+TIMEOUT,false,None)?;
+    let rows=macports_exact_installed(&output,id)?;
+    let active:Vec<_>=rows.iter().filter(|(_,active)|*active).collect();
+    let matches=match expected{None=>rows.is_empty(),Some(version)=>active.len()==1&&active[0].0==version&&(!remove||rows.len()==1)};
+    if !matches{return Err("MacPorts installed versions are ambiguous, inactive-only, or changed. Review them in the native manager.".into());}
+    Ok(())
+}
+pub(super) fn macports_candidate(executable:&Path,id:&str)->Result<String,String>{
+    let read=|field:&str|run(executable,&["-q".into(),"info".into(),"--index".into(),field.into(),id.into()],Instant::now()+TIMEOUT,false,None);
+    if read("--name")?.trim()!=id{return Err("MacPorts did not confirm the exact catalog port.".into());}
+    let version=read("--version")?;
+    let revision=read("--revision")?;
+    let candidate=format!("{}_{}",version.trim(),revision.trim());
+    if strict_macports_version(&candidate)!=Some(candidate.as_str()){return Err("Invalid MacPorts catalog version or revision.".into());}
+    Ok(candidate)
+}
+fn exact_chocolatey_candidate(output:&str,id:&str,version:&str)->Result<(),String>{
+    let plan=Plan{executable:"choco.exe",args:vec![],output:Output::Pipe,source:Some("local"),scope:Some("prefix")};
+    let rows=parse(output,&plan);
+    if rows.len()!=1||output.lines().filter(|l|!l.trim().is_empty()).count()!=1||
+        !rows[0].id.eq_ignore_ascii_case(id)||rows[0].version.as_deref()!=Some(version){return Err("Chocolatey did not confirm the exact community package and version.".into());}
+    Ok(())
+}
+pub(super) fn verify_chocolatey_candidate(executable:&Path,id:&str,version:&str)->Result<(),String>{
+    let output=run(executable,&["search".into(),id.into(),"--exact".into(),"--all-versions".into(),"--version".into(),version.into(),"--source".into(),"https://community.chocolatey.org/api/v2/".into(),"--limit-output".into(),"--no-progress".into()],Instant::now()+TIMEOUT,false,None)?;
+    exact_chocolatey_candidate(&output,id,version)
+}
+fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String>{
+    let mut repository=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split('\t').collect();
+        if fields.len()!=3||fields[0]!=id{return Err("Unexpected RPM candidate identity.".into());}
+        let found=if fields[1].contains(':'){fields[1].to_owned()}else{format!("0:{}",fields[1])};
+        let repo=fields[2];
+        if found!=version||repo.is_empty()||!repo.as_bytes()[0].is_ascii_alphanumeric()||!repo.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||repo.len()>128{return Err("Invalid RPM version or repository metadata.".into());}
+        if repository.replace(repo.to_owned()).is_some(){return Err("RPM candidate repository is ambiguous.".into());}
+    }
+    repository.ok_or("Exact RPM candidate not found in an enabled cached repository.".into())
+}
+pub(super) fn verify_rpm_candidate(executable:&Path,id:&str,version:&str)->Result<String,String>{
+    let (name,arch)=id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
+    let format=if executable.file_name().and_then(|n|n.to_str())==Some("dnf5"){"%{name}.%{arch}\\t%{evr}\\t%{repoid}\\n"}else{"%{name}.%{arch}\\t%{evr}\\t%{repoid}"};
+    // An exact NEVRA and source are required; do not resolve a generic provide.
+    let spec=format!("{name}-{version}.{arch}");
+    let output=run(executable,&["--cacheonly".into(),"repoquery".into(),"--available".into(),"--queryformat".into(),format.into(),spec],Instant::now()+TIMEOUT,false,None)?;
+    unique_rpm_repository(&output,id,version)
+}
+#[cfg(test)]
+#[test]
+fn legacy_candidate_checks_require_exact_unambiguous_metadata(){
+    assert_eq!(macports_base("2.0_1+ssl"),Some("2.0_1"));
+    assert_eq!(macports_base("2.0"),None);
+    assert_eq!(macports_exact_installed("foo @1.0_0+ssl (active)\nfoo @0.9_0\n","foo").unwrap(),vec![("1.0_0+ssl".into(),true),("0.9_0".into(),false)]);
+    assert!(macports_exact_installed("other @1.0_0 (active)","foo").is_err());
+    assert!(macports_exact_installed("foo @broken (active)","foo").is_err());
+    assert!(exact_chocolatey_candidate("Git|2.0\n","git","2.0").is_ok());
+    assert!(exact_chocolatey_candidate("Git|2.0\nGit|2.0\n","git","2.0").is_err());
+    assert!(exact_chocolatey_candidate("Git|2.1","git","2.0").is_err());
+    assert_eq!(unique_rpm_repository("curl.x86_64\t2.0-1\tupdates\n","curl.x86_64","0:2.0-1").unwrap(),"updates");
+    assert!(unique_rpm_repository("curl.x86_64\t2.0-1\tupdates\ncurl.x86_64\t2.0-1\tother","curl.x86_64","0:2.0-1").is_err());
+    assert!(unique_rpm_repository("curl.i686\t2.0-1\tupdates","curl.x86_64","0:2.0-1").is_err());
+    assert!(unique_rpm_repository("curl.x86_64\t2.0-1\t*","curl.x86_64","0:2.0-1").is_err());
+}
 pub(super) fn verify_flatpak_reference(executable:&Path,scope:&str,remote:&str,reference:&str)->Result<(),String>{
     let scope=match scope{"user"=>"--user","system"=>"--system",_=>return Err("Unsupported Flatpak scope.".into())};
     let output=run(executable,&["remote-info".into(),scope.into(),"--show-ref".into(),remote.into(),reference.into()],Instant::now()+TIMEOUT,false,None)?;

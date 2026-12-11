@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n.ts";
   import type { TrackedSource } from "./catalog.ts";
-  import {nativeOptionSupported,nativeArchitectures,nativeUpdateAllowed,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
+  import {nativeOptionSupported,nativeArchitectures,nativeInitialVersionRequired,nativeUpdateAllowed,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
   import {skippedReleaseIdentities} from "./versionComparison.ts";
   import {reviewNativeAction} from "./nativeActionReview.ts";
   import {lifecycleAllowed} from "./trackedAuthority.ts";
@@ -41,7 +41,7 @@
         <label class="checkbox"><input type="checkbox" checked={source.nativeOptions?.interactive===true} disabled={optionsDisabled} onchange={event=>onOptions({...source.nativeOptions,interactive:event.currentTarget.checked})}/>{t("nativeManagers.interactive")}</label>
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"installVersion")}
-        <label>{t("nativeManagers.installVersion")}<input type="text" maxlength="256" disabled={optionsDisabled} value={source.nativeOptions?.installVersion??""} onchange={event=>onOptions({...source.nativeOptions,installVersion:event.currentTarget.value.trim()||undefined})}/></label>
+        <label>{t(nativeInitialVersionRequired(identity)?"nativeManagers.requiredInstallVersion":"nativeManagers.installVersion")}<input type="text" maxlength="256" disabled={optionsDisabled} value={source.nativeOptions?.installVersion??""} onchange={event=>onOptions({...source.nativeOptions,installVersion:event.currentTarget.value.trim()||undefined})}/></label>
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"installLocation")}
         <label>{t("nativeManagers.installLocation")}<input type="text" maxlength="240" placeholder="C:\Apps\Example" disabled={optionsDisabled} value={source.nativeOptions?.installLocation??""} onchange={event=>onOptions({...source.nativeOptions,installLocation:event.currentTarget.value.trim()||undefined})}/></label>

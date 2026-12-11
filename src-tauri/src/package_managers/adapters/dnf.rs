@@ -19,13 +19,13 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
     let mut out:Vec<String>=Vec::new();
     let mut push=|arg:&str|out.push(arg.into());
     match id.manager.as_str(){
-        "dnf" if id.source=="rpm"&&id.scope=="system"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Update=>{
+        "dnf" if id.source=="rpm"&&id.scope=="system"&&id.variant.is_none()&&!id.id.contains('/')&&matches!(request.kind,Kind::Install|Kind::Update)=>{
             let (name,arch)=id.id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
             if name.is_empty()||arch.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))||!arch.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("Invalid RPM identity.".into());}
-            let target=request.target.as_deref().ok_or("Missing approved RPM version.")?;
+            let target=if request.kind==Kind::Install{request.options.as_ref().and_then(|v|v.install_version.as_deref())}else{request.target.as_deref()}.ok_or("Missing approved RPM version.")?;
             let (epoch,evr)=target.split_once(':').ok_or("RPM version requires epoch.")?;
             if epoch.is_empty()||!epoch.bytes().all(|b|b.is_ascii_digit())||!evr.contains('-')||evr.contains(':'){return Err("Invalid exact RPM version.".into());}
-            push("--assumeyes");push("upgrade");push(&format!("{name}-{target}.{arch}"));
+            push("--assumeyes");push(if request.kind==Kind::Install{"install"}else{"upgrade"});push(&format!("{name}-{target}.{arch}"));
         },
         _=>return Err("This package scope or operation is not supported by the adapter.".into()),
     }

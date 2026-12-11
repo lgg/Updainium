@@ -19,7 +19,10 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
     let mut out:Vec<String>=Vec::new();
     let mut push=|arg:&str|out.push(arg.into());
     match id.manager.as_str(){
-        "macports" if id.source=="macports"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')&&request.kind==Kind::Update=>{push("upgrade");push(&id.id);},
+        "macports" if id.source=="macports"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')=>{
+            push("-N");push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push(&id.id);
+            if request.kind==Kind::Uninstall{push(&format!("@{}",request.expected_installed.as_deref().ok_or("Missing reviewed MacPorts version.")?));}
+        },
         _=>return Err("This package scope or operation is not supported by the adapter.".into()),
     }
     Ok(out)

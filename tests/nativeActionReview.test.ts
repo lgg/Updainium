@@ -68,3 +68,18 @@ test("APT removal needs complete exact installed evidence",()=>{
  assert.equal(reviewNativeAction(apt,{...state,installedComplete:false},"uninstall"),undefined);
  assert.equal(reviewNativeAction(apt,{...state,installed:null},"uninstall"),undefined);
 });
+
+test("Chocolatey and RPM initial installs require reviewed exact versions",()=>{
+ for(const identity of [{manager:"chocolatey",id:"git",source:"local",scope:"prefix"},{manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"}] as const){
+  const app:TrackedSource={...source,packageIdentity:identity};
+  const absent={...state,installed:null};
+  assert.equal(reviewNativeAction(app,absent,"install"),undefined);
+  assert.ok(reviewNativeAction({...app,nativeOptions:{installVersion:"0:2.0-1"}},absent,"install"));
+ }
+});
+test("system Flatpak and global Scoop preserve reviewed scope",()=>{
+ for(const identity of [{manager:"flatpak",id:"org.example.App",source:"flathub",scope:"system",variant:"x86_64/stable"},{manager:"scoop",id:"git",source:"main",scope:"machine"}] as const){
+  const app:TrackedSource={...source,packageIdentity:identity};
+  assert.equal(reviewNativeAction(app,state,"update")?.identity.scope,identity.scope);
+ }
+});

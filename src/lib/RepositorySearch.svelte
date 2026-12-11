@@ -80,7 +80,7 @@
   function candidates(source:string,row:NativePackage):PackageIdentity[]{
     if(!managerEnabled(getSettings().plugins.nativeManagers,source))return [];
     if(row.scope){const id=identityFromRow(source,row);return id?[id]:[];}
-    if(source==="scoop") {const id=identityFromRow(source,{...row,scope:"user"});return id&&nativeActionSupported(id,"install")?[id]:[];}
+    if(source==="scoop")return ["user","machine"].flatMap(scope=>{const id=identityFromRow(source,{...row,scope});return id&&nativeActionSupported(id,"install")?[id]:[];});
     if(source==="winget"||source==="msstore")return ["user","machine"].flatMap(scope=>{const id=identityFromRow(source,{...row,scope});return id?[id]:[];});
     return [];
   }

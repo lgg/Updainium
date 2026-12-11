@@ -117,6 +117,11 @@
           "install",
           "update",
           "uninstall"
+        ],
+        "machine": [
+          "install",
+          "update",
+          "uninstall"
         ]
       },
       "options": [],
@@ -157,11 +162,14 @@
       ],
       "operations": {
         "prefix": [
+          "install",
           "update",
           "uninstall"
         ]
       },
-      "options": [],
+      "options": [
+        "installVersion"
+      ],
       "queries": [
         "version",
         "installed",
@@ -246,7 +254,9 @@
       ],
       "operations": {
         "prefix": [
-          "update"
+          "install",
+          "update",
+          "uninstall"
         ]
       },
       "options": [],
@@ -287,7 +297,9 @@
         "migrationBinding": null
       },
       "exactQuery": false,
-      "versionArguments": []
+      "versionArguments": [
+        "uninstallInstalled"
+      ]
     },
     "flatpak": {
       "platform": "linux",
@@ -301,6 +313,11 @@
       "sources": [],
       "operations": {
         "user": [
+          "install",
+          "update",
+          "uninstall"
+        ],
+        "system": [
           "install",
           "update",
           "uninstall"
@@ -432,10 +449,13 @@
       ],
       "operations": {
         "system": [
+          "install",
           "update"
         ]
       },
-      "options": [],
+      "options": [
+        "installVersion"
+      ],
       "queries": [
         "version",
         "installed",

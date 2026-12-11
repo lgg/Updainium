@@ -1153,7 +1153,7 @@
     "skip": "Skip reported version",
     "unskip": "Reconsider skipped version {version}",
     "architecture": "WinGet installer architecture",
-    "installVersion": "Exact version for initial installation (required by APT; optional where supported)",
+    "installVersion": "Exact version for initial installation (optional)",
     "installLocation": "Requested installer location (optional; installer may ignore it)",
     "channel": "Snap channel (track/risk)",
     "invalidOptions": "Invalid native installer options. Enter a supported version, channel or local directory.",
@@ -1175,7 +1175,10 @@
     "recoveryDetail": "The previous {manager} operation for {package} did not finish with a durable verified result. Check the native manager before starting another installation.",
     "recoveryAcknowledge": "Confirm installer stopped",
     "recoveryConfirm": "Confirm that the {manager} process and its installer for {package} are no longer running. This removes the recovery interlock only. It does not mark the operation as successful. Refresh inventory before trying again.",
-    "recoveryAcknowledged": "Recovery acknowledged. Refresh the package inventory before another operation."
+    "recoveryAcknowledged": "Recovery acknowledged. Refresh the package inventory before another operation.",
+    "requiredInstallVersion": "Exact version for initial installation (required)",
+    "chocolateyInstallReview": "Install this exact version from the Chocolatey community repository. The local package ID does not assert the original repository of an existing installation.",
+    "rpmInstallReview": "The exact RPM version and architecture must be present in one unambiguous enabled repository. The native manager still controls dependencies."
   },
   "gistSync": {
     "title": "Automatic Gist backup",
