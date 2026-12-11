@@ -1,3 +1,13 @@
+# Runner policy — owner restriction (2026-12-11)
+
+**Self-hosted runners only.** GitHub Actions may orchestrate jobs on the approved dedicated Windows x64 runner; do not use GitHub-hosted compute, including auxiliary verification, publication or reporting jobs. No automatic full matrix, release or translation workflows. Linux and macOS runner labels in the paused workflows are reserved placeholders, not approved or verified runner registrations. Do not start their jobs until the owner configures and approves those runners. Do not install system tools on the existing Windows runner. Finish code first; request Windows CI only once at the end. GitHub Releases remains the public distribution channel.
+
+The previous hosted release-candidate run 48784292531 is not authorization to publish or merge. Its source is superseded and Windows and Linux verification failed. The release-candidate and other non-Windows workflows are paused with job-level guards. Only explicitly requested portable CI on the integration branch remains enabled. Before the next release, redesign the release gate and publication path to use exclusively approved self-hosted execution and exact verified binaries.
+
+---
+
+## Historical procedure (paused; not current authorization)
+
 # Release procedure
 
 Keep the versions in package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock and src-tauri/tauri.conf.json consistent. Use a reviewed, exact source commit.
