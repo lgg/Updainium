@@ -327,11 +327,20 @@ fn leftover_inventory(app:&tauri::AppHandle,id:&str,url:&str,directory:&str)->Re
     if row["portableDirectory"].as_str()!=Some(directory)||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){return Err("Exact managed source is unavailable.".into());}
     let mut result=LeftoverInventory{rows:vec![],complete:true,errors:vec![]};
     let paths=crate::storage::uninstalled_paths(directory,url,id)?;
-    let candidates=match crate::portable::retired_candidates(directory,url){
-        Ok(rows)=>rows,
-        Err(e)=>{result.complete=false;result.errors.push(e);vec![]}
-    };
-    let mut candidates=candidates.into_iter().map(|c|(c.path.clone(),c)).collect::<std::collections::HashMap<_,_>>();
+    let authorized=crate::tracked_authority::allowed(&row);
+    let candidates=if authorized{
+        match crate::portable::retired_candidates(directory,url){
+            Ok(rows)=>rows,
+            Err(e)=>{result.complete=false;result.errors.push(e);vec![]}
+        }
+    }else{vec![]};
+    let mut reviewed=std::collections::HashMap::new();
+    for candidate in candidates{
+        if reviewed.insert(candidate.path.clone(),candidate).is_some(){
+            return Err("Ambiguous retired package inventory; no cleanup authorized.".into());
+        }
+    }
+    let mut candidates=reviewed;
     for path in paths{
         if let Some(c)=candidates.remove(&path){
             result.rows.push(LeftoverRow{path:path_text(&path)?,kind:"managed-retired-package".into(),bytes:Some(c.bytes),location:Some(format!("retired:{}",c.id)),revision:Some(c.revision),reason:None});
@@ -341,12 +350,12 @@ fn leftover_inventory(app:&tauri::AppHandle,id:&str,url:&str,directory:&str)->Re
     }
     for location in shortcut_locations(){
         match status(app,id,url,&location.id){
-            Ok(found) if found.state=="owned"&&found.reason.is_none()=>{
+            Ok(found) if authorized&&found.state=="owned"&&found.reason.is_none()=>{
                 let size=fs::symlink_metadata(&found.path).map_err(|e|e.to_string())?.len();
                 result.rows.push(LeftoverRow{path:found.path,kind:"managed-shortcut".into(),bytes:Some(size),location:Some(location.id),revision:found.revision,reason:None});
             },
             Ok(found) if found.state=="conflict"||found.state=="owned"=>{
-                result.rows.push(LeftoverRow{path:found.path,kind:"unverified-shortcut".into(),bytes:None,location:None,revision:None,reason:found.reason});
+                result.rows.push(LeftoverRow{path:found.path,kind:"unverified-shortcut".into(),bytes:None,location:None,revision:None,reason:found.reason.or_else(||(!authorized).then(||"Current update authority does not permit cleanup.".into()))});
             },
             Ok(_)=>{},
             Err(e)=>{result.complete=false;result.errors.push(format!("{}: {e}",location.label));}
@@ -359,7 +368,12 @@ fn selected_rows<'a>(inventory:&'a LeftoverInventory,selection:&[LeftoverSelecti
     let mut seen=std::collections::HashSet::new();
     selection.iter().map(|s|{
         if !seen.insert(s.location.as_str())||s.revision.len()!=64||!s.revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid or duplicate cleanup selection.".into());}
-        inventory.rows.iter().find(|row|matches!(row.kind.as_str(),"managed-shortcut"|"managed-retired-package")&&row.location.as_deref()==Some(s.location.as_str())&&row.revision.as_deref()==Some(s.revision.as_str())&&row.reason.is_none()).ok_or_else(||"Selected leftover changed; refresh the inventory.".into())
+        let mut matched=inventory.rows.iter().filter(|row|row.location.as_deref()==Some(s.location.as_str()));
+        let row=matched.next().ok_or("Selected leftover changed; refresh the inventory.")?;
+        if matched.next().is_some()||!matches!(row.kind.as_str(),"managed-shortcut"|"managed-retired-package")||row.revision.as_deref()!=Some(s.revision.as_str())||row.reason.is_some(){
+            return Err("Selected leftover changed or is ambiguous; refresh the inventory.".into());
+        }
+        Ok(row)
     }).collect()
 }
 #[tauri::command]
@@ -462,7 +476,10 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn stable_id_not_package_path_selects_action(){let row=serde_json::json!({"portableDirectory":"C:\\Old","repo":"Owner/App"});let uri=action(&row,"app-id").unwrap();assert_eq!(uri,"updainium://action/launch?id=app-id");assert_eq!(uri,action(&serde_json::json!({"portableDirectory":"D:\\New"}),"app-id").unwrap());assert_eq!(action(&serde_json::json!({"trackingOnly":true,"appIdentifier":"abc"}),"app-id").unwrap(),"updainium://action/review?id=app-id");}}
 
-#[cfg(test)]mod leftover_tests{use super::*;#[test]fn cleanup_selection_rejects_protected_or_stale_rows(){let revision="a".repeat(64);let rows=vec![LeftoverRow{path:"owned".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some(revision.clone()),reason:None},LeftoverRow{path:"user data".into(),kind:"protected-data".into(),bytes:None,location:None,revision:None,reason:None}];let mut inv=LeftoverInventory{rows,complete:true,errors:vec![]};let select=|location:&str,revision:&str|LeftoverSelection{location:location.into(),revision:revision.into()};assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_ok());assert!(selected_rows(&inv,&[select("protected",&revision)]).is_err());assert!(selected_rows(&inv,&[select("desktop",&"b".repeat(64))]).is_err());assert!(selected_rows(&inv,&[select("desktop",&revision),select("desktop",&revision)]).is_err());inv.complete=false;assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());}}
+#[cfg(test)]mod leftover_tests{use super::*;#[test]fn cleanup_selection_rejects_protected_or_stale_rows(){let revision="a".repeat(64);let rows=vec![LeftoverRow{path:"owned".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some(revision.clone()),reason:None},LeftoverRow{path:"user data".into(),kind:"protected-data".into(),bytes:None,location:None,revision:None,reason:None}];let mut inv=LeftoverInventory{rows,complete:true,errors:vec![]};let select=|location:&str,revision:&str|LeftoverSelection{location:location.into(),revision:revision.into()};assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_ok());assert!(selected_rows(&inv,&[select("protected",&revision)]).is_err());assert!(selected_rows(&inv,&[select("desktop",&"b".repeat(64))]).is_err());assert!(selected_rows(&inv,&[select("desktop",&revision),select("desktop",&revision)]).is_err());inv.complete=false;assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());inv.complete=true;
+    inv.rows.push(LeftoverRow{path:"second".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some("b".repeat(64)),reason:None});
+    assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());
+}}
 
 fn startup_binding(row:&Value)->Result<&str,String>{
     crate::tracked_authority::require(row)?;
