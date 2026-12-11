@@ -300,8 +300,9 @@ mod tests{
                     let mut identity=identity.clone();identity.scope=scope.clone();
                     let expected=descriptor.operations.get(scope).is_some_and(|ops|ops.iter().any(|op|op==kind.name()));
                     let rpm=identity.manager=="dnf";
+                    let macports=identity.manager=="macports";
                     let options=if matches!(identity.manager.as_str(),"apt"|"chocolatey"|"dnf")&&kind==Kind::Install{Some(NativeOptions{install_version:Some(if rpm{"0:2.0-1"}else{"1:2.0-1"}.into()),..Default::default()})}else{None};
-                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else{"2.0"}.into())}else{None},options};
+                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else if macports{"1.0_0"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else if macports{"2.0_0"}else{"2.0"}.into())}else{None},options};
                     let result=args(&request);
                     assert_eq!(result.is_ok(),expected,"{}/{}/{}: {:?}",request.identity.manager,scope,kind.name(),result);
                     if let Ok(argv)=result{assert!(!argv.is_empty());assert!(!argv.iter().any(|arg|matches!(arg.as_str(),"--force"|"--nodeps"|"--allow-unauthenticated"|"--allow-downgrades")));}

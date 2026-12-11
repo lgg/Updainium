@@ -21,7 +21,10 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
     match id.manager.as_str(){
         "macports" if id.source=="macports"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')=>{
             push("-N");push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push(&id.id);
-            if request.kind==Kind::Uninstall{push(&format!("@{}",request.expected_installed.as_deref().ok_or("Missing reviewed MacPorts version.")?));}
+            if request.kind==Kind::Uninstall{
+                let version=request.expected_installed.as_deref().filter(|v|super::super::query::macports_base(v).is_some()).ok_or("Missing exact MacPorts version and revision.")?;
+                push(&format!("@{version}"));
+            }
         },
         _=>return Err("This package scope or operation is not supported by the adapter.".into()),
     }

@@ -168,7 +168,9 @@ fn apt_removal_rejects_protected_held_ambiguous_and_stale_packages(){
 fn strict_macports_version(value:&str)->Option<&str>{
     if value.is_empty()||value.len()>256||!value.as_bytes()[0].is_ascii_alphanumeric()||
         !value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-+".contains(&b)){return None;}
-    let base=value.split('+').next()?;
+    let mut parts=value.split('+');
+    let base=parts.next()?;
+    if parts.any(|part|part.is_empty()){return None;}
     let (version,revision)=base.rsplit_once('_')?;
     if version.is_empty()||revision.is_empty()||!revision.bytes().all(|b|b.is_ascii_digit()){return None;}
     Some(base)
@@ -211,7 +213,7 @@ fn exact_chocolatey_candidate(output:&str,id:&str,version:&str)->Result<(),Strin
     Ok(())
 }
 pub(super) fn verify_chocolatey_candidate(executable:&Path,id:&str,version:&str)->Result<(),String>{
-    let output=run(executable,&["search".into(),id.into(),"--exact".into(),"--all-versions".into(),"--version".into(),version.into(),"--source".into(),"https://community.chocolatey.org/api/v2/".into(),"--limit-output".into(),"--no-progress".into()],Instant::now()+TIMEOUT,false,None)?;
+    let output=run(executable,&["search".into(),id.into(),"--exact".into(),"--version".into(),version.into(),"--source".into(),"https://community.chocolatey.org/api/v2/".into(),"--limit-output".into(),"--no-progress".into()],Instant::now()+TIMEOUT,false,None)?;
     exact_chocolatey_candidate(&output,id,version)
 }
 fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String>{
@@ -228,7 +230,7 @@ fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String
 }
 pub(super) fn verify_rpm_candidate(executable:&Path,id:&str,version:&str)->Result<String,String>{
     let (name,arch)=id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
-    let format=if executable.file_name().and_then(|n|n.to_str())==Some("dnf5"){"%{name}.%{arch}\\t%{evr}\\t%{repoid}\\n"}else{"%{name}.%{arch}\\t%{evr}\\t%{repoid}"};
+    let format=if executable.file_name().and_then(|n|n.to_str())==Some("dnf5"){"%{name}.%{arch}\t%{evr}\t%{repoid}\n"}else{"%{name}.%{arch}\t%{evr}\t%{repoid}"};
     // An exact NEVRA and source are required; do not resolve a generic provide.
     let spec=format!("{name}-{version}.{arch}");
     let output=run(executable,&["--cacheonly".into(),"repoquery".into(),"--available".into(),"--queryformat".into(),format.into(),spec],Instant::now()+TIMEOUT,false,None)?;

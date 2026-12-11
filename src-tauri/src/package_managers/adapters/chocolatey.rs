@@ -25,7 +25,7 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
     match id.manager.as_str(){
         "chocolatey" if id.source=="local"&&id.scope=="prefix"&&id.variant.is_none()&&!id.id.contains('/')&&!id.id.eq_ignore_ascii_case("chocolatey")=>{
             let lower=id.id.to_ascii_lowercase();
-            if [".config",".nupkg",".nuspec"].iter().any(|suffix|lower.ends_with(suffix)){return Err("Chocolatey file-like IDs cannot be mutation targets.".into());}
+            if [".config",".nupkg",".nuspec"].iter().any(|suffix|lower.ends_with(*suffix)){return Err("Chocolatey file-like IDs cannot be mutation targets.".into());}
             push(match request.kind{Kind::Install=>"install",Kind::Update=>"upgrade",Kind::Uninstall=>"uninstall"});push(&id.id);push("--version");
             push(match request.kind{Kind::Install=>request.options.as_ref().and_then(|v|v.install_version.as_deref()),Kind::Update=>request.target.as_deref(),Kind::Uninstall=>request.expected_installed.as_deref()}.ok_or("Missing approved version.")?);
             if request.kind==Kind::Install{push("--source");push(COMMUNITY);}

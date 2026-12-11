@@ -88,6 +88,9 @@ export function nativeReviewedVersionValid(identity:PackageIdentity,kind:NativeA
   const args=managerContract(identity.manager).versionArguments;
   const commandArgument=kind==="update"&&field==="target"&&args.includes("updateTarget")||
     kind==="uninstall"&&field==="installed"&&args.includes("uninstallInstalled");
+  if(identity.manager==="macports"&&kind==="uninstall"&&field==="installed"){
+    return nativeOperationVersionValid(value,true)&&/^[A-Za-z0-9][A-Za-z0-9._-]*_[0-9]+(?:\+[A-Za-z0-9._-]+)*$/.test(value);
+  }
   return nativeOperationVersionValid(value,commandArgument);
 }
 export const snapChannelValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9.-]*\/(stable|candidate|beta|edge)$/.test(value);
