@@ -18,7 +18,7 @@
    if(disabled||busy||!chosen.length)return;
    const rows=[...chosen],key=binding(),args=argumentsForSource();
    busy=true;error="";
-   try{if(!await confirm(t("leftovers.confirm",{paths:rows.map(r=>r.path).join("\n")}),{title:t("leftovers.title")}))return;if(key!==binding()||disabled){result=null;selected=[];return;}const response=await withOperation(()=>{if(key!==binding())throw Error(t("relocation.changed"));return invoke<Inventory>("leftover_remove",{...args,selection:rows.map(row=>({location:row.location,revision:row.revision}))});});if(key===binding()){result=response;inspected=key;}else result=null;selected=[];}
+   try{if(!await confirm(t("leftovers.confirm",{paths:rows.map(r=>r.path).join("\n")}),{title:t("leftovers.title")}))return;if(key!==binding()||disabled){result=null;selected=[];return;}const response=await withOperation(()=>{if(key!==binding()||disabled)throw Error(t("relocation.changed"));return invoke<Inventory>("leftover_remove",{...args,selection:rows.map(row=>({location:row.location,revision:row.revision}))});});if(key===binding()){result=response;inspected=key;}else result=null;selected=[];}
    catch(e){error=String(e);result=null;selected=[];}finally{busy=false;}
  }
 </script>

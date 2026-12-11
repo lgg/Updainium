@@ -28,3 +28,17 @@ test("cache filtering and pagination preserve reviewed selection across pages",(
  assert.throws(()=>reviewedCacheSelection({...preview,complete:false},["asset-1"]));
  assert.throws(()=>reviewedCacheSelection({...preview,entries:[...entries,entries[1]]},["asset-1"]));
 });
+
+test("rollback-only measurements remain visible and invalid sizes cannot poison other totals",()=>{
+ const r=storageTotals([{sourceId:"a",name:"Rollback",volume:"C:",rollback:{bytes:20,files:1,complete:true}},{sourceId:"b",name:"Bad",volume:"C:",nativeEstimatedBytes:-1},{sourceId:"c",name:"Mixed",volume:"C:",managed:{bytes:40,files:1,complete:true},rollback:{bytes:NaN,files:1,complete:false}}]);
+ assert.equal(r.unknown,1);assert.deepEqual(r.volumes,[{volume:"C:",managed:40,rollback:20,nativeMeasured:0,nativeEstimated:0,partial:true}]);
+ assert.equal(storageBytes(cacheTotalBytes({completedBytes:-1,resumableBytes:0,interruptedBytes:0,metadataBytes:0,unknownBytes:0})),"—");
+});
+test("invalid cache review metadata and pagination are bounded",()=>{
+ const candidate={fileName:"asset-1",bytes:1,revision:"a".repeat(64)};
+ const preview={entries:[candidate],complete:true};
+ for(const entry of [{...candidate,bytes:-1},{...candidate,bytes:NaN},{...candidate,revision:"invalid"},{...candidate,fileName:"../asset"}])assert.throws(()=>reviewedCacheSelection({...preview,entries:[entry]},[entry.fileName]));
+ assert.throws(()=>reviewedCacheSelection({...preview,entries:[candidate,{...candidate,fileName:"ASSET-1"}]},["asset-1","ASSET-1"]));
+ assert.equal(cachePage([candidate],"",Infinity,0).current,1);
+ assert.equal(cachePage([candidate],"",1,0).entries.length,1);
+});

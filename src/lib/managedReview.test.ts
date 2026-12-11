@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {managedReviewKey} from "./managedReview.ts";
+import {managedReviewKey,reviewedLeftovers} from "./managedReview.ts";
 import {releaseReviewKey,verifiedImportFormat} from "./portableAdoption.ts";
 const source={id:"app",url:"https://github.com/a/b",trackingOnly:true,version:"1",assetName:"app.zip",assetUrl:"https://example.test/app.zip",downloadPath:"/cache/app.zip",sha256:"a".repeat(64),hashVerified:true,releaseCheckSucceeded:true};
 test("changing update authority invalidates pending managed or release reviews",()=>{
@@ -11,4 +11,15 @@ test("changing update authority invalidates pending managed or release reviews",
  for(const updateAuthority of ["vendor","unknown","store","launcher","os","manual","manager","updainium"]){
   assert.equal(verifiedImportFormat({...source,updateAuthority},"windows"),null);
  }
+});
+
+test("leftover confirmation freezes the exact reviewed row and rejects ambiguity",()=>{
+ const row={path:"C:/Apps/old",kind:"managed-retired-package",location:"old",revision:"a".repeat(64)};
+ const result=reviewedLeftovers([row],["old"],true);
+ assert.equal(result.length,1);
+ row.revision="b".repeat(64);
+ assert.equal(result[0].revision,"a".repeat(64));
+ assert.deepEqual(reviewedLeftovers([row,row],["old"],true),[]);
+ assert.deepEqual(reviewedLeftovers([row],["old"],false),[]);
+ assert.deepEqual(reviewedLeftovers([{...row,reason:"Protected"}],["old"],true),[]);
 });
