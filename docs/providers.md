@@ -149,8 +149,12 @@ A manifest-based plugin resides in its own folder inside `plugins/` (for example
 
 - `id` (required, string): Unique identifier for the plugin.
 - `version` (optional, string): Plugin version.
-- `engines.updainium` (optional, string): Semver requirement for Updainium (such
-  as `^1.4` or `>=1.4`). Plugins requiring an incompatible version are skipped.
+- `engines.updainium` (optional, string): a single SemVer comparator
+  (`=`, `<`, `<=`, `>`, `>=`, `^`, `~` or `*`), such as `^1.4` or `>=1.4`.
+  Partial numeric versions follow the corresponding prefix/range semantics.
+  Compound expressions, malformed versions and incompatible versions are
+  rejected rather than approximated. Prerelease applications require an
+  explicit prerelease requirement with the same numeric core.
 - `main` (optional, string): Entry JavaScript file relative to the plugin folder
   (defaults to `index.js`).
 - `contributes.providers` (optional, array): Array of relative JavaScript file

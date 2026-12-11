@@ -2,7 +2,8 @@ import { BaseDirectory } from "@tauri-apps/api/path";
 import { getVersion } from "@tauri-apps/api/app";
 import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { registerCommand, type Command } from "./commands";
-import { pluginRelativePath } from "./pluginContract.ts";
+import { pluginRelativePath, compatiblePluginManifest } from "./pluginContract.ts";
+export { satisfiesEngine } from "./pluginContract.ts";
 import { isMac, registerKeybinding } from "./keymap";
 import type { Provider } from "./providers/types";
 import { registerProvider, isProvider, resetProviders } from "./providers/registry.ts";
@@ -54,47 +55,6 @@ type PluginLocation = {
 
 const loadedPlugins = new Map<string, (() => void)[]>();
 
-export function satisfiesEngine(appVersion: string, requirement: string): boolean {
-  const req = requirement.trim();
-  if (!req || req === "*") return true;
-  const parse = (v: string) =>
-    v
-      .replace(/^[^\d.]*/, "")
-      .split(".")
-      .map((part) => {
-        const num = parseInt(part, 10);
-        return Number.isNaN(num) ? 0 : num;
-      });
-  const [appMajor = 0, appMinor = 0, appPatch = 0] = parse(appVersion);
-  const [reqMajor = 0, reqMinor = 0, reqPatch = 0] = parse(req);
-
-  if (req.startsWith("^")) {
-    if (appMajor !== reqMajor) return false;
-    if (appMinor < reqMinor) return false;
-    if (appMinor === reqMinor && appPatch < reqPatch) return false;
-    return true;
-  }
-  if (req.startsWith("~")) {
-    if (appMajor !== reqMajor || appMinor !== reqMinor) return false;
-    return appPatch >= reqPatch;
-  }
-  if (req.startsWith(">=")) {
-    if (appMajor > reqMajor) return true;
-    if (appMajor === reqMajor && appMinor > reqMinor) return true;
-    return appMajor === reqMajor && appMinor === reqMinor && appPatch >= reqPatch;
-  }
-  if (req.startsWith(">")) {
-    if (appMajor > reqMajor) return true;
-    if (appMajor === reqMajor && appMinor > reqMinor) return true;
-    return appMajor === reqMajor && appMinor === reqMinor && appPatch > reqPatch;
-  }
-  if (req.startsWith("<=")) {
-    if (appMajor < reqMajor) return true;
-    if (appMajor === reqMajor && appMinor < reqMinor) return true;
-    return appMajor === reqMajor && appMinor === reqMinor && appPatch <= reqPatch;
-  }
-  return appMajor === reqMajor && appMinor === reqMinor && appPatch === reqPatch;
-}
 
 function isCommand(value: unknown): value is Command {
   if (!value || typeof value !== "object") return false;
@@ -355,10 +315,7 @@ async function findPluginsInLocation(
         ? await readTextFile(selfManifestPath, { baseDir: options.baseDir })
         : await readTextFile(selfManifestPath);
       const manifest = JSON.parse(text) as PluginManifest;
-      if (
-        manifest?.id &&
-        (!manifest.engines?.updainium || satisfiesEngine(appVersion, manifest.engines.updainium))
-      ) {
+      if (compatiblePluginManifest(manifest,appVersion)) {
         results.push({
           id: manifest.id,
           load: async () => {
@@ -388,10 +345,7 @@ async function findPluginsInLocation(
           ? await readTextFile(subManifestPath, { baseDir: options.baseDir })
           : await readTextFile(subManifestPath);
         const manifest = JSON.parse(text) as PluginManifest;
-        if (
-          manifest?.id &&
-          (!manifest.engines?.updainium || satisfiesEngine(appVersion, manifest.engines.updainium))
-        ) {
+        if (compatiblePluginManifest(manifest,appVersion)) {
           results.push({
             id: manifest.id,
             load: async () => {
