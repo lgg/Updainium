@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onDestroy,onMount,tick} from "svelte";
+ import {page as routePage} from "$app/state";
  import {startupViewCache,startupRowsForView,type StartupSection} from "#lib/startupView";
  import {invoke} from "@tauri-apps/api/core";
  import {confirm} from "@tauri-apps/plugin-dialog";
@@ -11,11 +12,13 @@
  let scrollTop=cached?.scrollTop??0;
  let disposed=false;
  let nativeSettings=$state(false),includeDiagnostics=$state(cached?.includeDiagnostics??false);
- onMount(()=>{const id=startupSourceFilter(new URLSearchParams(location.search).get("source"));if(id!==(filters.sourceId??""))filters={...filters,sourceId:id||undefined};void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=scrollTop;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
+ onMount(()=>{void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=scrollTop;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
  async function openNativeSettings(){stale=!!result;try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}}
  let page=$state(cached?.page??1);const pageSize=100;
  let filters=$state<StartupFilters>(cached?.filters??{});
  let previousFilterKey:string|undefined;
+ let previousSourceFocus:string|undefined;
+ $effect(()=>{const id=startupSourceFilter(routePage.url.searchParams.get("source"));if(id!==previousSourceFocus){previousSourceFocus=id;filters={...filters,sourceId:id||undefined};}});
  const allRows=$derived(startupRows(result,"all",""));
  const rows=$derived(startupRowsForView(result,section,query,filters,stale));
  const filterCount=$derived(startupFilterFields.filter(field=>!!filters[field]).length+(filters.ownership?1:0));

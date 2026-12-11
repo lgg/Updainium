@@ -3062,13 +3062,6 @@ const downloadStatusLabel = $derived(
     installWatches.set(source.id,token);
     const isCurrent = () => installWatches.get(source.id)===token && installedSourceIsCurrent(source);
     try {
-      const currentVersion=installedVersions[source.id];
-      if(source.appIdentifier&&currentVersion && versionsEqual(currentVersion,target)) {
-        await reconcileDetected(source,currentVersion);
-        const tracked=sources.find(item=>item.id===source.id);
-        if(tracked)await maybeResumeApp(tracked);
-        return;
-      }
       const result = await watchForInstalledVersion(source, {
         invoke, attempts:240, intervalMs:2500,
         expectedVersion:target,
@@ -3079,7 +3072,10 @@ const downloadStatusLabel = $derived(
         showSnackbar(t("download.identitySuggestion",{id:result.suggestion.identifier,version:result.suggestion.version}),10000);
         return;
       }
-      if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier)return;
+      if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier){
+        if(!result.cancelled)showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
+        return;
+      }
       installedVersions[source.id]=result.installedVersion;
       installedObservedAt[source.id]=Date.now();
       rememberInstalledVersion(source.id,result.installedVersion,"detected");

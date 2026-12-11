@@ -30,3 +30,18 @@ test("different name suggestions or a mismatched version do not identify an inst
  const old=await watchForInstalledVersion(candidate,{appNames:["alpha"],invoke:async command=>command==="identify_installed_app_identifier"?"old":"1.0.0",expectedVersion:"2.0.0",attempts:1});
  assert.equal(old.suggestion,undefined);
 });
+
+test("an already known version does not replace a fresh post-installer observation",async()=>{
+ const candidate={...source,lastKnownInstalledVersion:"2.0.0",installedVersionSource:"detected"};
+ let calls=0;
+ const result=await watchForInstalledVersion(candidate,{invoke:async()=>{calls++;return null;},expectedVersion:"2.0.0",attempts:2,sleep:async()=>{}});
+ assert.equal(calls,2);
+ assert.equal(result.detected,false);
+ assert.equal(result.installedVersion,null);
+});
+test("an unsuccessful installation observation exposes the last native detection error",async()=>{
+ const result=await watchForInstalledVersion(source,{invoke:async()=>{throw Error("registry unavailable");},expectedVersion:"2.0.0",attempts:2,sleep:async()=>{}});
+ assert.equal(result.detected,false);
+ assert.equal(result.attempts,2);
+ assert.equal(result.error,"registry unavailable");
+});

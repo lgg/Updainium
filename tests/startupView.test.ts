@@ -34,3 +34,15 @@ test("fresh partial scans still cannot authorize mutations",()=>{
  assert.equal(rows.length,1);
  assert.equal(canToggleStartup(rows[0]),false);
 });
+
+test("retained service rows cannot review eligibility or control runtime",()=>{
+ const service: StartupEntry={...row,adapter:"systemd-user",kind:"service",runtime:"active",canReview:true,runtimeActions:["stop","restart"]};
+ const result: StartupView["result"]={contractVersion:startupContractVersion,cancelled:false,adapters:[{adapter:"systemd-user",entries:[service],complete:true}]};
+ const fresh=startupRowsForView(result,"service","",{},false)[0];
+ const retained=startupRowsForView(result,"service","",{},true)[0];
+ assert.equal(fresh.canReview,true);
+ assert.deepEqual(fresh.runtimeActions,["stop","restart"]);
+ assert.equal(retained.canReview,false);
+ assert.equal(retained.canToggle,false);
+ assert.deepEqual(retained.runtimeActions,[]);
+});
