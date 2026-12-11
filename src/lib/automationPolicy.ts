@@ -39,7 +39,7 @@ export function effectiveAutomationPolicy(raw:unknown,id?:string):AutomationPoli
 }
 export function automationTimeAllowed(raw:unknown,id:string,now=Date.now()):boolean{
   const policy=effectiveAutomationPolicy(raw,id),date=new Date(now);
-  if(!policy||policy.mode==="manual"||!Number.isFinite(date.getTime()))return false;
+  if(!policy||policy.mode==="manual"||!validClock(now)||!Number.isFinite(date.getTime()))return false;
   if(policy.mode==="on-discovery")return true;
   const at=date.getHours()*60+date.getMinutes();
   const minutes=(value:string)=>Number(value.slice(0,2))*60+Number(value.slice(3));
@@ -47,10 +47,11 @@ export function automationTimeAllowed(raw:unknown,id:string,now=Date.now()):bool
   return start<end?at>=start&&at<end:at>=start||at<end;
 }
 const retryInterval=60*60*1000;
+const validClock=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=8640000000000000;
 /** A failed discovery after deferral must also consume the retry interval. */
 export function deferredRetryDue(deferredAt:number,lastAttempt:unknown,now=Date.now()):boolean{
-  if(!Number.isFinite(now)||!Number.isFinite(deferredAt)||deferredAt>now)return false;
-  if(lastAttempt!==undefined&&(typeof lastAttempt!=="number"||!Number.isFinite(lastAttempt)||lastAttempt>now))return false;
+  if(!validClock(now)||!validClock(deferredAt)||deferredAt>now)return false;
+  if(lastAttempt!==undefined&&(!validClock(lastAttempt)||lastAttempt>now))return false;
   return now-Math.max(deferredAt,typeof lastAttempt==="number"?lastAttempt:deferredAt)>=retryInterval;
 }
 /** Permit one fresh observation at the beginning of each local window, even
@@ -60,7 +61,7 @@ export function windowRetryDue(raw:unknown,id:string,last:unknown,now=Date.now()
   const policy=effectiveAutomationPolicy(raw,id);
   if(policy?.mode!=="window"||!automationTimeAllowed(raw,id,now))return false;
   if(last===undefined)return true;
-  if(typeof last!=="number"||!Number.isFinite(last)||last>now)return false;
+  if(!validClock(last)||last>now)return false;
   if(now-last>=retryInterval)return true;
   const start=new Date(now),at=start.getHours()*60+start.getMinutes();
   const [hour,minute]=policy.windowStart.split(":").map(Number);

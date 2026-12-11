@@ -100,3 +100,27 @@ test("a timezone change cannot reclaim the same local calendar slot",()=>{
   assert.equal(normalizeJobs([{...completed[0],lastSlotDay:"2026-12-08"}]).length,0);
  }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });
+
+test("manual claims respect creation time, previous run identity and clock rollback",()=>{
+ const raw=jobs();
+ assert.equal(claimJob(raw,"job","run",raw[0].createdAt-1,true),undefined);
+ const claimed=claimJob(raw,"job","run",monday,true);
+ const finished=finishJob(claimed.jobs,"job","run","completed");
+ assert.equal(claimJob(finished,"job","run",monday+1000,true),undefined);
+ assert.equal(claimJob(finished,"job","other",monday-1,true),undefined);
+ assert.ok(claimJob(finished,"job","other",monday+1000,true));
+ assert.throws(()=>finishJob(claimed.jobs,"job","other","completed"));
+ assert.throws(()=>finishJob(claimed.jobs,"job","run","running"));
+ assert.throws(()=>finishJob(finished,"job","run","completed"));
+ for(const bad of [NaN,Infinity,-1,1.5,8640000000000000]){
+  assert.equal(dueJobSlot(raw[0],bad),undefined);
+  assert.equal(nextJobRun(raw[0],bad),undefined);
+ }
+});
+test("stale execution disposers cannot release another lease with the same run ID",()=>{
+ assert.equal(acquireJobExecution("bad\n"),undefined);
+ const first=acquireJobExecution("run");assert.ok(first);first();
+ const second=acquireJobExecution("run");assert.ok(second);
+ try{first();assert.equal(acquireJobExecution("other"),undefined);}finally{second();}
+ const third=acquireJobExecution("other");assert.ok(third);third();
+});

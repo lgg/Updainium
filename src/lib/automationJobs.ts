@@ -7,7 +7,10 @@ export type WeeklyJob={id:string;sourceId:string;url:string;enabled:boolean;week
 type JobDraft=Pick<WeeklyJob,"enabled"|"weekday"|"hour"|"minute"|"missed"|"install">;
 const MAX_JOBS=100;
 const token=validSourceId;
-const urlValid=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=2048&&!/[\x00-\x1f\x7f-\x9f]/.test(v);
+const urlValid=(v:unknown):v is string=>{
+  if(typeof v!=="string"||!v.trim()||v.trim()!==v||new TextEncoder().encode(v).length>2048||/[\x00-\x1f\x7f-\x9f]/.test(v))return false;
+  try{encodeURIComponent(v);return true;}catch{return false;}
+};
 const timestamp=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0&&v<=8640000000000000;
 const integer=(v:unknown,min:number,max:number):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=min&&v<=max;
 function validDay(value:unknown,weekday:number):value is string{
@@ -55,15 +58,19 @@ export function deleteJob(raw:unknown,id:string):WeeklyJob[]{
 }
 type Slot={at:number;day:string};
 function slot(job:WeeklyJob,now:number,next:boolean):Slot|undefined{
+  if(!timestamp(now)||!draft(job))return;
   const time=new Date(now);
-  if(!Number.isFinite(time.getTime()))return;
+  if(!Number.isFinite(time.getTime())||time.getFullYear()<1970||time.getFullYear()>9999)return;
   const delta=(time.getDay()-job.weekday+7)%7;
-  const at=(offset:number):Slot=>{
+  const at=(offset:number):Slot|undefined=>{
     const calendar=new Date(Date.UTC(time.getFullYear(),time.getMonth(),time.getDate()-delta+offset));
+    if(!Number.isFinite(calendar.getTime())||calendar.getUTCFullYear()<1970||calendar.getUTCFullYear()>9999)return;
     const day=calendar.toISOString().slice(0,10);
-    return {day,at:new Date(time.getFullYear(),time.getMonth(),time.getDate()-delta+offset,job.hour,job.minute,0,0).getTime()};
+    const instant=new Date(time.getFullYear(),time.getMonth(),time.getDate()-delta+offset,job.hour,job.minute,0,0).getTime();
+    return timestamp(instant)?{day,at:instant}:undefined;
   };
   const current=at(0);
+  if(!current)return;
   return next?(current.at<=now?at(7):current):(current.at>now?at(-7):current);
 }
 function claimed(job:WeeklyJob,candidate:Slot):boolean{
@@ -105,20 +112,24 @@ export function nextDueJob(jobs:readonly WeeklyJob[],now:number):WeeklyJob|undef
 }
 export function claimJob(raw:unknown,id:string,runId:string,now:number,manual=false):{jobs:WeeklyJob[];job:WeeklyJob}|undefined{
   const jobs=normalizeJobs(raw),job=jobs.find(j=>j.id===id);
-  if(!job||!job.enabled||!token(runId)||!timestamp(now)||job.lastRun?.outcome==="running")return;
+  if(!job||!job.enabled||!token(runId)||!timestamp(now)||now<job.createdAt||job.lastRun?.outcome==="running"||job.lastRun?.id===runId||job.lastRun&&now<job.lastRun.at)return;
   const due=dueSlot(job,now);
   if(!manual&&due===undefined)return;
   const claimed:WeeklyJob={...job,lastSlot:due?.at??job.lastSlot,lastSlotDay:due?.day??job.lastSlotDay,lastRun:{id:runId,at:now,outcome:"running"}};
   return {jobs:jobs.map(j=>j.id===id?claimed:j),job:claimed};
 }
 export function finishJob(raw:unknown,id:string,runId:string,outcome:Exclude<JobOutcome,"running">):WeeklyJob[]{
-  return parseJobs(raw).map(j=>j.id===id&&j.lastRun?.id===runId&&j.lastRun.outcome==="running"?{...j,lastRun:{...j.lastRun,outcome}}:j);
+  const jobs=parseJobs(raw);
+  if(!token(id)||!token(runId)||!jobOutcomes.includes(outcome)||String(outcome)==="running"||
+    !jobs.some(j=>j.id===id&&j.lastRun?.id===runId&&j.lastRun.outcome==="running"))throw Error("Weekly job claim is missing, changed or invalid.");
+  return jobs.map(j=>j.id===id&&j.lastRun?.id===runId?{...j,lastRun:{...j.lastRun,outcome}}:j);
 }
-let active:string|undefined;
+let active:{runId:string}|undefined;
 export function acquireJobExecution(runId:string):(()=>void)|undefined{
-  if(active)return;active=runId;
-  return ()=>{if(active===runId)active=undefined;};
+  if(active||!token(runId))return;
+  const lease={runId};active=lease;
+  return ()=>{if(active===lease)active=undefined;};
 }
 export function recoverJobClaims(raw:unknown):WeeklyJob[]{
-  return parseJobs(raw).map(j=>j.lastRun?.outcome==="running"&&j.lastRun.id!==active?{...j,lastRun:{...j.lastRun,outcome:"interrupted"}}:j);
+  return parseJobs(raw).map(j=>j.lastRun?.outcome==="running"&&j.lastRun.id!==active?.runId?{...j,lastRun:{...j.lastRun,outcome:"interrupted"}}:j);
 }

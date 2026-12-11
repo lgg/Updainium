@@ -54,3 +54,13 @@ test("running-app deferral retries are bounded by the most recent discovery atte
  for(const invalid of [NaN,Infinity,now+1,"bad"])assert.equal(deferredRetryDue(deferred,invalid,now),false);
  assert.equal(deferredRetryDue(now+1,undefined,now),false);
 });
+
+test("invalid timestamps never authorize automatic policy windows or retries",()=>{
+ const raw={policy:{mode:"window"}},now=at(23);
+ for(const invalid of [-1,1.5,NaN,Infinity,8640000000000001]){
+  assert.equal(automationTimeAllowed({},"app",invalid),false);
+  assert.equal(deferredRetryDue(invalid,undefined,now),false);
+  assert.equal(deferredRetryDue(now-3600000,invalid,now),false);
+  assert.equal(windowRetryDue(raw,"app",invalid,now),false);
+ }
+});
