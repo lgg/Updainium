@@ -101,7 +101,12 @@ mod windows{
         for var in ["SystemRoot","ProgramFiles","ProgramFiles(x86)","ProgramData","USERPROFILE","LOCALAPPDATA","APPDATA"]{
             if let Some(raw)=std::env::var_os(var){let p=relative_key(&raw.to_string_lossy());if normalized==p||p.starts_with(&(normalized.clone()+"\\"))||matches!(var,"SystemRoot"|"ProgramFiles"|"ProgramFiles(x86)"|"ProgramData")&&normalized.starts_with(&(p+"\\")){return Err("Choose a dedicated portable application directory, not a system or shared root.".into());}}
         }
-        for ancestor in root.ancestors(){if fs::symlink_metadata(ancestor.join(MARKER)).is_ok(){return Err("An existing managed installation owns this path.".into());}}
+        for ancestor in root.ancestors(){
+            match fs::symlink_metadata(ancestor.join(MARKER)){
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+                _=>return Err("An existing or unreadable managed marker protects this path.".into()),
+            }
+        }
         for component in root.components(){if let Component::Normal(name)=component{if !safe_name(&name.to_string_lossy()){return Err("Reserved adoption directory.".into());}}}
         Ok(root)
     }
@@ -119,7 +124,11 @@ mod windows{
         'scan:while let Some((dir,level))=pending.pop(){
             if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{result.complete=false;result.reason=Some("Discovery cancelled or timed out.".into());break;}
             if crate::portable::checked_folder(&path_string(&dir)?).is_err(){result.complete=false;continue;}
-            if fs::symlink_metadata(dir.join(MARKER)).is_ok(){continue;}
+            match fs::symlink_metadata(dir.join(MARKER)){
+                Ok(_)=>continue,
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+                Err(_)=>{result.complete=false;continue;}
+            }
             let iter=match fs::read_dir(&dir){Ok(v)=>v,Err(_)=>{result.complete=false;continue;}};
             for item in iter{
                 if cancel.load(Ordering::Acquire)||Instant::now()>=deadline||result.visited>=limit{
@@ -155,7 +164,8 @@ mod windows{
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
         let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-        let rows=value["sources"].as_array().ok_or("Invalid catalog.")?;
+        if value["version"]!=1{return Err("Invalid catalog version.".into());}
+        let rows=value["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?;
         let mut found=None;
         let target=relative_key(&path_string(root)?);
         for row in rows{
@@ -189,6 +199,9 @@ mod windows{
         let archive=crate::cached_installer_path(&cache,Path::new(field("downloadPath")?))?;
         let expected_name=crate::verified_cache_name(field("assetUrl")?,asset,&checksum,Some(id))?;
         if archive.file_name().and_then(|s|s.to_str())!=Some(expected_name.as_str()){return Err("Downloaded archive does not match the saved release identity.".into());}
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::require_cached_asset_binding(&cache,&expected_name,id,field("assetUrl")?,asset,Some(&checksum),&checksum)?;
+        let (_,signature_policy)=crate::signature::require_release(&config,id,url,version,field("assetUrl")?,asset,Some(&checksum),&archive)?;
         let actual=walk(&root,&mut budget)?;
         let mut owned=Vec::new();let mut executables=Vec::new();
         if standalone{
@@ -228,7 +241,9 @@ mod windows{
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,&root_text,version,identity,field("assetUrl")?,asset,&checksum,&owned,&extra)).map_err(|e|e.to_string())?));
         if let Some((expected_revision,executable))=expected{
             if revision!=expected_revision||!executables.iter().any(|v|v==executable){return Err("Installation or release changed; review again.".into());}
+            let _transaction=crate::SETTINGS_TRANSACTION.try_lock().map_err(|_|"Catalog write active; review adoption again.")?;
             if catalog(app,id,url,&root)?!=row{return Err("Catalog changed during adoption; review again.".into());}
+            crate::signature::require_same_policy(&config,id,&signature_policy)?;
             budget.check()?;
             let key=format!("{:X}",Sha256::digest(root_text.to_uppercase().as_bytes()));
             let manifest=Manifest{schema:1,source_id:id.into(),source_url:url.into(),directory_key:key,version:version.into(),executable:executable.into(),files:owned,package_format:if standalone{"exe".into()}else{"zip".into()}};
@@ -352,9 +367,16 @@ pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,sou
 }
 
 fn reviewed_release_identity(row:&serde_json::Value)->Result<&str,String>{
-    let version=row["version"].as_str().filter(|v|!v.is_empty()).ok_or("Missing release version.")?;
-    let identity=row["releaseTag"].as_str().filter(|v|!v.is_empty()).unwrap_or(version);
-    if identity.len()>256||identity.chars().any(char::is_control)||row["pinnedVersion"].as_str().is_some_and(|v|!v.is_empty()&&v!=identity)||row["skippedVersion"].as_str()==Some(identity)||row["skippedVersions"].as_array().is_some_and(|rows|rows.iter().any(|v|v.as_str()==Some(identity))){return Err("Release is blocked by its identity or saved version policy.".into());}
+    let version=row["version"].as_str().filter(|v|!v.trim().is_empty()).ok_or("Missing release version.")?;
+    let identity=match &row["releaseTag"]{
+        serde_json::Value::Null=>version,
+        serde_json::Value::String(tag) if !tag.is_empty()=>tag.as_str(),
+        _=>return Err("Invalid exact release identity.".into()),
+    };
+    if identity.len()>256||identity.chars().any(char::is_control)||!crate::version_semantics::policy_allows(row,Some(identity),false)||
+        row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false){
+        return Err("Release is blocked by its identity, saved version policy or failed verification.".into());
+    }
     Ok(identity)
 }
 #[derive(Serialize)]
@@ -395,7 +417,7 @@ mod unix_import{
         let data:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
         if data["version"]!=1{return Err("Invalid catalog version.".into());}
         let mut found=None;
-        for row in data["sources"].as_array().ok_or("Invalid catalog.")?{
+        for row in data["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid catalog.")?{
             if row["id"].as_str()==Some(id){
                 if found.is_some()||row["url"].as_str()!=Some(url)||row["trackingOnly"].as_bool()!=Some(true)||!row["packageIdentity"].is_null()||!row["portableDirectory"].is_null()||!row["appIdentifier"].is_null(){return Err("Import requires an unregistered tracking-only source.".into());}
                 crate::tracked_authority::require(row)?;
@@ -484,6 +506,19 @@ pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,sourc
         assert_eq!(reviewed_release_identity(&row).unwrap(),"v1");
         row["pinnedVersion"]=serde_json::json!("v2");assert!(reviewed_release_identity(&row).is_err());
         row["pinnedVersion"]=serde_json::json!("v1");row["skippedVersions"]=serde_json::json!(["v1"]);assert!(reviewed_release_identity(&row).is_err());
+        for patch in [
+            serde_json::json!({"skippedVersion":"1.0"}),
+            serde_json::json!({"skippedVersions":["v2","v2"]}),
+            serde_json::json!({"pinnedVersion":1}),
+            serde_json::json!({"releaseTag":false}),
+            serde_json::json!({"verificationStatus":"failed"}),
+            serde_json::json!({"hashVerified":false}),
+        ]{
+            let mut row=serde_json::json!({"version":"1","releaseTag":"v1"});
+            row.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(reviewed_release_identity(&row).is_err(),"{row}");
+        }
+        assert!(reviewed_release_identity(&serde_json::json!({"version":"1","releaseTag":"v1","skippedVersions":["1"]})).is_ok());
     }
     #[test]fn targeted_discovery_uses_exact_filename_and_excludes_shared_roots(){
         assert!(valid_executable_name("Example App.EXE"));
