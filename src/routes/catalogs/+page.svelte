@@ -7,6 +7,7 @@
   import {getSettings,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
   import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
   import {sourceKey} from "#lib/sourceIdentity";
+  import {normalizeOrganization} from "#lib/libraryOrganization";
   import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription} from "#lib/sharedCatalog";
   import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
@@ -15,7 +16,8 @@
   let preview=$state<CatalogPreview|null>(null);
   let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
   let group=$state(""),query=$state(""),allPlatforms=$state(false),pageNumber=$state(1),selected=$state<Set<string>>(new Set());
-  let exportName=$state("My applications"),exportScope=$state("all"),exportText=$state(""),interval=$state(24);
+  let exportName=$state("My applications"),exportScope=$state("all"),exportText=$state(""),exportIds=$state<string[]>([]),interval=$state(24);
+  const organization=$derived(normalizeOrganization(getSettings().plugins.libraryOrganization,getSettings().sources.map(s=>s.id)));
   const subscriptions=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs));
   const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers).filter(id=>managers.includes(id)));
   const existing=$derived(new Set(getSettings().sources.flatMap(s=>{try{return [s.packageIdentity?packageIdentityKey(s.packageIdentity):sourceKey(s.url)];}catch{return [];}})));
@@ -112,7 +114,7 @@
   }
   function buildExport(){
     error="";exportText="";
-    try{let sources=getSettings().sources;if(exportScope==="favorites"){const favorites=getSettings().plugins.favorites;sources=sources.filter(s=>Array.isArray(favorites)&&favorites.includes(s.id));}
+    try{let sources=getSettings().sources;if(exportScope==="favorites"){const favorites=getSettings().plugins.favorites;sources=sources.filter(s=>Array.isArray(favorites)&&favorites.includes(s.id));}else if(exportScope==="selected"){sources=sources.filter(s=>exportIds.includes(s.id));}else if(exportScope.startsWith("category:")){const category=exportScope.slice(9);sources=sources.filter(s=>organization.assignments[s.id]?.includes(category));}
       const catalog=publicExport(sources,exportName.trim(),()=>crypto.randomUUID());exportText=JSON.stringify(catalog,null,2);message="Review every source URL before sharing. Explicit private sources, local paths and execution preferences are excluded.";}
     catch(e){error=String(e);}
   }
@@ -167,7 +169,7 @@
       <div class="actions"><button disabled={pageNumber<=1} onclick={()=>pageNumber--}>Previous</button><span>Page {pageNumber} / {Math.max(1,Math.ceil(rows.length/50))}</span><button disabled={pageNumber*50>=rows.length} onclick={()=>pageNumber++}>Next</button></div>
     </section>
   {/if}
-  <section><h2>Share a collection</h2><label>Name <input bind:value={exportName}/></label><label>Scope <select bind:value={exportScope}><option value="all">Portable library</option><option value="favorites">Favorites</option></select></label><button disabled={!ready||busy||writing} onclick={buildExport}>Preview export</button>
+  <section><h2>Share a collection</h2><label>Name <input bind:value={exportName}/></label><label>Scope <select bind:value={exportScope}><option value="all">Portable library</option><option value="favorites">Favorites</option><option value="selected">Selected applications</option>{#each organization.categories as category}<option value={"category:"+category}>{category}</option>{/each}</select></label>{#if exportScope==="selected"}<label>Applications <select multiple size="6" bind:value={exportIds}>{#each getSettings().sources as source (source.id)}<option value={source.id}>{source.repo}</option>{/each}</select></label>{/if}<button disabled={!ready||busy||writing} onclick={buildExport}>Preview export</button>
     {#if exportText}<label>Review JSON before sharing <textarea rows="8" readonly value={exportText}></textarea></label><button onclick={()=>copy(exportText)}>Copy JSON</button>{/if}
   </section>
 </main>
