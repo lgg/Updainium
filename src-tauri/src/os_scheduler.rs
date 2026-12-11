@@ -37,7 +37,7 @@ pub(crate) fn authorized_cache(config:&Path)->Result<Option<PathBuf>,String>{
 
 #[derive(Serialize,Debug)]
 #[serde(rename_all="camelCase")]
-pub(crate) struct Status{backend:String,state:String,enabled:bool,available:bool,detail:String}
+pub(crate) struct Status{backend:String,state:String,enabled:bool,available:bool,has_binding:bool,detail:String}
 pub(crate) fn require_registration(config:&Path,expected_cache:&Path)->Result<(),String>{
     if authorized_cache(config)?.as_deref()!=Some(expected_cache){return Err("OS scheduling is no longer authorized for this cache.".into());}
     let binding=load(config)?.filter(|b|b.enabled&&b.backend==backend()&&b.cache==expected_cache).ok_or("OS scheduling is no longer authorized.")?;
@@ -275,10 +275,10 @@ mod native{
 fn same_binding(a:&Binding,b:&Binding)->bool{a.config==b.config&&a.cache==b.cache&&a.executable==b.executable&&a.backend==b.backend}
 fn status(app:&tauri::AppHandle)->Status{
     let backend=backend().to_owned();
-    let mut result=Status{backend,state:"unavailable".into(),enabled:false,available:false,detail:String::new()};
+    let mut result=Status{backend,state:"unavailable".into(),enabled:false,available:false,has_binding:false,detail:String::new()};
     let run=(||->Result<(),String>{
         let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-        let stored=load(&config)?;result.enabled=stored.as_ref().is_some_and(|b|b.enabled);
+        let stored=load(&config)?;result.has_binding=stored.is_some();result.enabled=stored.as_ref().is_some_and(|b|b.enabled);
         native::available()?;
         let fresh=fresh(app);
         result.available=fresh.is_ok();

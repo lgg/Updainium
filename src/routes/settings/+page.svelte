@@ -79,15 +79,15 @@ import { locale, locales, t } from "#lib/i18n";
     try{await updateSettings(current=>({...current,plugins:{...current.plugins,automaticUpdates:patchAutomationPolicy(current.plugins.automaticUpdates,undefined,patch)}}));}
     finally{busy=false;}
   }
-  type SchedulerStatus={backend:string;state:string;enabled:boolean;available:boolean;detail:string};
+  type SchedulerStatus={backend:string;state:string;enabled:boolean;available:boolean;hasBinding:boolean;detail:string};
   let osScheduler=$state<SchedulerStatus|null>(null);
   let osSchedulerBusy=$state(false);
   async function refreshOsScheduler(){
     try{osScheduler=await invoke<SchedulerStatus>("os_scheduler_status");}
-    catch(error){osScheduler={backend:"unknown",state:"unavailable",enabled:false,available:false,detail:messageOf(error)};}
+    catch(error){osScheduler={backend:"unknown",state:"unavailable",enabled:false,available:false,hasBinding:false,detail:messageOf(error)};}
   }
   async function changeOsScheduler(enabled:boolean){
-    if(osSchedulerBusy||busy||!ready||!isSettingsFileValid())return;
+    if(osSchedulerBusy||busy||(enabled&&(!ready||!isSettingsFileValid())))return;
     if(!await confirmDialog(t(enabled?"jobs.osEnableConfirm":"jobs.osDisableConfirm")))return;
     osSchedulerBusy=true;
     try{osScheduler=await invoke<SchedulerStatus>("os_scheduler_set",{enabled});}
@@ -778,7 +778,7 @@ import { locale, locales, t } from "#lib/i18n";
             {#if osScheduler}<span>{osScheduler.backend} · {osScheduler.state}</span>{#if osScheduler.detail}<span role="status">{osScheduler.detail}</span>{/if}{/if}
           </span>
           <div class="action-row">
-            {#if osScheduler?.enabled||osScheduler?.state==="inactive"}<button type="button" disabled={osSchedulerBusy||busy||!ready} onclick={()=>changeOsScheduler(false)}>{t("jobs.osDisable")}</button>
+            {#if osScheduler?.hasBinding}<button type="button" disabled={osSchedulerBusy||busy} onclick={()=>changeOsScheduler(false)}>{t("jobs.osDisable")}</button>
             {:else}<button type="button" disabled={osSchedulerBusy||busy||!ready||!osScheduler?.available||osScheduler?.state!=="missing"} onclick={()=>changeOsScheduler(true)}>{t("jobs.osEnable")}</button>{/if}
             <button type="button" disabled={osSchedulerBusy||busy} onclick={refreshOsScheduler}>{t("jobs.osRefresh")}</button>
           </div>
