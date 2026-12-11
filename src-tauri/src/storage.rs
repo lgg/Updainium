@@ -534,6 +534,15 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
         Ok(result)
     }).await.map_err(|_|"Cache worker failed.".to_owned())?
 }
+#[cfg(test)]
+fn test_cache_parent()->PathBuf{
+    // macOS exposes the real temporary directory through /var -> /private/var.
+    // Fixtures must use canonical ancestors; production continues rejecting links.
+    #[cfg(target_os="macos")]
+    {return fs::canonicalize(std::env::temp_dir()).expect("canonical temporary directory");}
+    #[cfg(not(target_os="macos"))]
+    {std::env::temp_dir()}
+}
 #[cfg(test)]mod tests{use super::*;
 #[test]fn paths_and_cache_names_are_narrow(){for p in ["../a","C:/a","a/../b","CON.txt","a\\NUL","a/.updainium-portable.json","a/b."]{assert!(relative(p).is_err(),"{p}");}assert!(relative("bin/app.exe").is_ok());assert!(owned_cache_name(&format!("asset-{}-app.exe","a".repeat(64))));assert!(!owned_cache_name("app.exe"));assert!(!owned_cache_name(&format!("asset-{}-app.meta","a".repeat(64))));}
 #[test]fn interrupted_prefetch_is_distinct_from_resumable_foreground_data(){
@@ -552,7 +561,7 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]fn cache_preview_protects_unbound_partial_and_changed_metadata(){
-    let dir=std::env::temp_dir().join(format!("updainium-cache-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    let dir=test_cache_parent().join(format!("updainium-cache-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     fs::create_dir(&dir).unwrap();
     let name=format!("asset-{}-app.zip","a".repeat(64));
     let path=dir.join(&name);let sidecar=dir.join(format!("{name}.meta"));
@@ -579,7 +588,7 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
 #[cfg(test)]
 #[test]
 fn cache_usage_separates_referenced_partial_and_unknown_bytes(){
-    let dir=std::env::temp_dir().join(format!("updainium-cache-usage-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    let dir=test_cache_parent().join(format!("updainium-cache-usage-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     fs::create_dir(&dir).unwrap();
     let a=format!("asset-{}-a.zip","a".repeat(64));let b=format!("asset-{}-b.zip","b".repeat(64));
     let p=format!("asset-{}-c.zip.download","c".repeat(64));
