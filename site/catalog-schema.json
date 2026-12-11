@@ -257,6 +257,18 @@
       },
       "maxItems": 100,
       "minItems": 0
+    },
+    "website": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://",
+      "maxLength": 2048
+    },
+    "icon": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://",
+      "maxLength": 2048
     }
   }
 }

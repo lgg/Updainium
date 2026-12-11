@@ -69,3 +69,9 @@ test("dedicated credential reference and offline consent remain local and invali
  assert.deepEqual(portableSubscriptions([row]),[]);
  const [bad]=localSubscriptions([{...row,credentialRef:"arbitrary"}]);assert.equal(bad.paused,true);assert.equal(bad.credentialScope,undefined);
 });
+
+test("publisher website and icon are optional inert HTTPS metadata",()=>{
+ const raw=fixture();raw.website="https://example.com/publisher";raw.icon="https://example.com/icon.png";
+ const c=parseCatalog(JSON.stringify(raw));assert.equal(c.website,raw.website);assert.equal(c.icon,raw.icon);
+ for(const field of ["website","icon"])for(const value of ["javascript:alert(1)","https://127.0.0.1/x","https://example.com/x?token=secret"]){assert.throws(()=>parseCatalog(JSON.stringify({...raw,[field]:value})));}
+});

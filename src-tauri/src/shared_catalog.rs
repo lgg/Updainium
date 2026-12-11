@@ -176,7 +176,7 @@ pub async fn accept_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_i
     if !cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){return Err("Catalog preview expired; refresh again.".into());}
     let (_,entry)=cache.pending.take().ok_or("Catalog preview expired.")?;
     cache.entries.retain(|old|old.key!=entry.key);cache.entries.push_back(entry);
-    while cache.entries.len()>4{cache.entries.pop_front();}
+    while cache.entries.len()>16{cache.entries.pop_front();}
     Ok(())
 }
 #[tauri::command]
