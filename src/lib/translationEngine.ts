@@ -215,10 +215,11 @@ let nextRequestId=1;
 type Pending={resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
 const pendingRequests=new Map<number,Pending>();
 let loadedKey:string|null=null;
+let loadedPivot:string|undefined;
 let loadQueue:Promise<unknown>=Promise.resolve();
 function resetWorker(expected:Worker,error:Error){
   if(worker!==expected)return;
-  worker=null;loadedKey=null;generation++;
+  worker=null;loadedKey=null;loadedPivot=undefined;generation++;
   expected.terminate();
   for(const item of pendingRequests.values()){clearTimeout(item.timer);item.reject(error);}
   pendingRequests.clear();
@@ -266,7 +267,7 @@ export class TranslationEngine {
   }
   private async loadInner(src:string,trg:string,onProgress?:(name:string,done:number,total?:number)=>void):Promise<void>{
     const key=`${src}-${trg}`;
-    if(worker&&loadedKey===key){this.key=key;this.source=src;this.target=trg;return;}
+    if(worker&&loadedKey===key){this.key=key;this.source=src;this.target=trg;this.pivot=loadedPivot;return;}
     const body=await fetchRecords();
     const route=resolveRoute(body,src,trg),records=parseRecords(body);
     const legs:[string,string][]=route.kind==="pivot"?[[route.src!,route.pivot!],[route.pivot!,route.trg!]]:[[route.src!,route.trg!]];
@@ -277,7 +278,8 @@ export class TranslationEngine {
     if(worker)resetWorker(worker,Error("Translation model replaced."));
     await callWorker({type:"load",key,legs:models},180000);
     loadedKey=key;this.key=key;this.source=src;this.target=trg;
-    this.pivot=route.kind==="pivot"?route.pivot:undefined;
+    loadedPivot=route.kind==="pivot"?route.pivot:undefined;
+    this.pivot=loadedPivot;
   }
   async translate(text:string):Promise<string>{
     if(!this.source||!this.target)throw Error(t("translation.notLoaded"));
