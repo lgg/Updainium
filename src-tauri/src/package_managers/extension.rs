@@ -79,9 +79,41 @@ fn native_binary(bytes:&[u8])->bool{
     else if cfg!(target_os="macos"){matches!(bytes.get(..4),Some([0xfe,0xed,0xfa,0xce]|[0xce,0xfa,0xed,0xfe]|[0xfe,0xed,0xfa,0xcf]|[0xcf,0xfa,0xed,0xfe]|[0xca,0xfe,0xba,0xbe]|[0xbe,0xba,0xfe,0xca]|[0xca,0xfe,0xba,0xbf]|[0xbf,0xba,0xfe,0xca]))}
     else{bytes.starts_with(b"\x7fELF")}
 }
+fn review_budget(deadline:Instant,cancel:&AtomicBool)->Result<(),String>{
+    if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{return Err("External adapter query cancelled or timed out.".into());}
+    Ok(())
+}
+#[cfg(unix)]
+fn trusted_unix_owner_mode(owner:u32,mode:u32,user:u32)->bool{
+    (owner==user||owner==0)&&mode&0o022==0
+}
+#[cfg(unix)]
+fn trusted_unix_ancestors(path:&Path)->Result<(),String>{
+    use std::os::unix::fs::MetadataExt;
+    let user=unsafe{libc::geteuid()};
+    let parent=path.parent().ok_or("Adapter directory unavailable.")?;
+    for ancestor in parent.ancestors(){
+        let meta=fs::symlink_metadata(ancestor).map_err(|_|"Cannot inspect adapter directory.")?;
+        if !meta.is_dir()||meta.file_type().is_symlink()||!trusted_unix_owner_mode(meta.uid(),meta.mode(),user){
+            return Err("Adapter executable must be in a directory chain owned by you or root without group/other write permission.".into());
+        }
+    }
+    Ok(())
+}
+#[cfg(unix)]
+fn same_unix_binary(a:&fs::Metadata,b:&fs::Metadata)->bool{
+    use std::os::unix::fs::MetadataExt;
+    b.is_file()&&a.dev()==b.dev()&&a.ino()==b.ino()&&a.len()==b.len()&&a.mode()==b.mode()&&a.uid()==b.uid()&&a.nlink()==b.nlink()&&
+        a.mtime()==b.mtime()&&a.mtime_nsec()==b.mtime_nsec()&&a.ctime()==b.ctime()&&a.ctime_nsec()==b.ctime_nsec()
+}
 fn reviewed_binary(m:&Manifest)->Result<(String,fs::File),String>{
+    reviewed_binary_until(m,Instant::now()+Duration::from_secs(30),&AtomicBool::new(false))
+}
+fn reviewed_binary_until(m:&Manifest,deadline:Instant,cancel:&AtomicBool)->Result<(String,fs::File),String>{
+    review_budget(deadline,cancel)?;
     validate(m)?;
     if fs::canonicalize(&m.executable).map_err(|_|"Cannot resolve approved adapter path.")?!=m.executable{return Err("Adapter executable path changed.".into());}
+    #[cfg(unix)]trusted_unix_ancestors(&m.executable)?;
     #[cfg(windows)]if m.executable.extension().and_then(|v|v.to_str()).is_none_or(|v|!v.eq_ignore_ascii_case("exe")){return Err("Only native .exe adapters are supported on Windows.".into());}
     let mut file=crate::open_regular_file(&m.executable).map_err(|_|"Cannot open approved adapter binary.")?;
     let metadata=file.metadata().map_err(|_|"Cannot inspect adapter binary.")?;
@@ -89,14 +121,21 @@ fn reviewed_binary(m:&Manifest)->Result<(String,fs::File),String>{
     #[cfg(unix)]{
         use std::os::unix::fs::{MetadataExt,PermissionsExt};
         let mode=metadata.permissions().mode();
-        if mode&0o111==0||mode&0o6022!=0||metadata.nlink()!=1{return Err("Adapter must be a single-link executable without set-ID or group/other write permissions.".into());}
+        if mode&0o111==0||mode&0o6022!=0||metadata.nlink()!=1||!trusted_unix_owner_mode(metadata.uid(),mode,unsafe{libc::geteuid()}){return Err("Adapter must be a user- or root-owned single-link executable without set-ID or group/other write permissions.".into());}
     }
     let mut header=[0u8;4];file.read_exact(&mut header).map_err(|_|"Invalid adapter binary header.")?;
     if !native_binary(&header){return Err("Only explicitly approved native binaries are supported, not scripts.".into());}
     let mut hash=Sha256::new();hash.update(serde_json::to_vec(m).map_err(|_|"Cannot encode adapter manifest.")?);hash.update([0]);hash.update(header);
     let mut total=4u64;let mut buf=[0u8;64*1024];
-    loop{let n=file.read(&mut buf).map_err(|_|"Cannot read approved adapter binary.")?;if n==0{break;}total+=n as u64;if total>MAX_BINARY{return Err("Adapter binary exceeds the size limit.".into());}hash.update(&buf[..n]);}
+    loop{review_budget(deadline,cancel)?;let n=file.read(&mut buf).map_err(|_|"Cannot read approved adapter binary.")?;if n==0{break;}total+=n as u64;if total>MAX_BINARY{return Err("Adapter binary exceeds the size limit.".into());}hash.update(&buf[..n]);}
     if total!=metadata.len(){return Err("Adapter binary changed during review.".into());}
+    #[cfg(unix)]{
+        let after=file.metadata().map_err(|_|"Cannot inspect reviewed adapter binary.")?;
+        let current=fs::symlink_metadata(&m.executable).map_err(|_|"Adapter executable path changed.")?;
+        if !same_unix_binary(&metadata,&after)||!same_unix_binary(&after,&current){return Err("Adapter binary changed during review.".into());}
+        trusted_unix_ancestors(&m.executable)?;
+    }
+    review_budget(deadline,cancel)?;
     Ok((format!("{:x}",hash.finalize()),file))
 }
 fn preview(path:&Path)->Result<Registration,String>{
@@ -113,7 +152,7 @@ fn registry_exists(dir:&Path)->Result<bool,String>{
     match fs::symlink_metadata(registry(dir)){
         Ok(meta) if meta.file_type().is_dir()&&!meta.file_type().is_symlink()=>{
             #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("Linked adapter trust directory is not supported.".into());}}
-            #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;if meta.permissions().mode()&0o022!=0{return Err("Adapter trust directory must not be writable by other users.".into());}}
+            #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o022!=0{return Err("Adapter trust directory must be owned by the current user and not writable by other users.".into());}}
             Ok(true)
         },
         Ok(_)=>Err("Invalid local adapter trust directory.".into()),
@@ -190,23 +229,25 @@ pub fn public_discovery(dir:&Path)->Result<Vec<serde_json::Value>,String>{
         serde_json::json!({"id":id,"platform":std::env::consts::OS,"platformSupported":true,"executableFound":found,"enabled":enabled,"capabilities":queries,"operations":{},"external":true})
     }).collect())
 }
-fn approved(dir:&Path,id:&str)->Result<(Registration,fs::File),String>{
+fn approved(dir:&Path,id:&str,deadline:Instant,cancel:&AtomicBool)->Result<(Registration,fs::File),String>{
+    review_budget(deadline,cancel)?;
     let row=load(dir,id)?;
     if !row.enabled{return Err("Enable the approved external adapter on this device first.".into());}
-    let (fingerprint,file)=reviewed_binary(&row.manifest)?;
+    let (fingerprint,file)=reviewed_binary_until(&row.manifest,deadline,cancel)?;
     if fingerprint!=row.fingerprint{return Err("Approved adapter binary changed. Disable, remove and review it again.".into());}
     Ok((row,file))
 }
-fn same_approval(dir:&Path,row:&Registration)->Result<(),String>{
+fn same_approval(dir:&Path,row:&Registration,deadline:Instant,cancel:&AtomicBool)->Result<(),String>{
+    review_budget(deadline,cancel)?;
     let current=load(dir,&row.manifest.id)?;
     if !current.enabled||current.manifest!=row.manifest||current.fingerprint!=row.fingerprint{return Err("Adapter approval changed during query.".into());}
-    let (fingerprint,_)=reviewed_binary(&row.manifest)?;
+    let (fingerprint,_)=reviewed_binary_until(&row.manifest,deadline,cancel)?;
     if fingerprint!=row.fingerprint{return Err("Adapter binary changed during query.".into());}
     Ok(())
 }
 fn execute(dir:&Path,row:&Registration,action:&str,fields:&[&str],deadline:Instant,cancel:&AtomicBool)->Result<String,String>{
     if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{return Err("External adapter query cancelled or timed out.".into());}
-    let (fingerprint,_binary)=reviewed_binary(&row.manifest)?;
+    let (fingerprint,_binary)=reviewed_binary_until(&row.manifest,deadline,cancel)?;
     if fingerprint!=row.fingerprint{return Err("Adapter binary changed before query.".into());}
     let mut command=Command::new(&row.manifest.executable);
     command.args(["--updainium-contract","1",action]).args(fields).env_clear();
@@ -218,7 +259,7 @@ fn execute(dir:&Path,row:&Registration,action:&str,fields:&[&str],deadline:Insta
     #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let (status,stdout,stderr)=process::capture_prepared(command,deadline,Some(cancel))?;
     if !status.success()||stderr.len()?!=0{return Err("External adapter query failed; inspect the adapter outside Updainium.".into());}
-    same_approval(dir,row)?;
+    same_approval(dir,row,deadline,cancel)?;
     stdout.read()
 }
 fn parse_items(text:&str,id:&str,limit:usize)->Result<Vec<Item>,String>{
@@ -267,12 +308,16 @@ impl Drop for Active{
         }
     }
 }
-fn query_manual(dir:&Path,id:&str,request:ManagerQuery,cancel:&AtomicBool)->Result<QueryResult,String>{
+/// CLI entry point uses the same manual-only protocol; GUI calls carry a cancellation token.
+pub fn query_manual(dir:&Path,id:&str,request:ManagerQuery)->Result<QueryResult,String>{
+    query_manual_with_cancel(dir,id,request,&AtomicBool::new(false))
+}
+fn query_manual_with_cancel(dir:&Path,id:&str,request:ManagerQuery,cancel:&AtomicBool)->Result<QueryResult,String>{
     // Never invoked by scheduled library checks or mutation planners.
     let _lease=LEASE.try_lock().map_err(|_|"An external adapter operation is active.")?;
     if cancel.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
-    let (row,_binary)=approved(dir,id)?;
     let deadline=Instant::now()+Duration::from_secs(30);
+    let (row,_binary)=approved(dir,id,deadline,cancel)?;
     let mut result=QueryResult{manager:id.into(),version:None,packages:vec![],truncated:false};
     match request{
         ManagerQuery::Version=>{
@@ -300,7 +345,7 @@ fn query_manual(dir:&Path,id:&str,request:ManagerQuery,cancel:&AtomicBool)->Resu
         _=>return Err("Unsupported external adapter query. No mutation or arbitrary command is permitted.".into())
     }
     if cancel.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
-    same_approval(dir,&row)?;
+    same_approval(dir,&row,deadline,cancel)?;
     Ok(result)
 }
 #[tauri::command]
@@ -354,7 +399,7 @@ pub async fn package_adapter_remove(app:tauri::AppHandle,id:String)->Result<(),S
 #[tauri::command]
 pub async fn package_adapter_query(app:tauri::AppHandle,id:String,request:ManagerQuery,request_id:String)->Result<QueryResult,String>{
     let active=Active::begin(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||query_manual(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)).await.map_err(|_|"External adapter query failed.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||query_manual_with_cancel(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)).await.map_err(|_|"External adapter query failed.".to_owned())?
 }
 #[tauri::command]
 pub fn package_adapter_cancel(request_id:String)->Result<bool,String>{
@@ -402,11 +447,27 @@ mod tests{
         let mut changed=value;changed["state"]="unknown".into();changed["candidateVersion"]=serde_json::Value::Null;
         assert_eq!(candidate(&changed.to_string(),&row).unwrap(),(None,true));
     }
+    #[test]fn cli_contract_and_review_budget(){
+        let _:fn(&Path,&str,ManagerQuery)->Result<QueryResult,String>=query_manual;
+        let cancel=AtomicBool::new(false);
+        assert!(review_budget(Instant::now(),&cancel).is_err());
+        assert!(review_budget(Instant::now()+Duration::from_secs(1),&cancel).is_ok());
+        cancel.store(true,Ordering::Release);
+        assert!(review_budget(Instant::now()+Duration::from_secs(1),&cancel).is_err());
+    }
+    #[cfg(unix)]
+    #[test]fn untrusted_owner_or_writable_ancestor_cannot_authorize_binary(){
+        assert!(trusted_unix_owner_mode(1000,0o755,1000));
+        assert!(trusted_unix_owner_mode(0,0o755,1000));
+        assert!(!trusted_unix_owner_mode(1001,0o755,1000));
+        assert!(!trusted_unix_owner_mode(1000,0o775,1000));
+        assert!(!trusted_unix_owner_mode(0,0o1777,1000));
+    }
     #[test]fn disabled_missing_or_corrupt_registration_never_authorizes_process(){
         let dir=std::env::temp_dir().join(format!("updainium-adapter-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
-        fs::create_dir(&dir).unwrap();assert!(approved(&dir,"ext-example").is_err());assert!(record_path(&dir,"../x").is_err());
+        fs::create_dir(&dir).unwrap();assert!(approved(&dir,"ext-example",Instant::now()+Duration::from_secs(1),&AtomicBool::new(false)).is_err());assert!(record_path(&dir,"../x").is_err());
         fs::create_dir(registry(&dir)).unwrap();fs::write(record_path(&dir,"ext-example").unwrap(),b"{broken").unwrap();
-        let rows=entries(&dir).unwrap();assert_eq!(rows.len(),1);assert!(rows[0].invalid);assert!(approved(&dir,"ext-example").is_err());
+        let rows=entries(&dir).unwrap();assert_eq!(rows.len(),1);assert!(rows[0].invalid);assert!(approved(&dir,"ext-example",Instant::now()+Duration::from_secs(1),&AtomicBool::new(false)).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }
