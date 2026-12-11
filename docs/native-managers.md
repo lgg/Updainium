@@ -134,3 +134,5 @@ Malformed Pacman/AUR word-format inventory lines and unrecognized APT/Pacman sea
 The main library now exposes local observations separately from tracked apps, with exact-group counts alongside observation counts and dedicated stale/review filters. Exact matching requires common product family, native ID, scope and directory evidence; different scopes stay separate. The full inventory remains the classification workspace. No grouped observation is a verified installed app or an update target.
 
 Repository search cancellation now aborts the active GitHub HTTP/cache wait as well as native search queries. GitHub results remain public-only and require the current stored search preference and credential throughout the request. Cancellation cannot undo an explicitly selected tracking operation.
+
+Managed shortcut inspection reports separate create, refresh and remove permissions. The startup location stays visible even when the current source no longer qualifies, so a previously owned login entry can still be removed. Removal revokes unattended launch consent before attempting to delete its verified owned file.

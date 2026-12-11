@@ -11,7 +11,7 @@ static LOCK:Mutex<()>=Mutex::new(());
 pub struct ShortcutLocation{id:String,label:String}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct ShortcutStatus{path:String,state:String,revision:Option<String>,reason:Option<String>}
+pub struct ShortcutStatus{path:String,state:String,revision:Option<String>,reason:Option<String>,can_create:bool,can_refresh:bool,can_remove:bool,creation_blocked_reason:Option<String>}
 #[derive(Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 struct Record{schema:u32,id:String,location:String,path:String,source_url:String,digest:String,pending:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]startup_directory:Option<String>,#[serde(default)]startup_revoked:bool}
@@ -283,6 +283,9 @@ fn get_record(path:&Path,id:&str,location:&str)->Result<Option<Record>,String>{
     if record.schema!=1||record.id!=id||record.location!=location||!valid(&record.digest)||record.pending.as_ref().is_some_and(|v|!valid(v))||
         (location=="startup")!=record.startup_directory.is_some(){return Err("Invalid shortcut ownership record.".into());}Ok(Some(record))
 }
+fn shortcut_controls(state:&str,reason:Option<&str>,eligible:bool)->(bool,bool,bool){
+    (eligible&&matches!(state,"absent"|"missing"),eligible&&state=="owned"&&reason.is_none(),matches!(state,"owned"|"missing"))
+}
 fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<ShortcutStatus,String>{
     if !crate::external::valid_id(id){return Err("Invalid application ID.".into());}
     let folder=root(location,false)?;
@@ -303,7 +306,10 @@ fn status(app:&tauri::AppHandle,id:&str,url:&str,location:&str)->Result<Shortcut
             }else{None})
         },
         _=>("conflict",None,Some("Unrecognized, moved or externally modified shortcut. No write or deletion is allowed.".into()))
-    };Ok(ShortcutStatus{path:path_text,state:state.into(),revision,reason})
+    };
+    let creation_blocked_reason=if location=="startup"{source(app,id,url).and_then(|row|startup_binding(&row).map(|_|())).err()}else{None};
+    let (can_create,can_refresh,can_remove)=shortcut_controls(state,reason.as_deref(),creation_blocked_reason.is_none());
+    Ok(ShortcutStatus{path:path_text,state:state.into(),revision,reason,can_create,can_refresh,can_remove,creation_blocked_reason})
 }
 #[tauri::command]
 pub fn shortcut_locations()->Vec<ShortcutLocation>{
@@ -416,11 +422,17 @@ pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:St
 fn remove_owned(app:&tauri::AppHandle,id:&str,location:&str,before:&ShortcutStatus)->Result<(),String>{
     if before.state!="owned"&&before.state!="missing"{return Err("No owned shortcut to remove.".into());}
     let path=PathBuf::from(&before.path);
+    if before.state=="owned"&&digest(&path).ok()!=before.revision{return Err("Shortcut changed before removal.".into());}
+    let rec=record_path(app,id,location,false)?;
+    // Revoke unattended launch before attempting filesystem cleanup. Failure
+    // to remove an owned startup file cannot keep its execution permission.
+    if location=="startup"{
+        revoke_record(&config_records(app,false)?,id)?;
+    }
     if before.state=="owned"{
         if digest(&path).ok()!=before.revision{return Err("Shortcut changed before removal.".into());}
         fs::remove_file(&path).map_err(|e|e.to_string())?;
     }
-    let rec=record_path(app,id,location,false)?;
     if exists(&rec)?{fs::remove_file(&rec).map_err(|e|e.to_string())?;}
     Ok(())
 }
@@ -434,9 +446,10 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
         let path=PathBuf::from(&before.path);
         let rec=record_path(&app,&source_id,&location,true)?;
         if operation=="remove"{
+            if !before.can_remove{return Err("No owned shortcut to remove.".into());}
             remove_owned(&app,&source_id,&location,&before)?;
         }else if operation=="create"||operation=="refresh"{
-            if operation=="create"&&!matches!(before.state.as_str(),"absent"|"missing")||operation=="refresh"&&(before.state!="owned"||before.reason.is_some()){return Err("Invalid shortcut operation for this state.".into());}
+            if operation=="create"&&!before.can_create||operation=="refresh"&&!before.can_refresh{return Err(before.creation_blocked_reason.clone().unwrap_or_else(||"Invalid shortcut operation for this state.".into()));}
             let startup_directory=if location=="startup"{
                 let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
                 if config!=crate::external_store::device_config_dir()?{return Err("The startup helper cannot locate this catalog reliably.".into());}
@@ -478,7 +491,16 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
         status(&app,&source_id,&source_url,&location)
     }).await.map_err(|_|"Shortcut mutation worker failed.".to_owned())?
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn stable_id_not_package_path_selects_action(){let row=serde_json::json!({"portableDirectory":"C:\\Old","repo":"Owner/App"});let uri=action(&row,"app-id").unwrap();assert_eq!(uri,"updainium://action/launch?id=app-id");assert_eq!(uri,action(&serde_json::json!({"portableDirectory":"D:\\New"}),"app-id").unwrap());assert_eq!(action(&serde_json::json!({"trackingOnly":true,"appIdentifier":"abc"}),"app-id").unwrap(),"updainium://action/review?id=app-id");}}
+#[cfg(test)]mod tests{use super::*;
+#[test]fn revoked_startup_can_be_removed_but_never_refreshed_or_created(){
+    assert_eq!(shortcut_controls("owned",Some("revoked"),false),(false,false,true));
+    assert_eq!(shortcut_controls("missing",Some("missing"),false),(false,false,true));
+    assert_eq!(shortcut_controls("absent",None,false),(false,false,false));
+    assert_eq!(shortcut_controls("conflict",None,true),(false,false,false));
+    assert_eq!(shortcut_controls("owned",None,true),(false,true,true));
+    assert_eq!(shortcut_controls("absent",None,true),(true,false,false));
+}
+#[test]fn stable_id_not_package_path_selects_action(){let row=serde_json::json!({"portableDirectory":"C:\\Old","repo":"Owner/App"});let uri=action(&row,"app-id").unwrap();assert_eq!(uri,"updainium://action/launch?id=app-id");assert_eq!(uri,action(&serde_json::json!({"portableDirectory":"D:\\New"}),"app-id").unwrap());assert_eq!(action(&serde_json::json!({"trackingOnly":true,"appIdentifier":"abc"}),"app-id").unwrap(),"updainium://action/review?id=app-id");}}
 
 #[cfg(test)]mod leftover_tests{use super::*;#[test]fn cleanup_selection_rejects_protected_or_stale_rows(){let revision="a".repeat(64);let rows=vec![LeftoverRow{path:"owned".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some(revision.clone()),reason:None},LeftoverRow{path:"user data".into(),kind:"protected-data".into(),bytes:None,location:None,revision:None,reason:None}];let mut inv=LeftoverInventory{rows,complete:true,errors:vec![]};let select=|location:&str,revision:&str|LeftoverSelection{location:location.into(),revision:revision.into()};assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_ok());assert!(selected_rows(&inv,&[select("protected",&revision)]).is_err());assert!(selected_rows(&inv,&[select("desktop",&"b".repeat(64))]).is_err());assert!(selected_rows(&inv,&[select("desktop",&revision),select("desktop",&revision)]).is_err());inv.complete=false;assert!(selected_rows(&inv,&[select("desktop",&revision)]).is_err());inv.complete=true;
     inv.rows.push(LeftoverRow{path:"second".into(),kind:"managed-shortcut".into(),bytes:Some(10),location:Some("desktop".into()),revision:Some("b".repeat(64)),reason:None});
