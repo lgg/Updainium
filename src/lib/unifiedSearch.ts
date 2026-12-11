@@ -52,7 +52,7 @@ export function nativeSearchRows(result:NativeQueryResult,manager:string){return
  * package or silently discard conflicting/invalid metadata. */
 export function resolvedNativeRows(result:NativeQueryResult,manager:string,requested:NativePackage):NativePackage[]{
   const page=nativeSearchPage(result,manager);
-  if(page.partial||!page.rows.length||!textField(requested.id)||!textField(requested.source)||requested.scope!=null||requested.variant!=null)throw Error("Native package identity could not be resolved.");
+  if(page.partial||!page.rows.length||!textField(requested.id)||!textField(requested.source)||(requested.scope!=null&&requested.scope!==(manager==="apt"?"system":manager==="homebrew"?"prefix":undefined))||requested.variant!=null)throw Error("Native package identity could not be resolved.");
   const seen=new Set<string>();
   for(const row of page.rows){
     const same=manager==="apt"&&requested.source==="apt"&&row.scope==="system"&&

@@ -41,3 +41,15 @@ test("source switch never silently discards incompatible version policies",()=>{
  const preview=previewNativeMigration({...source,pinnedVersion:"1",skippedVersions:["1"]},target,"1","1",[],inventory);
  assert.equal(preview.replacement.pinnedVersion,"1");assert.deepEqual(preview.replacement.skippedVersions,["1"]);
 });
+
+test("migration cannot discard malformed policy or ambiguous architecture evidence",()=>{
+ for(const patch of [{pinnedVersion:""},{skippedVersions:["1","1"]}]){
+   assert.throws(()=>previewNativeMigration({...source,...patch},target,"1","1",[],inventory));
+ }
+ const id={manager:"apt",id:"curl:amd64",scope:"system",source:"apt"} as const;
+ const rows={manager:"apt",truncated:false,packages:[{...id,version:"8"},{id:"curl:i386",source:"apt",version:"8"}]};
+ assert.throws(()=>migrationTargetVersion({...source,appIdentifier:"curl"},id,rows));
+ assert.equal(migrationTargetVersion({...source,appIdentifier:id.id},id,rows),"8");
+ assert.throws(()=>migrationTargetVersion(source,target,{...inventory,packages:[{...inventory.packages[0],version:"1\n2"}]}));
+ assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,installationOrigin:"manual"}));
+});

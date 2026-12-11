@@ -1,31 +1,34 @@
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
 import {executionBinding} from "./sourceAuthorization.ts";
-import {packageIdentity,packageUrl,packageIdentityKey,identityFromRow,installedPackageVersion,nativeMigrationBinding,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
+import {packageIdentity,packageUrl,packageIdentityKey,identityFromRow,installedPackageVersion,nativeMigrationBinding,validNativePolicy,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
+import {nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 
 export function migrationSourceSignature(source:TrackedSource):string{
-  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
+  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.installationOrigin,source.addedAt]);
 }
 export function migrationTargetVersion(source:TrackedSource,target:PackageIdentity,inventory:NativeQueryResult):string{
   const id=packageIdentity(target);
   const binding=source.appIdentifier;
   if(!lifecycleAllowed(source)||!id||!binding||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
-  let candidates:PackageIdentity[]=[];
+  const version=installedPackageVersion(inventory,id);
+  if(!nativeDisplayVersion(version))throw new Error("The exact installed native package version is unknown.");
+  let matchesBinding:(raw:string)=>boolean;
   const strategy=nativeMigrationBinding(id.manager);
   if(strategy==="windows-registry"){
     if(binding.toLowerCase()!==id.id.toLowerCase())throw new Error("The Windows uninstall registry identifier does not match the WinGet package ID.");
-    candidates=inventory.packages.flatMap(row=>{const key=identityFromRow(id.manager,row);return key&&key.id.toLowerCase()===binding.toLowerCase()?[key]:[];});
+    matchesBinding=raw=>raw.toLowerCase()===binding.toLowerCase();
   }else if(strategy==="debian"){
     if(binding!==id.id&&binding!==id.id.split(":")[0])throw new Error("The installed Debian package identifier does not match the selected APT package.");
-    candidates=inventory.packages.flatMap(row=>{const key=identityFromRow(id.manager,row);return key&&(binding===key.id||binding===key.id.split(":")[0])?[key]:[];});
+    matchesBinding=raw=>binding===raw||binding===raw.split(":")[0];
   }else if(strategy==="rpm"){
     const name=id.id.slice(0,id.id.lastIndexOf("."));
     if(binding!==id.id&&binding!==name)throw new Error("The direct RPM identifier does not match the selected architecture-qualified package.");
-    candidates=inventory.packages.flatMap(row=>{const key=identityFromRow(id.manager,row);return key&&(binding===key.id||binding===key.id.slice(0,key.id.lastIndexOf(".")))?[key]:[];});
+    matchesBinding=raw=>binding===raw||binding===raw.slice(0,raw.lastIndexOf("."));
   }else throw new Error("This manager does not expose a verified mapping from direct installation identifiers; tracking-only migration is unavailable.");
-  if(candidates.length!==1||packageIdentityKey(candidates[0])!==packageIdentityKey(id))throw new Error("The installation identifier matches multiple packages or a different installation scope.");
-  const version=installedPackageVersion(inventory,id);
-  if(!version)throw new Error("The exact installed native package version is unknown.");
+  const matches=inventory.packages.filter(row=>matchesBinding(row.id));
+  const candidate=matches.length===1?identityFromRow(id.manager,matches[0]):undefined;
+  if(!candidate||packageIdentityKey(candidate)!==packageIdentityKey(id))throw new Error("The installation identifier matches multiple packages, incomplete evidence or a different installation scope.");
   return version;
 }
 export type MigrationPreview={from:string;to:string;installed:string;replacement:TrackedSource};
@@ -34,6 +37,7 @@ export function previewNativeMigration(source:TrackedSource,target:PackageIdenti
   if(!identity||source.portableDirectory||source.packageIdentity||!source.appIdentifier)throw new Error("Only detected non-portable direct installations can switch to an existing native package.");
   const confirmedVersion=migrationTargetVersion(source,identity,inventory);
   if(!oldVersion||!newVersion||oldVersion!==newVersion||confirmedVersion!==newVersion)throw new Error("Both installations must have the same independently detected exact version. Reinstall and incompatible-version migrations are not supported.");
+  if(!validNativePolicy(source))throw Error("Invalid saved version policy; review it before switching sources.");
   const policies=[source.pinnedVersion,source.skippedVersion,...(source.skippedVersions??[])].filter((value):value is string=>!!value);
   if(policies.some(value=>value!==newVersion))throw Error("Clear or explicitly resolve provider-specific pin and skip policies before switching to native tracking.");
   const url=packageUrl(identity);

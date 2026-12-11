@@ -24,7 +24,7 @@ export function managerEnabled(value:unknown,id:string):boolean{
 export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string;variant?:string};
 export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string;channel?:string;repository?:string};
 export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};
-const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
+const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && !/[\x00-\x1f\x7f-\x9f]/.test(value) && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
 export function packageIdentity(value:unknown):PackageIdentity|undefined{
   if(!value||typeof value!=="object"||Array.isArray(value))return;
   const row=value as Record<string,unknown>;
@@ -128,7 +128,7 @@ export function nativeMutationReady(kind:NativeActionKind,installedComplete:bool
   return installedComplete&&(kind!=="update"||updatesComplete);
 }
 export type NativeVersionPolicy={pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]};
-function validNativePolicy(source:NativeVersionPolicy):boolean{
+export function validNativePolicy(source:NativeVersionPolicy):boolean{
   const valid=(value:unknown):value is string=>typeof value==="string"&&value.trim().length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
   return (source.pinnedVersion===undefined||valid(source.pinnedVersion))&&
     (source.skippedVersion===undefined||source.skippedVersion===""||valid(source.skippedVersion))&&

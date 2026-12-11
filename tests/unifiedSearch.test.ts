@@ -54,3 +54,11 @@ test("cache expires on backwards or invalid clock and clamps unbounded configura
  for(let i=0;i<70;i++)cache.put("apt","q"+i,"a");
  assert.equal(cache.get("apt","q0"),undefined);
 });
+
+test("resolution retains the scope provided by the actual search adapters",()=>{
+ const apt={id:"curl:amd64",scope:"system",source:"apt",version:"1"};
+ const brew={id:"homebrew/core/curl",scope:"prefix",source:"formula"};
+ assert.deepEqual(resolvedNativeRows({manager:"apt",packages:[apt],truncated:false},"apt",{id:"curl",source:"apt",scope:"system"}),[apt]);
+ assert.deepEqual(resolvedNativeRows({manager:"homebrew",packages:[brew],truncated:false},"homebrew",{id:"curl",source:"formula",scope:"prefix"}),[brew]);
+ assert.throws(()=>resolvedNativeRows({manager:"apt",packages:[apt],truncated:false},"apt",{id:"curl",source:"apt",scope:"user"}));
+});
