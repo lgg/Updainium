@@ -1,3 +1,4 @@
+import {portableSubscriptions} from "./sharedCatalog.ts";
 import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
@@ -86,6 +87,7 @@ function safePreferences(input: unknown, ids: string[]): Record<string, unknown>
   if (!record(input)) return {};
   const output: Record<string, unknown> = {};
   const known = new Set(ids);
+  if(Array.isArray(input.sharedCatalogs))output.sharedCatalogs=portableSubscriptions(input.sharedCatalogs);
   for (const key of ["favorites", "pinned"]) {
     if (Array.isArray(input[key])) output[key] = [...new Set(input[key].filter((id): id is string => typeof id === "string" && known.has(id)))];
   }
@@ -357,6 +359,13 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
       if (target) tags.set(target, [...new Set([...(tags.get(target) ?? []), ...names])]);
     }
     result.libraryOrganization = normalizeOrganization({ categories, assignments: Object.fromEntries(assignments), tags: Object.fromEntries(tags) }, ids);
+  }
+  if(Array.isArray(incoming.sharedCatalogs)){
+    const existing=portableSubscriptions(current.sharedCatalogs);
+    const restored=portableSubscriptions(incoming.sharedCatalogs);
+    const byLocation=new Map(existing.map(row=>[JSON.stringify(row.location),row]));
+    for(const row of restored)if(!byLocation.has(JSON.stringify(row.location)))byLocation.set(JSON.stringify(row.location),row);
+    result.sharedCatalogs=[...byLocation.values()].slice(0,16);
   }
   for (const key of ["sort", "applicationView"]) if (Object.hasOwn(incoming,key)) result[key] = incoming[key];
   if(restoreSchedule&&record(incoming.updateChecks)){
