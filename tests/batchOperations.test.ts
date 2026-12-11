@@ -25,3 +25,10 @@ test("observer rejection and mutation cannot abort a batch or overwrite a record
   assert.deepEqual([summary.completed,summary.failed,summary.skipped],[2,0,1]);
   assert.equal(summary.results[0].ok,true);
 });
+
+test("invalid or oversized selections are rejected before invoking any operation",async()=>{
+ const execute=async(id:string)=>{assert.fail("invalid selection must not execute "+id);return {sourceId:id,ok:true};};
+ await assert.rejects(runBatchOperation(["a","b\n"],execute),/Invalid batch/);
+ await assert.rejects(runBatchOperation(Array.from({length:1001},(_,i)=>"app"+i),execute),/catalog limit/);
+ await assert.rejects(runBatchOperation(Array(10001).fill("a"),execute),/Invalid batch/);
+});

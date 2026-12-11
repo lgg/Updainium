@@ -1,10 +1,17 @@
+import {validSourceId} from "./sourceId.ts";
 import {notifyObserver} from "./progressObservers.ts";
 export type BatchOperationResult = { sourceId: string; ok: boolean; error?: string; skipped?: boolean; skipReason?: string };
 export type BatchProgress = { completed: number; total: number; status: "completed" | "failed" | "skipped" };
 export type BatchOperationSummary = { total: number; completed: number; failed: number; skipped: number; results: BatchOperationResult[] };
 
 export async function runBatchOperation(ids: Iterable<string>, operation: (id: string) => Promise<BatchOperationResult>, onProgress?: (progress: BatchProgress) => void): Promise<BatchOperationSummary> {
-  const targets = [...new Set(ids)];
+  const unique=new Set<string>();let count=0;
+  for(const id of ids){
+    if(++count>10000||!validSourceId(id))throw Error("Invalid batch selection.");
+    unique.add(id);
+    if(unique.size>1000)throw Error("Batch selection exceeds the catalog limit.");
+  }
+  const targets=[...unique];
   const results: BatchOperationResult[] = [];
   let completed=0, failed=0, skipped=0;
   for (const id of targets) {
