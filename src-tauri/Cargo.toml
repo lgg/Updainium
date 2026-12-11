@@ -40,7 +40,7 @@ flate2 = "1.1.10"
 httpdate = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "net", "sync", "macros"] }
 url = "2"
 
 # GHSA-wrw7-89jp-8q8g / RUSTSEC-2024-0429: unsound VariantStrIter in glib < 0.20.0.
