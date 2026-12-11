@@ -136,3 +136,5 @@ The main library now exposes local observations separately from tracked apps, wi
 Repository search cancellation now aborts the active GitHub HTTP/cache wait as well as native search queries. GitHub results remain public-only and require the current stored search preference and credential throughout the request. Cancellation cannot undo an explicitly selected tracking operation.
 
 Managed shortcut inspection reports separate create, refresh and remove permissions. The startup location stays visible even when the current source no longer qualifies, so a previously owned login entry can still be removed. Removal revokes unattended launch consent before attempting to delete its verified owned file.
+
+Startup mutations now record a bounded local-only history before changing native state. A verified read-back completes the record; interruption, timeout or failed read-back leaves reconciliation-required evidence. The history is not a permission grant and is never part of JSON/Gist backups. Open the history in Startup to inspect it. A damaged history is never overwritten automatically.

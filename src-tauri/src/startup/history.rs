@@ -1,0 +1,112 @@
+//! Bounded device-local evidence for explicit startup mutations. Never a source of consent.
+use serde::{Deserialize,Serialize};
+use std::{fs,io::{Read,Write},path::Path,sync::atomic::{AtomicU64,Ordering}};
+const FILE:&str="startup-history.json";
+const MAX:u64=512*1024;
+const LIMIT:usize=200;
+static NEXT:AtomicU64=AtomicU64::new(0);
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct Record{
+    pub attempt:String,pub adapter:String,pub entry_id:String,pub action:String,pub before:String,
+    pub after:String,pub at:u64,pub outcome:String,
+}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal{version:u32,rows:Vec<Record>}
+fn valid(row:&Record)->bool{
+    crate::external::valid_id(&row.attempt)&&super::clean(&row.entry_id)&&super::ADAPTERS.iter().any(|a|a.id==row.adapter)&&
+    matches!(row.action.as_str(),"enable"|"disable"|"start"|"stop"|"restart")&&
+    super::clean(&row.before)&&super::clean(&row.after)&&row.at>0&&matches!(row.outcome.as_str(),"reconciliation-required"|"completed")
+}
+fn read_raw(dir:&Path)->Result<Option<String>,String>{
+    let path=dir.join(FILE);
+    match fs::symlink_metadata(&path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(_)=>return Err("Cannot inspect startup history.".into()),Ok(_)=>{}
+    }
+    let file=crate::open_regular_file(&path)?;
+    let meta=file.metadata().map_err(|_|"Cannot inspect startup history.")?;
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o077!=0||meta.nlink()!=1{return Err("Startup history is not a private user-owned file.".into());}
+    }
+    let mut raw=String::new();
+    file.take(MAX+1).read_to_string(&mut raw).map_err(|_|"Cannot read startup history.")?;
+    if raw.len() as u64>MAX{return Err("Startup history exceeds its limit.".into());}
+    Ok(Some(raw))
+}
+fn parse(raw:Option<&str>)->Result<Journal,String>{
+    let Some(raw)=raw else{return Ok(Journal{version:1,rows:vec![]});};
+    let journal:Journal=serde_json::from_str(raw).map_err(|_|"Invalid startup history.")?;
+    let mut ids=std::collections::HashSet::new();
+    if journal.version!=1||journal.rows.len()>LIMIT||journal.rows.iter().any(|row|!valid(row)||!ids.insert(&row.attempt)){
+        return Err("Invalid startup history.".into());
+    }
+    Ok(journal)
+}
+pub(super) fn read(dir:&Path)->Result<Vec<Record>,String>{Ok(parse(read_raw(dir)?.as_deref())?.rows)}
+fn write(dir:&Path,journal:&Journal,expected:Option<&str>)->Result<(),String>{
+    if !super::safe_directory(dir){return Err("Startup history directory is unsafe or unavailable.".into());}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        let meta=fs::symlink_metadata(dir).map_err(|_|"Startup history directory unavailable.")?;
+        if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o022!=0{return Err("Startup history directory is not safely user-owned.".into());}
+    }
+    let bytes=serde_json::to_vec(journal).map_err(|_|"Cannot encode startup history.")?;
+    if bytes.len() as u64>MAX{return Err("Startup history exceeds its limit.".into());}
+    let path=dir.join(FILE);
+    let temp=dir.join(format!(".startup-history-{}-{}-{}.tmp",std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(&temp).map_err(|_|"Cannot stage startup history.")?;
+    let result=(||->Result<(),String>{
+        file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|_|"Cannot persist startup history.")?;
+        drop(file);
+        if read_raw(dir)?.as_deref()!=expected{return Err("Startup history changed; review before retrying.".into());}
+        crate::external_store::replace_file(&temp,&path).map_err(|_|"Cannot publish startup history.")?;
+        #[cfg(unix)]fs::File::open(dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot confirm startup history durability.")?;
+        Ok(())
+    })();
+    if result.is_err(){let _=fs::remove_file(temp);}
+    result
+}
+fn begin(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str)->Result<String,String>{
+    let raw=read_raw(dir)?;let mut journal=parse(raw.as_deref())?;
+    let at=crate::external_store::now_ms();
+    let attempt=format!("startup-{}-{at}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed));
+    let record=Record{attempt:attempt.clone(),adapter:adapter.into(),entry_id:id.into(),action:action.into(),before:before.into(),after:after.into(),at,outcome:"reconciliation-required".into()};
+    if !valid(&record)||journal.rows.iter().any(|row|row.attempt==attempt){return Err("Invalid startup attempt.".into());}
+    if journal.rows.len()==LIMIT{
+        // Keep unresolved evidence instead of evicting it for a new attempt.
+        let index=journal.rows.iter().position(|row|row.outcome=="completed").ok_or("Startup history is full of unresolved attempts; review its local evidence before continuing.")?;
+        journal.rows.remove(index);
+    }
+    journal.rows.push(record);write(dir,&journal,raw.as_deref())?;Ok(attempt)
+}
+fn complete(dir:&Path,attempt:&str)->Result<(),String>{
+    let raw=read_raw(dir)?;let mut journal=parse(raw.as_deref())?;
+    let row=journal.rows.iter_mut().find(|row|row.attempt==attempt&&row.outcome=="reconciliation-required").ok_or("Startup attempt no longer matches its journal.")?;
+    row.outcome="completed".into();write(dir,&journal,raw.as_deref())
+}
+pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str,work:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    let attempt=begin(dir,adapter,id,action,before,after)?;
+    let value=work()?;
+    complete(dir,&attempt).map_err(|_|"Native change requires reconciliation; startup history completion could not be persisted.")?;
+    Ok(value)
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn uncertain_attempt_survives_restart_and_corrupt_history_prevents_mutation(){
+        let dir=std::env::temp_dir().join(format!("updainium-startup-history-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();let dir=fs::canonicalize(dir).unwrap();
+        let failed=perform(&dir,"xdg","fixture.desktop","disable","enabled","disabled",||Err::<(),_>("native error".into()));
+        assert!(failed.is_err());assert_eq!(read(&dir).unwrap()[0].outcome,"reconciliation-required");
+        assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",||Ok(42)).unwrap(),42);
+        let rows=read(&dir).unwrap();assert_eq!(rows.len(),2);assert_eq!(rows[1].outcome,"completed");
+        fs::write(dir.join(FILE),b"{broken").unwrap();
+        assert!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",||->Result<(),String>{panic!("corrupt history must prevent native mutation")}).is_err());
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(),b"{broken");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

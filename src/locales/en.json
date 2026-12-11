@@ -1319,7 +1319,13 @@
     },
     "nativeSettings": "System startup settings",
     "diagnostics": "Include packaged / background item diagnostics (read-only)",
-    "cancelledRefresh": "Refresh cancelled. The previous observations are retained."
+    "cancelledRefresh": "Refresh cancelled. The previous observations are retained.",
+    "historyTitle": "Local operation history",
+    "historyHint": "Explicit native startup actions only. An interrupted or uncertain attempt remains marked for reconciliation; inspect the current native state before retrying.",
+    "historyRefresh": "Refresh history",
+    "historyEmpty": "No recorded startup actions.",
+    "historyCompleted": "Verified change",
+    "historyUncertain": "Reconciliation required"
   },
   "storage": {
     "title": "Application storage",

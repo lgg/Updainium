@@ -9,6 +9,7 @@ mod openrc;
 mod windows;
 mod windows_services;
 mod macos;
+pub(crate) mod history;
 const CONTRACT_VERSION:u32=1;
 const MAX_ROWS:usize=4096;
 const TIMEOUT:Duration=Duration::from_secs(30);
@@ -188,11 +189,13 @@ pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String
     reviewed_worker(lease,move|ctx|checked_response(review(ctx,&id)?,a,&id),false).await
 }
 #[tauri::command]
-pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
+pub async fn startup_set_enabled(app:tauri::AppHandle,adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
     if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid startup identity or revision.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
     require_native_mutation(a,&id)?;
     let toggle=a.toggle.ok_or("This startup source is read-only.")?;
+    use tauri::Manager;
+    let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let lease=Lease::acquire("mutation".into())?;
     reviewed_worker(lease,move|ctx|{
         if a.review.is_none(){
@@ -204,24 +207,39 @@ pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enable
         // Reviewed adapters re-read exact evidence inside their mutation function;
         // scanning twice would waste the bounded native operation time.
         ctx.check()?;
-        let updated=toggle(ctx,&id,&revision,enabled)?;
-        if updated.adapter!=a.id||updated.id!=id||updated.configured!=if enabled{"enabled"}else{"disabled"}{return Err("Native configuration requires reconciliation.".into());}
-        checked_response(updated,a,&id)
+        let (action,before,after)=if enabled{("enable","disabled","enabled")}else{("disable","enabled","disabled")};
+        history::perform(&config,a.id,&id,action,before,after,||{
+            ctx.check()?;
+            let updated=toggle(ctx,&id,&revision,enabled)?;
+            if updated.adapter!=a.id||updated.id!=id||updated.configured!=after{return Err("Native configuration requires reconciliation.".into());}
+            let updated=checked_response(updated,a,&id)?;ctx.check()?;Ok(updated)
+        })
     },true).await
 }
 #[tauri::command]
-pub async fn startup_runtime_action(adapter:String,id:String,revision:String,expected_runtime:String,action:String)->Result<Entry,String>{
-    if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(action.as_str(),"start"|"stop"|"restart"){return Err("Invalid service action or review evidence.".into());}
+pub async fn startup_runtime_action(app:tauri::AppHandle,adapter:String,id:String,revision:String,expected_runtime:String,action:String)->Result<Entry,String>{
+    if !clean(&id)||revision.len()!=64||!revision.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(action.as_str(),"start"|"stop"|"restart")||!matches!(expected_runtime.as_str(),"active"|"inactive"|"failed"){return Err("Invalid service action or review evidence.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported service source.")?;
     require_native_mutation(a,&id)?;
     let run=a.runtime.ok_or("Runtime control is unavailable for this source.")?;
+    use tauri::Manager;
+    let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let lease=Lease::acquire("runtime-action".into())?;
     reviewed_worker(lease,move|ctx|{
-        let updated=checked_response(run(ctx,&id,&revision,&expected_runtime,&action)?,a,&id)?;
-        if updated.scope!="user"||updated.kind!="service"||updated.revision.as_deref()!=Some(revision.as_str())||
-            updated.runtime!=if action=="stop"{"inactive"}else{"active"}{return Err("Native service runtime requires reconciliation.".into());}
-        Ok(updated)
+        let after=if action=="stop"{"inactive"}else{"active"};
+        history::perform(&config,a.id,&id,&action,&expected_runtime,after,||{
+            ctx.check()?;
+            let updated=checked_response(run(ctx,&id,&revision,&expected_runtime,&action)?,a,&id)?;
+            if updated.scope!="user"||updated.kind!="service"||updated.revision.as_deref()!=Some(revision.as_str())||updated.runtime!=after{return Err("Native service runtime requires reconciliation.".into());}
+            ctx.check()?;Ok(updated)
+        })
     },true).await
+}
+#[tauri::command]
+pub(crate) async fn startup_history(app:tauri::AppHandle)->Result<Vec<history::Record>,String>{
+    use tauri::Manager;
+    let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+    tauri::async_runtime::spawn_blocking(move||history::read(&config)).await.map_err(|_|"Startup history worker failed.".to_owned())?
 }
 #[tauri::command]
 pub async fn startup_open_native_settings()->Result<(),String>{
