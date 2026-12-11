@@ -13,7 +13,6 @@
   import { open as openFileDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { copyFile, exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
   import { appConfigDir, BaseDirectory } from "@tauri-apps/api/path";
-  import { openPath } from "@tauri-apps/plugin-opener";
   import CommandPalette from "#lib/CommandPalette.svelte";
   import { registerCommand, executeCommand } from "#lib/commands";
   import { listInstalledPlugins, loadUserPlugins } from "#lib/registry";
