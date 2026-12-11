@@ -1159,7 +1159,7 @@ import { locale, locales, t } from "#lib/i18n";
   :global(*) { box-sizing: border-box; }
   :global(:root) { --page: #fff8ff; --surface: #f7f0f8; --surface-raised: #fffaff; --surface-muted: #eee7f0; --text: #24212a; --muted: #56515d; --subtle: #817b87; --border: #e9e0ec; --accent: #705394; }
   :global(body) { margin: 0; color: var(--text); background: var(--page); font-family: "Roboto", "Segoe UI", sans-serif; font-size: 14px; -webkit-font-smoothing: antialiased; }
-  .settings-page { min-height: 0; height:100dvh; overflow:auto; scrollbar-gutter:stable; }
+  .settings-page { min-height: 0; height:var(--workspace-height,100dvh); overflow:auto; scrollbar-gutter:stable; }
   .github-progress { width: min(440px, calc(100vw - 40px)); padding: 0; border: 1px solid var(--border); border-radius: 24px; color: var(--text); background: var(--surface-raised); box-shadow: 0 16px 64px #0004; }
   .github-progress::backdrop { background: #0006; }
   .progress-track { height: 4px; overflow: hidden; border-radius: 4px; background: var(--surface-muted); margin-top: 12px; }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {watchForInstalledVersion,confirmedInstallReadback} from "../src/lib/installedDetection.ts";
+import {watchForInstalledVersion,confirmedInstallReadback,checkInstalledFlow} from "../src/lib/installedDetection.ts";
 const source={id:"a",repo:"github.com/a/b",appIdentifier:"app",version:"2.0.0"};
 test("an update watcher waits for the intended version rather than accepting an older installation",async()=>{
   const versions=["1.0.0","1.0.0","2.0.0"];let calls=0;
@@ -52,4 +52,14 @@ test("installer completion requires fresh authoritative read-back rather than wa
  assert.equal(confirmedInstallReadback("2.0.0","2.0.0",100,true),false);
  assert.equal(confirmedInstallReadback("1.0.0","2.0.0",100,false),false);
  assert.equal(confirmedInstallReadback(null,"2.0.0",100,false),false);
+});
+
+test("registered app with blank native version is unknown, not a successful absence",async()=>{
+ const unknown=await checkInstalledFlow(source,{invoke:async()=>""});
+ assert.equal(unknown.ok,false);
+ assert.equal(unknown.detected,false);
+ assert.match(unknown.error,/no usable version/);
+ const absent=await checkInstalledFlow(source,{invoke:async()=>null});
+ assert.equal(absent.ok,true);
+ assert.equal(absent.installedVersion,null);
 });

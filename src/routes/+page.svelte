@@ -5,6 +5,7 @@
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
+  import {createLibraryScrollState,libraryScreen} from "#lib/libraryView";
   import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -737,6 +738,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       }),
   );
   const selectedSource = $derived(sources.find((source) => source.id === selectedSourceId));
+  let contentScroll=$state<HTMLElement>();
+  const scrollState=createLibraryScrollState();
+  const screen=$derived(libraryScreen(showAddSection,editingSourceId,selectedSourceId));
+  let scrollGeneration=0;
+  $effect(()=>{const area=contentScroll,current=screen;if(!area)return;const next=scrollState.change(current);if(next===undefined)return;const generation=++scrollGeneration;void tick().then(()=>{if(!pageDisposed&&generation===scrollGeneration&&screen===current)area.scrollTop=next;});});
 
   function formatSha256(value: string): string {
     return value.toUpperCase().replace(/(..)/g, "$1:").replace(/:$/, "");
@@ -3654,7 +3660,7 @@ const downloadStatusLabel = $derived(
   <main class="main-content">
     <header class="topbar">
       <nav class="header-nav" aria-label={t("navigation.primary")}>
-        <button class="header-link" type="button" disabled={!selectedSourceId&&!showAddSection} onclick={()=>{selectedSourceId=null;showAddSection=false;editingSourceId=null;}}>{t("navigation.apps")}</button>
+        <button class="header-link" type="button" disabled={(!selectedSourceId&&!showAddSection)||adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={()=>{selectedSourceId=null;showAddSection=false;editingSourceId=null;}}>{t("navigation.apps")}</button>
           <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
           <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/catalogs");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
           <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
@@ -3672,7 +3678,7 @@ const downloadStatusLabel = $derived(
         </button>
       </div>
     </header>
-    <section class="content">
+    <section class="content" bind:this={contentScroll} onscroll={event=>scrollState.observe(screen,event.currentTarget.scrollTop)}>
       {#if nativePending||nativeRecoveryError}
         <section class="native-recovery" role="status">
           <strong>{t("nativeManagers.recoveryTitle")}</strong>
@@ -4668,10 +4674,6 @@ aria-label={t("dialogs.checkForUpdates")}
   .content { width: min(1120px, 100%); margin: 0 auto; padding: 39px 48px 54px; }
   .page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
   .heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
-  .settings-button { display: grid; width: 40px; height: 40px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--accent); transition: color .16s ease; }
-  .settings-button:hover { color: var(--accent-strong, var(--accent)); }
-  .settings-button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 2px; }
-  .settings-button svg { width: 21px; height: 21px; fill: currentColor; }
   h1 { margin: 0; color: #272633; font-size: 29px; font-weight: 720; letter-spacing: -1.15px; }
   :global(.mdc-button) { position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; gap: 8px; vertical-align: middle; cursor: pointer; }
   :global(.primary-button) { min-height: 39px; padding: 0 15px; border: 1px solid #674fdb; border-radius: 7px; background: #7058e4; box-shadow: 0 2px 4px rgb(81 60 172 / 13%); color: #fff; font-size: 12px; font-weight: 650; transition: background .15s, transform .15s; }
@@ -5596,7 +5598,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
   .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }
   @media(max-width:740px){.app-detail .padded-detail{padding:14px 16px}}
-  .main-content{min-height:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+  .main-content{min-height:0;height:var(--workspace-height,100dvh);display:flex;flex-direction:column;overflow:hidden}
   .topbar{position:relative;flex:none;height:auto;min-height:49px;max-height:30dvh;overflow:auto;z-index:5;gap:8px;flex-wrap:wrap;padding:8px 18px;background:var(--page);border-color:var(--border)}
   .header-nav{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
   .header-link{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:6px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-raised);color:var(--text);text-decoration:none;font:inherit;font-size:12px;white-space:normal;overflow-wrap:anywhere;cursor:pointer}

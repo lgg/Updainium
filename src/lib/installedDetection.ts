@@ -191,6 +191,7 @@ export async function checkInstalledFlow(
     const installedVersion = await dependencies.invoke<string | null>("get_installed_app_version", {
       identifier: source.appIdentifier,
     });
+    if(installedVersion!==null&&(!installedVersion||!installedVersion.trim()))throw Error("Installed application returned no usable version.");
     const nextSource =
       installedVersion && installedVersion.trim() && source.installedVersionSource !== "manual"
         ? applyDetectedVersion(source, installedVersion)
