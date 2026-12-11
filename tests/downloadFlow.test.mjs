@@ -490,17 +490,23 @@ test("duplicate rejected submission cannot cancel the actual queued owner",async
  const target={...source,id:"queued-owner"};
  const real=make().downloadAndOpen(target);
  const duplicate=make();const rejected=duplicate.downloadAndOpen(target);
- await duplicate.cancel(target.id);assert.equal((await rejected).ok,false);
- finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+ try{
+   await duplicate.cancel(target.id);assert.equal((await rejected).ok,false);
+ }finally{
+   finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+   await Promise.allSettled([active,real,rejected]);
+ }
  assert.equal((await active).ok,true);assert.equal((await real).ok,true);
 });
 
-test("unexpected progress observer failure does not strand a source as busy",async()=>{
- let fail=true;
- const manager=createDownloadManager({onProgress:()=>{if(fail)throw Error("observer failure");},invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{}});
- assert.equal((await manager.downloadAndOpen(source)).ok,false);
- assert.equal(manager.getState(source.id).status,"error");
+test("progress observer failure does not abort the transfer or strand a source as busy",async()=>{
+ let fail=true,opened=0;
+ const manager=createDownloadManager({onProgress:()=>{if(fail)throw Error("observer failure");},invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{opened++;}});
+ assert.equal((await manager.downloadAndOpen(source)).ok,true);
+ assert.equal(manager.getState(source.id).status,"completed");
+ assert.equal(opened,1);
  fail=false;assert.equal((await manager.downloadAndOpen(source)).ok,true);
+ assert.equal(opened,2);
 });
 
 test("status dependency receives real phases and native progress belongs to the exact attempt",async()=>{
