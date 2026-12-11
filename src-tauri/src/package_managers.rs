@@ -178,6 +178,7 @@ fn aur_local_version(output:&str,id:&str)->Result<Option<String>,String>{
         if fields.len()!=2||!fields[0].as_bytes().first().is_some_and(|b|b.is_ascii_alphanumeric())||!fields[0].bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@-".contains(&b))||fields[1].len()>256||fields[1].chars().any(char::is_control)||!seen.insert(fields[0]){
             return Err("Ambiguous Pacman local inventory.".into());
         }
+        if seen.len()>10_000{return Err("Pacman local inventory exceeds the safety limit.".into());}
         if fields[0]==id{found=Some(fields[1].to_owned());}
     }
     Ok(found)

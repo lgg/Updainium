@@ -1,5 +1,7 @@
 import contract from "./nativeManagerContract.json" with {type:"json"};
 import {nativeVersionValid,nativeOperationVersionValid} from "./nativeVersionEvidence.ts";
+import {rpmRepositoryValid} from "./nativeRepositoryEvidence.ts";
+export {rpmRepositoryValid,rpmRepositoryObservation} from "./nativeRepositoryEvidence.ts";
 export {nativeVersionValid} from "./nativeVersionEvidence.ts";
 export const nativeManagerContractVersion=contract.version;
 export type ManagerId = keyof typeof contract.managers;
@@ -99,14 +101,6 @@ export const snapChannelValid=(value:unknown):value is string=>typeof value==="s
 export function nativeLocationValid(value:unknown):value is string{
   if(typeof value!=="string"||new TextEncoder().encode(value).length>240||! /^[A-Za-z]:[\\/]/.test(value)||/[\u0000-\u001f\u007f-\u009f<>"|?*]/.test(value)||value.slice(3).includes(":"))return false;
   return value.slice(3).split(/[\\/]/).every(part=>part.length>0&&part!=="."&&part!==".."&&!/[. ]$/.test(part)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(part.split(".")[0].trimEnd()));
-}
-export const rpmRepositoryValid=(value:unknown):value is string=>typeof value==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
-export function rpmRepositoryObservation(result:NativeQueryResult,identity:PackageIdentity,repository:string,updates:boolean):NativeQueryResult{
-  if(result.manager!=="dnf"||identity.manager!=="dnf"||!rpmRepositoryValid(repository))throw Error("Invalid RPM repository observation.");
-  const matched=result.packages.filter(row=>row.id===identity.id);
-  if(!updates&&matched.length&&(matched.length!==1||matched[0].repository!==repository))throw Error("Installed RPM repository is unknown or differs from the selected repository.");
-  const packages=matched.filter(row=>!updates||row.repository===repository);
-  return {...result,packages,truncated:result.truncated||updates&&!packages.length};
 }
 export function validNativeOptions(value:unknown,identity:PackageIdentity):value is NativeOptions{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;

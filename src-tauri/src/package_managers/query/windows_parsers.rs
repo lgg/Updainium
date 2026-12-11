@@ -13,7 +13,7 @@ fn winget_column_start(heading:&str,label:&str)->Option<usize>{
     })
 }
 pub(super) fn winget_has_source_column(text:&str)->bool{
-    text.lines().any(|line|[("Name","Id","Version","Source"),("Имя","ИД","Версия","Источник")].iter().any(|(name,id,version,source)|line.starts_with(&format!("{name} "))&&winget_column_start(line,id).is_some()&&winget_column_start(line,version).is_some()&&winget_column_start(line,source).is_some()))
+    text.lines().any(|line|[("Name","Id","Version","Source"),("Имя","ИД","Версия","Источник")].iter().any(|(name,id,version,source)|line.starts_with(format!("{name} ").as_str())&&winget_column_start(line,id).is_some()&&winget_column_start(line,version).is_some()&&winget_column_start(line,source).is_some()))
 }
 fn winget_width_known(ch:char)->bool{
     (ch.is_ascii()&&!ch.is_ascii_control())||matches!(ch,'\u{0400}'..='\u{0482}'|'\u{048a}'..='\u{04ff}'|'…')

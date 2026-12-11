@@ -120,3 +120,5 @@ WinGet mutations independently check unscoped exact installation evidence before
 AUR search and tracked foreign packages offer an explicit manual command review. The helper is queried for the exact candidate and the local foreign inventory; the result displays an interactive review command, never launches it or asserts AUR provenance. Users must inspect the PKGBUILD and dependencies themselves.
 
 The MacPorts inventory queries every installed version (not only the active selector), so an inactive-only installation remains unknown rather than absent. WinGet unscoped positive evidence requires an actual source column. AUR search marks malformed catalog rows incomplete; manual review checks all local Pacman records as well as foreign records to reject a competing official installation. These checks do not execute package mutations.
+
+Repository observation rejects conflicting source/scope, missing candidate repository metadata, and multiple versions from the selected repository instead of presenting an ambiguous version or absence. Frontend and native filters use the same literal repository ID restrictions.

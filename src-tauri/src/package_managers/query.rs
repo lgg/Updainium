@@ -294,10 +294,15 @@ fn merge_rpm_origin(rows:&mut [Package],evidence:&[Package]){
 pub(super) fn rpm_repository_observation(result:&QueryResult,id:&str,repository:&str,updates:bool)->Result<QueryResult,String>{
     if result.manager!="dnf"||!rpm_repository_valid(repository){return Err("Invalid RPM repository observation.".into());}
     let matching:Vec<_>=result.packages.iter().filter(|row|row.id==id).collect();
+    if matching.iter().any(|row|row.source.as_deref()!=Some("rpm")||row.scope.as_deref()!=Some("system")||row.variant.is_some()){
+        return Err("RPM package identity or scope conflicts with the selected slot.".into());
+    }
     if !updates&&(!matching.is_empty()&&(matching.len()!=1||matching[0].repository.as_deref()!=Some(repository))){
         return Err("Installed RPM repository is unknown or differs from the selected repository.".into());
     }
-    let packages=result.packages.iter().filter(|row|row.id==id&&(!updates||row.repository.as_deref()==Some(repository))).cloned().collect();
+    if updates&&matching.iter().any(|row|!row.repository.as_deref().is_some_and(rpm_repository_valid)){return Err("RPM candidate repository is unknown.".into());}
+    let packages:Vec<_>=result.packages.iter().filter(|row|row.id==id&&(!updates||row.repository.as_deref()==Some(repository))).cloned().collect();
+    if packages.len()>1{return Err("More than one RPM version matches the selected repository.".into());}
     // An empty repository-filtered upgrade result is not proof of no updates.
     let truncated=result.truncated||updates&&matching.iter().all(|row|row.repository.as_deref()!=Some(repository));
     Ok(QueryResult{manager:result.manager.clone(),version:result.version.clone(),packages,truncated})
@@ -914,5 +919,12 @@ fn rpm_origin_is_independent_and_repository_selection_filters_only_offers(){
     assert_eq!(exact.packages.len(),1);assert_eq!(exact.packages[0].version.as_deref(),Some("0:2-1"));
     assert!(rpm_repository_observation(&updates,"foo.x86_64","unknown",true).unwrap().truncated);
     assert!(rpm_repo_rows("foo.x86_64\t1-1\t*",false).is_err());
+    let mut invalid=result.packages[0].clone();invalid.scope=Some("user".into());
+    let invalid=QueryResult{manager:"dnf".into(),version:None,packages:vec![invalid],truncated:false};
+    assert!(rpm_repository_observation(&invalid,"foo.x86_64","updates",false).is_err());
+    let mut duplicate=updates.packages[0].clone();duplicate.version=Some("0:4-1".into());
+    let duplicated=QueryResult{manager:"dnf".into(),version:None,packages:vec![updates.packages[0].clone(),duplicate],truncated:false};
+    assert!(rpm_repository_observation(&duplicated,"foo.x86_64","updates",true).is_err());
+    assert!(!rpm_repository_valid("updates\n"));assert!(!rpm_repository_valid("updates*"));
     assert_eq!(rpm_major("dnf5 version 5.2.0"),Some(5));assert_eq!(rpm_major("4.21.1"),Some(4));
 }
