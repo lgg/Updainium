@@ -402,6 +402,7 @@ pub fn run() {
             write_settings_atomic,
             download_and_decompress_model,
             backup::export_settings_file,
+            backup::export_catalog_file,
             backup::import_settings_file,
             github::github_status,
             github::github_disconnect,
