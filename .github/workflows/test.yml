@@ -12,11 +12,6 @@ name: Verify
 
 on:
   workflow_dispatch:
-    inputs:
-      issue_number:
-        description: 'Issue whose comment gets the evidence; must be open (and has the verified label when everything passes)'
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -34,16 +29,17 @@ defaults:
 
 jobs:
   verify:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     name: Build, launch and screenshot (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
             bundles: appimage
-          - os: macos-latest
+          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
             bundles: dmg
-          - os: windows-latest
+          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
             bundles: nsis
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -273,10 +269,10 @@ jobs:
   # Keep verification evidence in the one-day Actions artifact, never in
   # permanent GitHub Releases. Only actual release packages go to Releases.
   report:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     name: Report verification
     needs: verify
-    if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     permissions:
       actions: read
       issues: write
