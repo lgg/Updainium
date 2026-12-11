@@ -321,3 +321,7 @@ The public cached projection and live-check output share bounded exact version v
 Native version review now derives command-bound fields from the shared manager contract. Homebrew update/uninstall (and other non-version-argument planners) can use exact display versions, including comma-separated cask builds; strict command arguments remain unchanged. Closed-GUI native observations retain the complete native local evidence even when the CLI output must withhold it. Added adapter argument, review and standalone version evidence tests.
 
 Gist synchronization canonicalizes derived GitHub repository spelling along with URL identity without collapsing custom labels or credential scope. Legacy OpenPGP records missing either credential-scope or published-checksum binding require explicit re-review; null is an explicit absence, not an omitted field. Added regression fixtures for both boundaries.
+
+### Durable unattended-install claim
+
+GUI and closed-GUI managed updates persist an exact local attempt (ID, from/to versions, digest) alongside the uncertain history record before mutation. The native install gate requires both records and the exact claim; new automatic transfers reject any outstanding claim, even after history eviction. A verified result clears only its matching claim; interrupted or uncertain operations remain paused until explicit renewed per-app authorization. The checkbox and review hint surface the state. Added native and frontend regression cases. Native compilation remains pending.

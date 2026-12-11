@@ -1,6 +1,6 @@
 <script lang="ts">
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
-  import {automaticCandidate,automaticConsent,setAutomaticConsent} from "#lib/automaticUpdates";
+  import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
   import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
@@ -247,12 +247,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
     catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
   }
-  async function beginOperationAttempt(source:TrackedSource,kind:OperationKind,from?:string|null,to?:string|null):Promise<string>{
+  async function beginOperationAttempt(source:TrackedSource,kind:OperationKind,from?:string|null,to?:string|null,automaticFrom?:string):Promise<string>{
     const entry=historyEntry(source,kind,"reconciliation-required",from,to);
     await updateSettings(current=>{
       const row=current.sources.find(item=>item.id===source.id);
       if(!row||executionBinding(row)!==executionBinding(source))throw Error(t("operations.notCompleted"));
-      return {...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)};
+      if(automaticFrom&&(kind!=="update"||from!==automaticFrom||!sameReleaseAsset(row,source)||!automaticCandidate(current.plugins.automaticUpdates,row,automaticFrom,platform?.os)))throw Error(t("operations.notCompleted"));
+      const plugins=automaticFrom?{...current.plugins,automaticUpdates:beginAutomaticAttempt(current.plugins.automaticUpdates,row,entry.id,automaticFrom)}:current.plugins;
+      return {...current,plugins,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)};
     });
     return entry.id;
   }
@@ -260,11 +262,15 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     if(!attemptId){await recordOperation(source,kind,outcome,from,to,error);return;}
     try{
       const entry=historyEntry(source,kind,outcome,from,to,error);
-      await updateSettings(current=>({...current,operationHistory:finishHistoryAttempt(normalizeHistory(current.operationHistory),attemptId,entry)}));
+      await updateSettings(current=>{
+        const history=finishHistoryAttempt(normalizeHistory(current.operationHistory),attemptId,entry);
+        const automaticUpdates=finishAutomaticAttempt(current.plugins.automaticUpdates,source,attemptId,outcome==="completed");
+        return {...current,operationHistory:history,plugins:{...current.plugins,automaticUpdates}};
+      });
     }catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
-  function beginDownloadMutation(source:TrackedSource,kind:OperationKind,from?:string|null):Promise<string>{
-    return beginOperationAttempt(source,kind,from,source.portableDirectory?source.version:source.normalizedVersion??source.version);
+  function beginDownloadMutation(source:TrackedSource,kind:OperationKind,from?:string|null,automaticFrom?:string):Promise<string>{
+    return beginOperationAttempt(source,kind,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,automaticFrom);
   }
   async function verifyManagedInstallOutcome(source:TrackedSource):Promise<boolean>{
     const began=Date.now();
@@ -2929,9 +2935,7 @@ const downloadStatusLabel = $derived(
         if (source.portableDirectory) await checkInstalled(source,true);
         return false;
       }
-      const began=Date.now();
-      await checkInstalled(source,true);
-      if(automaticFrom&&(!installedSourceIsCurrent(source)||!managedReadbackMatches(portableStates[source.id],installedVersions[source.id],source.version)||installedCheckErrors.includes(source.id)||(installedObservedAt[source.id]??0)<began)){await recordOperation(source,"update","reconciliation-required",automaticFrom,source.version);return false;}
+      if(!automaticFrom)await checkInstalled(source,true);
       if (replaceSelf) {
         if(!result.source.hashVerified||!result.source.downloadPath||!source.sha256)throw new Error(t("portable.selfNeedsChecksum"));
         await invoke("start_portable_self_update",{sourceUrl:source.url,tag:source.releaseTag||source.version,assetName:source.assetName,path:result.source.downloadPath,sha256:source.sha256});
@@ -3447,6 +3451,7 @@ const downloadStatusLabel = $derived(
             {#if detailSource.portableDirectory&&!detailSource.trackingOnly&&!isSelfPortable(detailSource)}
               <label class="filter-field"><span>{t("automatic.perApp")}</span><input type="checkbox" checked={!!automaticPreference(detailSource)} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,e.currentTarget.checked)} /></label>
               {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("automatic.allowUnsigned")}</span><input type="checkbox" checked={automaticPreference(detailSource)?.allowUnsigned===true} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,true,e.currentTarget.checked)} /></label>{/if}
+              {#if automaticReviewRequired(getSettings().plugins.automaticUpdates,detailSource.id)}<div class="detail-extension">{t("automatic.interruptedReview")}</div>{/if}
               <div class="detail-extension">{t("automatic.scope")}</div>
               {#key detailSource.id}
                 <AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} id={detailSource.id} disabled={anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning} onSave={patch=>changeAutomaticPolicy(detailSource,patch)}/>

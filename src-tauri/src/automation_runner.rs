@@ -71,10 +71,11 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
     let reference=history_source(&row).ok_or("Cannot bind automatic installation history to its repository.")?;
     entries.push(json!({"id":attempt,"sourceId":id,"sourceRef":reference,"operation":"update","outcome":"reconciliation-required","at":external_store::now_ms(),"from":from,"to":version}));
     if entries.len()>200{entries.drain(..entries.len()-200);}
+    crate::automatic_updates::begin_attempt(root,&request,&attempt)?;
     save(config,root,expected_catalog)?;
     let transaction=(||->Result<(),String>{
     require_current(config,expected_catalog)?;
-    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),None)?;
+    let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(attempt.clone()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),None)?;
     if actual.version.as_deref()!=Some(version)||actual.executable.is_none(){return Err("Managed installation needs reconciliation.".into());}
     let readback=portable::observed_state(directory,id,url)?;
     if readback.version.as_deref()!=Some(version)||readback.executable.is_none(){return Err("Managed installation read-back failed.".into());}
@@ -92,6 +93,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
         }
     }else if let Some(entry)=root["operationHistory"].as_array_mut().and_then(|entries|entries.iter_mut().find(|entry|entry["id"].as_str()==Some(attempt.as_str()))){
         entry["outcome"]=json!("completed");
+        crate::automatic_updates::finish_attempt(root,&request,&attempt)?;
     }
     save(config,root,expected_catalog)?;
     transaction

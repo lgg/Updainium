@@ -280,9 +280,9 @@ test("historical installation verifies the explicitly reviewed artifact rather t
 test("automatic portable update requires native read-back before success",async()=>{
   const managed={...source,portableDirectory:"C:/apps/a",portableExecutable:"a.exe"};
   for(const nativeResult of [{version:"1.0.0",executable:"a.exe"},{version:source.version,executable:null}]){
-    const manager=createDownloadManager({installedVersion:()=>"1.0.0",invoke:async(command,args)=>{
+    const manager=createDownloadManager({installedVersion:()=>"1.0.0",beginMutation:async()=> "attempt",invoke:async(command,args)=>{
       if(command==="download_release_asset_resilient")return {path:"/tmp/a.zip",sha256:source.sha256,verified:true};
-      if(command==="portable_install"){assert.equal(args.automaticFrom,"1.0.0");return nativeResult;}
+      if(command==="portable_install"){assert.equal(args.automaticFrom,"1.0.0");assert.equal(args.automaticAttempt,"attempt");return nativeResult;}
       assert.fail(command);
     },openPath:async()=>assert.fail("no interactive fallback")});
     const result=await manager.downloadAndOpen({...managed,assetName:"a.zip"},{automaticFrom:"1.0.0"});
@@ -365,7 +365,7 @@ test("a failed managed transaction response is uncertain until re-observed",asyn
 
 test("historical and automatic transfers carry distinct native review context",async()=>{
  const calls=[];
- const make=()=>createDownloadManager({invoke:async(command,args)=>{
+ const make=()=>createDownloadManager({beginMutation:async()=> "attempt",invoke:async(command,args)=>{
    calls.push([command,args]);
    if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};
    if(command==="portable_install")return {version:"1.2.3",executable:"app.exe"};
@@ -553,4 +553,12 @@ test("observer failures and edits to read snapshots cannot change the transfer o
  manager=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),onProgress:()=>{const state=manager.getState(source.id);state.status="cancelling";const all=manager.getAllStates();all.get(source.id).status="error";throw Error("render failed");},onStatusChange:async()=>{throw Error("listener failed");},openPath:async()=>{opened++;}});
  const result=await manager.downloadAndOpen(source);
  assert.equal(result.ok,true);assert.equal(opened,1);assert.equal(manager.getState(source.id).status,"completed");
+});
+
+test("automatic native mutation cannot start without a durable claim",async()=>{
+ const item={...source,portableDirectory:"C:/App",assetName:"app.zip"};
+ const calls=[];
+ const manager=createDownloadManager({installedVersion:()=>"1.0.0",invoke:async(command)=>{calls.push(command);if(command==="download_release_asset_resilient")return {path:"/tmp/app.zip",sha256:source.sha256,verified:true};assert.fail("no native mutation");},openPath:async()=>assert.fail()});
+ assert.equal((await manager.downloadAndOpen(item,{automaticFrom:"1.0.0"})).ok,false);
+ assert.deepEqual(calls,["download_release_asset_resilient"]);
 });

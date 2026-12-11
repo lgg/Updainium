@@ -20,7 +20,7 @@ function managedAutomaticRoute(source:TrackedSource):boolean{
 export function automaticConsent(raw:unknown,source:TrackedSource):Consent|undefined {
   if(!managedAutomaticRoute(source)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return;
   const entry=raw.apps[source.id];
-  if(!record(entry)||!record(entry.binding)||typeof entry.allowUnsigned!=="boolean")return;
+  if(!record(entry)||Object.hasOwn(entry,"pendingAttempt")||!record(entry.binding)||typeof entry.allowUnsigned!=="boolean")return;
   const binding=automaticBinding(source);
   if(!fields.every(key=>entry.binding && ((entry.binding as Record<string,unknown>)[key]===binding[key]||((key==="updateAuthority"||key==="launchArguments"||key==="launchEnvironment")&&!Object.hasOwn(entry.binding as object,key)&&binding[key]===null))))return;
   return {binding,allowUnsigned:entry.allowUnsigned};
@@ -35,6 +35,27 @@ export function setAutomaticConsent(raw:unknown,source:TrackedSource,enabled:boo
     Object.defineProperty(apps,source.id,{value:{binding:automaticBinding(source),allowUnsigned},enumerable:true,writable:true,configurable:true});
   }
   return {...previous,apps};
+}
+/** A durable claim survives process loss and history retention. Only a
+ * verified result or an explicit new user authorization can clear it. */
+export function automaticReviewRequired(raw:unknown,id:string):boolean{
+  if(!validSourceId(id)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,id))return false;
+  const entry=raw.apps[id];
+  return record(entry)&&Object.hasOwn(entry,"pendingAttempt");
+}
+export function beginAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,from:string):Record<string,unknown>{
+  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!validSourceId(id)||!sameMajorUpgrade(from,source.version)||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))throw Error("Automatic update requires a current reviewed authorization.");
+  const apps=raw.apps as Record<string,Record<string,unknown>>;
+  return {...raw,apps:{...apps,[source.id]:{...apps[source.id],pendingAttempt:{id,from,to:source.version,sha256:source.sha256.toLowerCase()}}}};
+}
+export function finishAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,completed:boolean):unknown{
+  if(!completed||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return raw;
+  const entry=raw.apps[source.id];
+  if(!record(entry)||!record(entry.pendingAttempt)||entry.pendingAttempt.id!==id||entry.pendingAttempt.to!==source.version||entry.pendingAttempt.sha256!==source.sha256?.toLowerCase()||!record(entry.binding))return raw;
+  const binding=automaticBinding(source);
+  if(!fields.every(key=>entry.binding && ((entry.binding as Record<string,unknown>)[key]===binding[key]||((key==="updateAuthority"||key==="launchArguments"||key==="launchEnvironment")&&!Object.hasOwn(entry.binding as object,key)&&binding[key]===null))))return raw;
+  const next={...entry};delete next.pendingAttempt;
+  return {...raw,apps:{...raw.apps,[source.id]:next}};
 }
 export {sameMajorUpgrade} from "./numericVersion.ts";
 import {sameMajorUpgrade} from "./numericVersion.ts";

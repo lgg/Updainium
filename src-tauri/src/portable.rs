@@ -356,7 +356,7 @@ pub async fn portable_state(directory: String, source_id: String, source_url: St
 #[tauri::command]
 pub async fn portable_install(
     app: tauri::AppHandle, directory: String, source_id: String, source_url: String, path: String,
-    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>, historical:Option<bool>,
+    version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, automatic_attempt:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>, historical:Option<bool>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
@@ -365,11 +365,11 @@ pub async fn portable_install(
         let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let proof=crate::historical_proof(&app,&config,&source_id,&source_url,&version,asset_url.as_deref().ok_or("Missing reviewed managed asset endpoint.")?,asset_name.as_deref().ok_or("Missing reviewed managed asset name.")?,expected_sha256.clone(),historical.unwrap_or(false))?;
-        install_cached(&config,&cache,directory,source_id,source_url,path,version,sha256,executable,retention,repair,retention_budget_gib,automatic_from,asset_name,asset_url,expected_sha256,proof.as_ref())
+        install_cached(&config,&cache,directory,source_id,source_url,path,version,sha256,executable,retention,repair,retention_budget_gib,automatic_from,automatic_attempt,asset_name,asset_url,expected_sha256,proof.as_ref())
     }).await.map_err(|e| e.to_string())?
 }
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>,historical:Option<&crate::release_native::HistoricalProof>)->Result<PortableState,String>{
+pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,automatic_attempt:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>,historical:Option<&crate::release_native::HistoricalProof>)->Result<PortableState,String>{
         ensure_not_current_directory(&directory)?;
         crate::tracked_authority::managed(config,&source_id,&source_url,&directory)?;
         let cache=std::fs::canonicalize(cache).map_err(|e|e.to_string())?;
@@ -390,6 +390,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         let lock=directory_lock(&directory)?;
         let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
         crate::external::repository_url(&source_url)?;
+        if automatic_from.is_some()!=automatic_attempt.is_some(){return Err("Automatic installation requires its durable claim.".into());}
         if historical.is_some()&&(automatic_from.is_some()||repair==Some(true)){return Err("Historical installation requires an explicit manual operation.".into());}
         let row=crate::tracked_authority::source(config,&source_id)?;
         if row["url"].as_str()!=Some(source_url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||
@@ -420,12 +421,13 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         if let Some(from)=automatic_from.as_deref(){
             if repair==Some(true){return Err("Automatic repair is not authorized.".into());}
             let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
-            let allow=crate::automatic_updates::authorize(config,&req)?;
+            let attempt=automatic_attempt.as_deref().ok_or("Missing automatic installation claim.")?;
+            let allow=crate::automatic_updates::authorize_install(config,&req,attempt)?;
             crate::automatic_updates::require_signature(allow,&signature)?;
             let current=run_locked(serde_json::json!({"operation":"status","directory":directory,"sourceId":source_id,"sourceUrl":source_url,"checkRunning":true}))?;
             require_stopped_version(&current,from)?;
             // Re-read consent immediately before the native transaction.
-            let latest_allow=crate::automatic_updates::authorize(config,&req)?;
+            let latest_allow=crate::automatic_updates::authorize_install(config,&req,attempt)?;
             crate::automatic_updates::require_signature(latest_allow,&signature)?;
         }
         let latest=crate::tracked_authority::source(config,&source_id)?;

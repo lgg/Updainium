@@ -42,7 +42,7 @@ export type DownloadDependencies = {
   portableRetentionBudget?:()=>number;
   installedVersion?: (source:TrackedSource)=>string|null|undefined;
   verifyManagedOutcome?: (source:TrackedSource)=>Promise<boolean>;
-  beginMutation?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined)=>Promise<string>;
+  beginMutation?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,automaticFrom?:string)=>Promise<string>;
   onOutcome?: (source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string)=>Promise<void>|void;
 };
 
@@ -189,7 +189,9 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         let result:DownloadResult;
         try{
           result=await executeDownload(source,options,async()=>{
-            if(dependencies.beginMutation)attemptId=await dependencies.beginMutation(source,kind,from);
+            if(dependencies.beginMutation)attemptId=await dependencies.beginMutation(source,kind,from,options.automaticFrom);
+            if(options.automaticFrom&&!attemptId)throw Error("Automatic update requires a durable operation claim.");
+            return attemptId;
           },attempt);
         }catch(error){
           // An unexpected observer/preflight failure must not strand the UI as busy.
@@ -209,7 +211,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     finally { submitted.delete(source.id); }
   }
 
-  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string },beginMutation:()=>Promise<void>,attempt:TransferAttempt): Promise<DownloadResult> {
+  async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string },beginMutation:()=>Promise<string|undefined>,attempt:TransferAttempt): Promise<DownloadResult> {
     if(dependencies.shouldCancel?.(source.id))return {source,ok:false,error:t("download.cancelled")};
     if(!lifecycleAllowed(source))return {source,ok:false,error:"Application updates are delegated; review its update authority first."};
     if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
@@ -348,9 +350,10 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         // again before entering an irreversible native operation.
         await waitForControls(source.id);
         if(cancellationRequested(source.id))throw Error(t("download.cancelled"));
+        let mutationAttempt:string|undefined;
         if(!options.downloadOnly&&!working.trackingOnly){
           // A crash after this durable write cannot lose the uncertainty marker.
-          await beginMutation();
+          mutationAttempt=await beginMutation();
           await dependencies.validateBeforeMutation?.(working,options.historical===true);
           await waitForControls(source.id);
           if(cancellationRequested(source.id))throw Error(t("download.cancelled"));
@@ -372,7 +375,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
               sha256: downloaded.sha256,
               executable: working.portableExecutable ?? null,
               ...(options.repair ? {repair:true} : {}),
-              ...(options.automaticFrom ? {automaticFrom:options.automaticFrom} : {}),
+              ...(options.automaticFrom ? {automaticFrom:options.automaticFrom,automaticAttempt:mutationAttempt} : {}),
               ...(dependencies.portableRetention ? { retention: dependencies.portableRetention() } : {}),
               ...(dependencies.portableRetentionBudget?{retentionBudgetGib:dependencies.portableRetentionBudget()}:{}),
             });
