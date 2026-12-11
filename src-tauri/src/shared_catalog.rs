@@ -11,7 +11,7 @@ pub enum Location{Public{url:String},Github{repo:String,#[serde(rename="ref")]re
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct CatalogResponse{body:String,not_modified:bool,stale:bool,warning:Option<String>,credential_scope:Option<String>,previous_body:Option<String>,needs_acceptance:bool}
-struct Entry{key:String,location:String,scope:Option<String>,body:String,etag:Option<HeaderValue>,modified:Option<HeaderValue>}
+struct Entry{key:String,location:String,scope:Option<String>,credential:Option<(Location,String)>,body:String,etag:Option<HeaderValue>,modified:Option<HeaderValue>}
 #[derive(Default)]
 struct Cache{entries:VecDeque<Entry>,blocked:HashMap<String,Instant>,pending:Option<(String,Entry)>}
 #[derive(Default)]
@@ -109,6 +109,7 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     cache.pending=None;
     let location_id=match &location{Location::Github{..}=>credential_location(&location)?,Location::Public{url}=>public_url(url)?.to_string()};
     let selected_token=match &location{Location::Github{..}=>match catalog_token(tokens,&location,mode).await{Ok(token)=>Some(token),Err(error)=>{cache.entries.retain(|entry|entry.location!=location_id);return Err(error);}},Location::Public{..}=>None};
+    let credential=selected_token.as_ref().map(|_|(location.clone(),mode.to_owned()));
     let (url,token,client)=match location{
         Location::Public{url}=>{let url=public_url(&url)?;let client=public_client(&url).await?;(url,None,client)}
         Location::Github{repo,reference,path}=>{
@@ -118,13 +119,18 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     };
     let credential_scope=token.as_deref().map(|t|scope_for(t,mode));
     if expected_scope.is_some()&&expected_scope!=credential_scope{cache.entries.retain(|entry|entry.location!=location_id);return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
+    request_catalog(&mut cache,client,url,token,location_id,credential_scope,credential,expected_scope.is_some()&&allow_offline,request_id).await
+}
+// URL and credential selection are exclusively performed by fetch_inner.
+// The transport is also exercised against an isolated loopback fixture in tests.
+async fn request_catalog(cache:&mut Cache,client:Client,url:Url,token:Option<String>,location_id:String,credential_scope:Option<String>,credential:Option<(Location,String)>,allow_offline:bool,request_id:&str)->Result<CatalogResponse,String>{
     let scope=credential_scope.as_deref().unwrap_or("public");
     let key=format!("{:x}",Sha256::digest(format!("{scope}|{url}").as_bytes()));
     let budget=format!("{:x}",Sha256::digest(format!("{scope}|{}",url.origin().ascii_serialization()).as_bytes()));
     cache.blocked.retain(|_,until|*until>Instant::now());
     if cache.blocked.contains_key(&budget){return Err("Catalog rate limit: retry later.".into());}
     if cache.blocked.len()>=32{return Err("Catalog rate budget is full; retry later.".into());}
-    let fallback=|old:Option<&Entry>,warning:&str|old.filter(|_|token.is_none()||(allow_offline&&expected_scope.is_some())).map(|e|CatalogResponse{body:e.body.clone(),not_modified:false,stale:true,warning:Some(warning.into()),credential_scope:credential_scope.clone(),previous_body:None,needs_acceptance:false});
+    let fallback=|old:Option<&Entry>,warning:&str|old.filter(|_|token.is_none()||allow_offline).map(|e|CatalogResponse{body:e.body.clone(),not_modified:false,stale:true,warning:Some(warning.into()),credential_scope:credential_scope.clone(),previous_body:None,needs_acceptance:false});
     let old=cache.entries.iter().find(|e|e.key==key);
     let mut request=client.get(url).header("User-Agent","Updainium").header(ACCEPT,if token.is_some(){"application/vnd.github.raw+json"}else{"application/json"});
     if let Some(t)=token.as_ref(){request=request.bearer_auth(t);}
@@ -146,7 +152,7 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     let etag=response.headers().get(ETAG).cloned();let modified=response.headers().get(LAST_MODIFIED).cloned();
     let body=read_body(response).await?;
     let previous_body=cache.entries.iter().find(|entry|entry.key==key).map(|entry|entry.body.clone());
-    cache.pending=Some((request_id.to_owned(),Entry{key,location:location_id,scope:credential_scope.clone(),body:body.clone(),etag,modified}));
+    cache.pending=Some((request_id.to_owned(),Entry{key,location:location_id,scope:credential_scope.clone(),credential,body:body.clone(),etag,modified}));
     Ok(CatalogResponse{body,not_modified:false,stale:false,warning:None,credential_scope,previous_body,needs_acceptance:true})
 }
 struct RequestGuard<'a>{state:&'a CatalogFetch,id:String}
@@ -171,25 +177,67 @@ pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tau
     Ok(response)
 }
 #[tauri::command]
-pub async fn accept_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:String)->Result<(),String>{
+pub async fn accept_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,request_id:String)->Result<(),String>{
     let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
     if !cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){return Err("Catalog preview expired; refresh again.".into());}
     let (_,entry)=cache.pending.take().ok_or("Catalog preview expired.")?;
+    if let Some((location,mode))=&entry.credential{
+        let token=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),location,mode)).await.map_err(|_|"Credential check timed out.")??;
+        if entry.scope.as_deref()!=Some(scope_for(&token,mode).as_str()){cache.entries.retain(|old|old.location!=entry.location);return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
+    }
     cache.entries.retain(|old|old.key!=entry.key);cache.entries.push_back(entry);
     while cache.entries.len()>16{cache.entries.pop_front();}
     Ok(())
 }
 #[tauri::command]
-pub fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:String)->Result<bool,String>{
-    let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;
-    if active.as_ref().is_some_and(|(id,_)|id==&request_id){
-        if let Some((_,send))=active.take(){return Ok(send.send(()).is_ok());}
-    }
-    Ok(false)
+pub async fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:String)->Result<bool,String>{
+    let cancelled={
+        let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;
+        if active.as_ref().is_some_and(|(id,_)|id==&request_id){active.take().is_some_and(|(_,send)|send.send(()).is_ok())}else{false}
+    };
+    let mut cache=state.0.lock().await;
+    if cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){cache.pending=None;return Ok(true);}
+    Ok(cancelled)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn fixture(status:&str,headers:&str,body:&str)->(Url,std::thread::JoinHandle<String>){
+        use std::io::{Read,Write};
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let reply=format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",body.len());
+        let task=std::thread::spawn(move||{
+            let (mut socket,_)=listener.accept().unwrap();socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request=Vec::new();let mut buf=[0u8;1024];
+            while !request.ends_with(b"\r\n\r\n"){let n=socket.read(&mut buf).unwrap();if n==0{break;}request.extend_from_slice(&buf[..n]);assert!(request.len()<16384);}
+            socket.write_all(reply.as_bytes()).unwrap();String::from_utf8(request).unwrap()
+        });
+        (Url::parse(&format!("http://{addr}/catalog")).unwrap(),task)
+    }
+    #[test]fn mocked_transport_conditional_auth_and_cache_isolation(){
+        tauri::async_runtime::block_on(async{
+            let mut cache=Cache::default();
+            let client=Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(4)).build().unwrap();
+            let json=r#"{"format":"updainium-catalog","version":1,"id":"demo"}"#;
+            let (url,task)=fixture("200 OK","ETag: \"fixture\"\r\n",json);
+            let scope=Some("scope-a".to_owned());
+            let result=request_catalog(&mut cache,client.clone(),url.clone(),Some("synthetic-token".into()),"location".into(),scope.clone(),None,true,"one").await.unwrap();
+            assert!(result.needs_acceptance);assert!(cache.entries.is_empty());
+            assert!(task.join().unwrap().to_ascii_lowercase().contains("authorization: bearer synthetic-token"));
+            let (_,mut entry)=cache.pending.take().unwrap();
+            let (next,task)=fixture("304 Not Modified","","");
+            entry.key=format!("{:x}",Sha256::digest(format!("scope-a|{next}").as_bytes()));cache.entries.push_back(entry);
+            let result=request_catalog(&mut cache,client.clone(),next,Some("synthetic-token".into()),"location".into(),scope.clone(),None,true,"two").await.unwrap();
+            assert!(result.not_modified);assert_eq!(result.body,json);assert!(task.join().unwrap().to_ascii_lowercase().contains("if-none-match: \"fixture\""));
+            let (next,task)=fixture("304 Not Modified","","");
+            assert!(request_catalog(&mut cache,client.clone(),next,Some("other-token".into()),"location".into(),Some("scope-b".into()),None,true,"three").await.is_err());
+            assert!(!task.join().unwrap().to_ascii_lowercase().contains("if-none-match"));
+            let (next,task)=fixture("401 Unauthorized","","");
+            assert!(request_catalog(&mut cache,client,next,Some("synthetic-token".into()),"location".into(),scope,None,true,"four").await.is_err());
+            task.join().unwrap();assert!(cache.entries.is_empty());
+        });
+    }
     #[test]fn dedicated_credential_identity_is_location_bound(){
         let a=Location::Github{repo:"Owner/Repo".into(),reference:"main".into(),path:"catalog.json".into()};
         let b=Location::Github{repo:"owner/repo".into(),reference:"main".into(),path:"catalog.json".into()};
