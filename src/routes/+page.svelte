@@ -1109,7 +1109,7 @@ const downloadStatusLabel = $derived(
         attemptId=await beginOperationAttempt(current,kind,installed,plannedTarget);
         return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}});
       });
-      await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??result.installedVersion:plannedTarget,result.outcome==="completed"?undefined:result.message);
+      await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??(result.outcome==="completed"?result.installedVersion:null):plannedTarget,result.outcome==="completed"?undefined:result.message);
       nativeInventoryBatch.invalidate(identity.manager);
       await checkNativeUpdates(current);
       showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");

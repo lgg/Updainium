@@ -106,12 +106,12 @@ async function afterFailedWrite(previous:CatalogAccess,expected:string|undefined
   try{observed=await readSnapshot();}catch{/* Unknown disk state is not recoverable in this session. */}
   catalogAccess=accessAfterFailedWrite(previous,expected,observed);
 }
-async function writeRevision(content:string,appearance?:PortableAppearance):Promise<string>{
+async function writeRevision(content:string,appearance?:PortableAppearance,restoringBackup=false):Promise<string>{
   const expected=diskRevision;
   if(expected===undefined)throw Error(t("settings.restartRequired"));
   const previous=catalogAccess;
   try{
-    const revision=await invoke<string>("write_settings_atomic",{content,expectedRevision:expected,appearance});
+    const revision=await invoke<string>("write_settings_atomic",{content,expectedRevision:expected,appearance,restoringBackup});
     if(typeof revision!=="string"||!/^[a-f0-9]{64}$/.test(revision))throw Error("Invalid native write revision.");
     return revision;
   }catch(error){await afterFailedWrite(previous,expected);throw error;}
@@ -158,14 +158,14 @@ export function saveSettings(): Promise<void> {
   return updateSettings((current) => current);
 }
 
-export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance): Promise<void> {
+export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance,restoringBackup=false): Promise<void> {
   await loadSettings();
   return enqueueSettingsWrite(async () => {
     if (!isSettingsFileValid()||diskRevision===undefined) throw new Error(t(isSettingsRestartRequired()?"settings.restartRequired":"external.invalidCatalog"));
     const previous = JSON.parse(JSON.stringify(settings)) as Settings;
     const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
     const next = revokeChangedBindings(previous,proposed);
-    diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance);
+    diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance,restoringBackup);
     settings = next;
   });
 }

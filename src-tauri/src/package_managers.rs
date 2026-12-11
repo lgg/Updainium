@@ -8,6 +8,7 @@ mod actions;
 mod journal;
 pub(crate) use journal::PendingReview;
 pub(crate) fn require_native_idle(directory:&Path)->Result<(),String>{journal::require_idle(directory)}
+pub(crate) fn guard_native_catalog_write(directory:&Path,next:&serde_json::Value)->Result<(),String>{journal::guard_catalog_write(directory,next)}
 pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
 use std::{path::{Path, PathBuf}, ffi::OsString,collections::HashMap,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}}};
@@ -193,6 +194,7 @@ pub fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),
     let _transfer=state.transfer.try_lock().map_err(|_|"An installer is still active.")?;
     let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    let _settings=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
     // Explicit acknowledgment is not installation success. The next action
     // must independently refresh inventory and obtain a new review.
     journal::clear(&directory,&token)

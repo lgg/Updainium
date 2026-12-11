@@ -217,6 +217,7 @@ pub(crate) fn write_settings_checked(directory:&Path,content:&str,expected:&str)
         Err(e)=>return Err(format!("Cannot inspect settings: {e}")),
     }
     require_revision(directory,expected)?;
+    crate::package_managers::guard_native_catalog_write(directory,&value)?;
     let _shortcut_guard=crate::shortcuts::guard_catalog_write(directory,&value)?;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);

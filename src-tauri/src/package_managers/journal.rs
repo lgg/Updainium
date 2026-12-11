@@ -51,6 +51,35 @@ pub(super) fn require_idle(dir:&Path)->Result<(),String>{
     if read(dir)?.is_some(){return Err("A previous native package operation needs review. Confirm that its installer has stopped before retrying.".into());}
     Ok(())
 }
+fn preserves_pending(record:&PendingNative,next:&serde_json::Value)->bool{
+    let id=&record.identity;
+    let Some(rows)=next["sources"].as_array()else{return false;};
+    let mut sources=rows.iter().filter(|row|row["id"].as_str()==Some(record.source_id.as_str()));
+    let Some(source)=sources.next()else{return false;};
+    if sources.next().is_some()||serde_json::from_value::<Identity>(source["packageIdentity"].clone()).ok().as_ref()!=Some(id){return false;}
+    let Some(history)=next["operationHistory"].as_array()else{return false;};
+    let mut entries=history.iter().filter(|row|row["id"].as_str()==Some(record.attempt_id.as_str()));
+    let Some(entry)=entries.next()else{return false;};
+    let mut parts=vec![id.manager.as_str(),id.source.as_str(),id.id.as_str(),id.scope.as_str()];
+    if let Some(variant)=id.variant.as_deref(){parts.push(variant);}
+    let reference=parts.join(" / ");
+    let exact=|value:&serde_json::Value,expected:Option<&str>|match expected{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
+    entries.next().is_none()&&entry["sourceId"].as_str()==Some(record.source_id.as_str())&&entry["sourceRef"].as_str()==Some(reference.as_str())&&
+       entry["operation"].as_str()==Some(record.kind.name())&&entry["outcome"]=="reconciliation-required"&&
+       exact(&entry["from"],record.from.as_deref())&&exact(&entry["to"],record.to.as_deref())
+}
+pub(super) fn guard_catalog_write(dir:&Path,next:&serde_json::Value)->Result<(),String>{
+    let Some(pending)=read(dir)?else{return Ok(());};
+    if !preserves_pending(&pending.record,next){return Err("A pending native operation requires reconciliation before changing or removing its catalog evidence.".into());}
+    let current=crate::external_store::read_settings(dir)?.ok_or("Pending native operation catalog is unavailable.")?;
+    let old:serde_json::Value=serde_json::from_str(&current).map_err(|_|"Pending native operation catalog is invalid.")?;
+    let source=|root:&serde_json::Value|root["sources"].as_array().and_then(|rows|rows.iter().find(|row|row["id"].as_str()==Some(pending.record.source_id.as_str()))).cloned();
+    let (Some(before),Some(after))=(source(&old),source(next))else{return Err("Pending native operation source is unavailable.".into());};
+    for field in ["url","packageIdentity","nativeOptions","trackingOnly","updateAuthority","appIdentifier","portableDirectory","portableExecutable","installerDirectory","pinnedVersion","skippedVersion","skippedVersions"]{
+        if before[field]!=after[field]{return Err("Reconcile the pending native operation before changing its execution preferences.".into());}
+    }
+    Ok(())
+}
 pub(super) fn begin(dir:&Path,record:&PendingNative)->Result<String,String>{
     if !valid(record){return Err("Invalid native operation journal entry.".into());}
     let content=serde_json::to_string(record).map_err(|_|"Cannot encode native operation journal.")?;
@@ -72,6 +101,17 @@ pub(super) fn clear(dir:&Path,token:&str)->Result<(),String>{
 mod tests{
     use super::*;
     fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into())}}
+    #[test]fn catalog_cannot_erase_or_reassign_pending_native_evidence(){
+        let pending=record();
+        let data=serde_json::json!({"sources":[{"id":"app","packageIdentity":{"manager":"apt","id":"curl:amd64","source":"apt","scope":"system"}}],"operationHistory":[{"id":"attempt","sourceId":"app","sourceRef":"apt / apt / curl:amd64 / system","operation":"update","outcome":"reconciliation-required","from":"1","to":"2"}]});
+        assert!(preserves_pending(&pending,&data));
+        let mut next=data.clone();next["sources"]=serde_json::json!([]);assert!(!preserves_pending(&pending,&next));
+        let mut next=data.clone();next["sources"][0]["packageIdentity"]["id"]="other:amd64".into();assert!(!preserves_pending(&pending,&next));
+        let mut next=data.clone();next["operationHistory"][0]["outcome"]="completed".into();assert!(!preserves_pending(&pending,&next));
+        let mut next=data.clone();next["operationHistory"][0]["to"]="3".into();assert!(!preserves_pending(&pending,&next));
+        let mut next=data.clone();next["operationHistory"][0]["errorCode"]="conflict".into();assert!(preserves_pending(&pending,&next));
+        let mut next=data;next["operationHistory"]=serde_json::json!([]);assert!(!preserves_pending(&pending,&next));
+    }
     #[test]fn journal_survives_restart_and_requires_exact_review(){
         let dir=std::env::temp_dir().join(format!("updainium-native-journal-{}-{}",std::process::id(),crate::external_store::now_ms()));
         fs::create_dir(&dir).unwrap();

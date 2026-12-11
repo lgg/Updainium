@@ -382,7 +382,7 @@ import { locale, locales, t } from "#lib/i18n";
     if (recovering) {
       const recovery = await restoreInvalidSettings(apply(oldSettings),appearance);
       if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
-    } else await updateSettings(apply,appearance);
+    } else await updateSettings(apply,appearance,true);
     if(appearance){
       if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
       await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);

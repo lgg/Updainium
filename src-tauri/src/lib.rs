@@ -794,7 +794,10 @@ static SETTINGS_TRANSACTION:std::sync::Mutex<()>=std::sync::Mutex::new(());
 async fn recover_settings(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"An installation or transfer is active; recovery is blocked.")?;
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        package_managers::require_native_idle(&dir)?;
         external_store::require_revision(&dir,&expected_revision)?;
         let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
@@ -804,10 +807,13 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
 }
 
 #[tauri::command]
-async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<String, String> {
+async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let state=app.state::<DownloadsState>();
+        let _transfer=if restoring_backup==Some(true){Some(state.transfer.try_lock().map_err(|_|"An installation or transfer is active; backup restore is blocked.")?)}else{None};
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
         external_store::require_revision(&dir,&expected_revision)?;
         let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}

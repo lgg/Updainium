@@ -251,6 +251,9 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     }else if identity.manager=="dnf"&&request.kind==Kind::Uninstall{
         query::verify_rpm_removal(&dirs,&identity.id,before.as_deref().ok_or("Missing installed RPM version.")?)?
     }else{executable};
+    // Serialize the final catalog authorization and journal publication with
+    // cooperating settings writes. Release before waiting for a native process.
+    let settings_guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
     approved_catalog(directory,&request,attempt_id)?;
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
     // The blocking worker waits for the manager; the GUI remains responsive.
@@ -261,6 +264,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let pending=super::journal::PendingNative{schema:1,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
         identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned)};
     let token=super::journal::begin(directory,&pending)?;
+    drop(settings_guard);
     let mut child=match command.spawn(){
         Ok(child)=>child,
         Err(_)=>{super::journal::clear(directory,&token)?;return Err("Could not start the native package manager.".into());}

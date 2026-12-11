@@ -23,3 +23,5 @@ At the start of this audit the repository had exactly three branches: `master`, 
 - Complete the remaining feature/verification audit, compile and run the actual test suites, then check whether the old branch contains anything else that must be retained. Do not delete the old reference or claim its history has merged until this is done.
 
 This document records a source audit, not a passing build or test report. CI is manually dispatched after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.
+
+Backup restore/recovery now acquires the shared transfer interlock and refuses a pending native journal. Catalog writes also preserve the pending exact source/history binding until explicit reconciliation, with final native journal publication serialized against settings changes. This retains operation evidence across failed installs, removal of tracked entries, and merge/replace restores.
