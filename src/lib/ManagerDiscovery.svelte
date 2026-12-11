@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AurReview from "./AurReview.svelte";
   import { onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { t } from "./i18n";
@@ -106,7 +107,7 @@
       <div class="rows" role="region" aria-label={t("nativeManagers.results")}>
         {#each visibleRows as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if (onImport||onObserve) && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))||!!onObserve&&selectedKeys.length>=100&&!selectedKeys.includes(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel].filter(Boolean).join(" · ")}</span></div>
+          <div class="package">{#if (onImport||onObserve) && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))||!!onObserve&&selectedKeys.length>=100&&!selectedKeys.includes(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel,pkg.repository].filter(Boolean).join(" · ")}</span>{#if result.manager==="aur"&&["foreign","aur"].includes(pkg.source??"")}{#key pkg.id}<AurReview id={pkg.id} disabled={busy}/>{/key}{/if}</div>
         {/each}
       </div>
       {#if (onImport||onObserve) && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{onObserve?t("localInventory.importCount",{count:selectedKeys.length}):single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}

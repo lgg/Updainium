@@ -148,6 +148,47 @@ pub fn discover() -> Vec<Discovery> {
     discover_with(platform, &dirs, is_candidate)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct AurReview {pub program:String,pub arguments:Vec<String>,pub candidate:String,pub installed:Option<String>}
+fn aur_review_arguments(program:&str,id:&str)->Result<Vec<String>,String>{
+    // Restrict the displayed command to a literal shell-safe package name.
+    if id.is_empty()||id.len()>128||!id.as_bytes()[0].is_ascii_alphanumeric()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b)){
+        return Err("Invalid AUR package name.".into());
+    }
+    let flags:&[&str]=match program{
+        "yay"=>&["-S","--aur","--diffmenu","--editmenu","--noanswerdiff","--noansweredit","--confirm"],
+        "paru"=>&["-S","--aur","--review","--nouseask","--confirm"],
+        _=>return Err("Unsupported AUR helper.".into()),
+    };
+    Ok(flags.iter().copied().chain(["--",id]).map(str::to_owned).collect())
+}
+fn aur_review_row(result:&QueryResult,id:&str,source:&str)->Result<Option<String>,String>{
+    if result.truncated{return Err("AUR evidence is incomplete.".into());}
+    let mut matching=result.packages.iter().filter(|row|row.id==id&&row.source.as_deref()==Some(source));
+    let value=match matching.next(){Some(row)=>Some(row.version.clone().ok_or("Unknown package version.")?),None=>None};
+    if matching.next().is_some(){return Err("AUR package identity is ambiguous.".into());}
+    Ok(value)
+}
+#[tauri::command]
+pub async fn review_aur_package(app:tauri::AppHandle,id:String)->Result<AurReview,String>{
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        require_enabled(&directory,"aur")?;
+        if std::env::consts::OS!="linux"{return Err("AUR review is supported on Linux only.".into());}
+        let dirs=directories(std::env::var_os("PATH"),"linux");
+        let program=["paru","yay"].into_iter().find(|name|query::find_executable(name,&dirs).is_ok()).ok_or("AUR helper is unavailable.")?;
+        let arguments=aur_review_arguments(program,&id)?;
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        let result=query::query_until("aur",ManagerQuery::Search{query:id.clone()},None,deadline)?;
+        let candidate=aur_review_row(&result,&id,"aur")?.ok_or("Exact AUR candidate is unavailable.")?;
+        let installed=query::query_until("aur",ManagerQuery::Installed,None,deadline)?;
+        let installed=aur_review_row(&installed,&id,"foreign")?;
+        // Never start the helper or infer that a foreign package came from AUR.
+        require_enabled(&directory,"aur")?;
+        Ok(AurReview{program:program.into(),arguments,candidate,installed})
+    }).await.map_err(|_|"AUR review failed.".to_owned())?
+}
 #[tauri::command]
 pub async fn discover_package_managers() -> Result<Vec<Discovery>, String> {
     tauri::async_runtime::spawn_blocking(discover).await.map_err(|_| "Package manager discovery failed.".to_owned())
@@ -210,6 +251,17 @@ pub fn cancel_package_query(request_id:String)->Result<bool,String>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aur_review_is_literal_and_never_uses_noninteractive_install(){
+        for helper in ["paru","yay"]{
+            let args=aur_review_arguments(helper,"foo-git").unwrap();
+            assert!(args.contains(&"--confirm".to_string()));
+            assert!(!args.contains(&"--noconfirm".to_string()));
+            assert_eq!(args.last().map(String::as_str),Some("foo-git"));
+        }
+        for id in ["--force","foo;echo","foo bar","foo\nbar","$(id)","foo/bar"]{assert!(aur_review_arguments("yay",id).is_err());}
+        assert!(aur_review_arguments("unknown","foo").is_err());
+    }
     #[test]
     fn disabling_one_manager_cancels_only_its_active_queries(){
         let one=Arc::new(AtomicBool::new(false));

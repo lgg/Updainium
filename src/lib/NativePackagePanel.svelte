@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AurReview from "./AurReview.svelte";
   import { t } from "./i18n.ts";
   import type { TrackedSource } from "./catalog.ts";
   import {nativeOptionSupported,nativeArchitectures,nativeInitialVersionRequired,nativeUpdateAllowed,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
@@ -24,6 +25,7 @@
   <p class="version">{installed??t(installed===null?"sourceStatus.notInstalled":"nativeManagers.unknownInstalled")}</p>
   {#if source.error}<p role="alert" class="error">{source.error}</p>{/if}
   <p class="hint">{t("nativeManagers.noReleaseAsset")}</p>
+  {#if identity.manager==="aur"}{#key identity.id}<AurReview id={identity.id} disabled={actionDisabled}/>{/key}{/if}
   {#if !enabled}<p role="status">{t("nativeManagers.disabled")}</p>{/if}
   {#if !lifecycleAllowed(source)}<p class="hint">{t("trackedAuthority.blocked")}</p>{/if}
 

@@ -325,6 +325,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             package_managers::discover_package_managers,
             package_managers::query_package_manager,
+            package_managers::review_aur_package,
             package_managers::cancel_package_query,
             package_managers::execute_package_action,
             package_managers::pending_package_action,

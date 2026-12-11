@@ -1180,7 +1180,9 @@
     "chocolateyInstallReview": "Install this exact version from the Chocolatey community repository. The local package ID does not assert the original repository of an existing installation.",
     "rpmInstallReview": "The exact RPM version and architecture must be present in one unambiguous enabled repository. The native manager still controls dependencies.",
     "rpmRepository": "RPM repository (optional local binding)",
-    "rpmRepositoryHint": "A selected repository is checked against the installed package and exact update candidate. Unknown or different ownership blocks operations. Clear the binding only after review."
+    "rpmRepositoryHint": "A selected repository is checked against the installed package and exact update candidate. Unknown or different ownership blocks operations. Clear the binding only after review.",
+    "aurReview": "Review AUR command",
+    "aurReviewWarning": "Review the PKGBUILD, changes and dependencies yourself before running this command in a terminal. Updainium does not run it or confirm its installation."
   },
   "gistSync": {
     "title": "Automatic Gist backup",

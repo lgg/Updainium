@@ -18,6 +18,7 @@ At the start of this audit the repository had exactly three branches: `master`, 
 
 - RPM repository-specific operations are restored through a separate explicit device-local repository binding on the stable RPM identity, with exact search selection, independent installed origin evidence, scoped update selection and post-operation verification. Old unbound records remain valid; no duplicate repository aliases for a single RPM slot.
 - Restore the explicit version-1 external read-only native adapter protocol with local fingerprint approval, separate enablement, bounded manual queries and GUI/CLI discovery. The compiled catalog and mutation authority remain separate; external adapter results are not silently imported, scheduled, or granted mutation capability. The user must trust the binary; the process runner is not an OS sandbox.
+- AUR read-only command review exposes exact candidates and interactive helper arguments without executing a package mutation or asserting foreign package provenance.
 - WinGet mutation reconciliation checks unscoped installation evidence and conflicting scope, and MacPorts inventory selects the active version without treating inactive-only records as absent.
 
 ## Verification before retiring the reference branch
