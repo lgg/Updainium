@@ -15,7 +15,7 @@ struct Entry{key:String,body:String,etag:Option<HeaderValue>,modified:Option<Hea
 #[derive(Default)]
 struct Cache{entries:VecDeque<Entry>,blocked_until:Option<Instant>}
 #[derive(Default)]
-pub struct CatalogFetch(Mutex<Cache>);
+pub struct CatalogFetch(Mutex<Cache>,std::sync::Mutex<Option<(String,tokio::sync::oneshot::Sender<()>)>>);
 
 fn public_ip(ip:IpAddr)->bool{
     match ip{
@@ -87,9 +87,26 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     cache.entries.retain(|e|e.key!=key);cache.entries.push_back(Entry{key,body:body.clone(),etag,modified});while cache.entries.len()>4{cache.entries.pop_front();}
     Ok(CatalogResponse{body,not_modified:false})
 }
+struct RequestGuard<'a>{state:&'a CatalogFetch,id:String}
+impl Drop for RequestGuard<'_>{fn drop(&mut self){if let Ok(mut active)=self.state.1.lock(){if active.as_ref().is_some_and(|(id,_)|id==&self.id){*active=None;}}}}
 #[tauri::command]
-pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,location:Location)->Result<CatalogResponse,String>{
-    tokio::time::timeout(Duration::from_secs(35),fetch_inner(&state,&tokens,location)).await.map_err(|_|"Catalog refresh timed out.".to_owned())?
+pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,location:Location,request_id:String)->Result<CatalogResponse,String>{
+    if !crate::external::valid_id(&request_id){return Err("Invalid catalog request identity.".into());}
+    let (send,receive)=tokio::sync::oneshot::channel();
+    {let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;if active.is_some(){return Err("Another catalog refresh is active.".into());}*active=Some((request_id.clone(),send));}
+    let _guard=RequestGuard{state:state.inner(),id:request_id};
+    tokio::select!{
+        result=tokio::time::timeout(Duration::from_secs(35),fetch_inner(&state,&tokens,location))=>result.map_err(|_|"Catalog refresh timed out.".to_owned())?,
+        _=receive=>Err("Catalog refresh cancelled.".into())
+    }
+}
+#[tauri::command]
+pub fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:String)->Result<bool,String>{
+    let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;
+    if active.as_ref().is_some_and(|(id,_)|id==&request_id){
+        if let Some((_,send))=active.take(){return Ok(send.send(()).is_ok());}
+    }
+    Ok(false)
 }
 #[cfg(test)]
 mod tests{
