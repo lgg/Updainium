@@ -393,6 +393,15 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
         source["portableExecutable"]=Value::Null;
         assert!(select(&payload,&source,"windows","x86_64").unwrap().unwrap().asset.is_none());
     }
+    #[test]fn managed_auto_selection_ignores_auxiliary_archives(){
+        let source=json!({"url":"https://github.com/a/b","portableDirectory":"C:/apps/a"});
+        for name in ["app-win-checksum.zip","app-win-sha256.zip","app-win-signature.zip","app-win-license.zip","app-win-readme.zip"]{
+            let only=json!({"tag_name":"2.0","assets":[app(name)]});
+            assert!(select(&only,&source,"windows","x86_64").unwrap().unwrap().asset.is_none());
+            let pair=json!({"tag_name":"2.0","assets":[app(name),app("app.zip")]});
+            assert_eq!(select(&pair,&source,"windows","x86_64").unwrap().unwrap().asset.unwrap().name,"app.zip");
+        }
+    }
     #[test]fn native_rank_and_ambiguous_names(){
         let source=json!({"url":"https://github.com/owner/app"});
         let payload=json!({"tag_name":"2.0","assets":[app("app-win-arm64.exe"),app("app-win-x64.exe"),app("app-linux-x64.exe")]});
