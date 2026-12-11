@@ -156,39 +156,77 @@ fn prepare_linux_rendering() {
 #[cfg(not(target_os = "linux"))]
 fn prepare_linux_rendering() {}
 
+const MODEL_COMPRESSED_LIMIT:u64=128*1024*1024;
+const MODEL_DECOMPRESSED_LIMIT:u64=256*1024*1024;
+static MODEL_TRANSFER:std::sync::LazyLock<Arc<Mutex<()>>>=std::sync::LazyLock::new(||Arc::new(Mutex::new(())));
+fn model_url_allowed(url:&reqwest::Url)->bool{
+    url.scheme()=="https"&&url.host_str()==Some("firefox-settings-attachments.cdn.mozilla.net")&&url.port().is_none()&&url.username().is_empty()&&url.password().is_none()
+}
+fn decode_translation_model(compressed:&[u8],expected:Option<&str>,compressed_hash:Option<&str>,limit:u64)->Result<Vec<u8>,String>{
+    let deadline=std::time::Instant::now()+Duration::from_secs(60);
+    if compressed_hash.is_some_and(|hash|format!("{:x}",Sha256::digest(compressed))!=hash){return Err("Translation model compressed checksum mismatch.".into());}
+    let mut decoder=zstd::stream::read::Decoder::new(compressed).map_err(|e|e.to_string())?;
+    // Constrain the decompressor's window as well as output size.
+    decoder.window_log_max(27).map_err(|e|e.to_string())?;
+    let mut result=Vec::new();let mut buffer=[0u8;65536];let mut digest=Sha256::new();
+    loop{
+        if std::time::Instant::now()>=deadline{return Err("Translation model decompression timed out.".into());}
+        let n=decoder.read(&mut buffer).map_err(|e|e.to_string())?;
+        if n==0{break;}
+        if result.len() as u64+n as u64>limit{return Err("Translation model exceeds decompression budget.".into());}
+        digest.update(&buffer[..n]);result.extend_from_slice(&buffer[..n]);
+    }
+    if expected.is_some_and(|hash|format!("{:x}",digest.finalize())!=hash){return Err("Translation model checksum mismatch.".into());}
+    Ok(result)
+}
 #[tauri::command]
 async fn download_and_decompress_model(
-    _app: tauri::AppHandle,
-    url: String,
-    expected_hash: Option<String>,
-) -> Result<tauri::ipc::Response, String> {
-    let client = reqwest::Client::new();
-    let response = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
+    url:String,expected_hash:Option<String>,expected_compressed_hash:Option<String>
+)->Result<tauri::ipc::Response,String>{
+    let transfer=Arc::clone(&MODEL_TRANSFER).try_lock_owned().map_err(|_|"Another translation model is being downloaded.")?;
+    let url=parse_https_url(&url,"Invalid translation model URL.")?;
+    if !model_url_allowed(&url){return Err("Only the configured Mozilla model CDN is supported.".into());}
+    let expected=normalize_expected_sha256(expected_hash)?;
+    let compressed_hash=normalize_expected_sha256(expected_compressed_hash)?;
+    if expected.is_none()&&compressed_hash.is_none(){return Err("A published translation model checksum is required.".into());}
+    let client=reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::custom(|attempt|{
+            if attempt.previous().len()<5&&model_url_allowed(attempt.url()){attempt.follow()}else{attempt.stop()}
+        })).build().map_err(|e|e.to_string())?;
+    let mut response=client.get(url).send().await.map_err(|e|e.without_url().to_string())?;
+    if !response.status().is_success(){return Err(format!("Model download HTTP {}",response.status()));}
+    if response.content_length().is_some_and(|n|n>MODEL_COMPRESSED_LIMIT){return Err("Translation model exceeds download budget.".into());}
+    let mut compressed=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
+        if compressed.len() as u64+chunk.len() as u64>MODEL_COMPRESSED_LIMIT{return Err("Translation model exceeds download budget.".into());}
+        compressed.extend_from_slice(&chunk);
     }
-    let compressed = response.bytes().await.map_err(|e| e.to_string())?;
-    eprintln!("Downloaded {} bytes from {}", compressed.len(), url);
+    // Move the lease into the worker: dropping the IPC future must not allow
+    // overlapping decompression after the previous worker has already started.
+    let bytes=tauri::async_runtime::spawn_blocking(move||{
+        let _transfer=transfer;
+        decode_translation_model(&compressed,expected.as_deref(),compressed_hash.as_deref(),MODEL_DECOMPRESSED_LIMIT)
+    }).await.map_err(|_|"Translation model worker failed.".to_owned())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
 
-    let decompressed = zstd::stream::decode_all(&compressed[..])
-        .map_err(|e| format!("zstd decompression failed: {}", e))?;
-    eprintln!(
-        "Decompressed {} -> {} bytes",
-        compressed.len(),
-        decompressed.len()
-    );
-
-    if let Some(hash) = expected_hash {
-        let mut hasher = Sha256::new();
-        hasher.update(&decompressed);
-        let result = hasher.finalize();
-        let hex = format!("{:x}", result);
-        if hex != hash {
-            return Err(format!("SHA-256 mismatch: expected {}, got {}", hash, hex));
+#[cfg(test)]
+mod translation_model_tests{
+    use super::*;
+    #[test]fn model_download_origin_and_decode_are_bounded(){
+        assert!(model_url_allowed(&reqwest::Url::parse("https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/model").unwrap()));
+        for url in ["http://firefox-settings-attachments.cdn.mozilla.net/model","https://firefox-settings-attachments.cdn.mozilla.net.evil.example/model","https://firefox-settings-attachments.cdn.mozilla.net:444/model","https://user@firefox-settings-attachments.cdn.mozilla.net/model"]{
+            assert!(!model_url_allowed(&reqwest::Url::parse(url).unwrap()));
         }
+        let plain=b"test model bytes";
+        let packed=zstd::stream::encode_all(&plain[..],1).unwrap();
+        let plain_hash=format!("{:x}",Sha256::digest(plain));
+        let packed_hash=format!("{:x}",Sha256::digest(&packed));
+        assert_eq!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64).unwrap(),plain);
+        assert!(decode_translation_model(&packed,Some(&plain_hash),None,2).is_err());
+        assert!(decode_translation_model(&packed,Some(&packed_hash),None,64).is_err());
+        assert!(decode_translation_model(&packed,None,Some(&plain_hash),64).is_err());
     }
-
-    Ok(tauri::ipc::Response::new(decompressed))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
