@@ -155,7 +155,7 @@ The GUI's update settings can register a single least-privilege user-session tri
 
 ### Local inventory observations
 
-`updainium-cli local-inventory --json` returns the separate device-local observation collection (schema API version 1), including stable local ID, name, adapter, detected and user-assigned classification, and observation timestamp. All entries report installed state unknown and read-only; no path, native identifier, source URL or execution binding is exposed. These observations are not targets in the interactive tracked-source API.
+`updainium-cli local-inventory --json` returns the separate device-local observation collection (schema API version 1), including stable local ID, name (null when path- or credential-shaped evidence is withheld), adapter, detected and user-assigned classification, and observation timestamp. All entries report installed state unknown and read-only; no path, native identifier, source URL or execution binding is exposed. These observations are not targets in the interactive tracked-source API.
 
 Tracked-app JSON adds optional `installationOrigin`, `updateAuthority` and `lifecycleAllowed` fields. The latter is a classification restriction only, not a statement that all other action requirements are satisfied. Native actions, managed lifecycle and unattended installation recheck this policy against the current catalog. Cached release installer opening checks the saved source binding; older unbound non-content-addressed cache entries retain the explicit manual opener contract.
 

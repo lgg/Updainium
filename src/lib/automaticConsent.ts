@@ -46,14 +46,14 @@ export function automaticReviewRequired(raw:unknown,id:string):boolean{
   return record(entry)&&Object.hasOwn(entry,"pendingAttempt");
 }
 export function beginAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,from:string):Record<string,unknown>{
-  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!validSourceId(id)||!sameMajorUpgrade(from,source.version)||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))throw Error("Automatic update requires a current reviewed authorization.");
+  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!validSourceId(id)||!sameMajorUpgrade(from,source.version)||!source.assetUrl||!source.assetName||!source.sha256||!/^[a-f0-9]{64}$/i.test(source.sha256))throw Error("Automatic update requires a current reviewed authorization.");
   const apps=raw.apps as Record<string,Record<string,unknown>>;
-  return {...raw,apps:{...apps,[source.id]:{...apps[source.id],pendingAttempt:{id,from,to:source.version,sha256:source.sha256.toLowerCase()}}}};
+  return {...raw,apps:{...apps,[source.id]:{...apps[source.id],pendingAttempt:{id,from,to:source.version,sha256:source.sha256.toLowerCase(),assetUrl:source.assetUrl,assetName:source.assetName}}}};
 }
 export function finishAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,from:string|null|undefined,completed:boolean):unknown{
   if(!completed||!from||!validSourceId(id)||!record(raw)||!record(raw.apps)||!Object.hasOwn(raw.apps,source.id))return raw;
   const entry=raw.apps[source.id];
-  if(!record(entry)||!record(entry.pendingAttempt)||Object.keys(entry.pendingAttempt).length!==4||entry.pendingAttempt.id!==id||entry.pendingAttempt.from!==from||entry.pendingAttempt.to!==source.version||entry.pendingAttempt.sha256!==source.sha256?.toLowerCase()||!record(entry.binding))return raw;
+  if(!record(entry)||!record(entry.pendingAttempt)||Object.keys(entry.pendingAttempt).length!==6||entry.pendingAttempt.id!==id||entry.pendingAttempt.from!==from||entry.pendingAttempt.to!==source.version||entry.pendingAttempt.sha256!==source.sha256?.toLowerCase()||entry.pendingAttempt.assetUrl!==source.assetUrl||entry.pendingAttempt.assetName!==source.assetName||!record(entry.binding))return raw;
   const binding=automaticBinding(source);
   if(!matchesBinding(entry.binding,binding))return raw;
   const next={...entry};delete next.pendingAttempt;

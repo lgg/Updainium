@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {automaticConsent,setAutomaticConsent,automaticReviewRequired,beginAutomaticAttempt,finishAutomaticAttempt} from "../src/lib/automaticConsent.ts";
-const app={id:"app",url:"https://github.com/a/b",portableDirectory:"/apps/a",version:"1.3.0",sha256:"a".repeat(64)};
+const app={id:"app",url:"https://github.com/a/b",portableDirectory:"/apps/a",version:"1.3.0",assetName:"app.zip",assetUrl:"https://github.com/a/b/releases/download/1.3.0/app.zip",sha256:"a".repeat(64)};
 const configured=()=>setAutomaticConsent({enabled:true},app,true,true);
 test("automatic journal survives JSON persistence and rejects a second claim",()=>{
   const first=configured(),pending=JSON.parse(JSON.stringify(beginAutomaticAttempt(first,app,"attempt","1.2.3")));
@@ -14,12 +14,15 @@ test("automatic journal survives JSON persistence and rejects a second claim",()
 });
 test("only the exact verified result clears its claim, not changed bindings or malformed data",()=>{
   const pending=beginAutomaticAttempt(configured(),app,"attempt","1.2.3");
-  for(const [source,id,from] of [[app,"other","1.2.3"],[app,"attempt","1.2.2"],[{...app,version:"1.4.0"},"attempt","1.2.3"],[{...app,portableDirectory:"/other"},"attempt","1.2.3"],[{...app,sha256:"b".repeat(64)},"attempt","1.2.3"]]){
+  for(const [source,id,from] of [[app,"other","1.2.3"],[app,"attempt","1.2.2"],[{...app,version:"1.4.0"},"attempt","1.2.3"],[{...app,portableDirectory:"/other"},"attempt","1.2.3"],[{...app,sha256:"b".repeat(64)},"attempt","1.2.3"],[{...app,assetUrl:"https://example.test/app.zip"},"attempt","1.2.3"],[{...app,assetName:"other.zip"},"attempt","1.2.3"]]){
     assert.equal(finishAutomaticAttempt(pending,source,id,from,true),pending);
   }
   const done=finishAutomaticAttempt(pending,app,"attempt","1.2.3",true);
   assert.equal(automaticReviewRequired(done,app.id),false);
   assert.equal(automaticConsent(done,app)?.allowUnsigned,true);
+  const legacy=structuredClone(pending);delete legacy.apps.app.pendingAttempt.assetUrl;delete legacy.apps.app.pendingAttempt.assetName;
+  assert.equal(automaticReviewRequired(legacy,app.id),true);
+  assert.equal(finishAutomaticAttempt(legacy,app,"attempt","1.2.3",true),legacy);
   const invalid=structuredClone(pending);invalid.apps.app.pendingAttempt=null;
   assert.equal(automaticConsent(invalid,app),undefined);
   assert.equal(finishAutomaticAttempt(invalid,app,"attempt","1.2.3",true),invalid);
@@ -27,7 +30,7 @@ test("only the exact verified result clears its claim, not changed bindings or m
 test("disabled or malformed consent and ambiguous routes cannot create automatic claims",()=>{
   const consent=configured();
   assert.throws(()=>beginAutomaticAttempt({...consent,enabled:false},app,"attempt","1.2.3"));
-  for(const source of [{...app,trackingOnly:true},{...app,appIdentifier:"other"},{...app,updateAuthority:"vendor"},{...app,sha256:"bad"}]){
+  for(const source of [{...app,trackingOnly:true},{...app,appIdentifier:"other"},{...app,updateAuthority:"vendor"},{...app,sha256:"bad"},{...app,assetUrl:""},{...app,assetName:""}]){
     assert.throws(()=>beginAutomaticAttempt(consent,source,"attempt","1.2.3"));
   }
   assert.throws(()=>beginAutomaticAttempt(consent,app,"constructor","1.2.3"));

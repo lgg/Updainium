@@ -49,7 +49,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
     if row["externalStatus"]["updateState"]!="update-available"||row["externalStatus"]["installedCheckedAt"].as_u64().is_none_or(|at|external_store::now_ms().checked_sub(at).is_none_or(|age|age>300_000)){return Err("Installed version is not freshly confirmed.".into());}
     let expected=crate::verified_cache_name(asset_url,asset,digest,Some(id))?;
     let expected_path=cache.join(expected);
-    let request=crate::automatic_updates::Request{id,url,directory,executable:row["portableExecutable"].as_str(),from,version,digest,archive:&expected_path};
+    let request=crate::automatic_updates::Request{id,url,directory,executable:row["portableExecutable"].as_str(),from,version,digest,asset_url,asset_name:asset,archive:&expected_path};
     crate::automatic_updates::authorize(config,&request)?;
     portable::automatic_ready(directory,id,url,from)?;
     let tokens=crate::github::ApiTokenState::default();
@@ -128,10 +128,10 @@ fn execute(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
                 Ok((partial,_,rows))=>{
                     save(config,root,expected_catalog)?;
                     let update=rows.first().is_some_and(|row|row["updateState"]=="update-available");
-                    if partial{"partial"}else if job.install&&update{
+                    if job.install&&crate::automatic_updates::review_required(root,&job.source_id){"review-required"}else if partial{"partial"}else if job.install&&update{
                         if install(config,cache,root,expected_catalog,&job.source_id,&run_id).is_ok(){"completed"}else{"review-required"}
                     }else{"completed"}
-                },Err(_)=>"partial",
+                },Err(_) if job.install&&crate::automatic_updates::review_required(root,&job.source_id)=>"review-required",Err(_)=>"partial",
             }
         };
         if let Some(run)=jobs[index].last_run.as_mut(){run.outcome=outcome.into();}

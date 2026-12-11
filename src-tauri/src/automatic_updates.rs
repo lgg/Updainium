@@ -4,14 +4,18 @@ use serde_json::Value;
 use std::path::Path;
 const BINDING_FIELDS:[&str;15]=["url","portableDirectory","portableExecutable","privateProvider","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","updateAuthority","launchArguments","launchEnvironment"];
 use crate::version_semantics::{same_major_upgrade,policy_allows,policy_ignored};
-pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub archive:&'a Path}
+pub(crate) struct Request<'a>{pub id:&'a str,pub url:&'a str,pub directory:&'a str,pub executable:Option<&'a str>,pub from:&'a str,pub version:&'a str,pub digest:&'a str,pub asset_url:&'a str,pub asset_name:&'a str,pub archive:&'a Path}
 fn pending_matches(entry:&Value,req:&Request<'_>,attempt:Option<&str>)->bool{
     match attempt{
         None=>entry.get("pendingAttempt").is_none(),
-        Some(id)=>crate::external::valid_id(id)&&entry["pendingAttempt"].as_object().is_some_and(|p|p.len()==4)&&
+        Some(id)=>crate::external::valid_id(id)&&entry["pendingAttempt"].as_object().is_some_and(|p|p.len()==6)&&
             entry["pendingAttempt"]["id"].as_str()==Some(id)&&entry["pendingAttempt"]["from"].as_str()==Some(req.from)&&
-            entry["pendingAttempt"]["to"].as_str()==Some(req.version)&&entry["pendingAttempt"]["sha256"].as_str()==Some(req.digest.to_ascii_lowercase().as_str()),
+            entry["pendingAttempt"]["to"].as_str()==Some(req.version)&&entry["pendingAttempt"]["sha256"].as_str()==Some(req.digest.to_ascii_lowercase().as_str())&&
+            entry["pendingAttempt"]["assetUrl"].as_str()==Some(req.asset_url)&&entry["pendingAttempt"]["assetName"].as_str()==Some(req.asset_name),
     }
+}
+pub(crate) fn review_required(root:&Value,id:&str)->bool{
+    crate::external::valid_id(id)&&root["plugins"]["automaticUpdates"]["apps"][id].get("pendingAttempt").is_some()
 }
 fn consent(root:&Value,req:&Request<'_>,attempt:Option<&str>)->Result<bool,String>{
     let refuse=||"Automatic update authorization or exact source identity is no longer valid.".to_owned();
@@ -48,6 +52,7 @@ fn consent(root:&Value,req:&Request<'_>,attempt:Option<&str>)->Result<bool,Strin
     let tag=match &row["releaseTag"]{Value::Null=>req.version,Value::String(tag) if tag==req.version=>tag.as_str(),_=>return Err(refuse())};
     if !policy_allows(row,Some(tag),false){return Err(refuse());}
     let asset=row["assetName"].as_str().ok_or_else(refuse)?;
+    if asset!=req.asset_name{return Err(refuse());}
     let lower=asset.to_ascii_lowercase();
     let supported=if cfg!(windows){
         if row["assetExtension"].as_str()==Some(".exe"){req.executable.is_some()&&lower.ends_with(".exe")}else{lower.ends_with(".zip")}
@@ -55,6 +60,7 @@ fn consent(root:&Value,req:&Request<'_>,attempt:Option<&str>)->Result<bool,Strin
     else if cfg!(target_os="macos"){lower.ends_with(".zip")||lower.ends_with(".dmg")}else{false};
     if !supported{return Err(refuse());}
     let url=row["assetUrl"].as_str().ok_or_else(refuse)?;
+    if url!=req.asset_url{return Err(refuse());}
     let digest=crate::normalize_expected_sha256(Some(req.digest.into()))?.ok_or_else(refuse)?;
     let name=crate::verified_cache_name(url,asset,&digest,Some(req.id))?;
     if req.archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err(refuse());}
@@ -75,7 +81,7 @@ pub(crate) fn authorize_install(config:&Path,request:&Request<'_>,attempt:&str)-
 pub(crate) fn begin_attempt(root:&mut Value,req:&Request<'_>,attempt:&str)->Result<(),String>{
     consent(root,req,None)?;
     if !crate::external::valid_id(attempt){return Err("Invalid automatic attempt identity.".into());}
-    root["plugins"]["automaticUpdates"]["apps"][req.id]["pendingAttempt"]=serde_json::json!({"id":attempt,"from":req.from,"to":req.version,"sha256":req.digest.to_ascii_lowercase()});
+    root["plugins"]["automaticUpdates"]["apps"][req.id]["pendingAttempt"]=serde_json::json!({"id":attempt,"from":req.from,"to":req.version,"sha256":req.digest.to_ascii_lowercase(),"assetUrl":req.asset_url,"assetName":req.asset_name});
     Ok(())
 }
 pub(crate) fn finish_attempt(root:&mut Value,req:&Request<'_>,attempt:&str)->Result<(),String>{
@@ -96,7 +102,7 @@ pub(crate) fn transfer_ready(config:&Path,cache:&Path,id:&str,from:&str,url:&str
     }
     let digest=crate::normalize_expected_sha256(Some(digest.to_owned()))?.ok_or("Published checksum required.")?;
     let archive=cache.join(crate::verified_cache_name(url,name,&digest,Some(id))?);
-    let request=Request{id,url:repository,directory,executable:row["portableExecutable"].as_str(),from,version,digest:&digest,archive:&archive};
+    let request=Request{id,url:repository,directory,executable:row["portableExecutable"].as_str(),from,version,digest:&digest,asset_url:url,asset_name:name,archive:&archive};
     authorize(config,&request)?;
     crate::portable::automatic_stopped(directory,id,repository,from)
 }
@@ -112,13 +118,20 @@ pub(crate) fn require_signature(allow_unsigned:bool,report:&crate::signature::Re
     use super::*;
     #[test]fn automatic_claim_is_required_for_mutation_and_blocks_new_transfers(){
         let digest="a".repeat(64);
-        let req=Request{id:"app",url:"https://github.com/a/b",directory:"/app",executable:None,from:"1.0",version:"1.1",digest:&digest,archive:Path::new("/cache/app.zip")};
+        let req=Request{id:"app",url:"https://github.com/a/b",directory:"/app",executable:None,from:"1.0",version:"1.1",digest:&digest,asset_url:"https://github.com/a/b/releases/download/1.1/app.zip",asset_name:"app.zip",archive:Path::new("/cache/app.zip")};
         let entry=serde_json::json!({"binding":{},"allowUnsigned":false});
         assert!(pending_matches(&entry,&req,None));assert!(!pending_matches(&entry,&req,Some("attempt")));
-        let mut pending=entry;pending["pendingAttempt"]=serde_json::json!({"id":"attempt","from":"1.0","to":"1.1","sha256":digest});
+        let mut pending=entry;pending["pendingAttempt"]=serde_json::json!({"id":"attempt","from":"1.0","to":"1.1","sha256":digest,"assetUrl":req.asset_url,"assetName":req.asset_name});
         assert!(!pending_matches(&pending,&req,None));assert!(pending_matches(&pending,&req,Some("attempt")));assert!(!pending_matches(&pending,&req,Some("other")));
+        let mut other=pending.clone();other["pendingAttempt"]["assetUrl"]=serde_json::json!("https://example.test/other.zip");assert!(!pending_matches(&other,&req,Some("attempt")));
+        other=pending.clone();other["pendingAttempt"]["assetName"]=serde_json::json!("other.zip");assert!(!pending_matches(&other,&req,Some("attempt")));
+        other=pending.clone();other["pendingAttempt"].as_object_mut().unwrap().remove("assetUrl");assert!(!pending_matches(&other,&req,Some("attempt")));assert!(!pending_matches(&other,&req,None));
         pending["pendingAttempt"]["to"]=serde_json::json!("1.2");assert!(!pending_matches(&pending,&req,Some("attempt")));
         pending["pendingAttempt"]=Value::Null;assert!(!pending_matches(&pending,&req,None));
+    }
+    #[test]fn review_status_survives_even_when_no_new_update_is_available(){
+        let root=serde_json::json!({"plugins":{"automaticUpdates":{"apps":{"app":{"pendingAttempt":null},"other":{"binding":{}}}}}});
+        assert!(review_required(&root,"app"));assert!(!review_required(&root,"other"));assert!(!review_required(&root,"missing"));
     }
     #[test]fn conservative_version_gate(){
         let cases:Vec<(String,String,bool)>=serde_json::from_str(include_str!("../../tests/fixtures/numeric-version-gate.json")).unwrap();

@@ -420,7 +420,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         }
         if let Some(from)=automatic_from.as_deref(){
             if repair==Some(true){return Err("Automatic repair is not authorized.".into());}
-            let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
+            let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,asset_url:reviewed_url,asset_name:original,archive:&archive};
             let attempt=automatic_attempt.as_deref().ok_or("Missing automatic installation claim.")?;
             let allow=crate::automatic_updates::authorize_install(config,&req,attempt)?;
             crate::automatic_updates::require_signature(allow,&signature)?;
@@ -438,7 +438,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         if crate::file_digest(&archive)?!=digest{return Err("Managed asset changed during verification.".into());}
         crate::signature::require_same_policy(config,&source_id,&signature_policy)?;
         if let Some(from)=automatic_from.as_deref(){
-            let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
+            let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,asset_url:reviewed_url,asset_name:original,archive:&archive};
             let attempt=automatic_attempt.as_deref().ok_or("Missing automatic installation claim.")?;
             let allow=crate::automatic_updates::authorize_install(config,&req,attempt)?;
             crate::automatic_updates::require_signature(allow,&signature)?;

@@ -444,7 +444,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         const item=current.sources.find(item=>item.id===source.id);
         if(!item||executionBinding(item)!==binding||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
         if(enabled&&automaticReviewRequired(current.plugins.automaticUpdates,item.id)&&(!reviewedInstalled||installedVersions[item.id]!==reviewedInstalled||!managedReadbackMatches(portableStates[item.id],reviewedInstalled,reviewedInstalled)))throw Error(t("automatic.reviewUnavailable"));
-        return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,allowUnsigned)}};
+        return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,interrupted?false:allowUnsigned)}};
       });
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
@@ -2283,6 +2283,7 @@ const downloadStatusLabel = $derived(
           if(!await downloadAndOpen(source,false,installed)&&outcome==="completed")outcome="review-required";
         }
       }
+      if(options.jobId&&options.allowAutomatic===true&&targets.some(source=>automaticReviewRequired(getSettings().plugins.automaticUpdates,source.id)))outcome="review-required";
       return pageDisposed||options.cancelled?.()?"cancelled":outcome;
     } catch (error) {
       showSnackbar(t("errors.couldNotCompleteUpdateCheck", { error: messageOf(error) }), 6000, "error");
