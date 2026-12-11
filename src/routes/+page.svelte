@@ -1064,15 +1064,25 @@ const downloadStatusLabel = $derived(
     finally{await refreshNativeRecovery();nativeRecoveryBusy=false;}
   }
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
-    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id))return;
+    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||checkingInstalledIds.includes(source.id))return;
     if(!validNativeOptions(options,source.packageIdentity)){showSnackbar(t("nativeManagers.invalidOptions"),6000,"error");return;}
+    const changedRepository=source.nativeOptions?.rpmRepository!==options.rpmRepository;
+    const nextOptions=JSON.parse(JSON.stringify(options)) as NativeOptions;
+    const patch=(item:TrackedSource):TrackedSource=>({...item,nativeOptions:nextOptions,...(changedRepository?{releaseCheckSucceeded:false,version:"",lastKnownInstalledVersion:undefined,installedVersionSource:undefined}: {})});
     try{await withCatalogMutation(async()=>{
       await updateSettings(current=>{
-        if(!current.sources.some(item=>item.id===source.id&&item.url===source.url))throw new Error(t("external.unknownApp"));
-        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,nativeOptions:options}:item)};
+        if(!current.sources.some(item=>item.id===source.id&&executionBinding(item)===executionBinding(source)))throw new Error(t("external.unknownApp"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?patch(item):item)};
       });
-      sources=sources.map(item=>item.id===source.id?{...item,nativeOptions:options}:item);
-    });}
+      sources=sources.map(item=>item.id===source.id?patch(item):item);
+      if(changedRepository){
+        nativeInstalledComplete[source.id]=false;nativeUpdatesComplete[source.id]=false;
+        installedVersions[source.id]=undefined;delete installedObservedAt[source.id];
+        nativeInventoryBatch.invalidate(source.packageIdentity!.manager);
+      }
+    });
+    if(changedRepository){const current=sources.find(item=>item.id===source.id);if(current)await checkNativeUpdates(current);}
+    }
     catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
   function nativeObservationState(source:TrackedSource):NativeObservationState{
@@ -1787,7 +1797,7 @@ const downloadStatusLabel = $derived(
   }
 
   function releaseSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity,source.updateAuthority, source.portableDirectory, source.portableExecutable, source.assetExtension,
+    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity,source.nativeOptions?.rpmRepository,source.updateAuthority, source.portableDirectory, source.portableExecutable, source.assetExtension,
       source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
       source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource,source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
   }
@@ -2417,7 +2427,7 @@ const downloadStatusLabel = $derived(
   }
 
   function installedSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.portableExecutable, source.appIdentifier,source.installerDirectory,source.trackingOnly,source.packageIdentity,source.updateAuthority]);
+    return JSON.stringify([source.url, source.portableDirectory, source.portableExecutable, source.appIdentifier,source.installerDirectory,source.trackingOnly,source.packageIdentity,source.nativeOptions?.rpmRepository,source.updateAuthority]);
   }
 
   function installedSourceIsCurrent(source: TrackedSource): boolean {

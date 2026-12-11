@@ -34,3 +34,10 @@ test("RPM migration requires the exact package architecture and complete EVR",()
   assert.equal(previewNativeMigration(app,id,"2:8.0-1.fc43","2:8.0-1.fc43",[],rows).replacement.packageIdentity?.id,id.id);
   assert.throws(()=>migrationTargetVersion(app,id,{...rows,packages:[...rows.packages,rows.packages[0]]}));
 });
+
+test("source switch never silently discards incompatible version policies",()=>{
+ assert.throws(()=>previewNativeMigration({...source,pinnedVersion:"v1"},target,"1","1",[],inventory));
+ assert.throws(()=>previewNativeMigration({...source,skippedVersions:["v2"]},target,"1","1",[],inventory));
+ const preview=previewNativeMigration({...source,pinnedVersion:"1",skippedVersions:["1"]},target,"1","1",[],inventory);
+ assert.equal(preview.replacement.pinnedVersion,"1");assert.deepEqual(preview.replacement.skippedVersions,["1"]);
+});

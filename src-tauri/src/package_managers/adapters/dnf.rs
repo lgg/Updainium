@@ -9,8 +9,8 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Exact{..}|ManagerQuery::Resolve{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
         ManagerQuery::Installed=>vec![plan("rpm",&["-qa","--qf","%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"],Output::RpmInventory,Some("rpm"),Some("system")),plan(executable,&["--cacheonly","--quiet","repoquery","--installed","--queryformat",&origin_format],Output::RpmOrigin,Some("rpm"),Some("system"))],
-        ManagerQuery::Updates=>vec![plan(executable,&["--cacheonly","repoquery","--upgrades","--queryformat",format],Output::RpmRepository,Some("rpm"),Some("system"))],
-        ManagerQuery::Search{query}=>vec![plan(executable,&["--cacheonly","repoquery","--available","--queryformat",format,&format!("*{query}*")],Output::RpmRepository,Some("rpm"),Some("system"))],
+        ManagerQuery::Updates=>vec![plan(executable,&["--cacheonly","--quiet","repoquery","--upgrades","--queryformat",format],Output::RpmRepository,Some("rpm"),Some("system"))],
+        ManagerQuery::Search{query}=>vec![plan(executable,&["--cacheonly","--quiet","repoquery","--available","--queryformat",format,&format!("*{query}*")],Output::RpmRepository,Some("rpm"),Some("system"))],
     })
 }
 
@@ -20,7 +20,7 @@ pub(in crate::package_managers) fn protected_name(name:&str)->bool{
 }
 pub(in crate::package_managers) fn version_target(id:&str,version:&str,include_epoch:bool)->Result<String,String>{
     let (name,arch)=id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
-    if name.is_empty()||arch.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))||!arch.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("Invalid RPM identity.".into());}
+    if name.is_empty()||!name.as_bytes()[0].is_ascii_alphanumeric()||arch.is_empty()||!arch.as_bytes()[0].is_ascii_alphanumeric()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))||!arch.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("Invalid RPM identity.".into());}
     let (epoch,evr)=version.split_once(':').ok_or("RPM version requires epoch.")?;
     let (v,release)=evr.rsplit_once('-').ok_or("RPM version requires release.")?;
     if epoch.is_empty()||!epoch.bytes().all(|b|b.is_ascii_digit())||epoch.parse::<u32>().is_err()||

@@ -240,7 +240,7 @@ fn rpm_repo_rows(output:&str,origin:bool)->Result<Vec<Package>,String>{
     for line in output.lines().filter(|l|!l.trim().is_empty()){
         let fields:Vec<_>=line.split('\t').collect();
         let [id,version,repo]=fields.as_slice()else{return Err("Unexpected DNF repository metadata.".into());};
-        let version=if version.contains(':'){version.to_string()}else{format!("0:{version}")};
+        let version=if let Some(rest)=version.strip_prefix("(none):"){format!("0:{rest}")}else if version.contains(':'){version.to_string()}else{format!("0:{version}")};
         if super::adapters::rpm_version_target(id,&version,true).is_err(){return Err("Invalid RPM identity or EVR.".into());}
         let mut row=package(id,Some(&version),Some("rpm"),Some("system")).ok_or("Invalid RPM package row.")?;
         if rpm_repository_valid(repo){row.repository=Some((*repo).into());}
@@ -277,7 +277,7 @@ fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String
     for line in output.lines().filter(|l|!l.trim().is_empty()){
         let fields:Vec<_>=line.split('\t').collect();
         if fields.len()!=3||fields[0]!=id{return Err("Unexpected RPM candidate identity.".into());}
-        let found=if fields[1].contains(':'){fields[1].to_owned()}else{format!("0:{}",fields[1])};
+        let found=if let Some(rest)=fields[1].strip_prefix("(none):"){format!("0:{rest}")}else if fields[1].contains(':'){fields[1].to_owned()}else{format!("0:{}",fields[1])};
         let repo=fields[2];
         if found!=version||!rpm_repository_valid(repo){return Err("Invalid RPM version or repository metadata.".into());}
         if repository.replace(repo.to_owned()).is_some(){return Err("RPM candidate repository is ambiguous.".into());}

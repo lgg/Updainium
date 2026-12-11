@@ -56,3 +56,12 @@ test("native command versions reject trailing line breaks and punctuation prefix
  for(const value of ["","-2",".2","+2","2\n","2\n3","1.2,345"])assert.equal(nativeVersionValid(value),false);
  assert.equal(nativeVersionValid("2:1.0-1"),true);
 });
+
+test("RPM observations reject unknown installed origin and filter exact candidate repository",async()=>{
+ const rpm={manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"} as const;
+ const result={manager:"dnf",packages:[{...rpm,version:"0:1-1",repository:"updates"},{...rpm,version:"0:2-1",repository:"other"}],truncated:false};
+ const deps={query:async()=>result,exact:async()=>result,active:()=>true,enabled:()=>true,rpmRepository:"updates"};
+ assert.deepEqual(await observeNativePackage(rpm,"updates",deps),{version:"0:1-1",complete:true});
+ await assert.rejects(observeNativePackage(rpm,"installed",deps));
+ assert.deepEqual(await observeNativePackage(rpm,"updates",{...deps,rpmRepository:"unknown"}),{version:undefined,complete:false});
+});
