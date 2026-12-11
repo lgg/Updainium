@@ -3,8 +3,13 @@ import type {TrackedSource} from "./catalog.ts";
 /** Classification can narrow the existing operation route, never create one. */
 export function lifecycleAllowed(source:Pick<TrackedSource,"updateAuthority"|"packageIdentity"|"portableDirectory"|"trackingOnly">):boolean{
   const authority=source.updateAuthority;
-  if(authority===undefined)return true;
-  if(authority==="manager")return !!source.packageIdentity&&!source.trackingOnly;
-  if(authority==="updainium")return !!source.portableDirectory&&!source.packageIdentity&&!source.trackingOnly;
+  const native=source.packageIdentity!=null, portable=source.portableDirectory!=null;
+  if(source.trackingOnly!=null&&typeof source.trackingOnly!=="boolean")return false;
+  if(native&&(typeof source.packageIdentity!=="object"||Array.isArray(source.packageIdentity)))return false;
+  if(portable&&(typeof source.portableDirectory!=="string"||!source.portableDirectory.trim()))return false;
+  if((native&&portable)||source.trackingOnly===true&&(native||portable))return false;
+  if(authority==null)return true;
+  if(authority==="manager")return native&&!portable&&!source.trackingOnly;
+  if(authority==="updainium")return portable&&!native&&!source.trackingOnly;
   return false;
 }

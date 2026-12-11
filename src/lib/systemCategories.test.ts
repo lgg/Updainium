@@ -2,13 +2,13 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {configuredGroups,systemCategories,validSystemCategory} from "./systemCategories.ts";
 test("catalog routes do not infer installation ownership from a name or repository",()=>{
-  assert.deepEqual(configuredGroups({}),["unclassified","origin:unknown"]);
-  assert.deepEqual(configuredGroups({trackingOnly:true}),["tracking-only","origin:unknown"]);
-  assert.deepEqual(configuredGroups({portableDirectory:"/local/app"}),["managed-portable","origin:unknown"]);
-  assert.deepEqual(configuredGroups({packageIdentity:{manager:"winget",source:"winget"}}),["package-managers","manager:winget","origin:unknown"]);
-  assert.deepEqual(configuredGroups({packageIdentity:{manager:"msstore",source:"msstore"}}),["stores","manager:msstore","origin:unknown"]);
-  assert.deepEqual(configuredGroups({packageIdentity:{manager:"unknown",source:"unknown"}}),["unclassified","origin:unknown"]);
-  assert.deepEqual(configuredGroups({trackingOnly:true,portableDirectory:"/local"}),["unclassified","origin:unknown"]);
+  assert.deepEqual(configuredGroups({}),["unclassified","origin:unknown","authority:unknown"]);
+  assert.deepEqual(configuredGroups({trackingOnly:true}),["tracking-only","origin:unknown","authority:unknown"]);
+  assert.deepEqual(configuredGroups({portableDirectory:"/local/app"}),["managed-portable","origin:unknown","authority:unknown"]);
+  assert.deepEqual(configuredGroups({packageIdentity:{manager:"winget",source:"winget"}}),["package-managers","manager:winget","origin:unknown","authority:unknown"]);
+  assert.deepEqual(configuredGroups({packageIdentity:{manager:"msstore",source:"msstore"}}),["stores","manager:msstore","origin:unknown","authority:unknown"]);
+  assert.deepEqual(configuredGroups({packageIdentity:{manager:"unknown",source:"unknown"}}),["unclassified","origin:unknown","authority:unknown"]);
+  assert.deepEqual(configuredGroups({trackingOnly:true,portableDirectory:"/local"}),["unclassified","origin:unknown","authority:unknown"]);
 });
 test("stable group IDs, overlapping aggregates and manager counts",()=>{
   const counts=Object.fromEntries(systemCategories([{}, {packageIdentity:{manager:"msstore",source:"msstore"}},{packageIdentity:{manager:"scoop",source:"main"}},{packageIdentity:{manager:"scoop",source:"extras"}}]).map(row=>[row.id,row.count]));
@@ -19,3 +19,12 @@ test("stable group IDs, overlapping aggregates and manager counts",()=>{
 });
 
 test("assigned origin groups and authority are independent of configured route",()=>{const groups=configuredGroups({packageIdentity:{manager:"winget",source:"winget"},installationOrigin:"heroic",updateAuthority:"vendor"});assert.deepEqual(groups,["package-managers","manager:winget","origin:heroic","origin-group:games-launchers","authority:vendor"]);assert.equal(validSystemCategory("origin-group:games-launchers"),true);});
+
+test("unset, invalid and explicitly unknown update authority share the review filter",()=>{
+  const rows=[{}, {updateAuthority:"unknown" as const},{updateAuthority:"vendor" as const},{updateAuthority:"invalid" as unknown as "unknown"}];
+  const counts=Object.fromEntries(systemCategories(rows).map(row=>[row.id,row.count]));
+  assert.equal(counts["authority:unknown"],3);
+  assert.equal(counts["authority:vendor"],1);
+  assert.equal(validSystemCategory("authority:unknown"),true);
+  assert.equal(configuredGroups({updateAuthority:"vendor"}).includes("authority:unknown"),false);
+});

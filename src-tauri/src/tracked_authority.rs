@@ -3,10 +3,16 @@ use serde_json::Value;
 use std::path::Path;
 pub(crate) fn allowed(row:&Value)->bool{
     if !row.is_object()||(!row["trackingOnly"].is_null()&&!row["trackingOnly"].is_boolean()){return false;}
+    let native=!row["packageIdentity"].is_null();
+    let portable=!row["portableDirectory"].is_null();
+    let tracking=row["trackingOnly"].as_bool()==Some(true);
+    if (native&&!row["packageIdentity"].is_object())||
+        (portable&&!row["portableDirectory"].as_str().is_some_and(|v|!v.trim().is_empty()))||
+        (native&&portable)||(tracking&&(native||portable)){return false;}
     match row.get("updateAuthority"){
         None|Some(Value::Null)=>true,
-        Some(Value::String(value)) if value=="manager"=>row["packageIdentity"].is_object()&&row["trackingOnly"].as_bool()!=Some(true),
-        Some(Value::String(value)) if value=="updainium"=>row["portableDirectory"].as_str().is_some_and(|v|!v.is_empty())&&row["packageIdentity"].is_null()&&row["trackingOnly"].as_bool()!=Some(true),
+        Some(Value::String(value)) if value=="manager"=>native&&!portable&&!tracking,
+        Some(Value::String(value)) if value=="updainium"=>portable&&!native&&!tracking,
         _=>false,
     }
 }
@@ -100,6 +106,20 @@ mod tests{
             let mut denied=row.clone();denied[key]=value;
             assert!(managed_binding(&denied,url,directory).is_err(),"{key}");
         }
+    }
+    #[test]fn invalid_or_conflicting_routes_never_receive_lifecycle_permission(){
+        for row in [
+            json!({"packageIdentity":{},"portableDirectory":"C:/Apps"}),
+            json!({"packageIdentity":{},"portableDirectory":"C:/Apps","updateAuthority":"manager"}),
+            json!({"trackingOnly":true,"packageIdentity":{}}),
+            json!({"trackingOnly":true,"portableDirectory":"C:/Apps"}),
+            json!({"packageIdentity":[]}),
+            json!({"packageIdentity":"winget"}),
+            json!({"portableDirectory":" "}),
+            json!({"portableDirectory":false}),
+        ]{assert!(!allowed(&row),"{row}");}
+        assert!(allowed(&json!({"trackingOnly":true})));
+        assert!(allowed(&json!({"trackingOnly":null,"updateAuthority":null})));
     }
     #[test]fn authority_never_creates_a_route(){
         assert!(allowed(&json!({})));

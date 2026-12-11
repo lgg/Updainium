@@ -19,3 +19,11 @@ test("classification restricts routes, does not infer a new route or mutate inst
   assert.equal(classifyTracked(changed,{origin:"keep",authority:undefined}).installationOrigin,"winget");
   assert.equal(lifecycleAllowed(classifyTracked(changed,{origin:undefined,authority:undefined})),true);
 });
+
+test("invalid and conflicting routes cannot grant lifecycle permission even without a classification",()=>{
+  const native={manager:"winget",source:"winget",id:"Example.App",scope:"user"} as const;
+  const cases:unknown[]=[{packageIdentity:native,portableDirectory:"C:/Apps"},{packageIdentity:native,portableDirectory:"C:/Apps",updateAuthority:"manager"},{trackingOnly:true,packageIdentity:native},{trackingOnly:true,portableDirectory:"C:/Apps"},{packageIdentity:[]},{packageIdentity:"winget"},{portableDirectory:" "},{portableDirectory:false},{trackingOnly:"false"}];
+  for(const row of cases)assert.equal(lifecycleAllowed(row as TrackedSource),false,JSON.stringify(row));
+  assert.equal(lifecycleAllowed({...direct,trackingOnly:true}),true);
+  assert.equal(lifecycleAllowed({trackingOnly:null,updateAuthority:null} as unknown as TrackedSource),true);
+});

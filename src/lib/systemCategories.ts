@@ -37,6 +37,7 @@ export function configuredGroups(source:ConfiguredRoute):string[]{
     for(const group of originGroups)if(originInGroup(source.installationOrigin,group))groups.push("origin-group:"+group);
   }else groups.push("origin:unknown");
   if(source.updateAuthority&&authorityChoices.includes(source.updateAuthority))groups.push("authority:"+source.updateAuthority);
+  else groups.push("authority:unknown");
   return groups;
 }
 export function systemCategories(sources:readonly ConfiguredRoute[]):SystemCategory[]{
