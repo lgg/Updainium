@@ -60,7 +60,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
-  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel, primaryAction } from "#lib/libraryStatus";
+  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
@@ -216,7 +216,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
   let downloadStatus = $state<DownloadStatus>("idle");
   async function validateDownloadMutation(source:TrackedSource,historical=false):Promise<void>{
-    const matches=(row:TrackedSource|undefined)=>!!row&&lifecycleAllowed(row)&&executionBinding(row)===executionBinding(source)&&releaseSignature(row)===releaseSignature(source)&&(!historical?sameReleaseAsset(row,source)&&row.releaseCheckSucceeded!==false&&!isReleaseBlocked(row):!isReleaseBlocked(source));
+    const matches=(row:TrackedSource|undefined)=>!!row&&lifecycleAllowed(row)&&executionBinding(row)===executionBinding(source)&&releaseSignature(row)===releaseSignature(source)&&(!historical?sameReleaseAsset(row,source)&&row.releaseCheckSucceeded===true&&!isReleaseBlocked(row):!isReleaseBlocked(source));
     if(pageDisposed||!matches(sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
     await persistSources(true);
     if(pageDisposed||!matches(sources.find(item=>item.id===source.id))||!matches(getSettings().sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
@@ -313,7 +313,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       if(report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted")throw new Error(report.detail);
       }
   const downloadManager = createDownloadManager({
-    installedVersion:installedVersionForComparison,
+    installedVersion:operationVersion,
     beginMutation:beginDownloadMutation,
     verifyManagedOutcome:verifyManagedInstallOutcome,
     onOutcome:recordDownloadOutcome,
@@ -2390,7 +2390,7 @@ const downloadStatusLabel = $derived(
   }
 
   function batchUpdateCandidate(source:TrackedSource):boolean{
-    return lifecycleAllowed(source)&&!pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&(!source.appIdentifier||installedVersions[source.id]!==undefined);
+    return lifecycleAllowed(source)&&!pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&typeof operationVersion(source)==="string"&&operationVersion(source)===installedVersionForComparison(source);
   }
   async function updateAllApps(): Promise<void> {
     if (batchBusy || scheduledCheckRunning || weeklyRunning || updateAllInProgress || anyOperationInFlight() || removeConfirmResolver) return;
@@ -2402,9 +2402,9 @@ const downloadStatusLabel = $derived(
       const manager = createUpdateAllManager({
         stillEligible:(source,reviewedInstalled)=>{
           const current=sources.find(item=>item.id===source.id);
-          return !!current&&installedVersionForComparison(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
+          return !!current&&operationVersion(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
         },
-        installedVersion:installedVersionForComparison,
+        installedVersion:operationVersion,
         beginMutation:beginDownloadMutation,
     verifyManagedOutcome:verifyManagedInstallOutcome,
     onOutcome:recordDownloadOutcome,
@@ -2660,6 +2660,10 @@ const downloadStatusLabel = $derived(
     if (source === "manual") {
       void persistSources();
     }
+  }
+
+  function operationVersion(source:TrackedSource):string|null|undefined{
+    return observedOperationVersion({bound:!!(source.appIdentifier||source.portableDirectory),observed:installedVersions[source.id],uncertain:!installedSourceIsCurrent(source)||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id)});
   }
 
   function installedVersionForComparison(source: TrackedSource): string | null {
@@ -3101,7 +3105,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!lifecycleAllowed(source)||source.trackingOnly||source.portableDirectory || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded===false || !sources.some(item=>sameReleaseAsset(item,source)&&!isReleaseBlocked(item))) return;
+    if (!lifecycleAllowed(source)||source.trackingOnly||source.portableDirectory || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded!==true || !installedSourceIsCurrent(source) || !sources.some(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)&&releaseSignature(item)===releaseSignature(source)&&item.releaseCheckSucceeded===true&&!isReleaseBlocked(item))) return;
     if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
@@ -3111,14 +3115,19 @@ const downloadStatusLabel = $derived(
     }
     installWatches.delete(source.id);
     downloading=source.id;
+    const from=operationVersion(source),kind:OperationKind=from?"update":"install",to=source.normalizedVersion??source.version;
+    let attemptId:string|undefined;
     try {
-      await operationCoordinator.run(source.id,isSelfPortable(source)?"self-update":isInstalled(source)?"update":"install",()=>openInstaller(source.downloadPath!,digest,source));
+      await operationCoordinator.run(source.id,kind,async()=>{
+        await validateDownloadMutation(source);
+        attemptId=await beginOperationAttempt(source,kind,from,to);
+        await openInstaller(source.downloadPath!,digest,source);
+      });
       sources=sources.map(item=>item.id===source.id?{...item,error:""}:item);
-      if(!source.portableDirectory) {
-        await recordOperation(source,isInstalled(source)?"update":"install","installer-opened",installedVersionForComparison(source),source.normalizedVersion??source.version);
-        void watchForInstallCompletion(source);
-      }
+      await finalizeOperationAttempt(attemptId,source,kind,"installer-opened",from,to);
+      void watchForInstallCompletion(source);
     } catch (error) {
+      if(attemptId)await finalizeOperationAttempt(attemptId,source,kind,"reconciliation-required",from,to,error);
       if(historyError(error)==="checksum"){
         sources=sources.map(item=>item.id===source.id?{...item,downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,verificationStatus:item.sha256?"pending":"unavailable"}:item);
       }

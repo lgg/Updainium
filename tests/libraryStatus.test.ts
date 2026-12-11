@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,versionEvidenceLabel,type DirectStatusInput,primaryAction} from "../src/lib/libraryStatus.ts";
+import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,versionEvidenceLabel,type DirectStatusInput,primaryAction,observedOperationVersion} from "../src/lib/libraryStatus.ts";
 const base:DirectStatusInput={installed:"4.0.0.9",manual:false,bound:true,checking:false,failed:false,releaseKnown:true,blocked:false,repair:false,update:false,current:true};
 test("an unknown or failed native observation never advertises an up-to-date app",()=>{
  assert.equal(directStatus({...base,installed:undefined}),"sourceStatus.installationUnknown");
@@ -62,4 +62,11 @@ test("install/update primary action never falls through to uninstall",()=>{
  assert.equal(primaryAction({...base,trackingOnly:true}),"download");
  assert.equal(primaryAction({...base,repair:true}),"repair");
  assert.equal(primaryAction({...base,bound:false,observed:undefined}),"install");
+});
+
+test("operation evidence cannot be manufactured by cached or manual versions",()=>{
+ const base={bound:true,observed:"4.0.0.9",uncertain:false};
+ assert.equal(observedOperationVersion(base),"4.0.0.9");
+ assert.equal(observedOperationVersion({...base,observed:null}),null);
+ for(const input of [{...base,bound:false},{...base,uncertain:true},{...base,observed:undefined},{...base,observed:" "},{...base,observed:"v1\n"}])assert.equal(observedOperationVersion(input),undefined);
 });

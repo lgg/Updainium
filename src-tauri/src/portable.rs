@@ -975,3 +975,17 @@ mod automatic_readiness_tests{
         for value in [json!({}),json!(null),json!({"version":false}),json!({"version":" "}),json!({"version":"v1","other":1})]{assert!(reviewed_version(&value).is_err());}
     }
 }
+
+#[cfg(test)]
+mod retention_limits_tests {
+    use super::{validate_retention,validate_retention_budget};
+    #[test]
+    fn retention_defaults_and_exact_bounds() {
+        assert_eq!(validate_retention(None).unwrap(),1);
+        for count in 1..=5 { assert_eq!(validate_retention(Some(count)).unwrap(),count); }
+        for count in [0,6,255] { assert!(validate_retention(Some(count)).is_err()); }
+        assert_eq!(validate_retention_budget(None).unwrap(),16);
+        for budget in [1,16,128] { assert_eq!(validate_retention_budget(Some(budget)).unwrap(),budget); }
+        for budget in [0,129,u16::MAX] { assert!(validate_retention_budget(Some(budget)).is_err()); }
+    }
+}

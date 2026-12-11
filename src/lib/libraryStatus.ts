@@ -1,3 +1,4 @@
+import {validVersionIdentity} from "./versionIdentity.ts";
 export type DirectStatusInput = {
   installed: string | null | undefined;
   manual: boolean;
@@ -58,4 +59,10 @@ export function primaryAction(input:{allowed:boolean;trackingOnly:boolean;blocke
   if(input.update)return "update";
   if(typeof input.observed==="string"&&input.observed.trim())return "current";
   return input.bound?"unknown":"install";
+}
+
+export function observedOperationVersion(input:{bound:boolean;observed:string|null|undefined;uncertain:boolean}):string|null|undefined{
+  if(!input.bound||input.uncertain)return undefined;
+  if(input.observed===null)return null;
+  return validVersionIdentity(input.observed)?input.observed:undefined;
 }
