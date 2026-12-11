@@ -1,5 +1,5 @@
 //! Weekly wall-clock slot and persisted claim contract, shared by GUI and CLI.
-use chrono::{DateTime,Datelike,Days,Local,LocalResult,NaiveDate,NaiveDateTime,TimeZone,Timelike};
+use chrono::{DateTime,Datelike,Days,Local,LocalResult,NaiveDate,NaiveDateTime,TimeZone};
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -89,6 +89,7 @@ pub(crate) fn plan_weekly_job(raw:Value,id:String,run_id:String,now:u64,manual:b
 }
 #[cfg(test)]mod tests{
     use super::*;
+    use chrono::Timelike;
     #[test]fn one_claim_per_slot_and_recovery(){
         let now=Local.with_ymd_and_hms(2026,1,7,12,0,0).single().unwrap();let ms=now.timestamp_millis() as u64;
         let mut job=Job{id:"j".into(),source_id:"a".into(),url:"https://github.com/a/b".into(),enabled:true,weekday:now.weekday().num_days_from_sunday(),hour:now.hour(),minute:now.minute(),missed:"skip".into(),install:false,created_at:ms-86_400_000,last_slot:None,last_slot_day:None,last_run:None};
