@@ -59,3 +59,10 @@ test("malformed release preferences do not silently become the default channel o
  assert.equal(comparableVersion(" 1.2 "),true);
  assert.equal(releaseMatchesPreferences({},"v2","true"),false);
 });
+
+test("release patterns reject oversized UTF-8 and unpaired surrogates",async()=>{
+ const {validSafePattern,validVersionPattern,safePatternMatches,capturedVersion}=await import("../src/lib/safePatterns.ts");
+ for(const value of ["界".repeat(100),"\ud800","\u0085"]){assert.equal(validSafePattern(value),false);assert.equal(validVersionPattern(value),false);}
+ assert.equal(safePatternMatches(".*","界".repeat(400)),false);
+ assert.equal(capturedVersion("(.*)","\ud800"),undefined);
+});

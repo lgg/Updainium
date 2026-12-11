@@ -154,6 +154,18 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let versionExtractionPattern = $state("");
   let versionExtractionSource = $state<VersionExtractionSource>("tag");
   let policyPreview = $state("");
+  let previewGeneration=0;
+  function previewBinding(){
+    return JSON.stringify([showAddSection,editingSourceId,sourceUrl,sourcePrivateProvider,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,platform?.os,platform?.arch]);
+  }
+  $effect(()=>{
+    previewBinding();
+    previewGeneration++;
+    patternPreviewAssets=null;
+    patternPreviewError="";
+    policyPreview="";
+    patternPreviewLoading=false;
+  });
   let editIgnoredUntil = $state("");
   let editIgnoreDays = $state("");
   let editIgnoreIndefinitely = $state(false);
@@ -293,8 +305,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string) {
     const outcome:OperationOutcome=result.reconciliationRequired?"reconciliation-required":result.ok ? source.trackingOnly||kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
-    if(result.ok && source.portableDirectory && kind!=="self-update" && source.normalizedVersion && source.versionExtractionPattern){
-      sources=sources.map(item=>item.id===source.id?{...item,installedNormalization:{tag:source.version,version:source.normalizedVersion!,pattern:source.versionExtractionPattern!,source:source.versionExtractionSource??"tag"}}:item);
+    if(result.ok && !result.reconciliationRequired && source.portableDirectory && kind!=="self-update" && installedSourceIsCurrent(source)){
+      sources=sources.map(item=>item.id===source.id&&executionBinding(item)===executionBinding(source)?{...item,installedNormalization:source.normalizedVersion&&source.versionExtractionPattern?{tag:source.version,version:source.normalizedVersion,pattern:source.versionExtractionPattern,source:source.versionExtractionSource??"tag"}:undefined}:item);
     }
     await finalizeOperationAttempt(attemptId,source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
   }
@@ -2242,12 +2254,15 @@ const downloadStatusLabel = $derived(
   }
 
   async function previewAssetPattern(): Promise<void> {
+    if(patternPreviewLoading||!showAddSection)return;
+    const generation=++previewGeneration,binding=previewBinding();
+    const current=()=>!pageDisposed&&showAddSection&&generation===previewGeneration&&binding===previewBinding();
     patternPreviewAssets = null;
     patternPreviewError = "";
     const pattern = sourceAssetPattern.trim();
     policyPreview = "";
     if (!validReleasePreferences({updateChannel:editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource})) { patternPreviewError = t("releasePolicy.invalid"); return; }
-    if (!isValidAssetPattern(pattern, sourceAssetPatternMode)) {
+    if (!isValidAssetPattern(sourceAssetPattern, sourceAssetPatternMode)) {
       patternPreviewError = t("errors.invalidAssetPattern");
       return;
     }
@@ -2261,25 +2276,28 @@ const downloadStatusLabel = $derived(
     try {
       const { provider, reference } = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined);
       const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(editUpdateChannel));
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs({url:reference.url,privateProvider:sourcePrivateProvider||undefined}) });
+
       const previewSource: TrackedSource = {
         id: "preview", repo: reference.repo, url: reference.url, privateProvider:sourcePrivateProvider||undefined, version: "", assetName: "", assetUrl: "",
         checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
         portableExecutable:sourcePortable?sourcePortableExecutable.trim()||undefined:undefined,
         assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
         releaseTagPattern:releaseTagPattern.trim() || undefined,versionExtractionPattern:versionExtractionPattern.trim() || undefined,versionExtractionSource,
-        assetArchitecture: sourceArchitecture,
+        assetArchitecture: sourceArchitecture,updateChannel:editUpdateChannel,
       };
-      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, editUpdateChannel, (candidate) => provider.normalize(candidate), previewSource, platform);
+      const device=platform?{...platform}:null;
+      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(previewSource) });
+      if(!current())return;
+      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, previewSource.updateChannel??"stable", (candidate) => provider.normalize(candidate), previewSource, device);
       policyPreview = t("releasePolicy.previewResult",{tag:release.tag_name || release.name || "—",version:normalizedVersion || "—",asset:asset?.name || "—"});
       const matches = safeReleaseAssets(previewSource, release.assets ?? [])
         .filter((asset) => {
-          if (previewSource.portableDirectory) return Boolean(selectReleaseAsset(previewSource, [asset], platform));
+          if (previewSource.portableDirectory) return Boolean(selectReleaseAsset(previewSource, [asset], device));
           const name = asset.name.toLowerCase();
           if (extension && !name.endsWith(extension.toLowerCase())) return false;
           return (
-            assetMatchesPattern(asset.name, pattern, sourceAssetPatternMode) &&
-            assetMatchesArchitecture(asset.name, sourceArchitecture, platform)
+            assetMatchesPattern(asset.name, pattern, previewSource.assetPatternMode??"regex") &&
+            assetMatchesArchitecture(asset.name, previewSource.assetArchitecture??"auto", device)
           );
         })
         .map((asset) => asset.name);
@@ -2288,9 +2306,9 @@ const downloadStatusLabel = $derived(
         patternPreviewError = t("errors.noAssetMatchesPattern", { pattern });
       }
     } catch (error) {
-      patternPreviewError = t("errors.couldNotPreviewAssets", { error: messageOf(error) });
+      if(current())patternPreviewError = t("errors.couldNotPreviewAssets", { error: messageOf(error) });
     } finally {
-      patternPreviewLoading = false;
+      if(current())patternPreviewLoading = false;
     }
   }
 
@@ -2983,7 +3001,7 @@ const downloadStatusLabel = $derived(
     if (!(await requestConfirm(description,{title:t("history.heading"),actionLabel:t("history.install")}))) return;
     const current = sources.find(item => item.id === source.id);
     if (weeklyRunning||scheduledCheckRunning||!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
-        installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source)) return;
+        installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source) || executionBinding(current)!==executionBinding(source) || !lifecycleAllowed(current) || !isSettingsFileValid()) return;
     const target = historicalSource(current,release,asset,platform);
     if (!target || isSelfPortable(current)) return;
     installWatches.delete(target.id);
