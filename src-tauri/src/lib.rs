@@ -453,6 +453,7 @@ pub fn run() {
             os_scheduler::os_scheduler_set,
             provider_http::fetch_provider_page,
             shared_catalog::fetch_shared_catalog,
+            shared_catalog::cancel_shared_catalog,
             provider_http::search_github_repositories,
             fetch_repository_icon,
             open_cached_installer,
