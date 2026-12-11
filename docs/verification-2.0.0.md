@@ -344,3 +344,8 @@ A rejected settings write now probes the current byte revision without adopting 
 ### Interrupted automatic-operation review survives revocation
 
 Disabling an app, changing its execution binding, or replacing the catalog removes its prior unattended authorization but retains a review-only marker for a still-matched local ID. A late completion cannot activate that marker or clear it from an ineligible route. Renewal requires the same interrupted-attempt token and an unchanged healthy installation observation no more than five minutes old; unsigned permission remains separately reviewed. The marker is never exported in a portable backup. Removed IDs do not inherit old local markers. Added regression cases for disable/re-enable, route changes and replacement restore; integrated and native verification remain pending.
+
+
+### Windows installer location and large executable overlay audit
+
+Canonical existing ancestors and component-wise Windows path comparison protect the system directory even when a destination uses forward slashes, different case or short-name aliases. Bounded setup probing now also reads the actual PE overlay, including a header beyond a large executable stub; malformed recognized setup evidence is rejected from the standalone EXE path. Added Windows path and synthetic large-PE/NSIS fixtures. Native compilation and execution remain pending.

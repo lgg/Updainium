@@ -88,6 +88,11 @@ mod windows{
         let reason=if properties.is_empty(){Some("No supported public directory property is exposed by this package's UI.".into())}else{None};
         Ok(LocationCapability{kind:"msi".into(),properties,reason})
     }
+    fn same_or_ancestor(parent:&Path,child:&Path)->bool{
+        let mut child=child.components();
+        parent.components().all(|part|child.next().is_some_and(|other|
+            part.as_os_str().to_string_lossy().to_lowercase()==other.as_os_str().to_string_lossy().to_lowercase()))
+    }
     pub(super) fn validate_location(raw:&str)->Result<PathBuf,String>{
         if raw.len()>1024||raw.chars().any(|c|c.is_control()||c=='"'){return Err("Invalid installation location.".into());}
         let path=dos_path(Path::new(raw))?;
@@ -105,15 +110,35 @@ mod windows{
         let drive=wide(OsStr::new(&format!("{}:\\",letter as char)));
         if unsafe{windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr())}!=3{return Err("Only fixed local drives are supported.".into());}
         use std::os::windows::fs::MetadataExt;
+        let mut existing=None;
         for ancestor in path.ancestors(){match fs::symlink_metadata(ancestor){
-            Ok(m) if m.is_dir()&&m.file_attributes()&0x400==0=>(),
+            Ok(m) if m.is_dir()&&m.file_attributes()&0x400==0=>{
+                if existing.is_none(){existing=Some(ancestor);}
+            },
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
             _=>return Err("Installation location has an unsafe ancestor.".into()),
         }}
+        let existing=existing.ok_or("Installation location has no verified local ancestor.")?;
+        let tail=path.strip_prefix(existing).map_err(|_|"Invalid installation location.")?;
+        // Compare canonical existing ancestors as well as normalized components.
+        // Slash spelling, case, and short-name aliases must not bypass the
+        // protected Windows directory check for a not-yet-created destination.
+        let canonical=dos_path(&fs::canonicalize(existing).map_err(|_|"Installation location cannot be verified.")?)?.join(tail);
         let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
-        let lower=path.to_string_lossy().to_lowercase();let sys=system.to_string_lossy().to_lowercase();
-        if lower==sys||lower.starts_with(&(sys.clone()+"\\"))||sys.starts_with(&(lower.clone()+"\\")){return Err("Windows system directory is not an application location.".into());}
-        Ok(path)
+        let system=dos_path(&fs::canonicalize(system).map_err(|_|"Windows directory cannot be verified.")?)?;
+        if same_or_ancestor(&system,&canonical)||same_or_ancestor(&canonical,&system){return Err("Windows system directory is not an application location.".into());}
+        Ok(canonical)
+    }
+    #[cfg(test)]
+    #[test]
+    fn protected_directory_comparison_uses_components(){
+        let system=Path::new(r"C:\Windows");
+        for candidate in [r"c:/windows",r"C:/WINDOWS/System32",r"c:\windows\System32\app"]{
+            assert!(same_or_ancestor(system,Path::new(candidate)),"{candidate}");
+        }
+        assert!(same_or_ancestor(Path::new(r"C:\"),system));
+        assert!(!same_or_ancestor(system,Path::new(r"C:\WindowsApps")));
+        assert!(!same_or_ancestor(system,Path::new(r"D:\Windows")));
     }
     pub(super) fn open(path:&Path,property:&str,location:&str)->Result<(),String>{
         let path=dos_path(path)?;let location=validate_location(location)?;

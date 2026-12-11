@@ -81,7 +81,7 @@ pub(super) fn validate_standalone<R:Read+Seek>(f:&mut R,arch:&str)->io::Result<(
     let length=f.seek(SeekFrom::End(0))?;
     f.seek(SeekFrom::Start(0))?;
     let mut prefix=vec![0;length.min(PREFIX_LIMIT) as usize];f.read_exact(&mut prefix)?;
-    let _=pe_overlay(&prefix,length).ok_or_else(||invalid("Invalid or unsupported PE executable."))?;
+    let overlay=pe_overlay(&prefix,length).ok_or_else(||invalid("Invalid or unsupported PE executable."))?;
     let pe=u32_at(&prefix,0x3c).ok_or_else(||invalid("Invalid PE header."))? as usize;
     let machine=u16_at(&prefix,pe+4).ok_or_else(||invalid("Missing PE architecture."))?;
     let magic=u16_at(&prefix,pe+24).ok_or_else(||invalid("Missing PE optional header."))?;
@@ -90,31 +90,48 @@ pub(super) fn validate_standalone<R:Read+Seek>(f:&mut R,arch:&str)->io::Result<(
     if detect(f)?.is_some(){return Err(invalid("Recognized setup executable is not a standalone portable application."));}
     // Unknown/corrupt installer structures must not be reinterpreted as portable.
     // These are structural signatures, not arbitrary name or publisher heuristics.
-    if prefix.windows(INNO_MAGIC.len()).any(|w|w==INNO_MAGIC)
-        || prefix.windows(b"NullsoftInst".len()+4).any(|w|w.starts_with(&0xdeadbeefu32.to_le_bytes())&&w[4..]==b"NullsoftInst"[..]){
+    // A large PE stub can place a setup overlay beyond the initial file prefix.
+    // Probe the bounded beginning of the actual overlay, including a marker
+    // crossing the end of the prefix, instead of treating it as absent.
+    let overlay_bytes=read_overlay(f,overlay,length)?;
+    if installer_marker(&prefix)||installer_marker(&overlay_bytes){
         return Err(invalid("Installer structure detected; use an installer rather than a standalone managed EXE."));
     }
     Ok(())
+}
+fn installer_marker(bytes:&[u8])->bool{
+    bytes.windows(INNO_MAGIC.len()).any(|w|w==INNO_MAGIC)||
+        bytes.windows(b"NullsoftInst".len()+4).any(|w|w.starts_with(&0xdeadbeefu32.to_le_bytes())&&w[4..]==b"NullsoftInst"[..])
+}
+fn read_overlay<R:Read+Seek>(f:&mut R,overlay:u64,length:u64)->io::Result<Vec<u8>>{
+    // At most eight MiB beyond the section table's end. For files without
+    // an overlay this is an empty, allocation-free probe.
+    let mut bytes=vec![0;length.saturating_sub(overlay).min(PREFIX_LIMIT) as usize];
+    f.seek(SeekFrom::Start(overlay))?;
+    f.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 pub(super) fn detect<R:Read+Seek>(f:&mut R)->io::Result<Option<Family>>{
     let length=f.seek(SeekFrom::End(0))?;
     f.seek(SeekFrom::Start(0))?;
     let mut prefix=vec![0;length.min(PREFIX_LIMIT) as usize];f.read_exact(&mut prefix)?;
     let Some(overlay)=pe_overlay(&prefix,length)else{return Ok(None)};
-    if overlay>=length||overlay>PREFIX_LIMIT{return Ok(None)}
+    if overlay>=length{return Ok(None)}
+    let prefix_end=prefix.len().min(overlay as usize);
     let mut found_inno=0;
-    for (i,w) in prefix[..overlay as usize].windows(INNO_MAGIC.len()).enumerate(){
+    for (i,w) in prefix[..prefix_end].windows(INNO_MAGIC.len()).enumerate(){
         if w!=INNO_MAGIC{continue}
-        let Some(setup)=inno_table(&prefix[i..overlay as usize],overlay,length)else{continue};
+        let Some(setup)=inno_table(&prefix[i..prefix_end],overlay,length)else{continue};
         f.seek(SeekFrom::Start(setup))?;
         let mut marker=[0u8;64];f.read_exact(&mut marker)?;
         if valid_setup_marker(&marker){found_inno+=1;if found_inno>1{return Ok(None)}}
     }
     // A standard NSIS stub probes the executable on 512-byte boundaries.
     let first=(overlay.max(512)+511)&!511;
+    let overlay_bytes=read_overlay(f,overlay,length)?;
     let mut candidate=None;
-    for at in (first..prefix.len() as u64).step_by(512){
-        let bytes=&prefix[at as usize..];
+    for at in (first..overlay+overlay_bytes.len() as u64).step_by(512){
+        let bytes=&overlay_bytes[(at-overlay) as usize..];
         if u32_at(bytes,4)!=Some(0xdeadbeef)||bytes.get(8..20)!=Some(&b"NullsoftInst"[..]){continue}
         // Never reinterpret a second header after an unsupported/malformed first one.
         if candidate.is_some(){return Ok(None)}
@@ -164,6 +181,24 @@ mod tests{
         let at=1024;put32(&mut b,at+4,0xdeadbeef);b[at+8..at+20].copy_from_slice(b"NullsoftInst");put32(&mut b,at+20,100);put32(&mut b,at+24,1024);let crc=crc32fast::hash(&b[512..2044]);put32(&mut b,2044,crc);
         assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
         b[2044]^=1;assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
+    }
+    #[test]fn setup_overlay_after_large_pe_stub_is_not_mistaken_for_portable(){
+        let mut b=pe();b[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+        let at=PREFIX_LIMIT as usize+512;
+        b.resize(at+1024,0);
+        put32(&mut b,184+16,(at-512) as u32);
+        put32(&mut b,at+4,0xdeadbeef);
+        b[at+8..at+20].copy_from_slice(b"NullsoftInst");
+        put32(&mut b,at+20,100);put32(&mut b,at+24,1024);
+        let crc=crc32fast::hash(&b[512..at+1020]);put32(&mut b,at+1020,crc);
+        assert_eq!(detect(&mut Cursor::new(&b)).unwrap(),Some(Family::Nsis));
+        assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
+        b[at+1020]^=1;
+        assert_eq!(detect(&mut Cursor::new(&b)).unwrap(),None);
+        assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_err());
+        // A genuinely large executable without setup evidence is still supported.
+        b.truncate(at);
+        assert!(validate_standalone(&mut Cursor::new(&b),"x86_64").is_ok());
     }
     #[test]fn bare_signature_or_truncated_pe_is_not_evidence(){
         assert_eq!(detect(&mut Cursor::new(INNO_MAGIC)).unwrap(),None);
