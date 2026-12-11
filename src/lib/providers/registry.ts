@@ -9,8 +9,11 @@ const builtInProviders: Provider[] = [githubProvider, gitlabProvider, giteaProvi
 type Registration={provider:Provider};
 let registrations:Registration[][]=builtInProviders.map(provider=>[{provider}]);
 function activeProviders():Provider[]{return registrations.map(stack=>stack[stack.length-1].provider);}
+const privateWrappers=new WeakSet<Provider>();
 export function isBuiltInProvider(provider:Provider,privateProvider?:PrivateProvider):boolean{
-  return privateProvider?provider.id===privateProvider:builtInProviders.includes(provider);
+  return privateProvider
+    ?provider.id===privateProvider&&(builtInProviders.includes(provider)||privateWrappers.has(provider))
+    :builtInProviders.includes(provider);
 }
 
 export function resetProviders(): void {
@@ -73,6 +76,7 @@ export function resolveProvider(input: string | URL, privateProvider?:PrivatePro
     releaseApiUrls:(reference:SourceReference)=>selected.releaseApiUrls(reference).slice(0,1),
     releasePageApiUrls:selected.releasePageApiUrls?(reference:SourceReference,page:number,size:number)=>selected.releasePageApiUrls!(reference,page,size).slice(0,1):undefined,
     releaseByTagApiUrls:selected.releaseByTagApiUrls?(reference:SourceReference,tag:string)=>selected.releaseByTagApiUrls!(reference,tag).slice(0,1):undefined}:selected;
+  if(privateProvider==="gitea")privateWrappers.add(provider);
   const reference = provider.reference(url);
   if (reference.repositoryPath.split("/").length < 2) {
     throw new Error(t("validation.publicRepository"));

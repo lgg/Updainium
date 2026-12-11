@@ -147,3 +147,18 @@ test("validateAddAppInput preserves current source fields when editing the same 
   assert.equal(source.installedVersionSource, "manual");
   assert.equal(source.iconUrl, "https://icon");
 });
+
+
+test("source creation follows the selected provider's canonical identity",()=>{
+  const gitlab=buildTrackedSource({url:"https://gitlab.com/group/subgroup/repo/-/releases"},[]);
+  assert.equal(gitlab.url,"https://gitlab.com/group/subgroup/repo");
+  assert.equal(gitlab.repo,"gitlab.com/group/subgroup/repo");
+  assert.equal(findDuplicateSource([gitlab],"https://gitlab.com/group/subgroup/repo/")?.id,gitlab.id);
+  assert.equal(findDuplicateSource([gitlab],"https://gitlab.com/group/subgroup/Repo"),undefined);
+  const github=buildTrackedSource({url:"https://github.com/Owner/Repo/releases/tag/v1"},[]);
+  assert.equal(github.url,"https://github.com/Owner/Repo");
+  assert.equal(findDuplicateSource([github],"https://github.com/owner/repo.git")?.id,github.id);
+  const current={...gitlab,lastKnownInstalledVersion:"1.0",installedVersionSource:"manual"};
+  const changed=buildTrackedSource({url:"https://gitlab.com/group/subgroup/Repo"},[current],current.id,current);
+  assert.equal(changed.lastKnownInstalledVersion,undefined);
+});

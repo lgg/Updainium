@@ -1,5 +1,7 @@
 import { isValidAssetPattern, normalizeAssetPatternMode, type Architecture, type AssetPatternMode } from "./assets.ts";
 import type { TrackedSource } from "./catalog.ts";
+import {sameSourceUrl} from "./sourceIdentity.ts";
+import {resolveProvider} from "./providers/registry.ts";
 
 export type SourceInput = {
   url: string;
@@ -80,10 +82,12 @@ export function findDuplicateSource(
   url: string,
   editingId?: string | null,
 ): TrackedSource | undefined {
-  const normalized = url.trim().toLowerCase();
-  return sources.find(
-    (source) => source.id !== editingId && source.url.trim().toLowerCase() === normalized,
-  );
+  const canonical=resolveProvider(validateSourceUrl(url)).reference.url;
+  return sources.find(source=>{
+    if(source.id===editingId)return false;
+    try{return sameSourceUrl(resolveProvider(validateSourceUrl(source.url),source.privateProvider).reference.url,canonical);}
+    catch{return sameSourceUrl(source.url,canonical);}
+  });
 }
 
 export function validateAddAppInput(
@@ -157,9 +161,10 @@ export function buildTrackedSource(
   currentSource?: TrackedSource,
 ): TrackedSource {
   const validated = validateAddAppInput(input, existingSources, editingId);
-  const repoPath = validated.url.pathname.split("/").filter(Boolean).slice(0, 2).join("/");
-  const repo = `${validated.url.hostname.toLowerCase()}/${repoPath}`;
-  const normalizedUrl = validated.url.toString().replace(/\/$/, "");
+  const reference=resolveProvider(validated.url).reference;
+  const repo=reference.repo;
+  const normalizedUrl=reference.url;
+  const unchanged=currentSource!==undefined&&sameSourceUrl(currentSource.url,normalizedUrl);
   return {
     id: editingId ?? crypto.randomUUID(),
     repo,
@@ -177,15 +182,15 @@ export function buildTrackedSource(
     checkedAt: "",
     error: "",
     lastKnownInstalledVersion:
-      currentSource?.url?.trim().toLowerCase() === normalizedUrl.toLowerCase()
+      unchanged
         ? currentSource.lastKnownInstalledVersion
         : undefined,
     installedVersionSource:
-      currentSource?.url?.trim().toLowerCase() === normalizedUrl.toLowerCase()
+      unchanged
         ? currentSource.installedVersionSource
         : undefined,
     iconUrl:
-      currentSource?.url?.trim().toLowerCase() === normalizedUrl.toLowerCase()
+      unchanged
         ? currentSource.iconUrl
         : undefined,
   };
