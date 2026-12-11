@@ -1,8 +1,6 @@
 name: Verify and publish 2.0 candidate
 on:
-  push:
-    branches: [develop/v1.8.0-core-management]
-    paths: [.github/release-request.json]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,8 +15,8 @@ env:
 
 jobs:
   authorize:
-    if: contains(github.event.head_commit.message, '[verify release]')
-    runs-on: ubuntu-latest
+    if: ${{ false }} # Paused until owner approves self-hosted execution
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -56,8 +54,9 @@ jobs:
           printf 'tag=%s\nbase=%s\npr=%s\n' "$tag" "$base" "$pr" >> "$GITHUB_OUTPUT"
 
   frontend:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     needs: authorize
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -72,19 +71,20 @@ jobs:
       - run: npm test
 
   build:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     name: Native tests and release package (${{ matrix.target }})
     needs: [authorize, frontend]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
             target: x86_64-unknown-linux-gnu
             bundles: deb,rpm,appimage
-          - os: macos-15-intel
+          - os: [self-hosted, macOS, X64, updainium-runner-macos-x64-ci]
             target: x86_64-apple-darwin
             bundles: dmg
-          - os: macos-15
+          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
             target: aarch64-apple-darwin
             bundles: dmg
           - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
@@ -249,9 +249,10 @@ jobs:
           retention-days: 1
 
   windows-launch:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     name: Launch exact portable ZIP in disposable Windows desktop
     needs: build
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
     timeout-minutes: 8
     steps:
       - uses: actions/download-artifact@v4
@@ -286,9 +287,10 @@ jobs:
           }
 
   publish:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     name: Merge exact verified tree and publish GitHub Release
     needs: [authorize, frontend, build, windows-launch]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     timeout-minutes: 15
     permissions:
       contents: write
