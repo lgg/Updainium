@@ -86,7 +86,8 @@ function registerPluginModule(
   if (candidate.providers !== undefined || candidate.commands !== undefined) {
     if (Array.isArray(candidate.providers)) {
       for (const provider of candidate.providers) {
-        if (isProvider(provider)) registerProvider(provider);
+        if (isProvider(provider)) disposeCommands.push(registerProvider(provider));
+        else throw Error("Invalid contributed release provider.");
       }
     }
     if (Array.isArray(candidate.commands)) {
@@ -96,7 +97,7 @@ function registerPluginModule(
     }
     return;
   }
-  if (isProvider(module)) registerProvider(module);
+  if (isProvider(module)) disposeCommands.push(registerProvider(module));
   else if (isCommand(module)) disposeCommands.push(registerCommand(module));
 }
 
@@ -152,7 +153,7 @@ async function loadManifestPlugin(
       ) {
         await (mainExports as { activate: () => void | Promise<void> }).activate();
       }
-    } catch (error) { console.error("Plugin operation failed", error); }
+    } catch (error) { throw new Error("Plugin entry point failed",{cause:error}); }
   }
 
   if (manifest.contributes?.providers && Array.isArray(manifest.contributes.providers)) {
@@ -162,22 +163,23 @@ async function loadManifestPlugin(
           const source = await readSource(item);
           const mod = await importPlugin(source);
           const candidate = (mod as { default?: unknown })?.default ?? mod;
-          if (isProvider(candidate)) registerProvider(candidate);
+          if (isProvider(candidate)) disposers.push(registerProvider(candidate));
           else if (Array.isArray(candidate)) {
-            for (const p of candidate) if (isProvider(p)) registerProvider(p);
+            for (const p of candidate) {if(!isProvider(p))throw Error("Invalid contributed release provider.");disposers.push(registerProvider(p));}
           } else if (
             candidate &&
             typeof candidate === "object" &&
             Array.isArray((candidate as { providers?: unknown }).providers)
           ) {
             for (const p of (candidate as { providers: unknown[] }).providers) {
-              if (isProvider(p)) registerProvider(p);
+              if(!isProvider(p))throw Error("Invalid contributed release provider.");
+              disposers.push(registerProvider(p));
             }
-          }
-        } catch (error) { console.error("Plugin operation failed", error); }
+          } else throw Error("Invalid contributed release provider.");
+        } catch (error) { throw new Error("Plugin provider contribution failed",{cause:error}); }
       } else if (isProvider(item)) {
-        registerProvider(item);
-      }
+        disposers.push(registerProvider(item));
+      } else throw Error("Invalid contributed release provider.");
     }
   }
 
@@ -200,7 +202,7 @@ async function loadManifestPlugin(
               if (isCommand(c)) disposers.push(registerCommand(c));
             }
           }
-        } catch (error) { console.error("Plugin operation failed", error); }
+        } catch (error) { throw new Error("Plugin command contribution failed",{cause:error}); }
       } else if (isCommand(item)) {
         disposers.push(registerCommand(item));
       } else if (item && typeof item === "object") {
@@ -258,7 +260,7 @@ async function loadManifestPlugin(
                 if (typeof combo === "string") disposers.push(registerKeybinding(cmd, combo));
               }
             }
-          } catch (error) { console.error("Plugin operation failed", error); }
+          } catch (error) { throw new Error("Plugin keybinding contribution failed",{cause:error}); }
         } else if (item && typeof item === "object") {
           const def = item as Record<string, unknown>;
           const cmd =
@@ -292,6 +294,15 @@ async function loadManifestPlugin(
   }
 }
 
+async function activatePlugin(id:string,activate:(disposers:(()=>void)[])=>Promise<void>):Promise<void>{
+  const disposers:(()=>void)[]=[];
+  try{await activate(disposers);loadedPlugins.set(id,disposers);}
+  catch(error){
+    for(const dispose of disposers.reverse())dispose();
+    throw error;
+  }
+}
+
 async function findPluginsInLocation(
   location: PluginLocation,
   appVersion: string,
@@ -318,11 +329,7 @@ async function findPluginsInLocation(
       if (compatiblePluginManifest(manifest,appVersion)) {
         results.push({
           id: manifest.id,
-          load: async () => {
-            const disposers: (() => void)[] = [];
-            await loadManifestPlugin(dir, manifest, options, disposers);
-            loadedPlugins.set(manifest.id, disposers);
-          },
+          load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(dir,manifest,options,disposers)),
         });
         return results;
       }
@@ -348,11 +355,7 @@ async function findPluginsInLocation(
         if (compatiblePluginManifest(manifest,appVersion)) {
           results.push({
             id: manifest.id,
-            load: async () => {
-              const disposers: (() => void)[] = [];
-              await loadManifestPlugin(`${dir}/${entry.name}`, manifest, options, disposers);
-              loadedPlugins.set(manifest.id, disposers);
-            },
+            load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(`${dir}/${entry.name}`,manifest,options,disposers)),
           });
           continue;
         }
@@ -362,16 +365,14 @@ async function findPluginsInLocation(
     if (entry.isFile && entry.name.endsWith(".js")) {
       results.push({
         id: entry.name,
-        load: async () => {
-          const disposers: (() => void)[] = [];
+        load: () => activatePlugin(entry.name,async disposers => {
           const source = options?.baseDir
             ? await readTextFile(`${dir}/${entry.name}`, { baseDir: options.baseDir })
             : await readTextFile(`${dir}/${entry.name}`);
           const mod: unknown = await importPlugin(source);
           const candidate = (mod as { default?: unknown })?.default ?? mod;
           registerPluginModule(candidate, disposers);
-          loadedPlugins.set(entry.name, disposers);
-        },
+        }),
       });
     }
   }
@@ -409,7 +410,7 @@ export async function listInstalledPlugins(): Promise<string[]> {
 export async function loadUserPlugins(): Promise<void> {
   const appVersion = await getVersion();
   for (const disposeCommands of loadedPlugins.values()) {
-    for (const dispose of disposeCommands) dispose();
+    for (const dispose of [...disposeCommands].reverse()) dispose();
   }
   loadedPlugins.clear();
   resetProviders();
@@ -430,10 +431,10 @@ export async function loadUserPlugins(): Promise<void> {
       const plugins = await findPluginsInLocation(location, appVersion);
       for (const plugin of plugins) {
         if (seenIds.has(plugin.id)) continue;
-        seenIds.add(plugin.id);
         try {
           await plugin.load();
-        } catch (error) { console.error("Plugin operation failed", error); }
+          seenIds.add(plugin.id);
+        } catch (error) { console.error("Plugin activation failed",plugin.id,error); }
       }
     } catch (error) { console.error("Plugin operation failed", error); }
   }

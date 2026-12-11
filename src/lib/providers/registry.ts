@@ -6,20 +6,30 @@ import type { Provider, SourceReference } from "./types.ts";
 import type { PrivateProvider } from "../privateAccess.ts";
 
 const builtInProviders: Provider[] = [githubProvider, gitlabProvider, giteaProvider];
-let providers: Provider[] = [...builtInProviders];
+type Registration={provider:Provider};
+let registrations:Registration[][]=builtInProviders.map(provider=>[{provider}]);
+function activeProviders():Provider[]{return registrations.map(stack=>stack[stack.length-1].provider);}
 export function isBuiltInProvider(provider:Provider,privateProvider?:PrivateProvider):boolean{
   return privateProvider?provider.id===privateProvider:builtInProviders.includes(provider);
 }
 
 export function resetProviders(): void {
-  providers = [...builtInProviders];
+  registrations=builtInProviders.map(provider=>[{provider}]);
 }
 
-export function registerProvider(provider: Provider): void {
+export function registerProvider(provider: Provider): () => void {
   if (!isProvider(provider)) throw new TypeError("Invalid release provider contract.");
-  const index = providers.findIndex((item) => item.id === provider.id);
-  if (index >= 0) providers[index] = provider;
-  else providers.unshift(provider);
+  const entry={provider};
+  const existing=registrations.find(items=>items[0].provider.id===provider.id);
+  const stack=existing??[];
+  if(!existing)registrations.unshift(stack);
+  stack.push(entry);
+  return ()=>{
+    if(!registrations.includes(stack))return;
+    const index=stack.indexOf(entry);
+    if(index>=0)stack.splice(index,1);
+    if(!stack.length)registrations=registrations.filter(items=>items!==stack);
+  };
 }
 
 export function isProvider(value: unknown): value is Provider {
@@ -32,7 +42,7 @@ export function isProvider(value: unknown): value is Provider {
     (candidate.releasePageUrl === undefined || typeof candidate.releasePageUrl === "function") &&
     (candidate.assetScore === undefined || typeof candidate.assetScore === "function") &&
     typeof candidate.id === "string" &&
-    candidate.id.length > 0 &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(candidate.id) &&
     typeof candidate.match === "function" &&
     typeof candidate.reference === "function" &&
     typeof candidate.repoApiUrl === "function" &&
@@ -56,7 +66,8 @@ export function resolveProvider(input: string | URL, privateProvider?:PrivatePro
   }
   if(privateProvider&&(url.search||url.hash))throw new Error("Private repository URLs cannot contain query parameters or fragments.");
   if(privateProvider==="github"&&url.origin!=="https://github.com")throw new Error("GitHub private access currently supports github.com only.");
-  const selected = privateProvider ? builtInProviders.find(candidate=>candidate.id===privateProvider) : providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1];
+  const selected = privateProvider ? builtInProviders.find(candidate=>candidate.id===privateProvider) : activeProviders().find(candidate=>candidate.match(url));
+  if(!selected&&!privateProvider)throw new Error("No release provider matches this repository.");
   if(!selected)throw new Error("Unsupported private provider.");
   const provider=privateProvider==="gitea"?{...selected,
     releaseApiUrls:(reference:SourceReference)=>selected.releaseApiUrls(reference).slice(0,1),

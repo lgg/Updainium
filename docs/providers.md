@@ -384,3 +384,6 @@ Choose the private provider explicitly in Add/Edit App. GitHub.com uses the exis
 Public GitHub search is projected to confirmed public repository names, URLs and bounded descriptions before caching or returning data to the WebView. Ambiguous visibility or mismatched identities are omitted and mark the page incomplete. Both public and authenticated asset URLs must be valid HTTPS endpoints without embedded credentials or fragments; unsupported assets are excluded before selection.
 
 Private release notes are rendered as local plain text (including translations); private repository avatars and embedded remote media are not loaded automatically. Explicit repository/release navigation remains available. Relative images in public GitHub notes use the actual release tag and validated repository path, never a private source or another forge's path.
+
+
+If a manifest activation or contribution import throws, the loader disposes its registered provider, command and keybinding contributions; another plugin with the same ID can still be considered. User keybindings take precedence over plugin defaults, and removing an overriding registration restores the previous one. This is not a sandbox or rollback of arbitrary side effects of trusted JavaScript. Only install plugins you trust.
