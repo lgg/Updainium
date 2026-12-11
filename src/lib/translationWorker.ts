@@ -1,5 +1,5 @@
 import { init, Translator } from "./fxtranslateWasm.js";
-import { cleanTranslationText } from "./translationEngine";
+import { cleanTranslationText } from "./translationMetadata.ts";
 
 type ModelLeg = { model: Uint8Array; srcVocab: Uint8Array; trgVocab: Uint8Array; lex?: Uint8Array };
 type WorkerRequest =
