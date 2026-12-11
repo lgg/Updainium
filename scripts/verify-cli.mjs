@@ -12,6 +12,7 @@ try {
   const capabilities=JSON.parse(run("capabilities","--json"));assert.equal(capabilities.apiVersion,1);
   assert.equal(capabilities.portable,true);
   assert.deepEqual(capabilities.portableFormats,process.platform==="win32"?["zip","standalone-exe"]:process.platform==="darwin"?["zip-app","dmg-app"]:["appimage","zip","tar.gz"]);
+  assert.equal(capabilities.liveCheck.command,"check");assert.equal(capabilities.liveCheck.installs,false);assert.deepEqual(capabilities.liveCheck.scopes,["all","favorites","id"]);assert.equal(capabilities.automationTick.requiresOwnedScheduler,true);
   assert.ok(capabilities.readOnly.includes("managers"));assert.ok(capabilities.readOnly.includes("history"));assert.ok(capabilities.interactive.includes("release-history"));assert.ok(capabilities.interactive.includes("release-review"));
   for(const action of ["queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review"])assert.ok(capabilities.interactive.includes(action),action);
   for(const action of ["queue-pause","queue-resume","queue-cancel","queue-skip"])assert.ok(capabilities.requiresConfirmation.includes(action),action);
@@ -22,6 +23,8 @@ try {
   assert.ok(manager,"Expected a native manager for this platform");
   const denied=spawnSync(exe,["manager-installed",manager.id],{env,encoding:"utf8",timeout:10000});
   assert.equal(denied.status,4);assert.match(denied.stderr,/read-only/i);assert.equal(denied.stdout.trim(),"");
+  const liveDenied=spawnSync(exe,["check","--all","--json"],{env,encoding:"utf8",timeout:10000});
+  assert.equal(liveDenied.status,4);assert.equal(JSON.parse(liveDenied.stdout).reason,"read-only-override");
   assert.ok(!existsSync(join(dir,"settings.json")),"Read-only queries created a catalog");
   assert.equal(JSON.parse(run("history","--json")).state,"missing");
   const now=Date.now();

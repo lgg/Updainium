@@ -314,6 +314,19 @@ fn enabled_manager_values(root:&Value)->Vec<String>{
     let mut values:Vec<String>=root["plugins"]["nativeManagers"].as_array().into_iter().flatten().filter_map(|value|value.as_str()).filter(|id|crate::package_managers::is_manager_id(id)).map(str::to_owned).collect();
     values.sort();values.dedup();values
 }
+pub(crate) fn catalog_identity_key(source:&Value)->Option<String>{
+    if !source["packageIdentity"].is_null(){return crate::package_managers::catalog_identity_key(&source["packageIdentity"]);}
+    let url=repository_url(source["url"].as_str()?).ok()?;
+    let key=url.as_str().trim_end_matches('/').to_owned();
+    Some(if url.host_str()==Some("github.com"){key.to_ascii_lowercase()}else{key})
+}
+pub(crate) fn duplicate_catalog_keys(sources:&[Value])->std::collections::HashSet<String>{
+    let mut seen=std::collections::HashSet::new();let mut duplicate=std::collections::HashSet::new();
+    for row in sources{
+        if let Some(key)=catalog_identity_key(row){if !seen.insert(key.clone()){duplicate.insert(key);}}
+    }
+    duplicate
+}
 fn recent(timestamp: Option<u64>, now: u64) -> bool {
     timestamp.is_some_and(|t| t <= now && now - t <= STALE_MS)
 }
@@ -337,9 +350,11 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let release_fresh = recent(release_at, now) && state["releaseSucceeded"] == true
         && state["latestVersion"].as_str() == latest.as_deref();
     let installed_fresh = recent(installed_at, now);
-    let invalid_native = native_identity.is_none() && (!source["packageIdentity"].is_null() || source["url"].as_str().is_some_and(|url|url.starts_with("pkg:")));
+    let expects_native=!source["packageIdentity"].is_null()||source["url"].as_str().is_some_and(|url|url.starts_with("pkg:"));
+    let invalid_native=expects_native&&(native_identity.is_none()||!crate::package_managers::valid_catalog_binding(source));
+    let invalid_route=invalid_native||!crate::tracked_authority::valid_route_shape(source);
     let confirmed_absence=native&&installed_fresh&&state["installedVersion"].is_null()&&state["updateState"]=="not-installed";
-    let stale = withheld || invalid_native || !installed_fresh || (!release_fresh&&!confirmed_absence);
+    let stale = withheld || invalid_route || !installed_fresh || (!release_fresh&&!confirmed_absence);
     let tag=if native_identity.is_some(){latest.as_deref()}else{source["releaseTag"].as_str().or(latest.as_deref())};
     let policy_blocked=tag.is_some()&&!crate::version_semantics::policy_allows(source,tag,native_identity.is_some());
     let ignored=crate::version_semantics::policy_ignored(source,now);
@@ -355,11 +370,11 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let installation_origin=source["installationOrigin"].as_str().filter(|v|provenance["origins"].get(*v).is_some()).map(str::to_owned);
     let update_authority=source["updateAuthority"].as_str().filter(|v|provenance["authorities"].get(*v).is_some()).map(str::to_owned);
     Some(Entry {
-        installation_origin,update_authority,policy_blocked,ignored,lifecycle_allowed:crate::tracked_authority::allowed(source)&&source["trackingOnly"].as_bool()!=Some(true),
+        installation_origin,update_authority,policy_blocked,ignored,lifecycle_allowed:!invalid_route&&crate::tracked_authority::allowed(source)&&source["trackingOnly"].as_bool()!=Some(true),
         id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
         package_identity: native_identity,
         installed_version: installed, latest_version: latest,
-        update_state, portable: source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
+        update_state, portable: !invalid_route&&source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
         last_checked_at: release_at, stale,
     })
 }
@@ -378,11 +393,18 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     if sources.iter().filter_map(|row| row["id"].as_str()).any(|id| !ids.insert(id)) {
         return Err("Library contains ambiguous duplicate application IDs.".into());
     }
-    let mut entries: Vec<_> = sources.iter().filter_map(|s| project(s, now)).collect();
+    let duplicates=duplicate_catalog_keys(sources);
+    let mut entries: Vec<_> = sources.iter().filter_map(|source|{
+        let mut entry=project(source,now)?;
+        if catalog_identity_key(source).is_some_and(|key|duplicates.contains(&key)){
+            entry.update_state="unknown";entry.stale=true;entry.lifecycle_allowed=false;
+        }
+        Some(entry)
+    }).collect();
     let enabled=enabled_manager_values(&root);
     for entry in &mut entries{
         if entry.package_identity.as_ref().and_then(|identity|identity["manager"].as_str()).is_some_and(|id|!enabled.iter().any(|value|value==id)){
-            entry.update_state="unknown";entry.stale=true;
+            entry.update_state="unknown";entry.stale=true;entry.lifecycle_allowed=false;
         }
     }
     entries.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
@@ -544,7 +566,7 @@ mod tests {
         for value in ["ghp_secret","glpat-secret","https://host/path","C:\\private","C:private","/home/private","foo\nbar"," 1.0"]{assert!(!public_version(value,true,false),"{value}");}
         assert!(public_version("release/v1.2",false,true));
         assert!(!public_version("release/v1.2",false,false));
-        let base=json!({"id":"native","repo":"homebrew/App","url":"pkg://homebrew/App","packageIdentity":{"manager":"homebrew","id":"homebrew/cask/app","source":"cask","scope":"prefix"},"version":"1.0,2","externalStatus":{"installedVersion":"1.0,1","latestVersion":"1.0,2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        let base=json!({"id":"native","repo":"homebrew/homebrew/cask/app","url":"pkg://homebrew/homebrew%2Fcask%2Fapp?source=cask&scope=prefix","packageIdentity":{"manager":"homebrew","id":"homebrew/cask/app","source":"cask","scope":"prefix"},"version":"1.0,2","externalStatus":{"installedVersion":"1.0,1","latestVersion":"1.0,2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
         let native=project(&base,11).unwrap();assert_eq!(native.update_state,"update-available");assert_eq!(native.installed_version.as_deref(),Some("1.0,1"));
         let mut direct=json!({"id":"app","repo":"a/b","url":"https://github.com/a/b","version":"v2","externalStatus":{"installedVersion":"C:\\private","latestVersion":"v2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"not-installed"}});
         let entry=project(&direct,11).unwrap();
@@ -574,7 +596,7 @@ mod tests {
     }
     #[test]
     fn native_absence_uses_fresh_inventory_without_a_release_offer(){
-        let mut source=json!({"id":"native-1","repo":"winget/Git.Git","packageIdentity":{"manager":"winget","id":"Git.Git","source":"winget","scope":"user"},"version":"","externalStatus":{"installedCheckedAt":10,"releaseSucceeded":false,"updateState":"not-installed"}});
+        let mut source=json!({"id":"native-1","repo":"winget/Git.Git","url":"pkg://winget/Git.Git?source=winget&scope=user","packageIdentity":{"manager":"winget","id":"Git.Git","source":"winget","scope":"user"},"version":"","externalStatus":{"installedCheckedAt":10,"releaseSucceeded":false,"updateState":"not-installed"}});
         assert_eq!(project(&source,11).unwrap().update_state,"not-installed");
         assert!(!project(&source,11).unwrap().stale);
         assert_eq!(project(&source,STALE_MS+11).unwrap().update_state,"unknown");
@@ -713,6 +735,26 @@ mod tests {
         assert_eq!(history(&dir,None).unwrap(),data);
         fs::write(dir.join("settings.json"),duplicate).unwrap();
         assert!(query(&dir,"list",100).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ambiguous_bindings_are_not_projected_as_actionable_updates(){
+        let native=json!({"id":"native","repo":"winget/Git.Git","url":"pkg://winget/Git.Git?source=winget&scope=user","packageIdentity":{"manager":"winget","id":"Git.Git","source":"winget","scope":"user"},"version":"2","externalStatus":{"installedVersion":"1","latestVersion":"2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        assert!(project(&native,11).unwrap().lifecycle_allowed);
+        let mut invalid=native.clone();invalid["id"]=json!("invalid");invalid["url"]=json!("https://github.com/a/b");
+        let projected=project(&invalid,11).unwrap();assert_eq!(projected.update_state,"unknown");assert!(!projected.lifecycle_allowed);
+        let mut alias=native.clone();alias["id"]=json!("alias");alias["packageIdentity"]["id"]=json!("git.git");alias["repo"]=json!("winget/git.git");alias["url"]=json!("pkg://winget/git.git?source=winget&scope=user");
+        assert_eq!(catalog_identity_key(&native),catalog_identity_key(&alias));
+        assert_eq!(duplicate_catalog_keys(&[native.clone(),invalid,alias]).len(),1);
+        let direct=json!({"id":"a","repo":"a/b","url":"https://github.com/a/b","version":"2","externalStatus":{"installedVersion":"1","latestVersion":"2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});
+        let mut bad=direct.clone();bad["trackingOnly"]=json!(true);bad["portableDirectory"]=json!("/apps");assert_eq!(project(&bad,11).unwrap().update_state,"unknown");
+        let mut duplicate=direct.clone();duplicate["id"]=json!("b");duplicate["url"]=json!("https://github.com/A/B/");
+        let dir=std::env::temp_dir().join(format!("updainium-cli-duplicates-{}-{}",std::process::id(),now_ms()));
+        fs::create_dir(&dir).unwrap();
+        write_settings_atomic(&dir,&json!({"version":1,"sources":[direct,duplicate]}).to_string()).unwrap();
+        let data=query(&dir,"list",11).unwrap();
+        assert_eq!(data["state"],"partial");assert_eq!(data["updateCount"],0);assert_eq!(data["unknown"],2);
+        assert!(data["apps"].as_array().unwrap().iter().all(|row|row["lifecycleAllowed"]==false));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

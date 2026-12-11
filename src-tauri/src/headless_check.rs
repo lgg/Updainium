@@ -59,11 +59,6 @@ fn plugins_may_override(directory:&Path)->bool{
         Err(e)=>e.kind()!=std::io::ErrorKind::NotFound,
     }
 }
-fn direct_identity(row:&Value)->Option<String>{
-    let url=crate::external::repository_url(row["url"].as_str()?).ok()?;
-    let key=url.as_str().trim_end_matches('/').to_owned();
-    Some(if url.host_str()==Some("github.com"){key.to_ascii_lowercase()}else{key})
-}
 fn failed_direct(row:&mut Value,id:&str,reason:&str)->Value{
     row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
     row["releaseCheckSucceeded"]=json!(false);
@@ -141,7 +136,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     };
     let mut root:Value=match serde_json::from_str(&original){Ok(v)=>v,Err(_)=>return response(4,"error","invalid-catalog")};
     let (partial,changed,rows)=match check_root(directory,&mut root,scope){
-        Ok(value)=>value,Err(_)=>return response(4,"error","invalid-catalog"),
+        Ok(value)=>value,Err(reason)=>return response(4,"error",&reason),
     };
     if changed{
         if external_store::read_settings(directory).ok().flatten().as_deref()!=Some(original.as_str()){
@@ -154,6 +149,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
 pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Result<(bool,bool,Vec<Value>),String>{
     let selected=match select(root,&scope){Ok(v)=>v,Err(e)=>return Err(e.to_owned())};
     let sources=root["sources"].as_array_mut().expect("validated sources");
+    let duplicates=external_store::duplicate_catalog_keys(sources);
     let mut batch=package_managers::NativeCheckBatch::default();
     let cache=crate::provider_http::PageCache::default();let tokens=crate::github::ApiTokenState::default();let plugins=plugins_may_override(directory);
     let deadline=Instant::now()+Duration::from_secs(120);
@@ -166,15 +162,15 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         if !crate::tracked_authority::valid_route_shape(&sources[index])||(!identity.is_null()&&!package_managers::valid_catalog_binding(&sources[index])){
             partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"invalid-source-binding"));continue;
         }
+        let duplicate=external_store::catalog_identity_key(&sources[index]).is_some_and(|key|duplicates.contains(&key));
         if identity.is_null(){
-            let key=direct_identity(&sources[index]);
-            if key.is_some()&&sources.iter().enumerate().any(|(i,s)|i!=index&&s["packageIdentity"].is_null()&&direct_identity(s)==key){
+            if duplicate{
                 partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"duplicate-direct-identity"));continue;
             }
             let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,deadline,plugins);
             partial|=incomplete;changed=true;rows.push(status);continue;
         }
-        let reason=if sources.iter().enumerate().any(|(i,s)|i!=index&&package_managers::duplicate_identity(&identity,&s["packageIdentity"])){"duplicate-identity"}
+        let reason=if duplicate{"duplicate-identity"}
             else if Instant::now()>=deadline{"deadline"}
             else {""};
         if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}

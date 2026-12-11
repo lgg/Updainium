@@ -66,6 +66,16 @@ fn package_component(value:&str)->String{
     }
     result
 }
+pub(crate) fn catalog_identity_key(identity:&serde_json::Value)->Option<String>{
+    if !valid_package_identity(identity){return None;}
+    let manager=identity["manager"].as_str()?;
+    let insensitive=adapters::contracts().get(manager)?.identity.case_insensitive;
+    let component=|key:&str|identity[key].as_str().map(|value|if insensitive{value.to_ascii_lowercase()}else{value.to_owned()});
+    let id=component("id")?;let source=component("source")?;
+    let mut key=format!("pkg://{manager}/{}?source={}&scope={}",package_component(&id),package_component(&source),package_component(identity["scope"].as_str()?));
+    if let Some(variant)=identity["variant"].as_str(){key.push_str("&variant=");key.push_str(&package_component(variant));}
+    Some(key)
+}
 /// Exact persisted package identity, independent of lifecycle authorization.
 pub(crate) fn valid_catalog_binding(row:&serde_json::Value)->bool{
     let identity=&row["packageIdentity"];

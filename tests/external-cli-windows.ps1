@@ -19,6 +19,15 @@ try {
     $cap = Read-Cli @('capabilities','--json')
     Assert ($cap.apiVersion -eq 1) 'Incorrect API version'
     Assert ((Read-Cli @('list','--json')).state -eq 'missing') 'Missing catalog not reported'
+    $alias = Join-Path $dir 'cli-alias.exe'
+    New-Item -ItemType HardLink -Path $alias -Target $cli | Out-Null
+    $env:UPDAINIUM_GUI = $alias
+    $null = & $cli open 2>$null
+    Assert ($LASTEXITCODE -eq 3) 'CLI must reject a hard-linked alias of itself'
+    $env:UPDAINIUM_GUI = $previousGui
+    $denied = & $cli check --all --json
+    Assert ($LASTEXITCODE -eq 4 -and ($denied | ConvertFrom-Json).reason -eq 'read-only-override') 'Live check accepted a read-only config override'
+    Assert (!(Test-Path -LiteralPath (Join-Path $dir 'settings.json'))) 'Denied live check created a catalog'
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $settings = @{
         version = 1; sources = @(@{

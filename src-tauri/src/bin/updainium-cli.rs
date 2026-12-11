@@ -13,8 +13,16 @@ fn distinct_gui(path: &Path, current: &Path) -> bool {
         candidate.permissions().mode() & 0o111 != 0 && (candidate.dev(),candidate.ino()) != (ours.dev(),ours.ino())
     }
     #[cfg(windows)] {
-        let (Ok(candidate),Ok(ours))=(path.canonicalize(),current.canonicalize()) else {return false;};
-        !candidate.to_string_lossy().eq_ignore_ascii_case(&ours.to_string_lossy())
+        use std::{fs::File,os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION};
+        fn identity(path:&Path)->Option<(u32,u32,u32)>{
+            let file=File::open(path).ok()?;
+            let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+            if unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut info)}==0{return None;}
+            Some((info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow))
+        }
+        let (Some(candidate),Some(ours))=(identity(path),identity(current))else{return false;};
+        candidate!=ours
     }
     #[cfg(not(any(unix,windows)))] { path != current }
 }
@@ -142,7 +150,7 @@ fn main() -> ExitCode {
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
             "scheme":"updainium","readOnly":["list","updates","status","history","local-inventory","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review","catalog","subscribe-catalog","add","search","refresh","review","launch","remove","update","rollback","open-folder","release-history","release-review","pin","unpin","skip","unskip","install-tracked","uninstall","repair","settings","native-track","native-install","native-update","native-uninstall"],
-            "liveCheck":{"sources":["native","builtin-direct"],"requiresClosedGui":true,"installs":false},"portable":cfg!(any(windows,target_os="linux",target_os="macos")),"portableFormats":if cfg!(windows){vec!["zip","standalone-exe"]}else if cfg!(target_os="linux"){vec!["appimage","zip","tar.gz"]}else if cfg!(target_os="macos"){vec!["zip-app","dmg-app"]}else{vec![]},"protocolRegistration":cfg!(windows),"requiresConfirmation":["queue-pause","queue-resume","queue-cancel","queue-skip","pin","unpin","skip","unskip","launch","remove","update","rollback","open-folder","install-tracked","uninstall","repair","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
+            "liveCheck":{"command":"check","scopes":["all","favorites","id"],"sources":["native","builtin-direct"],"requiresClosedGui":true,"installs":false},"automationTick":{"command":"automation-tick","requiresOwnedScheduler":true},"portable":cfg!(any(windows,target_os="linux",target_os="macos")),"portableFormats":if cfg!(windows){vec!["zip","standalone-exe"]}else if cfg!(target_os="linux"){vec!["appimage","zip","tar.gz"]}else if cfg!(target_os="macos"){vec!["zip-app","dmg-app"]}else{vec![]},"protocolRegistration":cfg!(windows),"requiresConfirmation":["queue-pause","queue-resume","queue-cancel","queue-skip","pin","unpin","skip","unskip","launch","remove","update","rollback","open-folder","install-tracked","uninstall","repair","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
                 Ok(data) => println!("{data}"),
@@ -174,7 +182,7 @@ fn main() -> ExitCode {
         Cli::LocalInventory => {
             match external_store::config_dir().and_then(|dir|external_store::local_inventory(&dir)) {
                 Ok(data)=>println!("{data}"),
-                Err(err)=>{eprintln!("{err}");return ExitCode::from(4);}
+                Err(err)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"state":"error","entries":[]}));eprintln!("{err}");return ExitCode::from(4);}
             }
         }
         Cli::History(id) => {
