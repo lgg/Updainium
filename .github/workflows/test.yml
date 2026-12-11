@@ -268,7 +268,7 @@ jobs:
             .verify
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   # One comment on the issue using the same marker every time, updated on
   # re-runs. Screenshots have to come from an asset in a (prerelease)
