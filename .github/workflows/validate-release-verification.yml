@@ -1,16 +1,15 @@
 name: Validate release verification
 
 on:
-  issues:
-    types: [opened, edited]
+  workflow_dispatch:
 
 permissions:
   issues: write
 
 jobs:
   validate:
-    if: startsWith(github.event.issue.title, 'Release verification:')
-    runs-on: ubuntu-latest
+    if: ${{ false }} # Paused until owner approves self-hosted execution
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
 
     steps:
       - name: Check maintainer permissions
