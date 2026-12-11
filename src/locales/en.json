@@ -744,7 +744,8 @@
     "update": "Update",
     "uninstall": "Uninstall",
     "checking": "Checking…",
-    "install": "Install"
+    "install": "Install",
+    "noEligibleUpdate": "No eligible update"
   },
   "sourceStatus": {
     "checking": "Checking for updates",

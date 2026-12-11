@@ -5,7 +5,7 @@
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
-  import {createLibraryScrollState,libraryScreen} from "#lib/libraryView";
+  import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
   import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -114,7 +114,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   const installedChecks = new SourceChecks();
   const releaseChecks = new SourceChecks();
   let checkingInstalledIds=$state<string[]>([]);
-  let filter = $state("");
+  const cachedLibraryView=libraryViewCache.read();
+  let filter = $state(cachedLibraryView?.filter??"");
   let showAddSection = $state(false);
   let selectedSourceId = $state<string | null>(null);
   let historyRequest=$state<{id:string;tag?:string;nonce:number;binding:string}|null>(null);
@@ -502,23 +503,23 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
 
   let showFilterSheet = $state(false);
-  let filterName = $state("");
-  let filterAuthor = $state("");
-  let filterAppId = $state("");
-  let filterUpdatedOnly = $state(false);
-  let filterNotInstalledOnly = $state(false);
-  let filterSource = $state("");
-  let filterCategory = $state("");
-  let filterSystemCategory = $state("");
+  let filterName = $state(cachedLibraryView?.filterName??"");
+  let filterAuthor = $state(cachedLibraryView?.filterAuthor??"");
+  let filterAppId = $state(cachedLibraryView?.filterAppId??"");
+  let filterUpdatedOnly = $state(cachedLibraryView?.filterUpdatedOnly??false);
+  let filterNotInstalledOnly = $state(cachedLibraryView?.filterNotInstalledOnly??false);
+  let filterSource = $state(cachedLibraryView?.filterSource??"");
+  let filterCategory = $state(cachedLibraryView?.filterCategory??"");
+  let filterSystemCategory = $state(cachedLibraryView?.filterSystemCategory??"");
   const systemCategoryOptions = $derived(systemCategories(sources));
-  let primaryView = $state<"all" | "ignored">("all");
+  let primaryView = $state<"all" | "ignored">(cachedLibraryView?.primaryView??"all");
   let showViewsMenu = $state(false);
   let showSortMenu = $state(false);
-  let filterIntelOnly = $state(false);
-  let filterDiscontinued = $state(false);
-  let filterCheckFailures = $state(false);
-  let filterFavorites = $state(false);
-  let filterRecent = $state(false);
+  let filterIntelOnly = $state(cachedLibraryView?.filterIntelOnly??false);
+  let filterDiscontinued = $state(cachedLibraryView?.filterDiscontinued??false);
+  let filterCheckFailures = $state(cachedLibraryView?.filterCheckFailures??false);
+  let filterFavorites = $state(cachedLibraryView?.filterFavorites??false);
+  let filterRecent = $state(cachedLibraryView?.filterRecent??false);
   let favoriteIds = $state<Set<string>>(new Set());
   let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider" = $state("name");
   let sortDirection: "asc" | "desc" = $state("asc");
@@ -583,7 +584,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
 
   let organization = $state<Organization>({categories:[],assignments:{},tags:{}});
   const appCategories = $derived(organization.assignments);
-  let filterTag = $state("");
+  let filterTag = $state(cachedLibraryView?.filterTag??"");
   let categoryDraft = $state("");
   let categoryEditing = $state("");
   let tagDraft = $state("");
@@ -739,7 +740,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   );
   const selectedSource = $derived(sources.find((source) => source.id === selectedSourceId));
   let contentScroll=$state<HTMLElement>();
-  const scrollState=createLibraryScrollState();
+  const scrollState=createLibraryScrollState(cachedLibraryView?.scrollTop);
   const screen=$derived(libraryScreen(showAddSection,editingSourceId,selectedSourceId));
   let scrollGeneration=0;
   $effect(()=>{const area=contentScroll,current=screen;if(!area)return;const next=scrollState.change(current);if(next===undefined)return;const generation=++scrollGeneration;void tick().then(()=>{if(!pageDisposed&&generation===scrollGeneration&&screen===current)area.scrollTop=next;});});
@@ -940,7 +941,7 @@ const downloadStatusLabel = $derived(
       const savedPinned = getSetting("plugins.pinned");
       appPinned = new Set(normalizePreferenceIds(savedPinned,sources.map(source=>source.id)));
       const savedView = getSetting("plugins.applicationView");
-      if (savedView === "all" || savedView === "ignored") {
+      if (!cachedLibraryView && (savedView === "all" || savedView === "ignored")) {
         primaryView = savedView;
       }
       const savedFavorites = getSetting("plugins.favorites");
@@ -983,6 +984,7 @@ const downloadStatusLabel = $derived(
       }
     }
     ready = true;
+    void tick().then(()=>{if(!pageDisposed&&screen==="library"&&contentScroll)contentScroll.scrollTop=scrollState.libraryOffset();});
     if (platform && isSettingsFileValid()) {
       await checkInBatches(sources.filter(source=>!source.packageIdentity),source=>checkInstalled(source));
       await persistSources();
@@ -1246,7 +1248,7 @@ const downloadStatusLabel = $derived(
     selectedSourceId = null;
     historyRequest=null;
     migrationReviewId=null;
-    clearFilters(); closeFilterSheet();
+    clearFilters(false); closeFilterSheet();
     filter = query;
     primaryView = "all";
     filterIntelOnly = false;
@@ -1500,6 +1502,7 @@ const downloadStatusLabel = $derived(
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     return () => {
+      libraryViewCache.save({filter,filterName,filterAuthor,filterAppId,filterSource,filterCategory,filterSystemCategory,filterTag,filterUpdatedOnly,filterNotInstalledOnly,filterIntelOnly,filterDiscontinued,filterCheckFailures,filterFavorites,filterRecent,primaryView,scrollTop:scrollState.libraryOffset()});
       unregister();
       activeUpdateAll?.cancel();
       // Flush the currently observed rows before disposal, never the late
@@ -2805,12 +2808,12 @@ const downloadStatusLabel = $derived(
     if(!lifecycleAllowed(source))return t("trackedAuthority.delegated");
     if(isSelfPortable(source))return downloading===source.id?t("installAction.updating"):hasUpdate(source)?t("portable.selfDownload"):t("portable.selfTracked");
     if(downloading===source.id)return t(hasUpdate(source)?"installAction.updating":"installAction.installing");
-    const labels={download:"actions.downloadAsset",install:"actions.install",update:"actions.update",repair:"portable.repair",review:"history.reviewUnknown",current:"sourceStatus.upToDate",unknown:checkingInstalledIds.includes(source.id)?"installAction.checking":"sourceStatus.installationUnknown",blocked:"detail.releaseBlocked"};
+    const labels={download:"actions.downloadAsset",install:"actions.install",update:"actions.update",repair:"portable.repair",review:"history.reviewUnknown",current:installedVersionIsCurrent(source)&&source.releaseCheckSucceeded===true?"sourceStatus.upToDate":"installAction.noEligibleUpdate",unknown:checkingInstalledIds.includes(source.id)?"installAction.checking":"sourceStatus.installationUnknown",blocked:"detail.releaseBlocked"};
     return t(labels[actionFor(source)]);
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!lifecycleAllowed(source) || source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (!lifecycleAllowed(source) || source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded !== true || checking.includes(source.id) || anyOperationInFlight()) return false;
     if (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
     if(source.trackingOnly)return source.verificationStatus!=="failed"&&!(source.sha256&&source.hashVerified===false);
     if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||(typeof installedVersions[source.id]==="string"&&!installedVersions[source.id]?.trim())))return false;
@@ -2821,13 +2824,13 @@ const downloadStatusLabel = $derived(
 
   function canUninstall(source: TrackedSource): boolean {
     if (!lifecycleAllowed(source) || source.packageIdentity || source.trackingOnly || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || checkingInstalledIds.includes(source.id) || installedCheckErrors.includes(source.id) || anyOperationInFlight()) return false;
-    if(source.portableDirectory&&isSelfPortable(source))return false;
+    if(source.portableDirectory&&(isSelfPortable(source)||portableStates[source.id]?.version!==installedVersions[source.id]))return false;
     return typeof installedVersions[source.id]==="string"&&!!installedVersions[source.id]?.trim();
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
     const current=sources.find(item=>item.id===source.id);
-    if(!current||!installedSourceIsCurrent(source)||!canInstallOrUpdate(current))return;
+    if(!current||!installedSourceIsCurrent(source)||!sameReleaseAsset(current,source)||releaseSignature(current)!==releaseSignature(source)||!canInstallOrUpdate(current))return;
     if(actionFor(current)==="repair"){if(canRepairPortable(current))await repairPortable(current);return;}
     await downloadAndOpen(current);
   }
@@ -3380,7 +3383,7 @@ const downloadStatusLabel = $derived(
     // Large selections are split deliberately so the review remains readable.
     if(plans.size>50){showSnackbar(t("batch.reviewLimit",{max:50}),6000,"error");return;}
     const review=[...plans.values()].map(({source,native})=>native?nativeReviewMessage(native):
-      t("batch.directReview",{repo:source.repo,version:source.version,asset:source.assetName,operation:t(source.trackingOnly?"actions.downloadAsset":isInstalled(source)?"actions.update":"actions.install")}));
+      t("batch.directReview",{repo:source.repo,version:source.version,asset:source.assetName,operation:installActionLabel(source)}));
     if(!await requestConfirm(t("batch.confirmOperations",{count:plans.size,skipped:selected.length-plans.size,list:review.join("\n\n")}),{actionLabel:t("dialogs.continue")}))return;
     const summary=await runBatchOperation(selected,async id=>{
       const reviewed=plans.get(id),current=sources.find(item=>item.id===id);
@@ -3443,7 +3446,7 @@ const downloadStatusLabel = $derived(
     closeFilterSheet();
   }
 
-  function clearFilters(): void {
+  function clearFilters(persistView=true): void {
     filterName = "";
     filterAuthor = "";
     filterAppId = "";
@@ -3452,7 +3455,7 @@ const downloadStatusLabel = $derived(
     filterSource = "";
     filterCategory = ""; filterSystemCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
     filter = ""; primaryView = "all";
-    void setSetting("plugins.applicationView","all").catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    if(persistView&&ready)void setSetting("plugins.applicationView","all").catch(error=>showSnackbar(messageOf(error),6000,"error"));
   }
 
   const hasActiveFilters = $derived(

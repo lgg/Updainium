@@ -314,8 +314,22 @@ pub use windows::{recover_startup,helper,show_error};
 
 fn release_version(tag:&str)->Option<[u32;3]>{
     let clean=tag.strip_prefix('v').unwrap_or(tag);
-    let parts=clean.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().ok()?;
+    let parts=clean.split('.').map(|part|{
+        if part.is_empty()||!part.bytes().all(|byte|byte.is_ascii_digit())||part.len()>1&&part.starts_with('0'){return None;}
+        part.parse::<u32>().ok()
+    }).collect::<Option<Vec<_>>>()?;
     parts.try_into().ok()
+}
+
+fn exact_published_asset(response:&serde_json::Value,tag:&str,name:&str,url:&str,sha256:&str)->bool{
+    if release_version(tag).is_none()||sha256.len()!=64||!sha256.bytes().all(|byte|byte.is_ascii_hexdigit())||
+       response["tag_name"].as_str()!=Some(tag)||response["draft"].as_bool()!=Some(false)||response["prerelease"].as_bool()!=Some(false){return false;}
+    let Some(assets)=response["assets"].as_array() else{return false;};
+    if assets.len()>1000{return false;}
+    let mut matching=assets.iter().filter(|asset|asset["name"].as_str()==Some(name)||asset["browser_download_url"].as_str()==Some(url));
+    let Some(asset)=matching.next() else{return false;};
+    matching.next().is_none()&&asset["name"].as_str()==Some(name)&&asset["browser_download_url"].as_str()==Some(url)&&
+        asset["digest"].as_str().is_some_and(|digest|digest.eq_ignore_ascii_case(&format!("sha256:{sha256}")))
 }
 
 #[tauri::command]
@@ -334,10 +348,8 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let api=format!("https://api.github.com/repos/{repo}/releases/tags/{tag}");
         let cache=app.state::<crate::provider_http::PageCache>();let tokens=app.state::<crate::github::ApiTokenState>();
         let response=crate::provider_http::fetch_page(&cache,&tokens,vec![api],crate::provider_http::Mode::PublicTracking,None).await?.payload;
-        let published=response["tag_name"].as_str()==Some(tag.as_str())&&response["draft"].as_bool()==Some(false)&&response["prerelease"].as_bool()==Some(false);
         let expected_url=format!("{source_url}/releases/download/{tag}/{asset_name}");
-        let digest=format!("sha256:{}",sha256.to_ascii_lowercase());
-        if !published||!response["assets"].as_array().is_some_and(|assets|assets.iter().any(|asset|asset["name"].as_str()==Some(asset_name.as_str())&&asset["digest"].as_str()==Some(digest.as_str())&&asset["browser_download_url"].as_str().is_some_and(|url|url.eq_ignore_ascii_case(&expected_url)))){
+        if !exact_published_asset(&response,&tag,&asset_name,&expected_url,&sha256){
             return Err("The exact stable release asset and its published SHA-256 could not be verified.".into());
         }
         let directory=std::fs::canonicalize(app.path().app_cache_dir().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
@@ -356,7 +368,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             return Err("Self-update catalog selection changed.".into());
         }
         let selected_url=row["assetUrl"].as_str().ok_or("Self-update asset URL is missing.")?;
-        if !selected_url.eq_ignore_ascii_case(&expected_url)||crate::verified_cache_name(selected_url,&asset_name,&sha256.to_ascii_lowercase(),Some(&id))?!=name{
+        if selected_url!=expected_url||crate::verified_cache_name(selected_url,&asset_name,&sha256.to_ascii_lowercase(),Some(&id))?!=name{
             return Err("Self-update cached asset does not match the reviewed release.".into());
         }
         let app_worker=app.clone();
@@ -379,4 +391,23 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
 #[test]
 fn self_update_only_accepts_stable_triplets(){
     assert_eq!(release_version("v1.8.0"),Some([1,8,0]));assert_eq!(release_version("v1.8.0-beta.1"),None);assert_eq!(release_version("1.8"),None);
+}
+
+#[cfg(test)]
+#[test]
+fn self_update_requires_one_exact_published_asset(){
+    use serde_json::json;
+    let tag="v2.0.1";let name="Updainium_2.0.1_x64_portable.zip";
+    let url="https://github.com/owner/repo/releases/download/v2.0.1/Updainium_2.0.1_x64_portable.zip";
+    let sha="a".repeat(64);
+    let asset=json!({"name":name,"browser_download_url":url,"digest":format!("sha256:{sha}")});
+    let good=json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[asset.clone()]});
+    assert!(exact_published_asset(&good,tag,name,url,&sha));
+    for bad in [json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[asset.clone(),asset.clone()]}),
+        json!({"tag_name":tag,"draft":false,"prerelease":true,"assets":[asset.clone()]}),
+        json!({"tag_name":tag,"draft":false,"assets":[asset.clone()]}),
+        json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[{"name":name,"browser_download_url":url.to_ascii_lowercase(),"digest":format!("sha256:{sha}")}]})]{
+        assert!(!exact_published_asset(&bad,tag,name,url,&sha));
+    }
+    for bad in ["+2.0.1","v02.0.1","v2.0.01","v2.0.1-rc.1","2.0.1.0"]{assert!(release_version(bad).is_none());}
 }
