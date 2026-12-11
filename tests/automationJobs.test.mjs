@@ -1,5 +1,8 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {editJob,claimJob,finishJob,dueJobSlot,nextJobRun,nextDueJob,recoverJobClaims,acquireJobExecution,normalizeJobs} from "../src/lib/automationJobs.ts";
+// Keep the baseline explicit across platforms, including Windows where deleting TZ
+// after a timezone change does not reliably restore the original default zone.
+process.env.TZ="Etc/UTC";
 const monday=new Date(2026,11,7,23,0,0).getTime(),target={id:"app",url:"https://github.com/a/b"};
 const settings={enabled:true,weekday:1,hour:23,minute:0,missed:"skip",install:false};
 const jobs=()=>editJob([],target,settings,monday-86400000,"job");

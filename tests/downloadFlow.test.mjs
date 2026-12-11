@@ -181,14 +181,22 @@ test("external installer cannot be opened when the published digest is not verif
 });
 
 test("cancel of another manager cannot remove a queued operation", async()=>{
-  let finish;
-  const first=createDownloadManager({invoke:async()=>new Promise(resolve=>{finish=resolve;}),openPath:async()=>{}});
+  let finish, started;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const first=createDownloadManager({invoke:async()=>new Promise(resolve=>{finish=resolve;started();}),openPath:async()=>{}});
   const second=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),openPath:async()=>{}});
   const other=createDownloadManager({invoke:async()=>assert.fail("Unexpected native command"),openPath:async()=>assert.fail()});
   const active=first.downloadAndOpen(source);
+  // Wait for the native transfer to own the shared coordinator, rather than
+  // assuming that the asynchronous preflight has completed in one microtask.
+  await ready;
   const queued=second.downloadAndOpen({...source,id:"queued"});
-  await other.cancel("queued");
-  finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+  try {
+    await other.cancel("queued");
+  } finally {
+    finish({path:"/tmp/app.msi",sha256:source.sha256,verified:true});
+    await Promise.allSettled([active,queued]);
+  }
   assert.equal((await active).ok,true);
   assert.equal((await queued).ok,true);
 });

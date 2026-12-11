@@ -4112,7 +4112,7 @@ const downloadStatusLabel = $derived(
             </button>
             {#if platform?.os==="linux"&&!selectedSource.packageIdentity}
               {#key JSON.stringify([selectedSource.id,selectedSource.version,selectedSource.assetUrl,selectedSource.assetName,selectedSource.privateProvider,selectedSource.sha256])}
-                <DetachedSignaturePanel source={selectedSource} rule={detachedRule(getSettings().plugins,selectedSource.id)} disabled={anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning} onSave={saveDetachedSignature}/>
+                <DetachedSignaturePanel source={selectedSource} rule={detachedRule(getSettings().plugins,selectedSource.id)} disabled={anyOperationInFlight()||updateAllInProgress||weeklyRunning!==null||scheduledCheckRunning} onSave={saveDetachedSignature}/>
               {/key}
             {/if}
           </section>
@@ -4162,7 +4162,7 @@ const downloadStatusLabel = $derived(
                       variant="text"
                       type="button"
                       onclick={() => requestDownloadControl(selectedSource,"resume")}
-                      disabled={uninstalling !== null || downloadStatus==="cancelling"}
+                      disabled={uninstalling !== null}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M8,19V5l11,7L8,19Zm2-7Zm0,3.35L15.25,12L10,8.65v6.7Z"/></svg>
                       {t("actions.resume")}
@@ -5449,10 +5449,6 @@ aria-label={t("dialogs.checkForUpdates")}
   }
   .filter-field:last-child {
     margin-bottom: 0;
-  }
-  .filter-label {
-    font-size: 12px;
-    color: var(--muted, #56515d);
   }
   .filter-field input,
   .filter-field select {

@@ -32,7 +32,7 @@
   {#if review&&!disabled&&reviewedId===id}
     <p>{t("nativeManagers.aurReviewWarning")}</p>
     <p>{review.candidate}{review.installed?" · "+review.installed:""}</p>
-    <pre tabindex="0">{[review.program,...review.arguments].join(" ")}</pre>
+    <pre>{[review.program,...review.arguments].join(" ")}</pre>
   {/if}
   {#if error&&!disabled&&reviewedId===id}<p role="alert">{error}</p>{/if}
 </div>
