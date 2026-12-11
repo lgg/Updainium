@@ -600,7 +600,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 let mut fields=line.split_whitespace();
                 let id=fields.next(); let ver=fields.next();
                 match plan.output {
-                    Output::Words|Output::AurBaseline => id.zip(ver).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
+                    Output::Words|Output::AurBaseline => id.zip(ver).filter(|_|fields.next().is_none()).and_then(|(id,ver)|package(id,Some(ver),plan.source,plan.scope)),
                     Output::Macports => id.zip(ver).filter(|(_,ver)|ver.starts_with('@')).and_then(|(id,ver)|package(id,Some(ver.trim_start_matches('@')),plan.source,plan.scope)),
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch => {
                         if line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet."{None}else{
@@ -668,8 +668,8 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
             Ok(output)=>output,Err(_) if matches!(plan.output,Output::RpmOrigin)=>continue,Err(error)=>return Err(error),
         };
         if matches!(plan.output,Output::Version) {
-            version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
-            if version.is_none() {return Err("Package manager returned no version.".into());}
+            version=output.lines().map(str::trim).find(|line|!line.is_empty()).filter(|line|line.len()<=256&&!line.chars().any(char::is_control)).map(str::to_owned);
+            if version.is_none() {return Err("Package manager returned missing or invalid version evidence.".into());}
         } else {
             let mut rows=match plan.output {
                 Output::RpmOrigin=>{if let Ok(rows)=rpm_repo_rows(&output,true){merge_rpm_origin(&mut packages,&rows);}continue;},
@@ -700,11 +700,12 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                 _=>parse(&output,&plan),
             };
             if matches!(plan.output,Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
-            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch|Output::ChocolateyUpdates){
+            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch|Output::ChocolateyUpdates|Output::AptSearch|Output::PacmanSearch){
                 let non_data=|line:&str|line.trim().is_empty()||match plan.output {
                     Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
                     Output::AptUpdates=>line.trim()=="Listing...",
+                    Output::PacmanSearch=>line.starts_with(char::is_whitespace),
                     Output::ChocolateyUpdates=>{let fields:Vec<_>=line.split('|').collect();matches!(fields.as_slice(),[id,current,new,pinned] if !id.is_empty()&&!current.is_empty()&&!new.is_empty()&&pinned.eq_ignore_ascii_case("true"))},
                     Output::AptInstalled=>{let fields:Vec<_>=line.split('\t').collect();matches!(fields.as_slice(),[_,_,state] if matches!(state.as_bytes(),[b'u'|b'i'|b'h'|b'r'|b'p', b'n'|b'c', b' ']))},
                     Output::ArrowUpdates=>line.starts_with("The following installed ports")||line.trim()=="No installed ports are outdated.",
@@ -882,6 +883,16 @@ mod tests {
             assert!(result.truncated,"{state}");
             assert!(result.packages.is_empty());
         }
+    }
+    #[test] fn malformed_native_search_and_word_inventory_are_partial(){
+        let apt=query_with_runner("apt",Path::new("apt-get"),ManagerQuery::Search{query:"curl".into()},|_,_,_|Ok("curl - transfer tool\nunexpected diagnostic".into())).unwrap();
+        assert!(apt.truncated);assert_eq!(apt.packages.len(),1);
+        let pacman=query_with_runner("pacman",Path::new("pacman"),ManagerQuery::Search{query:"curl".into()},|_,_,_|Ok("core/curl 8.1\n    description\nunexpected diagnostic".into())).unwrap();
+        assert!(pacman.truncated);assert_eq!(pacman.packages.len(),1);
+        let installed=query_with_runner("pacman",Path::new("pacman"),ManagerQuery::Installed,|_,_,_|Ok("curl 8.1\nnot a package".into())).unwrap();
+        assert!(installed.truncated);assert_eq!(installed.packages.len(),1);
+        assert!(query_with_runner("aur",Path::new("yay"),ManagerQuery::Updates,|_,_,_|Ok("not a package".into())).is_err());
+        assert!(query_with_runner("winget",Path::new("winget.exe"),ManagerQuery::Version,|_,_,_|Ok("é".repeat(129))).is_err());
     }
     #[test] fn apt_ignores_non_installed_and_pacman_preserves_repo() {
         let plan=Plan{executable:"dpkg-query",args:vec![],output:Output::AptInstalled,source:None,scope:Some("system")};

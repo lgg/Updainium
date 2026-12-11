@@ -125,7 +125,7 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
     (row.rpmRepository===undefined||rpmRepositoryValid(row.rpmRepository));
 }
 export function nativeMutationReady(kind:NativeActionKind,installedComplete:boolean,updatesComplete:boolean):boolean{
-  return installedComplete&&(kind!=="update"||updatesComplete);
+  return installedComplete===true&&(kind!=="update"||updatesComplete===true);
 }
 export type NativeVersionPolicy={pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]};
 export function validNativePolicy(source:NativeVersionPolicy):boolean{
@@ -140,8 +140,8 @@ export function nativeVersionBlocked(source:NativeVersionPolicy,version:string):
 export type NativeVersionState="unknown"|"not-installed"|"installed"|"up-to-date"|"update-available"|"blocked";
 export function nativeVersionState(source:NativeVersionPolicy&{version:string;releaseCheckSucceeded?:boolean},installed:string|null|undefined):NativeVersionState{
   if(installed===null)return "not-installed";
-  if(!installed)return "unknown";
-  if(source.releaseCheckSucceeded!==true||!source.version)return "installed";
+  if(!nativeDisplayVersion(installed))return "unknown";
+  if(source.releaseCheckSucceeded!==true||!nativeDisplayVersion(source.version))return "installed";
   if(source.version===installed)return "up-to-date";
   return nativeVersionBlocked(source,source.version)?"blocked":"update-available";
 }

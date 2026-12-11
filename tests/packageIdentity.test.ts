@@ -155,3 +155,9 @@ test("incomplete same-ID observations block absence and import while exact separ
  assert.equal(installedPackageVersion({...result,packages:[{...row,scope:"machine"}]},id),null);
  assert.equal(validPackageSource({repo:"winget/Vendor.App",url:packageUrl(id),packageIdentity:id,installerDirectory:"C:/App"}),false);
 });
+
+test("invalid observed version text cannot become an update status",()=>{
+ for(const installed of ["1\n2"," ", "1\ud800"])assert.equal(nativeVersionState({version:"2",releaseCheckSucceeded:true},installed),"unknown");
+ assert.equal(nativeVersionState({version:"2\n3",releaseCheckSucceeded:true},"1"),"installed");
+ assert.equal(nativeMutationReady("update","true" as unknown as boolean,true),false);
+});
