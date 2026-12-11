@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Verification profile (portable is a development check, not a release gate)
+        description: Windows x64 self-hosted portable verification only
         type: choice
-        options: [full, portable]
+        options: [portable]
         default: portable
 
 permissions:
@@ -118,8 +118,8 @@ jobs:
 
   frontend:
     name: Frontend checks
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile == 'full' }}
-    runs-on: ubuntu-latest
+    if: ${{ false }} # Full matrix paused pending self-hosted runners
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -141,13 +141,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
             target: x86_64-unknown-linux-gnu
             artifact-name: updainium-linux
-          - os: macos-15-intel
+          - os: [self-hosted, macOS, X64, updainium-runner-macos-x64-ci]
             target: x86_64-apple-darwin
             artifact-name: updainium-macos
-          - os: macos-15
+          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
             target: aarch64-apple-darwin
             artifact-name: updainium-macos-arm64
           - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
