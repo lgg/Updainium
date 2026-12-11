@@ -9,7 +9,6 @@
   import { fly } from "svelte/transition";
   import type { Snippet } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { setDockVisibility } from "@tauri-apps/api/app";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open as openFileDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { copyFile, exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
@@ -89,40 +88,16 @@
     };
   });
 
+  // The native window event owns hide-on-close and only enables it after
+  // a successful tray operation. No macOS-only API is invoked from the UI.
   onMount(() => {
-    const window = getCurrentWindow();
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-
-    void loadSettings().then(() =>
-      invoke("set_background_mode", {
-        enabled: getSettings().backgroundEnabled,
-      }).catch((error: unknown) => {
-        showSnackbar(
-          t("errors.couldNotApplyBackgroundSettings", { error: error instanceof Error ? error.message : String(error) }),
-          6000,
-          "error",
-        );
-      }),
-    );
-
-    void window
-      .onCloseRequested((event) => {
-        if (isSettingsFileValid()&&getSettings().backgroundEnabled) {
-          event.preventDefault();
-          void setDockVisibility(false);
-          void window.hide();
-        }
-      })
-      .then((stopListening) => {
-        if (disposed) stopListening();
-        else unlisten = stopListening;
-      });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
+    let disposed=false;
+    void loadSettings().then(async()=>{
+      if(disposed)return;
+      try{await invoke("set_background_mode",{enabled:isSettingsFileValid()&&getSettings().backgroundEnabled});}
+      catch(error){if(!disposed)showSnackbar(t("errors.couldNotApplyBackgroundSettings",{error:String(error)}),6000,"error");}
+    });
+    return()=>{disposed=true;};
   });
 
   onMount(() => {
