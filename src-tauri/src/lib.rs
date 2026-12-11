@@ -458,6 +458,7 @@ pub fn run() {
             shared_catalog::cancel_shared_catalog,
             shared_catalog::save_catalog_credential,
             shared_catalog::clear_catalog_credential,
+            shared_catalog::accept_shared_catalog,
             provider_http::search_github_repositories,
             provider_http::cancel_github_repository_search,
             fetch_repository_icon,

@@ -9,7 +9,7 @@
   import {sourceKey} from "#lib/sourceIdentity";
   import {normalizeOrganization} from "#lib/libraryOrganization";
   import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
-  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,type CatalogPreview} from "#lib/sharedCatalogStore";
+  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,forgetCatalogDiff,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
@@ -61,7 +61,7 @@
     writing=true;error="";
     try{if(!await confirm("Revoke this catalog's local authorization? Existing tracked applications will not change.",{title:"Revoke catalog access",kind:"warning"}))return;resetPreview();
       await updateSettings(current=>({...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(current.plugins.sharedCatalogs).map(s=>locationKey(s.location)===locationKey(row.location)?{...s,credentialScope:undefined,paused:true}:s)}}));
-      if(row.credentialRef==="dedicated")await invoke("clear_catalog_credential",{location:row.location});
+      forgetCatalogDiff(row.location);await invoke("clear_catalog_credential",{location:row.location,deleteDedicated:row.credentialRef==="dedicated"});
       message="Subscription access revoked. Preview and reauthorize before use.";
     }catch(e){error=String(e);}finally{writing=false;}
   }
@@ -120,7 +120,7 @@
   }
   async function subscribe(){
     if(!manifest||!previewLocation||!preview||preview.stale||busy||writing)return;writing=true;error="";
-    try{await saveSubscription(previewLocation,preview,interval);message="Subscribed. Refresh is manual by default.";}
+    try{const loc=previewLocation,review=preview;if(loc.kind==="github"){const verified=await fetchCatalog(loc,crypto.randomUUID(),review.credentialScope,review.credentialRef,false);if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(review.catalog)||disposed||preview!==review)throw Error("Private catalog changed or access is unavailable. Refresh and review again.");}await saveSubscription(loc,review,interval);message="Subscribed. Refresh is manual by default.";}
     catch(e){error=String(e);}finally{writing=false;}
   }
   async function configure(row:Subscription,paused:boolean,hours:number){
@@ -130,7 +130,7 @@
   }
   async function unsubscribe(row:Subscription){
     if(writing||busy)return;writing=true;error="";
-    try{if(await confirm("Unsubscribe? Tracked applications will not be removed.",{title:"Remove subscription",kind:"warning"})){await changeSubscription(row.location,null);if(previewLocation&&locationKey(previewLocation)===locationKey(row.location))resetPreview();}}
+    try{if(await confirm("Unsubscribe? Tracked applications will not be removed.",{title:"Remove subscription",kind:"warning"})){await changeSubscription(row.location,null);forgetCatalogDiff(row.location);if(row.location.kind==="github")await invoke("clear_catalog_credential",{location:row.location,deleteDedicated:row.credentialRef==="dedicated"});if(previewLocation&&locationKey(previewLocation)===locationKey(row.location))resetPreview();}}
     catch(e){error=String(e);}finally{writing=false;}
   }
   function buildExport(){
@@ -181,6 +181,7 @@
   {#if manifest}
     <section>
       <h2>{manifest.name}</h2><p>{manifest.author} · {manifest.description}</p>
+      {#if preview?.diff?.metadata}<details><summary>Publisher changes: +{preview.diff.added.length} / −{preview.diff.removed.length} / {preview.diff.changed.length} changed</summary>{#each [["Added",preview.diff.added],["Removed",preview.diff.removed],["Changed",preview.diff.changed]] as change}<p>{change[0]}: {Array.isArray(change[1])&&change[1].length?change[1].join(", "):"None"}</p>{/each}<button disabled={busy||writing||preview.stale} onclick={()=>{const added=new Set(preview?.diff?.added??[]);const candidates=rows.filter(row=>added.has(row.key)&&allowed(row));const groups=new Map<string,typeof candidates>();for(const row of candidates){const list=groups.get(row.app.id)??[];list.push(row);groups.set(row.app.id,list);}selected=new Set([...groups.values()].filter(list=>list.length===1).slice(0,100).map(list=>list[0].key));}}>Select compatible new entries for review</button></details>{/if}
       <div class="actions">
         {#if previewLocation&&preview&&!preview.stale&&(!currentSubscription||previewLocation.kind==="github"&&(currentSubscription.credentialScope!==preview.credentialScope||currentSubscription.credentialRef!==preview.credentialRef||!!currentSubscription.allowOffline!==!!preview.allowOffline))}<button disabled={busy||writing} onclick={subscribe}>{currentSubscription?"Reauthorize":"Subscribe"}</button>{/if}
         {#if currentSubscription}<label>Refresh interval (hours) <input type="number" min="1" max="720" bind:value={interval}/></label><button disabled={busy||writing} onclick={()=>currentSubscription&&configure(currentSubscription,currentSubscription.paused,interval)}>Save interval</button>{/if}

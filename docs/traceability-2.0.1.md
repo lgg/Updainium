@@ -252,3 +252,8 @@ Matrix source classification: 61 implemented, 39 missing, 13 owner-dependent nat
 - Proceed to #22 source implementation; do not mark #22 complete until private credential/cache/diff, notification, backup and regression requirements are satisfied. Themes remain subsequent.
 
 Matrix source classification: 91 implemented, 9 missing, 13 owner-dependent native verification, 2 conditional feasibility. Total 115.
+
+## Stage 2 checkpoint — #22 (in progress)
+
+- bb4f4e5: per-repository/ref/path dedicated GitHub token in the OS vault, validated against the exact Contents API resource; shared Settings token remains available. Private offline fallback requires explicit opt-in and an existing reviewed credential scope. Reauthorization and revoke controls added, private add requires a fresh unchanged preview. Private subscription and credential references remain excluded from portable backups.
+- Subsequent commit stages HTTP 200 responses until full frontend schema parsing succeeds, preserving last-known-good cache on invalid schema; scoped previous manifest enables private/public diff and explicit review of compatible additions. Revocation clears in-memory evidence and local subscription authorization. No remote tests or CI run. Still required: deduplicated opt-in notifications, complete mocked transport/cache/cancellation tests, publisher/backup contract and UI acceptance, review all #22 criteria before #12/#13. Private offline cache is deliberately session-only, not persisted in plaintext.
