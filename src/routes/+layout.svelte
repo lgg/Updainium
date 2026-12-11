@@ -43,7 +43,7 @@
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
   onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
   $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
-  const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&row.location.kind==="public"));
+  const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
   $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error")));});
 
   async function copyErrorMessage(): Promise<void> {
