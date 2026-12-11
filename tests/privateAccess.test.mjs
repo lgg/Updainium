@@ -31,3 +31,13 @@ test("public assets must be valid HTTPS URLs without embedded credentials",()=>{
   for(const url of ["http://example.com/a.exe","https://user:pass@example.com/a.exe","https://example.com/a.exe?token=secret","https://example.com/a.exe#fragment","not-a-url"])assert.equal(privateAssetUrl(source,{browser_download_url:url}),undefined);
   assert.equal(privateAssetUrl(source,{browser_download_url:"https://example.com/a.exe?download=1"}),"https://example.com/a.exe?download=1");
 });
+
+test("private Gitea assets prefer exact scoped metadata endpoints and reject global attachment URLs",()=>{
+  const source={url:"https://forge.example/owner/repo",privateProvider:"gitea"};
+  const asset={browser_download_url:"https://forge.example/owner/repo/releases/download/v1/app.zip",apiUrl:"https://forge.example/api/v1/repos/owner/repo/releases/7/assets/2"};
+  assert.equal(privateAssetUrl(source,asset),asset.apiUrl);
+  assert.equal(privateAssetUrl(source,{browser_download_url:asset.browser_download_url}),asset.browser_download_url);
+  for(const apiUrl of ["https://forge.example/api/v1/repos/owner/other/releases/7/assets/2","https://forge.example/api/v1/repos/owner/repo/releases/0/assets/2","https://forge.example/api/v1/repos/owner/repo/releases/9223372036854775808/assets/2","https://forge.example/attachments/550e8400-e29b-41d4-a716-446655440000",asset.apiUrl+"?token=secret"]){
+    assert.equal(privateAssetUrl(source,{...asset,apiUrl}),undefined);
+  }
+});

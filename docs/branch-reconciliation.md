@@ -11,12 +11,13 @@ At the start of this audit the repository had exactly three branches: `master`, 
 - Retain the current shared compiled adapter contract, unified identity and review architecture rather than restoring the old parallel runtime extension layer.
 - Restore guarded exact APT initial installation and removal, native bulk/pseudo-selector exclusions, conflict checks for competing native ownership, and pin/skip protection for floating update commands.
 - Restore durable native package-operation recovery across restart, tied to the exact pending catalog attempt, with a shared installer interlock and explicit acknowledgement of uncertain outcomes.
-- Restore MacPorts exact installed/candidate preflight and guarded removal, Chocolatey explicit community initial installation, DNF initial installation with exact version and unique repository, Scoop global and Flatpak system operation plans. Preserve the newer 2.0.0 architecture and device-local authority/backup boundaries.
+- Restore MacPorts exact installed/candidate preflight and guarded removal, Chocolatey explicit community initial installation, DNF initial installation with exact version and unique repository, Scoop global and Flatpak system operation plans.
+- Restore private Gitea scoped attachment metadata resolution; the binary URL is derived only after authenticated verification of the numeric asset ID, exact filename and UUID. No global attachment URL is accepted directly from the catalog. Preserve the newer 2.0.0 architecture and device-local authority/backup boundaries.
 
 ## Remaining differences to resolve before retiring the reference branch
 
 - DNF removal and repository-specific persistent ownership remain separate from the initial-install repository preflight. Do not advertise removal without a non-cascading protected-package plan.
-- Review exact Flatpak commit/Snap revision selection, RPM tracking migration and Gitea private attachment resolution in the current architecture.
+- Review exact Flatpak commit/Snap revision selection and RPM tracking migration in the current architecture.
 - Runtime executable extension adapters are intentionally not restored: the current trust boundary accepts compiled reviewed native planners only. This is a design difference, not equivalent functionality.
 - Complete the remaining feature/verification audit, compile and run the actual test suites, then check whether the old branch contains anything else that must be retained. Do not delete the old reference or claim its history has merged until this is done.
 

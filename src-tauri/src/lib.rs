@@ -1263,7 +1263,7 @@ async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,u
     }
     if limit==0{return Err("Automatic download cache budget is exhausted.".into());}
     let mut response=if let (Some(scope),Some(credential))=(&private_scope,&credential){
-        private_provider::download(scope,credential,parsed,None,None).await?
+        private_provider::download(scope,credential,parsed,&file_name,None,None).await?
     }else{https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium").send().await.map_err(|e|e.without_url().to_string())?}.error_for_status().map_err(|e|e.without_url().to_string())?;
     if response.status()!=reqwest::StatusCode::OK{return Err("Automatic download requires a complete response.".into());}
     let expected_len=response.content_length();
@@ -1596,7 +1596,7 @@ async fn download_release_asset_resilient(
             // Authentication failures or ambiguous redirects are never retried anonymously.
             let range=(received>0).then(||format!("bytes={received}-"));
             let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
-            match transfer_or_cancel(&control,private_provider::download(scope,credential,parsed_url.clone(),range,validator)).await{
+            match transfer_or_cancel(&control,private_provider::download(scope,credential,parsed_url.clone(),&file_name,range,validator)).await{
                 Some(Ok(response))=>Ok(response),
                 Some(Err(private_provider::DownloadError::Transient(message)))=>Err(message),
                 Some(Err(private_provider::DownloadError::Rejected(message)))=>return Err(message),

@@ -18,7 +18,7 @@ export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url
       return target.href;
     }
     const repo=new URL(source.url);
-    const target=new URL(source.privateProvider==="github"?asset.apiUrl??"":asset.browser_download_url);
+    const target=new URL(source.privateProvider==="github"?asset.apiUrl??"":source.privateProvider==="gitea"?asset.apiUrl??asset.browser_download_url:asset.browser_download_url);
     if(target.protocol!=="https:"||target.username||target.password||target.search||target.hash)return undefined;
     const path=repo.pathname.replace(/\/$/,"");
     if(source.privateProvider==="github"){
@@ -32,7 +32,14 @@ export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url
         const api="/api/v4/projects/"+encodeURIComponent(path.slice(1))+"/releases/";
         const suffix=target.pathname.startsWith(base)?target.pathname.slice(base.length):target.pathname.replace(/%2f/g,"%2F").startsWith(api)?target.pathname.slice(api.length):"";
         if(!/^[^/]+\/downloads\/.+/.test(suffix))return undefined;
-      }else if(!target.pathname.startsWith(path+"/releases/download/")||!/^.+\/.+/.test(target.pathname.slice((path+"/releases/download/").length)))return undefined;
+      }else{
+        const api="/api/v1/repos"+path+"/releases/";
+        const web=path+"/releases/download/";
+        if(target.pathname.startsWith(api)){
+          const ids=/^([1-9][0-9]{0,18})\/assets\/([1-9][0-9]{0,18})$/.exec(target.pathname.slice(api.length));
+          if(!ids||BigInt(ids[1])>9223372036854775807n||BigInt(ids[2])>9223372036854775807n)return undefined;
+        }else if(!target.pathname.startsWith(web)||!/^.+\/.+/.test(target.pathname.slice(web.length)))return undefined;
+      }
     }
     return target.href;
   }catch{return undefined;}

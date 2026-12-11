@@ -272,7 +272,10 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
             fetch_one(&mut state,&client,url,None,false,false).await
         } else {result};
         match result {
-            Ok(page) => return Ok(page),
+            Ok(mut page) => {
+                if let Some(scope)=&private_scope{scope.prepare_release_payload(&mut page.payload);}
+                return Ok(page);
+            },
             Err(Failure::NotFound) => continue,
             Err(error) => return Err(error.message()),
         }

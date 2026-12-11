@@ -65,7 +65,7 @@ pub(crate) fn access(source:&Value)->Result<Option<PrivateAccess>,String>{
     serde_json::from_value(json!({"provider":provider,"repositoryUrl":source["url"]})).map(Some).map_err(|_|"Invalid private provider.".into())
 }
 fn safe_url(asset:&Asset,scope:Option<&Scope>,private_github:bool)->Option<String>{
-    let raw=if private_github{asset.api_url.as_deref()?}else{&asset.browser_download_url};
+    let raw=if private_github{asset.api_url.as_deref()?}else if scope.is_some_and(Scope::is_gitea){asset.api_url.as_deref().unwrap_or(&asset.browser_download_url)}else{&asset.browser_download_url};
     let url=Url::parse(raw).ok()?;
     if url.scheme()!="https"||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some(){return None;}
     if url.query_pairs().any(|(key,_)|matches!(key.to_ascii_lowercase().as_str(),"token"|"access_token"|"private_token"|"api_key"|"apikey"|"password"|"auth"|"authorization")){return None;}

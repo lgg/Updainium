@@ -91,6 +91,36 @@ impl Scope{
             (self.provider==Provider::Gitlab&&suffix.strip_prefix("/releases/").is_some_and(|tag|!tag.is_empty()&&!tag.contains('/'))){Ok(())}
         else{Err("Unsupported private repository metadata endpoint.".into())}
     }
+    pub(crate) fn is_gitea(&self)->bool{self.provider==Provider::Gitea}
+    fn gitea_asset_id(&self,url:&Url)->Option<u64>{
+        if !self.is_gitea(){return None;}
+        let suffix=self.api_suffix(url)?.strip_prefix("/releases/")?;
+        let (release,asset)=suffix.split_once("/assets/")?;
+        let number=|v:&str|if !v.is_empty()&&!v.starts_with('0')&&v.bytes().all(|b|b.is_ascii_digit()){v.parse::<u64>().ok().filter(|id|*id<=i64::MAX as u64)}else{None};
+        number(release)?;
+        number(asset)
+    }
+    /// Build asset metadata endpoints from IDs in an authenticated, scoped
+    /// release response, never from a provider-supplied cross-origin URL.
+    pub(crate) fn prepare_release_payload(&self,payload:&mut serde_json::Value){
+        if !self.is_gitea(){return;}
+        let valid_id=|v:&serde_json::Value|v.as_u64().filter(|id|*id>0&&*id<=i64::MAX as u64);
+        let normalize=|release:&mut serde_json::Value|{
+            let release_id=valid_id(&release["id"]);
+            let Some(assets)=release.get_mut("assets").and_then(|v|v.as_array_mut())else{return;};
+            for asset in assets{
+                let Some(row)=asset.as_object_mut()else{continue;};
+                row.remove("url");
+                let Some((release_id,asset_id))=release_id.zip(row.get("id").and_then(valid_id))else{continue;};
+                let mut url=self.api.clone();
+                let Ok(mut segments)=url.path_segments_mut()else{continue;};
+                segments.pop_if_empty().push("releases").push(&release_id.to_string()).push("assets").push(&asset_id.to_string());
+                drop(segments);
+                row.insert("url".into(),serde_json::Value::String(url.to_string()));
+            }
+        };
+        if let Some(releases)=payload.as_array_mut(){for release in releases{normalize(release);}}else{normalize(payload);}
+    }
     pub fn validate_asset(&self,url:&Url)->Result<(),String>{
         if url.query().is_some()||url.fragment().is_some()||!url.username().is_empty()||url.password().is_some(){
             return Err("Private asset endpoints must not contain credentials or query parameters.".into());
@@ -103,7 +133,8 @@ impl Scope{
                 let web=url.origin()==self.origin.origin()&&url.path().strip_prefix(self.repository.path().trim_end_matches('/')).and_then(|suffix|suffix.strip_prefix("/-/releases/")).is_some_and(|suffix|suffix.split_once("/downloads/").is_some_and(|(tag,path)|!tag.is_empty()&&!path.is_empty()));
                 api||web
             },
-            Provider::Gitea=>url.origin()==self.origin.origin()&&url.path().strip_prefix(self.repository.path().trim_end_matches('/')).and_then(|suffix|suffix.strip_prefix("/releases/download/")).is_some_and(|suffix|suffix.split_once('/').is_some_and(|(tag,path)|!tag.is_empty()&&!path.is_empty())),
+            Provider::Gitea=>self.gitea_asset_id(url).is_some()||
+                url.origin()==self.origin.origin()&&url.path().strip_prefix(self.repository.path().trim_end_matches('/')).and_then(|suffix|suffix.strip_prefix("/releases/download/")).is_some_and(|suffix|suffix.split_once('/').is_some_and(|(tag,path)|!tag.is_empty()&&!path.is_empty())),
         };
         if allowed{Ok(())}else{Err("The provider did not return a supported authenticated asset endpoint for this repository.".into())}
     }
@@ -191,10 +222,34 @@ pub enum DownloadError{Transient(String),Rejected(String)}
 impl From<String> for DownloadError{fn from(value:String)->Self{Self::Rejected(value)}}
 impl From<&str> for DownloadError{fn from(value:&str)->Self{Self::Rejected(value.into())}}
 impl From<DownloadError> for String{fn from(value:DownloadError)->Self{match value{DownloadError::Transient(message)|DownloadError::Rejected(message)=>message}}}
-pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Option<String>,if_range:Option<String>)->Result<Response,DownloadError>{
+fn gitea_attachment_target(scope:&Scope,metadata:&Url,name:&str,value:&serde_json::Value)->Result<Url,String>{
+    scope.validate_asset(metadata)?;
+    let id=scope.gitea_asset_id(metadata).ok_or("Invalid scoped Gitea attachment metadata endpoint.")?;
+    if value["id"].as_u64()!=Some(id)||value["name"].as_str()!=Some(name){return Err("Gitea attachment identity or name changed.".into());}
+    let uuid=value["uuid"].as_str().filter(|v|{
+        v.len()==36&&v.bytes().enumerate().all(|(i,b)|if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()})
+    }).ok_or("This Gitea instance did not expose a valid attachment UUID.")?;
+    scope.origin.join(&format!("/attachments/{uuid}")).map_err(|_|"Invalid Gitea attachment URL.".into())
+}
+async fn resolve_gitea_attachment(client:&Client,scope:&Scope,credential:&Credential,metadata:&Url,name:&str)->Result<Url,DownloadError>{
+    let request=apply(client.get(metadata.clone()).header(ACCEPT,"application/json"),credential)?;
+    let mut response=request.send().await.map_err(|e|if e.is_timeout()||e.is_connect(){DownloadError::Transient("Gitea attachment metadata request timed out or failed to connect.".into())}else{DownloadError::Rejected("Gitea attachment metadata request failed.".into())})?;
+    if !response.status().is_success(){return Err(format!("Gitea attachment metadata verification failed (HTTP {}).",response.status().as_u16()).into());}
+    const LIMIT:usize=64*1024;
+    if response.content_length().is_some_and(|v|v>LIMIT as u64){return Err("Gitea attachment metadata is too large.".into());}
+    let mut bytes=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|_|"Could not read Gitea attachment metadata.")?{
+        if chunk.len()>LIMIT.saturating_sub(bytes.len()){return Err("Gitea attachment metadata is too large.".into());}
+        bytes.extend_from_slice(&chunk);
+    }
+    let value=serde_json::from_slice(&bytes).map_err(|_|"Invalid Gitea attachment metadata.")?;
+    Ok(gitea_attachment_target(scope,metadata,name,&value)?)
+}
+pub async fn download(scope:&Scope,credential:&Credential,initial:Url,expected_name:&str,range:Option<String>,if_range:Option<String>)->Result<Response,DownloadError>{
     scope.validate_asset(&initial)?;
     let client=Client::builder().user_agent("Updainium").connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"Could not initialize private download.")?;
-    let mut url=initial;let mut authenticate=true;
+    let attachment=if scope.gitea_asset_id(&initial).is_some(){Some(resolve_gitea_attachment(&client,scope,credential,&initial,expected_name).await?)}else{None};
+    let mut url=attachment.clone().unwrap_or(initial);let mut authenticate=true;
     for _ in 0..6{
         let mut request=client.get(url.clone()).header(ACCEPT,"application/octet-stream");
         if authenticate{request=apply(request,credential).map_err(DownloadError::Rejected)?;}
@@ -205,8 +260,12 @@ pub async fn download(scope:&Scope,credential:&Credential,initial:Url,range:Opti
             let location=response.headers().get(LOCATION).and_then(|v|v.to_str().ok()).ok_or("Provider returned an invalid download redirect.")?;
             let next=url.join(location).map_err(|_|"Provider returned an invalid download redirect.")?;
             valid_https(next.as_str())?;
+            let token=credential.token.as_str();
+            if next.as_str().contains(token)||next.query_pairs().any(|(key,value)|key.contains(token)||value.contains(token)){
+                return Err("Provider redirected with a credential in the download URL.".into());
+            }
             if next.origin()==url.origin()&&authenticate{
-                scope.validate_asset(&next)?;
+                if attachment.as_ref()!=Some(&next){scope.validate_asset(&next)?;if scope.gitea_asset_id(&next).is_some(){return Err("Unexpected Gitea metadata redirect during binary download.".into());}}
             }else{
                 // Only a server-issued cross-origin download location is followed; no credentials or referrer are forwarded.
                 if scope.provider==Provider::Github&&!github_storage(&next){return Err("GitHub returned an unexpected private asset storage origin.".into());}
@@ -234,6 +293,22 @@ mod tests{
         for url in ["https://api.github.com/repos/owner/other/releases","https://api.github.com/repos/owner/repo2/releases","https://evil.example/repos/owner/repo/releases","https://api.github.com/repos/owner/repo/releases?token=abc"]{assert!(scope.validate_metadata(&Url::parse(url).unwrap()).is_err());}
         assert!(scope.validate_asset(&Url::parse("https://api.github.com/repos/owner/repo/releases/assets/123").unwrap()).is_ok());
         assert!(scope.validate_asset(&Url::parse("https://github.com/owner/repo/releases/download/v1/app.zip").unwrap()).is_err());
+    }
+    #[test]fn gitea_attachment_identity_is_bound_to_scoped_release_and_exact_name(){
+        let scope=scope(Provider::Gitea,"https://forge.example/owner/repo");
+        let mut payload=serde_json::json!({"id":7,"assets":[{"id":2,"name":"app.zip","browser_download_url":"https://external.example/app.zip","url":"https://evil.example/metadata"}]});
+        scope.prepare_release_payload(&mut payload);
+        let url=Url::parse(payload["assets"][0]["url"].as_str().unwrap()).unwrap();
+        assert_eq!(url.as_str(),"https://forge.example/api/v1/repos/owner/repo/releases/7/assets/2");
+        let value=serde_json::json!({"id":2,"name":"app.zip","uuid":"550e8400-e29b-41d4-a716-446655440000"});
+        let target=gitea_attachment_target(&scope,&url,"app.zip",&value).unwrap();
+        assert_eq!(target.as_str(),"https://forge.example/attachments/550e8400-e29b-41d4-a716-446655440000");
+        assert!(scope.validate_asset(&target).is_err());
+        assert!(gitea_attachment_target(&scope,&url,"different.zip",&value).is_err());
+        let mut changed=value.clone();changed["id"]=3.into();assert!(gitea_attachment_target(&scope,&url,"app.zip",&changed).is_err());
+        changed=value;changed["uuid"]="../invalid".into();assert!(gitea_attachment_target(&scope,&url,"app.zip",&changed).is_err());
+        for url in ["https://forge.example/api/v1/repos/owner/other/releases/7/assets/2","https://forge.example/api/v1/repos/owner/repo/releases/0/assets/2","https://forge.example/api/v1/repos/owner/repo/releases/7/assets/2?token=abc"]{assert!(scope.validate_asset(&Url::parse(url).unwrap()).is_err());}
+        let mut partial=serde_json::json!({"id":0,"assets":[{"id":2,"url":"https://evil.example/metadata"}]});scope.prepare_release_payload(&mut partial);assert!(partial["assets"][0]["url"].is_null());
     }
     #[test]fn gitlab_and_gitea_keep_exact_origin_and_project(){
         let gitlab=scope(Provider::Gitlab,"https://git.example:8443/group/sub/repo");
