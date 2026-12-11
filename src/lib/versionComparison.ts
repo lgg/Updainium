@@ -187,23 +187,16 @@ export type VersionPolicy = {
   skippedVersions?: string[];
 };
 
-export const maxSkippedVersions = 1000;
-
-export function validVersionIdentity(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
-}
-
-export function validSkippedVersions(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= maxSkippedVersions &&
-    value.every(validVersionIdentity) && new Set(value).size === value.length;
-}
+import {validVersionIdentity,validSkippedVersions,validExactVersionPolicy} from "./versionIdentity.ts";
+export {validVersionIdentity,validSkippedVersions,maxSkippedVersions} from "./versionIdentity.ts";
 
 export function releaseIdentity(source: Pick<VersionPolicy, "version" | "releaseTag">): string {
-  return source.releaseTag || source.version;
+  return source.releaseTag===undefined?source.version:validVersionIdentity(source.releaseTag)?source.releaseTag:"";
 }
 
 export function skippedReleaseIdentities(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">): string[] {
-  return [...new Set([...(source.skippedVersions ?? []), ...(validVersionIdentity(source.skippedVersion) ? [source.skippedVersion] : [])])];
+  const exact=validSkippedVersions(source.skippedVersions)?source.skippedVersions:[];
+  return [...new Set([...exact,...(validVersionIdentity(source.skippedVersion)?[source.skippedVersion]:[])])];
 }
 
 export function isVersionSkipped(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">, identity: string): boolean {
@@ -217,8 +210,8 @@ export function isVersionSkipped(source: Pick<VersionPolicy, "skippedVersions" |
 
 export function isReleaseBlocked(source: VersionPolicy): boolean {
   const identity = releaseIdentity(source);
-  return !validVersionIdentity(identity)||
-    (source.pinnedVersion!==undefined&&(!validVersionIdentity(source.pinnedVersion)||source.pinnedVersion!==identity))||
+  return !validVersionIdentity(identity)||!validExactVersionPolicy(source)||
+    (source.pinnedVersion!==undefined&&source.pinnedVersion!==identity)||
     isVersionSkipped(source, identity);
 }
 

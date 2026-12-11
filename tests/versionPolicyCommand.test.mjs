@@ -29,3 +29,14 @@ test("malformed native policy fails closed before floating installs or updates",
   }
   assert.equal(nativeVersionBlocked({skippedVersion:"v1"},"1"),false);
 });
+
+test("exact version edits reject malformed existing skip policies instead of narrowing them",()=>{
+ for(const policy of [{skippedVersions:"v2"},{skippedVersions:["v2","v2"]},{skippedVersion:false}]){
+   assert.throws(()=>applyExactVersionPolicy({id:"app",...policy},request("skip","v3")));
+   assert.throws(()=>applyExactVersionPolicy({id:"app",...policy},request("unskip","v2")));
+ }
+ assert.throws(()=>request("pin","v1\u0085"));
+ assert.throws(()=>request("pin","é".repeat(513)));
+ assert.throws(()=>request("pin","v1\ud800"));
+ assert.throws(()=>externalVersionPolicy(JSON.stringify({id:"app\n",operation:"unpin"})));
+});

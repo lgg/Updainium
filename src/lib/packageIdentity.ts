@@ -1,3 +1,4 @@
+import {validExactVersionPolicy} from "./versionIdentity.ts";
 import contract from "./nativeManagerContract.json" with {type:"json"};
 import {nativeVersionValid,nativeOperationVersionValid,nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 import {rpmRepositoryValid} from "./nativeRepositoryEvidence.ts";
@@ -128,12 +129,7 @@ export function nativeMutationReady(kind:NativeActionKind,installedComplete:bool
   return installedComplete===true&&(kind!=="update"||updatesComplete===true);
 }
 export type NativeVersionPolicy={pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]};
-export function validNativePolicy(source:NativeVersionPolicy):boolean{
-  const valid=(value:unknown):value is string=>typeof value==="string"&&value.trim().length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
-  return (source.pinnedVersion===undefined||valid(source.pinnedVersion))&&
-    (source.skippedVersion===undefined||source.skippedVersion===""||valid(source.skippedVersion))&&
-    (source.skippedVersions===undefined||Array.isArray(source.skippedVersions)&&source.skippedVersions.length<=1000&&source.skippedVersions.every(valid)&&new Set(source.skippedVersions).size===source.skippedVersions.length);
-}
+export function validNativePolicy(source:NativeVersionPolicy):boolean{return validExactVersionPolicy(source);}
 export function nativeVersionBlocked(source:NativeVersionPolicy,version:string):boolean{
   return !validNativePolicy(source)||!nativeDisplayVersion(version)||Boolean(source.pinnedVersion&&source.pinnedVersion!==version)||source.skippedVersion===version||(source.skippedVersions??[]).includes(version);
 }

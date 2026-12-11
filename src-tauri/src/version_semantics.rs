@@ -96,7 +96,7 @@ pub(crate) fn equivalent(a:&str,b:&str)->bool{
 /// skip field used display-version equivalence. Malformed persisted policy
 /// cannot authorize a mutation or a confirmed update offer.
 fn valid_policy_identity(value:&str)->bool{
-    !value.trim().is_empty()&&value.encode_utf16().count()<=1024&&!value.chars().any(|c|c<='\u{1f}'||c=='\u{7f}')
+    !value.trim().is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)
 }
 pub(crate) fn policy_allows(row:&serde_json::Value,target:Option<&str>,native:bool)->bool{
     if !row.is_object()||target.is_some_and(|tag|!valid_policy_identity(tag)){return false;}

@@ -1,8 +1,8 @@
 import {validSourceId} from "./sourceId.ts";
+import {validVersionIdentity,validSkippedVersions,maxSkippedVersions} from "./versionIdentity.ts";
 
 export function validReviewTag(tag:unknown):tag is string{
-  if(typeof tag!=="string"||!tag.trim()||tag==="."||tag===".."||/[\x00-\x1f\x7f-\x9f]/.test(tag)||new TextEncoder().encode(tag).length>1024)return false;
-  try{encodeURIComponent(tag);return true;}catch{return false;}
+  return validVersionIdentity(tag)&&tag!=="."&&tag!=="..";
 }
 
 export function externalReleaseReview(payload:string|null):{id:string;tag:string}{
@@ -37,12 +37,14 @@ export function applyExactVersionPolicy<T extends PolicyFields>(row:T,request:Ve
   if(parsed.operation==="unpin")return {...row,pinnedVersion:undefined};
   const version=parsed.version!;
   if(parsed.operation==="pin")return {...row,pinnedVersion:version};
+  if(row.skippedVersions!==undefined&&!validSkippedVersions(row.skippedVersions))throw Error("Invalid saved exact skipped-release policy.");
+  if(row.skippedVersion!==undefined&&row.skippedVersion!==""&&!validVersionIdentity(row.skippedVersion))throw Error("Invalid saved legacy skipped-release policy.");
   const existing=row.skippedVersions??[];
   if(parsed.operation==="unskip"){
     const remaining=existing.filter(value=>value!==version);
     return {...row,skippedVersion:row.skippedVersion===version?undefined:row.skippedVersion,skippedVersions:remaining.length?remaining:undefined};
   }
   const next=[...new Set([...existing,version])];
-  if(next.length>1000)throw Error("Skipped-release limit reached; restore a release first.");
+  if(next.length>maxSkippedVersions)throw Error("Skipped-release limit reached; restore a release first.");
   return {...row,skippedVersions:next};
 }
