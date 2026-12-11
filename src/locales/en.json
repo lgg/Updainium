@@ -165,7 +165,8 @@
     "skippedVersion": "Skipped {version}",
     "releaseDate": "Latest release date",
     "openDetailsFor": "Open details for {name}",
-    "toggleSelectionFor": "Toggle selection for {name}"
+    "toggleSelectionFor": "Toggle selection for {name}",
+    "trackedApps": "Tracked applications"
   },
   "addApp": {
     "sourceUrl": "Source URL of the application",
@@ -742,7 +743,12 @@
     "upToDate": "Up to date",
     "updateAvailable": "Update available",
     "notInstalled": "Not installed",
-    "pending": "Pending"
+    "pending": "Pending",
+    "error": "Check failed — see details",
+    "installationUnknown": "Installation not confirmed",
+    "manualVersion": "Manually recorded version",
+    "installedReleaseUnknown": "Installed · release not confirmed",
+    "installedVersionReview": "Installed · version needs review"
   },
   "commands": {
     "plugins": {
@@ -1005,7 +1011,8 @@
       "store": "Store",
       "launcher": "Launcher",
       "updainium": "Updainium"
-    }
+    },
+    "scanHint": "Start a scan to see installed apps on this device. Nothing is imported unless you select it and keep the observations."
   },
   "storeInventory": {
     "title": "Inspect launcher installations",

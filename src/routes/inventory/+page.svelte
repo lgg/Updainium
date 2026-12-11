@@ -48,9 +48,10 @@
   <header><a href="/"><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("localInventory.title")}</h1></header>
   <p>{t("localInventory.description")}</p>
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if !ready&&!error}<p role="status">{t("settingsPage.working")}</p>{/if}
   {#if ready}
     <section class="discovery">
-      {#if platform==="windows"||platform==="macos"||platform==="linux"}<details><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
+      {#if platform==="windows"||platform==="macos"||platform==="linux"}<details open><summary>{t("localInventory.native")}</summary><NativeInventoryPreview {platform} onImport={add}/></details>{/if}
       <details><summary>{t("localInventory.managerTitle")}</summary><ManagerDiscovery onObserve={add}/></details>
       <details><summary>{t("storeInventory.title")}</summary><StoreInventory onImport={add} {platform}/></details>
     </section>

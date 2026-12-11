@@ -123,7 +123,8 @@
 </script>
 
 <main class="catalog-screen">
-  <header><div><a href="/">← Library</a><h1>Catalogs</h1><p>Discover collections without installing or tracking anything automatically.</p></div></header>
+  <header><div><a href="/"><span aria-hidden="true">←</span> Library</a><h1>Catalogs</h1></div></header>
+  <p>Discover collections without installing or tracking anything automatically.</p>
   {#if error}<p class="notice" role="alert">{error}</p>{/if}
   {#if message}<p class="notice" role="status">{message}</p>{/if}
   <section>
@@ -176,9 +177,10 @@
 </main>
 <style>
   .catalog-screen{max-width:900px;margin:0 auto;padding:24px;display:grid;gap:18px}
-  header h1{margin:8px 0} h2{margin:0 0 12px;font-size:1.15rem} p{margin:6px 0;line-height:1.45}
+  header{position:sticky;top:0;z-index:2;background:var(--page);padding:10px 0;border-bottom:1px solid var(--border)}header a{color:var(--accent);text-decoration:none}header h1{margin:6px 0} h2{margin:0 0 12px;font-size:1.15rem} p{margin:6px 0;line-height:1.45}
   section{padding:18px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:12px;display:grid;gap:12px}
   label{display:grid;gap:4px;font-size:.9rem} input:not([type=checkbox]),select,textarea{max-width:100%;min-width:0;padding:8px;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:6px;color:inherit;background:transparent}
+  button{font:inherit;color:var(--text);background:var(--surface-raised);border:1px solid var(--border);border-radius:8px;padding:8px 12px;max-width:100%;cursor:pointer}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .actions,.filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.inline{display:flex;align-items:center;gap:6px}.actions button{padding:8px 12px} .subscription,.app{display:grid;gap:5px;padding:12px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
   small{opacity:.8}.identity{font-family:monospace}.notice{padding:10px;border:1px solid currentColor;border-radius:8px} textarea{font-family:monospace;resize:vertical}.file{max-width:100%} @media(max-width:600px){.catalog-screen{padding:12px}section{padding:12px}}
 </style>

@@ -58,6 +58,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
+  import { directStatus } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
@@ -3185,21 +3186,29 @@ const downloadStatusLabel = $derived(
     return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(date);
   }
 
-  function sourceStatusLabel(source: TrackedSource): string {
-    if (checking.includes(source.id)) return t("sourceStatus.checking");
-    if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return t("nativeManagers.disabled");
-    if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
+  function sourceStatusKey(source: TrackedSource): string {
+    if (checking.includes(source.id)||checkingInstalledIds.includes(source.id)) return "sourceStatus.checking";
+    if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return "nativeManagers.disabled";
+    if (source.error) return "sourceStatus.error";
     if(source.packageIdentity){
+      if(installedCheckErrors.includes(source.id)||nativeInstalledComplete[source.id]!==true)return "nativeManagers.unknownInstalled";
+      const state=nativeVersionState(source,installedVersions[source.id]);
+      if((state==="up-to-date"||state==="update-available")&&nativeUpdatesComplete[source.id]!==true)return "nativeManagers.installedUnconfirmedUpdates";
       const labels={unknown:"nativeManagers.unknownInstalled","not-installed":"sourceStatus.notInstalled",installed:"nativeManagers.installedUnconfirmedUpdates","up-to-date":"nativeManagers.noReportedUpdates","update-available":"sourceStatus.updateAvailable",blocked:"detail.releaseBlocked"};
-      return t(labels[nativeVersionState(source,installedVersions[source.id])]);
+      return labels[state];
     }
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
-    if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
-    if(source.releaseCheckSucceeded!==true||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id))return t("sourceStatus.pending");
-    if (source.version && hasUpdate(source)) return t("sourceStatus.updateAvailable");
-    if (source.version && installedVersionIsCurrent(source)) return t("sourceStatus.upToDate");
-    if (source.version && installedVersions[source.id]===null && !isInstalled(source)) return t("sourceStatus.notInstalled");
-    return t("sourceStatus.pending");
+    return directStatus({
+      installed:installedVersions[source.id],
+      manual:!source.portableDirectory&&source.installedVersionSource==="manual"&&!!source.lastKnownInstalledVersion,
+      bound:!!(source.appIdentifier||source.portableDirectory),
+      checking:false,failed:installedCheckErrors.includes(source.id),
+      releaseKnown:source.releaseCheckSucceeded===true,blocked:isReleaseBlocked(source),
+      repair:!!source.portableDirectory&&isInstalled(source)&&!portableStates[source.id]?.executable,
+      update:hasUpdate(source),current:installedVersionIsCurrent(source)
+    });
+  }
+  function sourceStatusLabel(source: TrackedSource): string {
+    return t(sourceStatusKey(source));
   }
 
   function toggleSelection(sourceId: string): void {
@@ -3512,7 +3521,7 @@ const downloadStatusLabel = $derived(
           {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} observation={inventoryReview?.sourceId===detailSource.id?inventoryReview.observation:undefined} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version,review)=>linkExisting(detailSource,preview,version,review)}/>{/key}{/if}
           {#if isInstalled(detailSource)&&!detailSource.trackingOnly&&(detailSource.portableDirectory||detailSource.appIdentifier||detailSource.packageIdentity)}
-            <section class="detail-card" aria-label={t("signature.installedTitle")}>
+            <section class="detail-card padded-detail" aria-label={t("signature.installedTitle")}>
               <strong>{t("signature.installedTitle")}</strong>
               {#if currentInstalledSignature(detailSource)}
                 {@const evidence=currentInstalledSignature(detailSource)!}
@@ -3530,14 +3539,14 @@ const downloadStatusLabel = $derived(
               {/if}
             </section>
           {/if}
-          <section class="detail-card" aria-label={t("operations.title")}>
+          <section class="detail-card padded-detail" aria-label={t("operations.title")}>
             <strong>{t("operations.title")}</strong>
             <div class="detail-section-label">{t("operations.localOnly")}</div>
             {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===detailSource.id).reverse().slice(0,20) as entry}
               <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
             {:else}<p>{t("operations.empty")}</p>{/each}
           </section>
-          <section class="detail-card" aria-label={t("automation.title")}>
+          <section class="detail-card padded-detail" aria-label={t("automation.title")}>
             <strong>{t("automation.title")}</strong>
             {#if detailSource.portableDirectory&&!detailSource.trackingOnly&&!isSelfPortable(detailSource)}
               <label class="filter-field"><span>{t("automatic.perApp")}</span><input type="checkbox" checked={!!automaticPreference(detailSource)} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,e.currentTarget.checked)} /></label>
@@ -3575,7 +3584,7 @@ const downloadStatusLabel = $derived(
               <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
             {/each}
           </section>
-          <section class="detail-card" aria-label={t("organization.title")}>
+          <section class="detail-card padded-detail" aria-label={t("organization.title")}>
             <strong>{t("organization.title")}</strong>
             <div class="detail-hint">{t("localInventory.origin")}: {originName(detailSource.installationOrigin??"unknown")} · {t("localInventory.authority")}: {detailSource.updateAuthority?t("localInventory.authorities."+detailSource.updateAuthority):t("trackedAuthority.configured")}</div>
             {#if !lifecycleAllowed(detailSource)}<p class="detail-hint">{t("trackedAuthority.blocked")}</p>{/if}
@@ -3892,7 +3901,7 @@ const downloadStatusLabel = $derived(
       {:else if selectedSource?.packageIdentity}
         {@const nativeEnabled=managerEnabled(getSettings().plugins.nativeManagers,selectedSource.packageIdentity.manager)}
         <section class="app-detail" aria-labelledby="native-detail-title">
-          <div class="detail-identity"><button class="back-button" type="button" onclick={()=>selectedSourceId=null}>{t("dialogs.backToApps")}</button><div class="detail-name"><h1 id="native-detail-title">{selectedSource.packageIdentity.id}</h1><span>{selectedSource.packageIdentity.manager} · {selectedSource.packageIdentity.source} · {selectedSource.packageIdentity.scope}</span></div></div>
+          <div class="detail-identity"><button class="back-button" type="button" onclick={()=>selectedSourceId=null}>{t("dialogs.backToApps")}</button><div class="detail-name"><h1 id="native-detail-title">{selectedSource.packageIdentity.id}</h1><span>{selectedSource.packageIdentity.manager} · {selectedSource.packageIdentity.source} · {selectedSource.packageIdentity.scope}</span><p class="card-state">{sourceStatusLabel(selectedSource)}</p></div></div>
           <section class="detail-card">
             <NativePackagePanel source={selectedSource} identity={selectedSource.packageIdentity} enabled={nativeEnabled}
               installed={installedVersions[selectedSource.id]} installedComplete={nativeInstalledComplete[selectedSource.id]===true} updatesComplete={nativeUpdatesComplete[selectedSource.id]===true}
@@ -3909,6 +3918,7 @@ const downloadStatusLabel = $derived(
         {@const repoLink = repositoryPageUrl(selectedSource.url)}
         {@const releaseLink = detailReleaseLink(selectedSource)}
         <section class="app-detail" aria-labelledby="detail-title">
+          <div class="detail-sticky">
           <div class="detail-identity">
             <button class="back-button" type="button" aria-label={t("dialogs.backToApps")} data-tooltip={t("dialogs.backToApps")} onclick={() => (selectedSourceId = null)}>
               <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M640-80 240-480l400-400 71 71-329 329 329 329-71 71Z"/></svg>
@@ -3926,6 +3936,7 @@ const downloadStatusLabel = $derived(
               {:else}
                 <span>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })}</span>
               {/if}
+              <p class="card-state">{sourceStatusLabel(selectedSource)}{#if installedVersionForComparison(selectedSource)} · {t("detail.installedVersion")}: {installedVersionForComparison(selectedSource)}{/if}{#if selectedSource.version} · {t("detail.latestRelease")}: {selectedSource.version}{/if}</p>
             </div>
           </div>
 
@@ -3960,7 +3971,8 @@ const downloadStatusLabel = $derived(
             </div>
           </div>
 
-          {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
+          </div>
+          {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card padded-detail" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
               <div class="detail-section-label">
@@ -4056,7 +4068,7 @@ const downloadStatusLabel = $derived(
               <button class="reopen-link" type="button" disabled={selectedSource.trackingOnly || isReleaseBlocked(selectedSource) || anyOperationInFlight()} onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
             {/if}
           </section>
-          <section class="detail-card" aria-label={t("detail.versionPolicy")}>
+          <section class="detail-card padded-detail" aria-label={t("detail.versionPolicy")}>
             <div class="detail-section-label">{t("detail.versionPolicy")}</div>
             {#if selectedSource.pinnedVersion}
               <div class="detail-asset">{t("detail.pinnedVersion", { version: selectedSource.pinnedVersion })}</div>
@@ -4106,7 +4118,7 @@ const downloadStatusLabel = $derived(
             </section>
           {/if}
           {#if platform}
-            <section class="detail-card" aria-label={t("history.heading")}>
+            <section class="detail-card padded-detail" aria-label={t("history.heading")}>
               {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource,requestedHistory(selectedSource)?.nonce??null])}
                 <ReleaseHistory source={selectedSource} {platform} initialRequest={requestedHistory(selectedSource)} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true || !lifecycleAllowed(selectedSource)}
                   onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
@@ -4372,8 +4384,9 @@ aria-label={t("dialogs.checkForUpdates")}
       </div>
 
       <div class="list-heading">
-        <div class="list-heading-title"><h2>{t("library.yourLibrary")}</h2><span class="list-count">{selectionMode ? t("library.selectedCount", { count: selectedAppIds.size }) : t("library.appCount", { count: visibleSources.length })}</span></div>
+        <div class="list-heading-title"><h2>{t("library.trackedApps")}</h2><span class="list-count">{selectionMode ? t("library.selectedCount", { count: selectedAppIds.size }) : t("library.appCount", { count: visibleSources.length })}</span></div>
         <div class="search-and-controls">
+          <label class="source-quick-filter"><span>{t("filters.source")}</span><select bind:value={filterSource}><option value="">{t("filters.allSources")}</option>{#each allSources as src}<option value={src}>{src}</option>{/each}</select></label>
           <div class="search-box">
             <label class="search-input">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg>
@@ -4460,7 +4473,7 @@ aria-label={t("dialogs.checkForUpdates")}
           {#each visibleSources as source (source.id)}
             {@const sourceError = source.error}
             {@const isSelectedSource = selectionMode && isSelected(source.id)}
-            <Card variant="outlined" role="button" tabindex={0} aria-label={selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
+            <Card variant="outlined" role="button" tabindex={0} aria-label={(selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })) + ". " + sourceStatusLabel(source)} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
               <article class="app-card-content">
                 <div class="avatar-status">
                   <span class="avatar-open-button" aria-hidden="true">
@@ -4488,7 +4501,7 @@ aria-label={t("dialogs.checkForUpdates")}
                       </span>
                     </span>
                   {:else}
-                    <span class="avatar-error-badge" class:checking={checking.includes(source.id)} class:uptodate={!checking.includes(source.id) && source.version && isInstalled(source)} title={sourceStatusLabel(source)} aria-hidden="true"></span>
+                    <span class="avatar-error-badge" class:checking={checking.includes(source.id)} class:uptodate={["sourceStatus.upToDate","nativeManagers.noReportedUpdates"].includes(sourceStatusKey(source))} title={sourceStatusLabel(source)} aria-hidden="true"></span>
                   {/if}
                 </div>
                 <div class="app-open-button" aria-hidden="true">
@@ -4508,10 +4521,11 @@ aria-label={t("dialogs.checkForUpdates")}
                       {/if}
                     </span>
                     <span class="repo-link">{t("library.byAuthor", { author: source.repo.split("/").slice(0, -1).join("/") })}</span>
+                    <span class="card-state">{sourceStatusLabel(source)}{#if installedVersionForComparison(source)} · {t("detail.installedVersion")}: {installedVersionForComparison(source)}{/if}</span>
                   </span>
                   <span class="release-summary">
                     {#if source.version}<span class="release-version">{source.version}</span>{/if}
-                    <span class="release-date" title={t("library.releaseDate")}>{releaseDateLabel(source.releaseDate)}</span>
+                    {#if source.releaseDate}<span class="release-date" title={t("library.releaseDate")}>{releaseDateLabel(source.releaseDate)}</span>{/if}
                   </span>
                 </div>
                 {#if isInstalled(source)}
@@ -5542,4 +5556,19 @@ aria-label={t("dialogs.checkForUpdates")}
   .inventory-entry { display:inline-flex; align-items:center; width:auto; min-width:0; padding:0 10px; gap:6px; white-space:normal; text-decoration:none; border-radius:10px; }
   .inventory-entry span { font-size:12px; line-height:1.2; }
   .inventory-entry svg { flex:none; fill:none; }
+  .card-state { display:block; font-size:12px; line-height:1.45; color:var(--muted); margin:4px 0 0; overflow-wrap:anywhere; }
+  .source-quick-filter { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; color:var(--muted); font-size:12px; }
+  .source-quick-filter select { max-width:min(220px,100%); min-width:0; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface-raised); color:var(--text); font:inherit; }
+  .source-quick-filter select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .search-and-controls { flex-wrap:wrap; min-width:0; }
+  .detail-sticky { position:sticky; top:65px; z-index:1; background:var(--page); padding-bottom:8px; }
+  .detail-sticky .detail-identity { min-height:0; padding:12px 16px; }
+  .detail-sticky .detail-actions { margin-top:6px; padding:8px 12px; }
+  .detail-sticky .detail-name h1 { white-space:normal; overflow-wrap:anywhere; }
+  .app-detail .padded-detail { padding:18px 22px; }
+  .padded-detail .filter-field:has(input[type=checkbox]) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
+  .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }
+  @media(max-width:760px){.detail-sticky{top:49px}.app-detail .padded-detail{padding:14px 16px}}
+  @media(max-height:500px){.detail-sticky{position:static}}
 </style>

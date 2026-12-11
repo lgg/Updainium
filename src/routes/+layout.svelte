@@ -434,9 +434,11 @@
 
 <style>
   .catalog-blocked { padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
-  :global(:root) { color-scheme: light; }
+  :global(:root) { color-scheme:light; --page:#fff8ff; --surface:#f7f0f8; --surface-raised:#fffaff; --surface-muted:#eee7f0; --text:#24212a; --muted:#56515d; --subtle:#817b87; --border:#e9e0ec; --accent:#705394; --accent-strong:#60427f; }
+  :global(body) { margin:0; background:var(--page); color:var(--text); font:14px/1.45 "Roboto","Segoe UI",sans-serif; }
+  :global(*) { box-sizing:border-box; }
   @media (prefers-color-scheme: dark) {
-    :global(:root) { color-scheme: dark; }
+    :global(:root) { color-scheme:dark; --page:#151217; --surface:#201d23; --surface-raised:#252128; --surface-muted:#302b34; --text:#f0eaf3; --muted:#c4bbc9; --subtle:#a29aa8; --border:#39333d; --accent:#d2b7ff; --accent-strong:#c5a6fb; }
   }
   .app-tooltip {
     position: fixed;

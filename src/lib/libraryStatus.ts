@@ -1,0 +1,27 @@
+export type DirectStatusInput = {
+  installed: string | null | undefined;
+  manual: boolean;
+  bound: boolean;
+  checking: boolean;
+  failed: boolean;
+  releaseKnown: boolean;
+  blocked: boolean;
+  repair: boolean;
+  update: boolean;
+  current: boolean;
+};
+
+export function directStatus(input: DirectStatusInput): string {
+  if (input.checking) return "sourceStatus.checking";
+  if (input.failed) return "sourceStatus.installationUnknown";
+  if (input.repair) return "portable.repairHint";
+  if (input.manual) return "sourceStatus.manualVersion";
+  if (input.bound && input.installed === null) return "sourceStatus.notInstalled";
+  if (!input.bound || typeof input.installed !== "string" || !input.installed.trim())
+    return "sourceStatus.installationUnknown";
+  if (!input.releaseKnown) return "sourceStatus.installedReleaseUnknown";
+  if (input.blocked) return "detail.releaseBlocked";
+  if (input.update) return "sourceStatus.updateAvailable";
+  if (input.current) return "sourceStatus.upToDate";
+  return "sourceStatus.installedVersionReview";
+}

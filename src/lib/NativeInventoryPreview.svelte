@@ -49,8 +49,9 @@
 </script>
 <section class="preview">
   <p>{t("localInventory.nativeHint")}</p>
-  <div class="controls"><button type="button" disabled={!!request||saving} onclick={scan}>{t("localInventory.scanNative")}</button>{#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}</div>
+  <div class="controls"><button type="button" disabled={!!request||saving} onclick={scan}>{t("localInventory.scanNative")}</button>{#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button><span role="status">{t("settingsPage.working")}</span>{/if}</div>
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if !result&&!request&&!error}<p>{t("localInventory.scanHint")}</p>{/if}
   {#if result}
     <p role="status">{t(result.cancelled?"localInventory.cancelled":result.complete&&rows.length===result.rows.length?"localInventory.nativeComplete":"storeInventory.partial",{count:rows.length,rejected:result.rows.length-rows.length})} {result.error??""}</p>
     <button type="button" disabled={saving||!selected.size||result.cancelled} onclick={save}>{t("localInventory.importCount",{count:selected.size})}</button>
@@ -66,5 +67,5 @@
   .controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   label{display:grid;gap:5px;font-size:13px;color:var(--muted)}
   button,input[type=search]{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
-  button:disabled{opacity:.5}.row{display:flex;align-items:start;gap:8px;border-top:1px solid var(--border);padding:10px 0}.row span{display:grid;gap:4px}.row strong{color:var(--text)}
+  button:disabled{opacity:.5}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.row{display:flex;align-items:start;gap:8px;border-top:1px solid var(--border);padding:10px 0}.row span{display:grid;gap:4px}.row strong{color:var(--text)}
 </style>

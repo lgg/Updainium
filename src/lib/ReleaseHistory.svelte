@@ -137,14 +137,15 @@
 <style>
   .history { display:grid; gap:0.65rem; }
   .history > button { justify-self:start; }
-  .release { display:grid; gap:0.45rem; border-top:1px solid currentColor; padding-top:0.65rem; min-width:0; }
+  .release { display:grid; gap:0.45rem; border-top:1px solid var(--border); padding-top:0.65rem; min-width:0; }
   .title,.pager { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; }
   .title a,.title strong { font-weight:600; color:inherit; overflow-wrap:anywhere; }
   p,.title span { font-size:0.85rem; margin:0; }
   label { display:grid; gap:0.3rem; min-width:0; }
   .exact-lookup { display:flex; flex-wrap:wrap; align-items:end; gap:0.5rem; }
   .exact-lookup label { flex:1 1 12rem; }
-  input,select,button { font:inherit; color:inherit; background:transparent; border:1px solid currentColor; border-radius:0.4rem; padding:0.4rem 0.55rem; max-width:100%; }
+  input,select,button { font:inherit; color:inherit; background:var(--surface-raised); border:1px solid var(--border); border-radius:0.55rem; padding:0.4rem 0.55rem; max-width:100%; }
+  input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   button:not(:disabled) { cursor:pointer; }
   button:disabled { opacity:0.5; }
   .error { color:var(--mdc-theme-error,#b00020); overflow-wrap:anywhere; }
