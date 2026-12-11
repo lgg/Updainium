@@ -257,6 +257,24 @@ mod tests{
     #[test]fn registry_has_unique_identities_and_only_explicit_mutations(){
         let mut ids=std::collections::HashSet::new();for a in ADAPTERS{assert!(ids.insert(a.id));assert_eq!(a.toggle.is_some(),matches!(a.id,"xdg"|"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.review.is_some(),matches!(a.id,"systemd-user"|"windows-tasks"|"macos-launchagents"));assert_eq!(a.runtime.is_some(),a.id=="systemd-user");}
     }
+    #[test]fn shared_adapter_contract_matches_compiled_registry(){
+        let contract:serde_json::Value=serde_json::from_str(include_str!("../../src/lib/startupAdapterContract.json")).unwrap();
+        assert_eq!(contract["version"].as_u64(),Some(CONTRACT_VERSION as u64));
+        assert_eq!(contract["maxRows"].as_u64(),Some(MAX_ROWS as u64));
+        let entries=contract["adapters"].as_object().unwrap();
+        assert_eq!(entries.len(),ADAPTERS.len());
+        for a in ADAPTERS{
+            let descriptor=&entries[a.id];
+            assert_eq!(descriptor["platform"].as_str(),Some(a.platform));
+            assert_eq!(descriptor["toggle"].as_bool(),Some(a.toggle.is_some()));
+            assert_eq!(descriptor["review"].as_bool(),Some(a.review.is_some()));
+            assert_eq!(descriptor["runtime"].as_bool(),Some(a.runtime.is_some()));
+            assert_eq!(descriptor["diagnostic"].as_bool(),Some(a.diagnostic));
+            assert_eq!(descriptor["associationPrefix"].as_str(),a.association_prefix);
+            let transitions=descriptor["scopeTransitions"].as_array().unwrap();
+            assert_eq!(transitions.len(),if a.id=="xdg"{2}else{0});
+        }
+    }
     #[test]fn managed_login_namespace_never_uses_generic_native_mutation(){
         let a=ADAPTERS.iter().find(|a|a.id=="xdg").unwrap();
         assert!(require_native_mutation(a,&format!("Updainium-{}.desktop","a".repeat(24))).is_err());

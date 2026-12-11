@@ -1,4 +1,10 @@
-export const startupContractVersion=1;
+import contract from "./startupAdapterContract.json" with {type:"json"};
+export const startupContractVersion=contract.version;
+type ScopeTransition={kind:string;trigger:string;fromScope:string;fromConfigured:string;toScope:string;toConfigured:string};
+type AdapterCapability={platform:string;toggle:boolean;review:boolean;runtime:boolean;diagnostic:boolean;associationPrefix:string|null;scopeTransitions:readonly ScopeTransition[]};
+export function startupCapability(adapter:string):AdapterCapability|undefined{
+ return Object.hasOwn(contract.adapters,adapter)?contract.adapters[adapter as keyof typeof contract.adapters]:undefined;
+}
 export type StartupEntry={adapter:string;id:string;name:string;scope:string;kind:string;trigger:string;configured:string;runtime:string;target?:string|null;revision?:string|null;canToggle:boolean;canReview?:boolean;runtimeActions?:string[];limitation?:string|null;trackedSourceId?:string|null;trackedSourceName?:string|null};
 export type StartupAdapter={adapter:string;entries:StartupEntry[];complete:boolean;error?:string|null};
 export type StartupInventory={contractVersion:number;adapters:StartupAdapter[];cancelled:boolean};
@@ -15,10 +21,10 @@ function validEntry(row:StartupEntry):boolean{
   (row.runtimeActions===undefined||Array.isArray(row.runtimeActions)&&row.runtimeActions.every(v=>typeof v==="string"))&&
   (row.target==null||typeof row.target==="string")&&(row.trackedSourceId==null||typeof row.trackedSourceId==="string")&&(row.trackedSourceName==null||typeof row.trackedSourceName==="string");
 }
-const runtimeActionsFor=(row:StartupEntry):string[]=>row.adapter==="systemd-user"&&row.scope==="user"&&row.kind==="service"?
+const runtimeActionsFor=(row:StartupEntry):string[]=>startupCapability(row.adapter)?.runtime===true&&row.scope==="user"&&row.kind==="service"?
  [...new Set((row.runtimeActions??[]).filter(v=>row.runtime==="active"?v==="stop"||v==="restart":(row.runtime==="inactive"||row.runtime==="failed")&&v==="start"))]:[];
 export function startupAdapterComplete(inventory:StartupInventory,adapter:StartupAdapter):boolean{
- return inventory.contractVersion===startupContractVersion&&inventory.cancelled===false&&adapter.complete===true&&inventory.adapters.filter(item=>item.adapter===adapter.adapter).length===1&&adapter.entries.length<=4096&&adapter.entries.every(row=>validEntry(row)&&row.adapter===adapter.adapter)&&new Set(adapter.entries.map(entryKey)).size===adapter.entries.length;
+ return inventory.contractVersion===startupContractVersion&&inventory.cancelled===false&&adapter.complete===true&&!!startupCapability(adapter.adapter)&&inventory.adapters.filter(item=>item.adapter===adapter.adapter).length===1&&adapter.entries.length<=contract.maxRows&&adapter.entries.every(row=>validEntry(row)&&row.adapter===adapter.adapter)&&new Set(adapter.entries.map(entryKey)).size===adapter.entries.length;
 }
 export function startupSourceFilter(raw:string|null):string{
  return raw&&raw.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(raw)&&!["constructor","prototype","toString","toLocaleString","valueOf","hasOwnProperty","isPrototypeOf","propertyIsEnumerable"].includes(raw)?raw:"";
@@ -39,9 +45,10 @@ export function startupRows(inventory:StartupInventory|null,section:"all"|"appli
  const rows:StartupEntry[]=[];
  for(const adapter of inventory.adapters){
   const reviewable=startupAdapterComplete(inventory,adapter);
-  for(const row of adapter.entries.slice(0,4096)){
+  const capabilities=startupCapability(adapter.adapter);
+  for(const row of adapter.entries.slice(0,contract.maxRows)){
    if(!validEntry(row)||row.adapter!==adapter.adapter||counts.get(entryKey(row))!==1)continue;
-   rows.push({...row,canToggle:row.canToggle&&reviewable,canReview:row.canReview===true&&reviewable,runtimeActions:reviewable?runtimeActionsFor(row):[]});
+   rows.push({...row,canToggle:row.canToggle&&reviewable&&capabilities?.toggle===true,canReview:row.canReview===true&&reviewable&&capabilities?.review===true,runtimeActions:reviewable?runtimeActionsFor(row):[]});
   }
  }
  return rows.filter(e=>(section==="all"||(section==="service"?e.kind!=="application":e.kind==="application"))&&
@@ -50,13 +57,12 @@ export function startupRows(inventory:StartupInventory|null,section:"all"|"appli
   (!filters.sourceId||e.trackedSourceId===filters.sourceId)&&
   [e.name,e.id,e.adapter,e.scope,e.configured,e.runtime,e.trigger,e.target??"",e.trackedSourceId??"",e.trackedSourceName??""].some(v=>v.toLocaleLowerCase().includes(needle)));
 }
-/** XDG override creation/removal deliberately changes the effective scope.
- * All other responses retain their exact adapter, ID, kind and scope. */
+/** Only a scope transition declared in the compiled adapter contract may
+ * change the effective scope of an explicitly reviewed toggle. */
 export function replaceStartupEntry(inventory:StartupInventory,reviewed:StartupEntry,updated:StartupEntry,toggled=false):StartupInventory{
- const xdgOverride=toggled&&reviewed.adapter==="xdg"&&reviewed.kind==="application"&&reviewed.trigger==="login"&&updated.trigger==="login"&&
-  (reviewed.scope==="system"&&reviewed.configured==="enabled"&&updated.scope==="user"&&updated.configured==="disabled"||
-   reviewed.scope==="user"&&reviewed.configured==="disabled"&&updated.scope==="system"&&updated.configured==="enabled");
- if(!validEntry(updated)||updated.adapter!==reviewed.adapter||updated.id!==reviewed.id||updated.kind!==reviewed.kind||updated.scope!==reviewed.scope&&!xdgOverride||(toggled&&updated.trigger!==reviewed.trigger))throw Error("Startup entry identity changed; scan again.");
+ const scopeTransition=toggled&&startupCapability(reviewed.adapter)?.scopeTransitions.some(rule=>reviewed.kind===rule.kind&&reviewed.trigger===rule.trigger&&updated.trigger===rule.trigger&&
+  reviewed.scope===rule.fromScope&&reviewed.configured===rule.fromConfigured&&updated.scope===rule.toScope&&updated.configured===rule.toConfigured);
+ if(!validEntry(updated)||updated.adapter!==reviewed.adapter||updated.id!==reviewed.id||updated.kind!==reviewed.kind||updated.scope!==reviewed.scope&&!scopeTransition||(toggled&&updated.trigger!==reviewed.trigger))throw Error("Startup entry identity changed; scan again.");
  const matchingAdapters=inventory.adapters.filter(a=>a.adapter===reviewed.adapter);
  const matches=matchingAdapters.flatMap(a=>a.entries.filter(row=>row.adapter===reviewed.adapter&&row.id===reviewed.id));
  if(matchingAdapters.length!==1||!startupAdapterComplete(inventory,matchingAdapters[0]))throw Error("Startup adapter evidence is ambiguous; scan again.");
@@ -65,6 +71,6 @@ export function replaceStartupEntry(inventory:StartupInventory,reviewed:StartupE
  // The adapter response is a new observation, not evidence that an old catalog association still holds.
  return {...inventory,adapters:inventory.adapters.map(a=>a.adapter===reviewed.adapter?{...a,entries:a.entries.map(row=>row.id===reviewed.id?updated:row)}:a)};
 }
-export function canToggleStartup(row:StartupEntry):boolean{return row.canToggle&&!!row.revision&&/^[a-f0-9]{64}$/i.test(row.revision)&&["enabled","disabled"].includes(row.configured);}
+export function canToggleStartup(row:StartupEntry):boolean{return startupCapability(row.adapter)?.toggle===true&&row.canToggle===true&&!!row.revision&&/^[a-f0-9]{64}$/i.test(row.revision)&&["enabled","disabled"].includes(row.configured);}
 
 export function canControlStartupRuntime(row:StartupEntry,action:string):boolean{return !!row.revision&&/^[a-f0-9]{64}$/i.test(row.revision)&&runtimeActionsFor(row).includes(action);}

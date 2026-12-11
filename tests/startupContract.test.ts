@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {startupRows,startupAdapterComplete,canToggleStartup,startupFilterOptions,startupSourceFilter,startupSourceUrl,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
+import {startupRows,startupAdapterComplete,startupCapability,canToggleStartup,startupFilterOptions,startupSourceFilter,startupSourceUrl,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
 const base:StartupEntry={id:"app",adapter:"xdg",name:"App",scope:"user",kind:"application",trigger:"login",configured:"enabled",runtime:"unknown",canToggle:true,revision:"a".repeat(64)};
 test("startup rows keep scope and source and gate partial inventories",()=>{const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",entries:[base],complete:true},{adapter:"other",entries:[{...base,adapter:"other",scope:"system",kind:"service"}],complete:false}]};assert.equal(startupRows(inv,"all","").length,2);assert.equal(startupRows(inv,"service","system")[0].canToggle,false);assert.equal(canToggleStartup(startupRows(inv,"application","user")[0]),true);assert.equal(canToggleStartup(startupRows({...inv,cancelled:true},"application","")[0]),false);assert.equal(startupRows({...inv,contractVersion:2},"all","").length,0);});
 
@@ -60,4 +60,17 @@ test("ambiguous rows are excluded even when their claimed adapter differs",()=>{
  assert.equal(canToggleStartup(startupRows(inv,"all","")[0]),false);
  const valid={...inv,adapters:[{...inv.adapters[0],entries:[base]}]};
  assert.throws(()=>replaceStartupEntry(valid,base,{...base,trigger:"boot",configured:"disabled"},true));
+});
+
+test("compiled adapter capability table prevents invented writable sources",()=>{
+ assert.equal(startupCapability("constructor"),undefined);
+ assert.equal(startupCapability("windows-services")?.toggle,false);
+ assert.equal(startupCapability("systemd-user")?.runtime,true);
+ for(const adapter of ["windows-services","invented-adapter","windows-registry"]){
+   const row={...base,adapter,canReview:true};
+   const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter,complete:true,entries:[row]}]};
+   const [display]=startupRows(inv,"all","");
+   assert.equal(canToggleStartup(display),false);
+   assert.equal(display.canReview,false);
+ }
 });
