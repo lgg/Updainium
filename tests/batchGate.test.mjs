@@ -26,3 +26,24 @@ test("a paused queue observes legacy external cancellation without a resume requ
  aborted=true;
  assert.equal(await pending,"cancel");assert.equal(gate.isCancelled,true);
 });
+
+test("claim records ownership before an awaiting caller can skip or pause the item",async()=>{
+ const gate=new BatchGate();let claimed=false;
+ const pending=gate.claim("app",()=>true,()=>{claimed=true;});
+ assert.equal(claimed,true);
+ gate.pause();
+ assert.equal(await pending,"proceed");
+ assert.equal(gate.isPaused,true);
+});
+test("claim rechecks synchronous pause, skip and cancellation from eligibility observers",async()=>{
+ const gate=new BatchGate();let calls=0,claimed=0;
+ const pending=gate.claim("app",()=>{
+   if(++calls===1){gate.pause();queueMicrotask(()=>gate.resume());}
+   return true;
+ },()=>claimed++);
+ assert.equal(claimed,0);assert.equal(await pending,"proceed");assert.equal(claimed,1);
+ const skip=new BatchGate();assert.equal(await skip.claim("app",()=>{skip.skip("app");return true;},()=>assert.fail()),"skip");
+ const cancel=new BatchGate();assert.equal(await cancel.claim("app",()=>{cancel.cancel();return true;},()=>assert.fail()),"cancel");
+ assert.equal(await new BatchGate().claim("app",()=>false,()=>assert.fail()),"ineligible");
+ assert.equal(await new BatchGate().claim("app",()=>true,()=>assert.fail(),()=>{throw Error("unknown");}),"cancel");
+});
