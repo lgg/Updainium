@@ -20,18 +20,19 @@
   const candidateFor=(source:InventoryAdapter,row:Row):InventoryCandidate=>candidate({adapter:source,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build!=null?{build:row.build}:{}),...(source==="xbox-gdk"?{evidence:"gdk-association"}:source==="minecraft-java"?{evidence:"minecraft-client-cache"}:{})});
   const toCandidate=(row:Row):InventoryCandidate=>candidateFor(result!.adapter,row);
   function toggle(row:Row){const key=candidateKey(toCandidate(row)),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
-  async function importSelected(){if(!onImport||!result||result.cancelled||!observedAt||busy||!selected.size)return;busy=true;error="";try{await onImport(result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row))),observedAt);selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
+  async function importSelected(){if(!onImport||!result||result.cancelled||!observedAt||busy||!selected.size)return;busy=true;error="";try{const reviewed=result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row)));if(reviewed.length!==selected.size||reviewed.length>100)throw Error(t("operations.notCompleted"));await onImport(reviewed,observedAt);selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
   const filtered=$derived(result?.rows.filter(row=>[row.name,row.productId,row.path].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))??[]);
   async function inspect(){
     if(busy||!available.some(([id])=>id===adapter))return;
     const selectedAdapter=adapter,includeLibraryFolders=adapter==="steam"&&includeLibraries;
     const id=crypto.randomUUID();
-    busy=true;error="";result=null;query="";page=1;selected=new Set();observedAt=0;
+    busy=true;error="";
     try{
       const picked=await open({directory:true,multiple:true,title:t("storeInventory.choose",{directory:adapters[selectedAdapter].directory})});
       const roots=Array.isArray(picked)?picked:typeof picked==="string"?[picked]:[];
       if(!roots.length||disposed)return;
       if(roots.length>16)throw Error(t("storeInventory.rootLimit"));
+      result=null;query="";page=1;selected=new Set();observedAt=0;
       request=id;
       const started=Date.now();
       const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id,includeLibraryFolders});
@@ -60,8 +61,8 @@
 <section class="inventory">
   <p>{t("storeInventory.hint")}</p>
   <div class="controls">
-    <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();}}>{#each available as [id,descriptor]}<option value={id}>{descriptor.label}</option>{/each}</select></label>
-    {#if adapter==="steam"}<label class="selection"><input type="checkbox" bind:checked={includeLibraries} disabled={busy}/>{t("storeInventory.followSteamLibraries")}</label>{/if}
+    <label>{t("storeInventory.launcher")}<select bind:value={adapter} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();observedAt=0;page=1;}}>{#each available as [id,descriptor]}<option value={id}>{descriptor.label}</option>{/each}</select></label>
+    {#if adapter==="steam"}<label class="selection"><input type="checkbox" bind:checked={includeLibraries} disabled={busy} onchange={()=>{result=null;error="";selected=new Set();observedAt=0;page=1;}}/>{t("storeInventory.followSteamLibraries")}</label>{/if}
     <button type="button" disabled={busy||!available.some(([id])=>id===adapter)} onclick={inspect}>{t(request?"storeInventory.scanning":"storeInventory.scan")}</button>
     {#if request}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}
   </div>
@@ -83,6 +84,7 @@
   label{display:grid;gap:5px;font-size:13px;color:var(--muted)}
   select,input,button{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
   button:disabled{opacity:.5}
+  button,input,select{min-width:0;max-width:100%}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .selection{display:flex;align-items:center;gap:6px}
   .pagination{align-items:center}
   article{display:grid;gap:4px;padding:10px 0;border-top:1px solid var(--border)}

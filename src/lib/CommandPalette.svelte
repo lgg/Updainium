@@ -13,7 +13,7 @@
   const commands = $derived(findCommands(query));
 
   function openPalette(): void {
-    if(document.querySelector("dialog[open], [role=dialog][aria-modal=true]"))return;
+    if(document.querySelector("dialog[open], .mdc-dialog--open")||Array.from(document.querySelectorAll<HTMLElement>("[role=dialog][aria-modal=true]")).some(node=>node.getClientRects().length>0&&getComputedStyle(node).visibility!=="hidden"&&node.getAttribute("aria-hidden")!=="true"))return;
     previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     query = "";
     selected = 0;

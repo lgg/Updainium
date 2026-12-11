@@ -11,13 +11,14 @@
   function reset(){checked=false;account="";token="";error="";}
   async function run(action:"status"|"save"|"clear"){
     if(busy)return;busy=true;error="";
+    if(action==="status"){checked=false;account="";}
     try{
       const args={provider,providerOrigin:origin.trim()};
       if(action==="status"){const value=await invoke<{account:string}|null>("private_provider_status",args);account=value?.account??"";checked=true;}
       else if(action==="save"){
         const value=await invoke<{account:string}>("private_provider_save",{...args,accessToken:token.trim()});account=value.account;token="";checked=true;
       }else{await invoke("private_provider_clear",args);account="";checked=true;}
-    }catch(cause){error=String(cause);}
+    }catch(cause){checked=false;account="";token="";error=String(cause);}
     finally{busy=false;}
   }
 </script>
@@ -38,5 +39,5 @@
   {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
 </div>
 <style>
-  .provider-settings,form,label{display:grid;gap:8px}input,select,button{color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit}button{justify-self:start}button:disabled{opacity:.55}
+  .provider-settings,form,label{display:grid;gap:8px}input,select,button{color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit}button{justify-self:start}button:disabled{opacity:.55}button,input,select{min-width:0;max-width:100%}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>

@@ -8,17 +8,25 @@
   type Review={manifestPath:string;registration:Registration};
   let rows=$state<Entry[]>([]),review=$state<Review|null>(null),busy=$state(false),querying=$state(false),error=$state(""),selected=$state(""),term=$state(""),result=$state<NativeQueryResult|null>(null);
   let page=$state(1),disposed=false;
+  let discarded=$state(false),cancelPending=$state(false),generation=0;
   async function load(){rows=await invoke<Entry[]>("package_adapter_list");if(selected&&!rows.some(row=>row.id===selected)){selected="";result=null;}}
   async function run(action:()=>Promise<void>){if(busy)return;busy=true;error="";try{await action();}catch(cause){if(!disposed)error=String(cause);}finally{if(!disposed)busy=false;}}
-  onMount(()=>{void run(load);return()=>{disposed=true;if(querying)void invoke("package_adapter_cancel").catch(()=>{});};});
+  onMount(()=>{void run(load);return()=>{disposed=true;if(querying)void invoke("package_adapter_cancel").catch(cause=>console.error("Could not cancel disposed adapter query",cause));};});
   const current=$derived(rows.find(row=>row.id===selected)?.registration);
   async function choose(){await run(async()=>{review=await invoke<Review|null>("package_adapter_preview");});}
   async function approve(){const value=review;if(!value)return;await run(async()=>{if(await invoke<boolean>("package_adapter_register",{manifestPath:value.manifestPath,fingerprint:value.registration.fingerprint})){review=null;await load();}});}
   async function enable(row:Entry,enabled:boolean){await run(async()=>{await invoke("package_adapter_enable",{id:row.id,enabled});if(selected===row.id)result=null;await load();});}
   async function remove(row:Entry){await run(async()=>{await invoke("package_adapter_remove",{id:row.id});await load();});}
+  async function cancelQuery(){
+    if(!querying||cancelPending)return;
+    const request=generation;discarded=true;cancelPending=true;error="";
+    try{await invoke("package_adapter_cancel");}
+    catch(cause){if(!disposed&&querying&&generation===request)error=String(cause);}
+    finally{if(!disposed&&generation===request)cancelPending=false;}
+  }
   async function query(kind:"version"|"installed"|"updates"|"search"){
     const id=selected;if(!current?.enabled||!id||busy)return;
-    await run(async()=>{querying=true;result=null;page=1;try{const data=await invoke<NativeQueryResult>("package_adapter_query",{id,request:kind==="search"?{kind,query:term.trim()}:{kind}});if(!disposed&&selected===id)result=data;}finally{querying=false;}});
+    await run(async()=>{generation++;querying=true;discarded=false;cancelPending=false;result=null;page=1;try{const data=await invoke<NativeQueryResult>("package_adapter_query",{id,request:kind==="search"?{kind,query:term.trim()}:{kind}});if(!disposed&&selected===id&&!discarded)result=data;}catch(cause){if(!discarded)throw cause;}finally{querying=false;cancelPending=false;}});
   }
 </script>
 <div class="adapter-panel">
@@ -42,7 +50,7 @@
     </div>
   {/each}
   {#if rows.some(row=>row.registration?.enabled)}
-    <label>{t("externalAdapters.select")}<select disabled={busy} value={selected} onchange={event=>{selected=event.currentTarget.value;result=null;page=1;}}><option value="">—</option>{#each rows.filter(row=>row.registration?.enabled) as row}<option value={row.id}>{row.registration?.manifest.name}</option>{/each}</select></label>
+    <label>{t("externalAdapters.select")}<select disabled={busy} value={selected} onchange={event=>{selected=event.currentTarget.value;result=null;page=1;discarded=false;}}><option value="">—</option>{#each rows.filter(row=>row.registration?.enabled) as row}<option value={row.id}>{row.registration?.manifest.name}</option>{/each}</select></label>
   {/if}
   {#if current?.enabled}
     <div class="actions">
@@ -52,7 +60,8 @@
     </div>
     {#if current.manifest.search}<form class="actions" onsubmit={event=>{event.preventDefault();void query("search");}}><input aria-label={t("externalAdapters.search")} bind:value={term} maxlength="128" disabled={busy}/><button type="submit" disabled={busy||!term.trim()}>{t("externalAdapters.search")}</button></form>{/if}
   {/if}
-  {#if querying}<button type="button" onclick={()=>invoke("package_adapter_cancel").catch(()=>{})}>{t("nativeManagers.cancelQuery")}</button>{/if}
+  {#if querying}<button type="button" disabled={cancelPending} onclick={cancelQuery}>{t("nativeManagers.cancelQuery")}</button>{/if}
+  {#if discarded}<p role="status">{t(querying?"nativeManagers.discardingQuery":"nativeManagers.queryDiscarded")}</p>{/if}
   {#if error}<p role="alert" class="error">{error}</p>{/if}
   {#if result}
     {#if result.truncated}<p role="status">{t("nativeManagers.truncated")}</p>{/if}

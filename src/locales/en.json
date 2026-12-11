@@ -1199,7 +1199,9 @@
     "aurReview": "Review AUR command",
     "aurReviewWarning": "Review the PKGBUILD, changes and dependencies yourself before running this command in a terminal. Updainium does not run it or confirm its installation.",
     "reportedVersion": "Reported version (unconfirmed)",
-    "installedConfirmed": "Installed"
+    "installedConfirmed": "Installed",
+    "discardingQuery": "Cancellation requested. Results will be discarded; wait for the current query to finish.",
+    "queryDiscarded": "Query results discarded."
   },
   "gistSync": {
     "title": "Automatic Gist backup",

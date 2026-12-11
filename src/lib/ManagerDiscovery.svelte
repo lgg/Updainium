@@ -53,32 +53,40 @@
   let error=$state("");
   let kind=$state("");
   let requestId=$state<string|null>(null);
-  function cancel(){const id=requestId;if(!id)return;requestId=null;busy=false;void invoke("cancel_package_query",{requestId:id}).catch(()=>{});}
-  onDestroy(cancel);
+  let discarded=$state(false),cancelPending=$state(false),disposed=false;
+  async function cancel(){
+    const id=requestId;if(!id||cancelPending)return;
+    discarded=true;cancelPending=true;error="";
+    try{await invoke("cancel_package_query",{requestId:id});}
+    catch(cause){if(!disposed&&requestId===id)error=String(cause);}
+    finally{if(!disposed&&requestId===id)cancelPending=false;}
+  }
+  onDestroy(()=>{disposed=true;const id=requestId;requestId=null;if(id)void invoke("cancel_package_query",{requestId:id}).catch(cause=>console.error("Could not cancel disposed package query",cause));});
   const manager=$derived(managers.find(row=>row.id===selected));
   async function discover(){
-    if(busy)return;busy=true;error="";result=null;selectedKeys=[];resultPage=1;
+    if(busy)return;busy=true;error="";discarded=false;result=null;selectedKeys=[];resultPage=1;
     try{managers=await invoke<Manager[]>("discover_package_managers");loaded=true;if(!managers.some(row=>row.id===selected&&row.executableFound&&managerEnabled(enabled,row.id)))selected="";}
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   async function run(next:"version"|"installed"|"updates"|"search"){
     if(busy||!manager?.capabilities.includes(next)||!managerEnabled(enabled,selected))return;
-    busy=true;error="";result=null;selectedKeys=[];resultPage=1;kind=next;
+    busy=true;error="";discarded=false;cancelPending=false;result=null;selectedKeys=[];resultPage=1;kind=next;
     const id=crypto.randomUUID(),requestedManager=selected,started=Date.now();requestId=id;observedAt=0;
-    try{const response=await invoke<Result>("query_package_manager",{manager:requestedManager,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(requestId===id){if(response.manager!==requestedManager||!managerEnabled(enabled,requestedManager))throw Error("Package inventory no longer matches the selected manager.");result=response;observedAt=started;}}
-    catch(cause){if(requestId===id)error=String(cause);}finally{if(requestId===id){requestId=null;busy=false;}}
+    try{const response=await invoke<Result>("query_package_manager",{manager:requestedManager,request:next==="search"?{kind:next,query:query.trim()}:{kind:next},requestId:id});if(!disposed&&requestId===id&&!discarded){if(response.manager!==requestedManager||!managerEnabled(enabled,requestedManager))throw Error("Package inventory no longer matches the selected manager.");result=response;observedAt=started;}}
+    catch(cause){if(!disposed&&requestId===id&&!discarded)error=String(cause);}finally{if(!disposed&&requestId===id){requestId=null;cancelPending=false;busy=false;}}
   }
 </script>
 <div class="native-manager">
   <p>{t("nativeManagers.description")}</p>
   <button type="button" disabled={busy} onclick={discover}>{t("nativeManagers.discover")}</button>
   {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
-  {#if requestId}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}
+  {#if requestId}<button type="button" disabled={cancelPending} onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}
+  {#if discarded}<p role="status">{t(requestId?"nativeManagers.discardingQuery":"nativeManagers.queryDiscarded")}</p>{/if}
   {#if loaded}
     {#if configure}<p>{t("nativeManagers.enableHint")}</p>{#each managers.filter(row=>row.platformSupported) as row}<label class="manager-toggle"><input type="checkbox" checked={managerEnabled(enabled,row.id)} disabled={busy||(!row.executableFound&&!managerEnabled(enabled,row.id))} onchange={event=>toggle(row.id,event.currentTarget.checked)}/>{row.id} — {row.executableFound?t("nativeManagers.found"):t("nativeManagers.missing")}</label>{/each}{/if}
     {#if !enabled.length}<p>{t("nativeManagers.enableHint")}</p>{/if}
     <label>{t("nativeManagers.manager")}
-      <select bind:value={selected} disabled={busy} onchange={()=>{result=null;selectedKeys=[];error="";}}>
+      <select bind:value={selected} disabled={busy} onchange={()=>{result=null;selectedKeys=[];error="";discarded=false;}}>
         <option value="">{t("nativeManagers.choose")}</option>
         {#each managers.filter(row=>row.platformSupported&&managerEnabled(enabled,row.id)&&(!single||nativeMigrationBinding(row.id)!==null)) as row}
           <option value={row.id} disabled={!row.executableFound}>{row.id} — {row.executableFound ? t("nativeManagers.found") : t("nativeManagers.missing")}</option>
@@ -122,5 +130,5 @@
 <style>
   .native-manager{display:grid;gap:12px}.controls,form{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
   .manager-toggle{display:flex;align-items:center;gap:8px}label{display:grid;gap:4px}select,input,button{font:inherit;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
-  button:disabled{opacity:.55}.rows{display:grid;gap:0}.package{display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere;padding:6px;border-bottom:1px solid var(--border)}.package span{color:var(--muted)}
+  button:disabled{opacity:.55}button,input,select{min-width:0;max-width:100%}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.rows{display:grid;gap:0}.package{display:flex;gap:8px;justify-content:space-between;overflow-wrap:anywhere;padding:6px;border-bottom:1px solid var(--border)}.package span{color:var(--muted)}
 </style>
