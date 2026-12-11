@@ -19,23 +19,6 @@ fn fields(value:&Value,allowed:&[&str])->Result<(),String>{
 }
 fn strings(value:&Value)->bool{value.as_array().is_some_and(|items|items.iter().all(Value::is_string))}
 fn string_map(value:&Value)->bool{value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|crate::external::valid_id(id)&&strings(labels)))}
-fn package_component(value:&str)->String{
-    // Match encodeURIComponent for the ASCII native identity grammar.
-    let mut result=String::new();
-    for b in value.bytes(){
-        if b.is_ascii_alphanumeric()||b"._-~".contains(&b){result.push(b as char);}
-        else{use std::fmt::Write;let _=write!(result,"%{b:02X}");}
-    }
-    result
-}
-fn native_backup_binding(row:&Value,identity:&Value,url:&str)->bool{
-    if !crate::package_managers::valid_package_identity(identity){return false;}
-    let (Some(manager),Some(id),Some(source),Some(scope))=(identity["manager"].as_str(),identity["id"].as_str(),identity["source"].as_str(),identity["scope"].as_str())else{return false;};
-    let mut expected=format!("pkg://{manager}/{}?source={}&scope={}",package_component(id),package_component(source),package_component(scope));
-    if let Some(variant)=identity["variant"].as_str(){expected.push_str("&variant=");expected.push_str(&package_component(variant));}
-    url==expected&&row["repo"].as_str()==Some(format!("{manager}/{id}").as_str())&&
-        ["privateProvider","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].iter().all(|key|row.get(*key).is_none())&&row["trackingOnly"]!=true
-}
 fn check_preferences(value:&Value)->Result<(),String>{
     fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks"])?;
     for key in ["favorites","pinned"]{if value.get(key).is_some_and(|v|!strings(v)){return Err("Invalid portable library IDs.".into());}}
@@ -101,7 +84,7 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
         let url=row["url"].as_str().ok_or("Invalid backup source URL.")?;
         if let Some(identity)=row.get("packageIdentity"){
             fields(identity,&["manager","id","source","scope","variant"])?;
-            if !native_backup_binding(row,identity,url){return Err("Invalid native backup identity.".into());}
+            if !crate::package_managers::valid_catalog_binding(row){return Err("Invalid native backup identity.".into());}
         }else{crate::external::repository_url(url)?;}
         for key in ["privateProvider","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","pinnedVersion","ignoredUntil"]{
             if row.get(key).is_some_and(|v|!v.is_string()){return Err("Invalid portable source field.".into());}

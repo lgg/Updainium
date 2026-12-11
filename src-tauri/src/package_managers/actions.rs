@@ -176,6 +176,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     let row=matched.next().ok_or("Native package is no longer tracked.")?;
     if matched.next().is_some(){return Err("Catalog ID is ambiguous.".into());}
     crate::tracked_authority::native(row)?;
+    if !super::valid_catalog_binding(row){return Err("Saved native package binding is inconsistent. Review the catalog again.".into());}
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|conflicting_slot(&identity,&other))){return Err("Conflicting native installation identities are tracked. Resolve the duplicate or competing source entries first.".into());}

@@ -163,6 +163,9 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
     for index in selected{
         let id=sources[index]["id"].as_str().unwrap_or_default().to_owned();
         let identity=sources[index]["packageIdentity"].clone();
+        if !crate::tracked_authority::valid_route_shape(&sources[index])||(!identity.is_null()&&!package_managers::valid_catalog_binding(&sources[index])){
+            partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"invalid-source-binding"));continue;
+        }
         if identity.is_null(){
             let key=direct_identity(&sources[index]);
             if key.is_some()&&sources.iter().enumerate().any(|(i,s)|i!=index&&s["packageIdentity"].is_null()&&direct_identity(s)==key){
@@ -253,6 +256,17 @@ mod tests{
         assert_eq!(native_state(&json!({"ignoreIndefinitely":true}),Some("1"),Some("2")),"unknown");
         assert_eq!(native_state(&row,Some("2:1.0-1"),None),"up-to-date");
         assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2")),"unknown");
+    }
+    #[test]fn malformed_routes_are_rejected_before_provider_or_manager_queries(){
+        let mut root=json!({"version":1,"sources":[
+            {"id":"a","url":"https://github.com/a/b","trackingOnly":true,"portableDirectory":"/apps"},
+            {"id":"b","url":"https://github.com/a/b","packageIdentity":{"manager":"winget","id":"Git.Git","source":"winget","scope":"user"}},
+            {"id":"c","url":"https://github.com/a/b","trackingOnly":"false"}
+        ]});
+        let (partial,changed,rows)=check_root(Path::new("."),&mut root,CheckScope::All).unwrap();
+        assert!(partial&&changed);
+        assert!(rows.iter().all(|row|row["reason"]=="invalid-source-binding"));
+        assert!(root["sources"].as_array().unwrap().iter().all(|row|row["releaseCheckSucceeded"]==false));
     }
     #[test]fn writer_lease_is_exclusive_and_released(){
         let path=std::env::temp_dir().join(format!("updainium-writer-{}-{}",std::process::id(),external_store::now_ms()));

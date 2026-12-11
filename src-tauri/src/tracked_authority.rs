@@ -1,7 +1,7 @@
 //! User classification is a restriction on the existing catalog route, not a grant.
 use serde_json::Value;
 use std::path::Path;
-pub(crate) fn allowed(row:&Value)->bool{
+pub(crate) fn valid_route_shape(row:&Value)->bool{
     if !row.is_object()||(!row["trackingOnly"].is_null()&&!row["trackingOnly"].is_boolean()){return false;}
     let native=!row["packageIdentity"].is_null();
     let portable=!row["portableDirectory"].is_null();
@@ -9,6 +9,13 @@ pub(crate) fn allowed(row:&Value)->bool{
     if (native&&!row["packageIdentity"].is_object())||
         (portable&&!row["portableDirectory"].as_str().is_some_and(|v|!v.trim().is_empty()))||
         (native&&portable)||(tracking&&(native||portable)){return false;}
+    true
+}
+pub(crate) fn allowed(row:&Value)->bool{
+    if !valid_route_shape(row){return false;}
+    let native=!row["packageIdentity"].is_null();
+    let portable=!row["portableDirectory"].is_null();
+    let tracking=row["trackingOnly"].as_bool()==Some(true);
     match row.get("updateAuthority"){
         None|Some(Value::Null)=>true,
         Some(Value::String(value)) if value=="manager"=>native&&!portable&&!tracking,

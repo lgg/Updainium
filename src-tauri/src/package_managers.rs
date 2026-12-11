@@ -57,6 +57,41 @@ pub(crate) fn cancel_disabled_queries(directory:&Path){
 pub const CONTRACT_VERSION: u32 = 1;
 
 pub(crate) fn is_manager_id(id:&str)->bool{adapters::contracts().contains_key(id)}
+fn package_component(value:&str)->String{
+    // Match encodeURIComponent for the ASCII native identity grammar.
+    let mut result=String::new();
+    for b in value.bytes(){
+        if b.is_ascii_alphanumeric()||b"._-~".contains(&b){result.push(b as char);}
+        else{use std::fmt::Write;let _=write!(result,"%{b:02X}");}
+    }
+    result
+}
+/// Exact persisted package identity, independent of lifecycle authorization.
+pub(crate) fn valid_catalog_binding(row:&serde_json::Value)->bool{
+    let identity=&row["packageIdentity"];
+    if !valid_package_identity(identity){return false;}
+    let (Some(manager),Some(id),Some(source),Some(scope))=(identity["manager"].as_str(),identity["id"].as_str(),identity["source"].as_str(),identity["scope"].as_str())else{return false;};
+    let mut expected=format!("pkg://{manager}/{}?source={}&scope={}",package_component(id),package_component(source),package_component(scope));
+    if let Some(variant)=identity["variant"].as_str(){expected.push_str("&variant=");expected.push_str(&package_component(variant));}
+    row["url"].as_str()==Some(expected.as_str())&&row["repo"].as_str()==Some(format!("{manager}/{id}").as_str())&&
+        ["privateProvider","appIdentifier","portableDirectory","portableExecutable","installerDirectory","launchArguments","launchEnvironment","downloadPath","sha256","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].iter().all(|key|row[*key].is_null())&&
+        ["assetUrl","assetName"].iter().all(|key|row[*key].is_null()||row[*key].as_str()==Some(""))&&
+        matches!(row.get("trackingOnly"),None|Some(serde_json::Value::Null)|Some(serde_json::Value::Bool(false)))
+}
+#[cfg(test)]
+mod catalog_binding_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]fn exact_package_binding_is_required_for_native_checks_and_mutations(){
+        let row=json!({"repo":"flatpak/org.example.App","url":"pkg://flatpak/org.example.App?source=flathub&scope=user&variant=x86_64%2Fstable","packageIdentity":{"manager":"flatpak","id":"org.example.App","source":"flathub","scope":"user","variant":"x86_64/stable"}});
+        assert!(valid_catalog_binding(&row));
+        for (key,value) in [("url",json!("pkg://flatpak/org.example.App?source=other&scope=user&variant=x86_64%2Fstable")),("repo",json!("other/app")),("assetUrl",json!("https://example.com/app")),("trackingOnly",json!(true)),("portableDirectory",json!("/apps")),("privateProvider",json!("github"))]{
+            let mut bad=row.clone();bad[key]=value;assert!(!valid_catalog_binding(&bad),"{key}");
+        }
+        let mut delegated=row.clone();delegated["updateAuthority"]=json!("vendor");assert!(valid_catalog_binding(&delegated));assert!(crate::tracked_authority::native(&delegated).is_err());
+    }
+}
+
 pub(crate) fn valid_package_identity(value:&serde_json::Value)->bool{
     if value.get("variant").is_some_and(|variant|!variant.is_string()){return false;}
     serde_json::from_value::<actions::Identity>(value.clone()).is_ok_and(|id|adapters::valid_identity(&id))

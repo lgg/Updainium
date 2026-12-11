@@ -295,6 +295,11 @@ fn status(app:&tauri::AppHandle)->Status{
     if let Err(error)=run{result.detail=error;}
     result
 }
+fn revoke_registration(config:&Path,binding:&mut Binding,remove:impl FnOnce(&Binding)->Result<(),String>)->Result<(),String>{
+    binding.enabled=false;
+    write_binding(config,binding)?;
+    remove(binding)
+}
 static MUTATION:std::sync::Mutex<()>=std::sync::Mutex::new(());
 #[tauri::command]
 pub(crate) async fn os_scheduler_status(app:tauri::AppHandle)->Result<Status,String>{
@@ -305,9 +310,9 @@ pub(crate) async fn os_scheduler_set(app:tauri::AppHandle,enabled:bool)->Result<
     tauri::async_runtime::spawn_blocking(move||{
         let _guard=MUTATION.try_lock().map_err(|_|"Scheduler registration is busy.")?;
         let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-        native::available()?;
         let previous=load(&config)?;
         if enabled{
+            native::available()?;
             let mut binding=fresh(&app)?;
             if let Some(old)=previous.as_ref(){
                 if !same_binding(old,&binding){return Err("Remove the old scheduler registration before enabling this installation.".into());}
@@ -319,8 +324,7 @@ pub(crate) async fn os_scheduler_set(app:tauri::AppHandle,enabled:bool)->Result<
             binding.enabled=true;write_binding(&config,&binding)?;
         }else if let Some(mut binding)=previous{
             if binding.backend!=backend()||fs::canonicalize(&config).ok().as_ref()!=Some(&binding.config){return Err("Scheduler binding does not identify this installation.".into());}
-            binding.enabled=false;write_binding(&config,&binding)?;
-            native::disable(&binding)?;
+            revoke_registration(&config,&mut binding,|binding|{native::available()?;native::disable(binding)})?;
             fs::remove_file(config.join(FILE)).map_err(|_|"Scheduler removed, but local journal cleanup failed.")?;
         }
         Ok(status(&app))
@@ -328,6 +332,19 @@ pub(crate) async fn os_scheduler_set(app:tauri::AppHandle,enabled:bool)->Result<
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn disable_revokes_durable_permission_even_when_native_removal_fails(){
+        let dir=std::env::temp_dir().join(format!("updainium-scheduler-revoke-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let dir=fs::canonicalize(dir).unwrap();
+        let mut binding=Binding{schema:1,enabled:true,backend:backend().into(),executable:dir.join("cli"),cache:dir.clone(),config:dir.clone()};
+        write_binding(&dir,&binding).unwrap();
+        let result=revoke_registration(&dir,&mut binding,|_|{
+            assert!(!load(&dir).unwrap().unwrap().enabled);
+            Err("Native scheduler unavailable".into())
+        });
+        assert!(result.is_err());assert!(!load(&dir).unwrap().unwrap().enabled);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]fn stable_id_depends_on_catalog_not_app_names(){
         let mut b=Binding{schema:1,enabled:false,backend:"systemd-user".into(),executable:PathBuf::from("/app/updainium-cli"),cache:PathBuf::from("/cache"),config:PathBuf::from("/config")};
         let id=key(&b);b.executable=PathBuf::from("/app-new/updainium-cli");assert_eq!(key(&b),id);
