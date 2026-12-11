@@ -41,8 +41,8 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $old; $OutputEncoding = $oldEncoding }
     if ($shouldFail) {
-        Assert ($code -ne 0) "Expected $operation to fail"
-        if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure: $output" }
+        Assert ($code -ne 0) "Expected $operation to fail for $target"
+        if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure for $operation at $target (expected '$expectedError'): $output" }
         return
     }
     Assert ($code -eq 0) "Operation $operation failed: $output"
@@ -289,7 +289,22 @@ try {
     $destManifest=Get-Content -LiteralPath (Join-Path $newClean '.updainium-portable.json') -Raw|ConvertFrom-Json
     $stage=Join-Path $root ('.updainium-move-'+$destManifest.directoryKey)
     Remove-Item -LiteralPath (Join-Path $stage 'reclaim.done')
+    # A missing completion receipt must be recoverable from the unchanged,
+    # persisted one-tree plan; no JSON round-trip may change its revision.
+    $recovery=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
+    Assert ($recovery.recovering -and $recovery.revision -ceq $review.revision -and $recovery.files -eq 0) 'Completed deletion receipts did not recover'
+    $null=Run-Operation reclaim-commit '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath $review.revision
+    Assert (Test-Path -LiteralPath (Join-Path $stage 'reclaim.done')) 'Completion receipt not restored'
+    Remove-Item -LiteralPath (Join-Path $stage 'reclaim.done')
     $null=Run-Operation install $v2 'v2' $oldClean
+    # Even a harmless change to serialized bytes must invalidate the journal.
+    $pendingPath=Join-Path $stage 'reclaim.pending'
+    $pendingBytes=[IO.File]::ReadAllBytes($pendingPath)
+    try {
+        [IO.File]::AppendAllText($pendingPath,' ')
+        Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Original relocation plan changed' 1 '' $newClean $false $catalogPath $review.revision
+        Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Modified journal authorized deletion'
+    } finally {[IO.File]::WriteAllBytes($pendingPath,$pendingBytes)}
     Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'reappeared' 1 '' $newClean $false $catalogPath $review.revision
     Assert ((Run-Operation status '' '' $oldClean).version -eq 'v2') 'Stale recovery authorization deleted a new installation'
     Write-Output 'Portable integration checks passed.'
