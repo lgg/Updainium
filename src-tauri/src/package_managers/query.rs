@@ -105,6 +105,30 @@ pub(super) fn verify_winget_reference(executable:&Path,manager:&str,id:&str)->Re
     if partial||rows.len()!=1||rows[0].id!=id{return Err("The selected source did not confirm the exact package ID and casing.".into());}
     Ok(())
 }
+fn winget_slot_evidence(output:&str,source:&'static str,id:&str,expected:Option<&str>)->Result<(),String>{
+    let plan=Plan{executable:"winget.exe",args:vec![],output:Output::Winget,source:Some(source),scope:None};
+    let (rows,partial)=parse_winget(output,&plan)?;
+    let matches=match expected{
+        None=>output=="\0winget-no-applications"&&rows.is_empty(),
+        Some(version)=>rows.len()==1&&rows[0].id.eq_ignore_ascii_case(id)&&rows[0].version.as_deref()==Some(version),
+    };
+    if partial||!matches{return Err("WinGet global installation evidence is ambiguous or conflicts with the selected scope.".into());}
+    Ok(())
+}
+pub(super) fn verify_winget_slot(executable:&Path,manager:&str,id:&str,scope:&str,expected:Option<&str>)->Result<(),String>{
+    let source=match manager{"winget"=>"winget","msstore"=>"msstore",_=>return Err("Unsupported WinGet source.".into())};
+    let opposite=match scope{"user"=>"machine","machine"=>"user",_=>return Err("Unknown WinGet scope.".into())};
+    let deadline=Instant::now()+TIMEOUT;
+    let args:Vec<String>=["list","--id",id,"--exact","--disable-interactivity"].iter().map(|v|v.to_string()).collect();
+    let output=run(executable,&args,deadline,false,None)?;
+    winget_slot_evidence(&output,source,id,expected)?;
+    if expected.is_some(){
+        let mut args=args;args.extend(["--scope".into(),opposite.into()]);
+        let output=run(executable,&args,deadline,false,None)?;
+        winget_slot_evidence(&output,source,id,None)?;
+    }
+    Ok(())
+}
 fn exact_apt_metadata(output:&str,id:&str,version:&str)->Result<(),String>{
     let (name,_)=id.split_once(':').ok_or("APT identity requires architecture.")?;
     let rows=parse_apt_resolve(output,name)?;
@@ -467,6 +491,28 @@ pub(super) fn package(id: &str, version: Option<&str>, source: Option<&str>, sco
     Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None,repository:None})
 }
 
+fn macports_inventory(text:&str,plan:&Plan)->Result<Vec<Package>,String>{
+    use std::collections::BTreeMap;
+    let mut groups:BTreeMap<&str,Vec<(&str,bool)>>=BTreeMap::new();
+    let mut count=0usize;
+    for line in text.lines().map(str::trim).filter(|line|!line.is_empty()){
+        if matches!(line,"The following ports are currently installed:"|"No ports are installed."|"None of the specified ports are installed."){continue;}
+        let fields:Vec<_>=line.split_whitespace().collect();
+        if !(fields.len()==2||fields.len()==3&&fields[2]=="(active)"){return Err("Unexpected MacPorts inventory.".into());}
+        let version=fields[1].strip_prefix('@').filter(|v|strict_macports_version(v).is_some()).ok_or("Invalid MacPorts installed version.")?;
+        if package(fields[0],None,plan.source,plan.scope).is_none(){return Err("Invalid MacPorts package ID.".into());}
+        count+=1;if count>MAX_ROWS{return Err("MacPorts inventory exceeds the safety limit.".into());}
+        groups.entry(fields[0]).or_default().push((version,fields.len()==3));
+    }
+    let mut result=Vec::new();
+    for (id,versions) in groups{
+        let active:Vec<_>=versions.iter().filter(|(_,active)|*active).collect();
+        // Preserve inactive-only or ambiguous ports as unknown, never absent.
+        let version=if active.len()==1{Some(active[0].0)}else{None};
+        result.push(package(id,version,plan.source,plan.scope).ok_or("Invalid MacPorts package ID.")?);
+    }
+    Ok(result)
+}
 pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
     let mut result=Vec::new();
     for line in text.lines() {
@@ -602,6 +648,7 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
             let mut rows=match plan.output {
                 Output::RpmOrigin=>{if let Ok(rows)=rpm_repo_rows(&output,true){merge_rpm_origin(&mut packages,&rows);}continue;},
                 Output::RpmRepository=>rpm_repo_rows(&output,false)?,
+                Output::Macports=>macports_inventory(&output,&plan)?,
                 Output::Winget|Output::WingetUpdates=>{let (rows,partial)=parse_winget(&output,&plan)?;truncated|=partial;rows},
                 Output::Scoop=>{let (rows,partial)=parse_scoop(&output)?;truncated|=partial;rows},
                 Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
@@ -626,14 +673,13 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                 _=>parse(&output,&plan),
             };
             if matches!(plan.output,Output::AurUpdates|Output::BrewSearch|Output::MacportsSearch|Output::FlatpakSearch){truncated=true;}
-            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::Macports|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch|Output::ChocolateyUpdates){
+            if matches!(plan.output,Output::Flatpak|Output::Tabs|Output::Pipe|Output::Words|Output::AptInstalled|Output::RpmInventory|Output::ArrowUpdates|Output::Snap|Output::SnapUpdates|Output::SnapSearch|Output::AptUpdates|Output::AurUpdates|Output::FlatpakSearch|Output::BrewSearch|Output::MacportsSearch|Output::ChocolateyUpdates){
                 let non_data=|line:&str|line.trim().is_empty()||match plan.output {
                     Output::Flatpak=>line.starts_with("Ref\t")||line.starts_with("Reference\t"),
                     Output::Snap|Output::SnapUpdates|Output::SnapSearch=>line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet.",
                     Output::AptUpdates=>line.trim()=="Listing...",
                     Output::ChocolateyUpdates=>{let fields:Vec<_>=line.split('|').collect();matches!(fields.as_slice(),[id,current,new,pinned] if !id.is_empty()&&!current.is_empty()&&!new.is_empty()&&pinned.eq_ignore_ascii_case("true"))},
                     Output::AptInstalled=>{let fields:Vec<_>=line.split('\t').collect();matches!(fields.as_slice(),[_,_,state] if matches!(state.as_bytes(),[b'u'|b'i'|b'h'|b'r'|b'p', b'n'|b'c', b' ']))},
-                    Output::Macports=>line.starts_with("The following ports")||line.trim()=="None of the specified ports are installed.",
                     Output::ArrowUpdates=>line.starts_with("The following installed ports")||line.trim()=="No installed ports are outdated.",
                     _=>false,
                 };
@@ -660,6 +706,23 @@ mod tests {
     fn winget_table(russian:bool,id:&str,version:&str,source:&str)->String{
         let headings=if russian{["Имя","ИД","Версия","Источник"]}else{["Name","Id","Version","Source"]};
         format!("{:<24}{:<24}{:<16}{}\n{}\n{:<24}{:<24}{:<16}{}\n",headings[0],headings[1],headings[2],headings[3],"-".repeat(75),if russian{"Текстовый редактор"}else{"Text editor"},id,version,source)
+    }
+    #[test] fn winget_global_slot_never_confuses_absence_and_scope(){
+        let table=winget_table(false,"Vendor.App","1.2","winget");
+        assert!(winget_slot_evidence(&table,"winget","Vendor.App",Some("1.2")).is_ok());
+        assert!(winget_slot_evidence(&table,"winget","Vendor.App",None).is_err());
+        assert!(winget_slot_evidence(&table,"winget","Vendor.App",Some("2.0")).is_err());
+        assert!(winget_slot_evidence("\0winget-no-applications","winget","Vendor.App",None).is_ok());
+        assert!(winget_slot_evidence("unrecognized output","winget","Vendor.App",None).is_err());
+    }
+    #[test] fn macports_inventory_projects_active_version_without_losing_inactive_slots(){
+        let plan=Plan{executable:"port",args:vec![],output:Output::Macports,source:Some("macports"),scope:Some("prefix")};
+        let rows=macports_inventory("The following ports are currently installed:\n  curl @1.0_0\n  curl @2.0_0+ssl (active)\n  git @1.0_0\n  wget @1.0_0 (active)\n  wget @2.0_0 (active)",&plan).unwrap();
+        assert_eq!(rows.len(),3);
+        assert_eq!(rows[0].version.as_deref(),Some("2.0_0+ssl"));
+        assert_eq!(rows[1].id,"git");assert!(rows[1].version.is_none());
+        assert_eq!(rows[2].id,"wget");assert!(rows[2].version.is_none());
+        assert!(macports_inventory("curl garbage",&plan).is_err());
     }
     #[test] fn winget_localized_inventory_and_unknown_versions(){
         let plan=Plan{executable:"winget.exe",args:vec![],output:Output::Winget,source:Some("winget"),scope:Some("user")};

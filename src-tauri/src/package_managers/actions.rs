@@ -195,6 +195,9 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let installed_inventory=inventory(identity,false)?;
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
+    if matches!(identity.manager.as_str(),"winget"|"msstore"){
+        query::verify_winget_slot(&executable,&identity.manager,&identity.id,&identity.scope,before.as_deref())?;
+    }
     let selected_repository=request.options.as_ref().and_then(|v|v.rpm_repository.as_deref());
     if let Some(repo)=selected_repository{query::rpm_repository_observation(&installed_inventory,&identity.id,repo,false)?;}
     if request.kind==Kind::Update{
@@ -310,7 +313,8 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         _=>false,
     };
     let repository_matches=rpm_target_repository.as_deref().is_none_or(|repo|after_inventory.as_ref().is_ok_and(|result|query::rpm_repository_observation(result,&identity.id,repo,false).is_ok())&&after.is_some());
-    if exit.success()&&matches&&revision_matches&&repository_matches{
+    let slot_matches=!matches!(identity.manager.as_str(),"winget"|"msstore")||query::verify_winget_slot(&executable,&identity.manager,&identity.id,&identity.scope,after.as_deref()).is_ok();
+    if exit.success()&&matches&&revision_matches&&repository_matches&&slot_matches{
         if super::journal::clear(directory,&token).is_err(){
             return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
         }

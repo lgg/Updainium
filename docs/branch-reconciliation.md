@@ -16,11 +16,13 @@ At the start of this audit the repository had exactly three branches: `master`, 
 
 - Restore exact Flatpak commit and Snap store-revision update preflight and reconciliation, guarded non-cascading RPM removal, unique repository preflight for DNF upgrades and RPM tracking-only migration with separate scoped EVR observation.
 
-## Remaining differences to resolve before retiring the reference branch
-
 - RPM repository-specific operations are restored through a separate explicit device-local repository binding on the stable RPM identity, with exact search selection, independent installed origin evidence, scoped update selection and post-operation verification. Old unbound records remain valid; no duplicate repository aliases for a single RPM slot.
 - Restore the explicit version-1 external read-only native adapter protocol with local fingerprint approval, separate enablement, bounded manual queries and GUI/CLI discovery. The compiled catalog and mutation authority remain separate; external adapter results are not silently imported, scheduled, or granted mutation capability. The user must trust the binary; the process runner is not an OS sandbox.
-- Complete the remaining feature/verification audit, compile and run the actual test suites, then check whether the old branch contains anything else that must be retained. Do not delete the old reference or claim its history has merged until this is done.
+- WinGet mutation reconciliation checks unscoped installation evidence and conflicting scope, and MacPorts inventory selects the active version without treating inactive-only records as absent.
+
+## Verification before retiring the reference branch
+
+Compile and run the actual test suites and review the remaining roadmap acceptance criteria. Do not delete the old reference or claim its history has merged until this is done.
 
 This document records a source audit, not a passing build or test report. CI is manually dispatched after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.
 
