@@ -1967,6 +1967,7 @@ struct RemovedInstaller {
 
 fn remove_cached_installer(directory: &Path, file_name: &str,source_id:&str,allowed:&impl Fn(&str)->bool) -> RemovedInstaller {
     if !storage::owned_cache_name(file_name){return RemovedInstaller{installer:false,bytes:0};}
+    let Ok(_transaction)=SETTINGS_TRANSACTION.try_lock()else{return RemovedInstaller{installer:false,bytes:0};};
     let installer_path = directory.join(file_name);
     if check_regular_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
     let installer_size = file_size(&installer_path);

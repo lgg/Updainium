@@ -93,7 +93,7 @@ fn manifest(root:&Path,url:&str,key:&str)->Result<Manifest,String>{
     let path=root.join(MARKER);let meta=safe_meta(&path)?;
     if !meta.is_file()||meta.len()>MAX_MANIFEST{return Err("Managed manifest is unavailable or oversized.".into());}
     let mut raw=Vec::new();crate::open_regular_file(&path)?.take(MAX_MANIFEST+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
-    if raw.len() as u64>MAX_MANIFEST{return Err("Managed manifest exceeds limit.".into());}
+    if raw.len() as u64!=meta.len()||raw.len() as u64>MAX_MANIFEST||!unchanged_file(&path,&meta){return Err("Managed manifest changed during inspection or exceeds limit.".into());}
     let m:Manifest=serde_json::from_slice(&raw).map_err(|_|"Invalid managed manifest.")?;
     let same=if url.starts_with("https://github.com/"){m.source_url.eq_ignore_ascii_case(url)}else{m.source_url==url};
     if m.schema!=1||!same||!m.directory_key.eq_ignore_ascii_case(key)||m.version.is_some()!=m.executable.is_some()||m.files.len()>MAX_ENTRIES{return Err("Manifest ownership or schema is not confirmed.".into());}
@@ -109,7 +109,7 @@ pub(crate) fn uninstalled_paths(raw:&str,url:&str,source_id:&str)->Result<Vec<Pa
         fixed_drive(&root)?;safe_dir(&root)?;
         let key=format!("{:X}",Sha256::digest(root.to_string_lossy().to_uppercase().as_bytes()));
         let parent=root.parent().ok_or("Missing managed parent.")?;
-        if parent.join(format!(".updainium-txn-{key}")).exists(){return Err("Pending portable transaction requires recovery.".into());}
+        if exists_or_uncertain(&parent.join(format!(".updainium-txn-{key}"))){return Err("Pending portable transaction requires recovery.".into());}
         let m=manifest(&root,url,&key)?;
         if m.version.is_some()||m.executable.is_some()||!m.files.is_empty(){return Err("Managed installation is not confirmed uninstalled.".into());}
         let mut protected=vec![root.clone()];
@@ -169,6 +169,16 @@ fn measure_excluding(root:&Path,budget:&mut Budget<'_>,excluded:Option<&Path>)->
     }
     size
 }
+fn unchanged_file(path:&Path,before:&fs::Metadata)->bool{
+    before.is_file()&&revision(before).is_some_and(|stamp|safe_meta(path).ok().filter(|m|m.is_file()).and_then(|m|revision(&m)).as_deref()==Some(stamp.as_str()))
+}
+fn same_volume(root:&Path,meta:&fs::Metadata)->bool{
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        safe_meta(root).is_ok_and(|base|base.dev()==meta.dev())
+    }
+    #[cfg(not(unix))]{let _=(root,meta);true}
+}
 fn verify(root:&Path,m:&Manifest,budget:&mut Budget<'_>)->Integrity{
     let mut result=Integrity{complete:true,..Default::default()};
     for owned in &m.files{
@@ -176,9 +186,11 @@ fn verify(root:&Path,m:&Manifest,budget:&mut Budget<'_>)->Integrity{
         let Ok(rel)=relative(&owned.path)else{result.complete=false;continue;};let path=root.join(rel);
         if !path.parent().is_some_and(|p|safe_dir(p).is_ok()){result.complete=false;continue;}
         let meta=match fs::symlink_metadata(&path){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{result.missing+=1;result.checked+=1;continue;},Err(_)=>{result.complete=false;continue;}};
-        if !meta.is_file()||safe_meta(&path).is_err(){result.complete=false;continue;}
+        if !meta.is_file()||safe_meta(&path).is_err()||!same_volume(root,&meta){result.complete=false;continue;}
         if budget.hashed.saturating_add(meta.len())>MAX_HASH_BYTES{result.complete=false;break;}
         let Ok(mut file)=crate::open_regular_file(&path)else{result.complete=false;continue;};
+        let Some(stamp)=revision(&meta)else{result.complete=false;continue;};
+        if file.metadata().ok().and_then(|m|revision(&m)).as_deref()!=Some(stamp.as_str()){result.complete=false;continue;}
         let mut sha=Sha256::new();let mut buf=[0u8;65536];let mut bytes=0u64;let mut ok=true;
         loop{
             if budget.check().is_err(){ok=false;break;}
@@ -188,7 +200,7 @@ fn verify(root:&Path,m:&Manifest,budget:&mut Budget<'_>)->Integrity{
                 Err(_)=>{ok=false;break;}
             }
         }
-        if !ok||bytes!=meta.len(){result.complete=false;continue;}
+        if !ok||bytes!=meta.len()||file.metadata().ok().and_then(|m|revision(&m)).as_deref()!=Some(stamp.as_str())||!unchanged_file(&path,&meta){result.complete=false;continue;}
         result.checked+=1;if !format!("{:x}",sha.finalize()).eq_ignore_ascii_case(&owned.sha256){result.modified+=1;}
     }
     result
@@ -200,14 +212,14 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     crate::external::repository_url(url)?;
     let root=PathBuf::from(raw.replace('/',"\\").trim_end_matches('\\'));
     output.volume=Some(fixed_drive(&root)?);
-    if root.parent().is_none()||root.file_name().is_none()||root.ancestors().skip(1).any(|p|p.join(MARKER).exists()){return Err("Invalid or nested managed directory.".into());}
+    if root.parent().is_none()||root.file_name().is_none()||root.ancestors().skip(1).any(|p|exists_or_uncertain(&p.join(MARKER))){return Err("Invalid or nested managed directory.".into());}
     safe_dir(&root)?;
     let canonical=windows_path_key(&root)?;
     if seen.iter().any(|p|canonical.starts_with(p)||p.starts_with(&canonical)){return Err("Overlapping managed directory excluded from totals.".into());}
     let key=format!("{:X}",Sha256::digest(root.to_string_lossy().to_uppercase().as_bytes()));
     let lock=crate::portable::directory_lock(raw)?;let _guard=lock.try_lock().map_err(|_|"Portable operation is active.")?;
     let parent=root.parent().ok_or("Missing parent.")?;
-    if parent.join(format!(".updainium-txn-{key}")).exists(){return Err("Portable transaction requires recovery.".into());}
+    if exists_or_uncertain(&parent.join(format!(".updainium-txn-{key}"))){return Err("Portable transaction requires recovery.".into());}
     let m=manifest(&root,url,&key)?;
     seen.push(canonical);
     output.managed=Some(measure(&root,budget));
@@ -220,9 +232,10 @@ fn managed(row:&Value,budget:&mut Budget<'_>,verify_files:bool,seen:&mut Vec<Pat
     for item in fs::read_dir(parent).map_err(|e|e.to_string())?{
         if budget.entry().is_err(){rollback.complete=false;break;}
         let Ok(item)=item else{rollback.complete=false;continue;};let name=item.file_name().to_string_lossy().into_owned();
-        if name!=previous&&name!=legacy&&!name.starts_with(&prefix)&&!name.starts_with(&preserved){continue;}
+        let lower=name.to_ascii_lowercase();
+        if !name.eq_ignore_ascii_case(&previous)&&!name.eq_ignore_ascii_case(&legacy)&&!lower.starts_with(&prefix.to_ascii_lowercase())&&!lower.starts_with(&preserved.to_ascii_lowercase()){continue;}
         let path=item.path();
-        if manifest(&path,url,&key).is_err(){rollback.complete=false;continue;}
+        if manifest(&path,url,&key).is_err()||reserve_location(&path,seen).is_err(){rollback.complete=false;continue;}
         let size=measure(&path,budget);rollback.bytes=rollback.bytes.saturating_add(size.bytes);rollback.files+=size.files;rollback.complete &= size.complete;
     }
     output.rollback=Some(rollback);Ok(())
@@ -456,7 +469,7 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
     for (index,entry) in fs::read_dir(cache).map_err(|e|e.to_string())?.enumerate(){
         if index>=MAX_ENTRIES||Instant::now()>=deadline{result.complete=false;break;}
         let Ok(entry)=entry else{result.complete=false;continue;};
-        let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
+        let Some(name)=entry.file_name().to_str().map(str::to_owned)else{result.complete=false;continue;};
         let interrupted=prefetch_partial_name(&name);
         let foreground_partial=name.strip_suffix(".download").filter(|base|owned_cache_name(base));
         let completed=owned_cache_name(&name);
@@ -515,6 +528,9 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
         let count=entries.len();
         for (index,e) in entries.into_iter().enumerate(){
             if Instant::now()>=deadline{result.failed+=count-index;break;}
+            // The GUI owns the cross-process catalog lease. Serialize the
+            // final protection check and deletion with its settings writes.
+            let Ok(_transaction)=crate::SETTINGS_TRANSACTION.try_lock()else{result.failed+=count-index;break;};
             let path=cache.join(&e.file_name);
             let current_rows=match settings(&dir){Ok(rows)=>rows,Err(_)=>{result.failed+=count-index;break;}};
             if Instant::now()>=deadline{result.failed+=count-index;break;}
@@ -523,7 +539,7 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
             let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&m.len()==e.bytes&&if e.interrupted_prefetch{
                 revision(&m).as_deref()==Some(e.revision.as_str())&&prefetch_partial_name(&e.file_name).is_some()&&stale_prefetch(&m,std::time::SystemTime::now())
             }else{sidecar_revision.is_some()&&completed_revision(&cache,&e.file_name,&m).as_deref()==Some(e.revision.as_str())});
-            if !protected&&valid&&fs::remove_file(path).is_ok(){
+            if !protected&&valid&&safe_dir(&cache).is_ok()&&Instant::now()<deadline&&fs::remove_file(path).is_ok(){
                 result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);
                 if !e.interrupted_prefetch{
                     let sidecar=cache.join(format!("{}.meta",e.file_name));
@@ -580,6 +596,18 @@ fn test_cache_parent()->PathBuf{
     fs::remove_file(partial).unwrap();
     let protected=serde_json::json!({"downloadPath":path.to_str().unwrap()});
     assert!(cache_preview(&dir,&[protected]).unwrap().entries.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]fn inspection_detects_replaced_or_changed_file_evidence(){
+    let dir=test_cache_parent().join(format!("updainium-storage-revision-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let path=dir.join("package");fs::write(&path,b"old").unwrap();
+    let before=fs::metadata(&path).unwrap();
+    assert!(unchanged_file(&path,&before));
+    fs::write(&path,b"different size").unwrap();
+    assert!(!unchanged_file(&path,&before));
+    fs::remove_file(&path).unwrap();
+    assert!(!unchanged_file(&path,&before));
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]fn cancellation_is_checked_before_traversal(){let flag=AtomicBool::new(true);let mut b=Budget{deadline:Instant::now()+TIMEOUT,cancel:&flag,entries:0,hashed:0};assert!(b.entry().is_err());assert!(!measure(Path::new("not-used"),&mut b).complete);}
