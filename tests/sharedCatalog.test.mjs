@@ -61,3 +61,11 @@ test("public export excludes private and local execution details",()=>{
   let n=0;const exp=publicExport([{...base,portableDirectory:"C:\\secret",launchArguments:"--secret"},{...base,id:"private",privateProvider:"github",url:"https://github.com/a/private"}],"Public",()=>String(++n));
   assert.equal(exp.apps.length,1);assert.ok(!JSON.stringify(exp).includes("secret"));assert.ok(!JSON.stringify(exp).includes("private"));
 });
+
+test("dedicated credential reference and offline consent remain local and invalid references pause access",()=>{
+ const location=catalogLocation({kind:"github",repo:"a/b",ref:"main",path:"catalog.json"});
+ const row={location,credentialScope:"a".repeat(64),credentialRef:"dedicated",allowOffline:true,paused:false,intervalHours:24};
+ const [local]=localSubscriptions([row]);assert.equal(local.credentialRef,"dedicated");assert.equal(local.allowOffline,true);assert.equal(local.paused,false);
+ assert.deepEqual(portableSubscriptions([row]),[]);
+ const [bad]=localSubscriptions([{...row,credentialRef:"arbitrary"}]);assert.equal(bad.paused,true);assert.equal(bad.credentialScope,undefined);
+});

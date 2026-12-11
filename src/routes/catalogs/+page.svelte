@@ -8,11 +8,12 @@
   import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
   import {sourceKey} from "#lib/sourceIdentity";
   import {normalizeOrganization} from "#lib/libraryOrganization";
-  import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription} from "#lib/sharedCatalog";
+  import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
   import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
+  let credentialRef=$state<CatalogCredentialRef>("global"),catalogToken=$state(""),allowOffline=$state(false);
   let preview=$state<CatalogPreview|null>(null);
   let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
   let group=$state(""),query=$state(""),allPlatforms=$state(false),pageNumber=$state(1),selected=$state<Set<string>>(new Set());
@@ -43,11 +44,26 @@
     try{
       const loc=target??location();
       previewLocation=loc;
-      const result=subscription?await refreshSubscription(subscription,id,()=>!disposed&&requestId===id):await fetchCatalog(loc,id);
+      const result=subscription?await refreshSubscription(subscription,id,()=>!disposed&&requestId===id):await fetchCatalog(loc,id,undefined,loc.kind==="github"?credentialRef:undefined,allowOffline);
       if(!disposed&&requestId===id){preview=result;manifest=result.catalog;message=result.stale?(result.warning??"Cached catalog contents."):"Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
     }catch(e){
       if(!disposed&&requestId===id){error=String(e);if(subscription?.location.kind==="public"&&subscription.catalog){manifest=subscription.catalog;preview={catalog:subscription.catalog,stale:true};message="Showing last-known-good public contents.";}}
     }finally{if(!disposed&&requestId===id){requestId=null;busy=false;}}
+  }
+  async function saveCredential(){
+    if(!ready||busy||writing||mode!=="github")return;
+    writing=true;error="";const token=catalogToken;catalogToken="";
+    try{const loc=location();resetPreview();await invoke("save_catalog_credential",{location:loc,accessToken:token});credentialRef="dedicated";message="Credential saved for this exact repository/ref/path. Preview and reauthorize.";}
+    catch(e){error=String(e);}finally{writing=false;}
+  }
+  async function revokeCredential(row:Subscription){
+    if(writing||busy||row.location.kind!=="github")return;
+    writing=true;error="";
+    try{if(!await confirm("Revoke this catalog's local authorization? Existing tracked applications will not change.",{title:"Revoke catalog access",kind:"warning"}))return;resetPreview();
+      await updateSettings(current=>({...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(current.plugins.sharedCatalogs).map(s=>locationKey(s.location)===locationKey(row.location)?{...s,credentialScope:undefined,paused:true}:s)}}));
+      if(row.credentialRef==="dedicated")await invoke("clear_catalog_credential",{location:row.location});
+      message="Subscription access revoked. Preview and reauthorize before use.";
+    }catch(e){error=String(e);}finally{writing=false;}
   }
   async function cancel(){const id=requestId;if(!id)return;requestId=null;busy=false;resetPreview();error="Refresh cancelled.";try{await cancelCatalog(id);}catch(e){error=String(e);}}
   async function localFile(event:Event){
@@ -87,6 +103,11 @@
       let entries=selectedSources(reviewed,keys,os,arch,available,()=>crypto.randomUUID());
       if(location?.kind==="github")entries=entries.map(s=>s.url.startsWith("https://github.com/")?{...s,privateProvider:"github" as const}:s);
       if(!await confirm("Add "+entries.length+" reviewed sources to the library? No applications will be installed. Existing sources and their settings will remain unchanged. Review source visibility before sharing.",{title:"Add catalog applications",kind:"warning"}))return;
+      if(disposed||manifest!==reviewed)throw Error("Catalog preview changed.");
+      if(location?.kind==="github"){
+        const verified=await fetchCatalog(location,crypto.randomUUID(),preview?.credentialScope,preview?.credentialRef,false);
+        if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(reviewed))throw Error("Private catalog changed or access is unavailable. Refresh and review again.");
+      }
       if(disposed||manifest!==reviewed)throw Error("Catalog preview changed.");
       let count=0,skipped=0;
       await updateSettings(current=>{
@@ -134,7 +155,10 @@
       <label>HTTPS JSON URL <input bind:value={url} placeholder="https://example.com/catalog.json" disabled={busy||writing}/></label>
       <button onclick={githubBlob} disabled={busy||writing||!url}>Use GitHub file URL</button>
     {:else}
-      <p>Uses the GitHub API token from Settings. The private manifest is cached in memory for the active credential; it is not saved to disk or exported.</p>
+      <p>Choose the shared GitHub API token or a dedicated token for this exact file. Credentials stay in the OS vault. Private offline browsing is optional and memory-only.</p>
+      <label>Credential <select bind:value={credentialRef} disabled={busy||writing}><option value="global">GitHub API token from Settings</option><option value="dedicated">Dedicated catalog token</option></select></label>
+      {#if credentialRef==="dedicated"}<label>New read-only token <input type="password" autocomplete="off" bind:value={catalogToken} disabled={busy||writing}/></label><button disabled={busy||writing||!catalogToken.trim()} onclick={saveCredential}>Validate and save token</button>{/if}
+      <label class="inline"><input type="checkbox" bind:checked={allowOffline} disabled={busy||writing}/> Allow private offline browsing during this session</label>
       <label>Repository <input bind:value={repo} placeholder="owner/repository" disabled={busy||writing}/></label>
       <label>Branch, tag or ref <input bind:value={reference} disabled={busy||writing}/></label>
       <label>JSON path <input bind:value={path} disabled={busy||writing}/></label>
@@ -150,7 +174,7 @@
         {#if row.error}<small role="status">{row.error}</small>{/if}
         {#if row.changes}<small>Last changes: +{row.changes.added} / −{row.changes.removed} / {row.changes.changed} changed</small>{/if}
         {#if Number.isFinite(nextRefresh(row))}<small>Next check: {new Date(nextRefresh(row)).toLocaleString()}</small>{/if}
-        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}<button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
+        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}{#if row.location.kind==="github"}<button disabled={busy||writing} onclick={()=>revokeCredential(row)}>Revoke access</button>{/if}<button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
       </article>
     {:else}<p>No subscriptions yet.</p>{/each}
   </section>
@@ -158,7 +182,7 @@
     <section>
       <h2>{manifest.name}</h2><p>{manifest.author} · {manifest.description}</p>
       <div class="actions">
-        {#if previewLocation&&preview&&!preview.stale&&(!currentSubscription||previewLocation.kind==="github"&&currentSubscription.credentialScope!==preview.credentialScope)}<button disabled={busy||writing} onclick={subscribe}>{currentSubscription?"Reauthorize":"Subscribe"}</button>{/if}
+        {#if previewLocation&&preview&&!preview.stale&&(!currentSubscription||previewLocation.kind==="github"&&(currentSubscription.credentialScope!==preview.credentialScope||currentSubscription.credentialRef!==preview.credentialRef||!!currentSubscription.allowOffline!==!!preview.allowOffline))}<button disabled={busy||writing} onclick={subscribe}>{currentSubscription?"Reauthorize":"Subscribe"}</button>{/if}
         {#if currentSubscription}<label>Refresh interval (hours) <input type="number" min="1" max="720" bind:value={interval}/></label><button disabled={busy||writing} onclick={()=>currentSubscription&&configure(currentSubscription,currentSubscription.paused,interval)}>Save interval</button>{/if}
         <button disabled={busy||writing} onclick={discover}>Check native managers</button>
         {#if previewLocation?.kind==="public"}<button onclick={()=>previewLocation?.kind==="public"&&copy(previewLocation.url)}>Copy catalog URL</button><button onclick={()=>previewLocation?.kind==="public"&&copy("updainium://action/catalog?url="+encodeURIComponent(previewLocation.url))}>Copy review link</button><button onclick={()=>previewLocation?.kind==="public"&&copy("updainium://action/subscribe-catalog?url="+encodeURIComponent(previewLocation.url))}>Copy subscription link</button>{/if}

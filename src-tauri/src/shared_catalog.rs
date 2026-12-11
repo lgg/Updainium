@@ -11,7 +11,7 @@ pub enum Location{Public{url:String},Github{repo:String,#[serde(rename="ref")]re
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct CatalogResponse{body:String,not_modified:bool,stale:bool,warning:Option<String>,credential_scope:Option<String>}
-struct Entry{key:String,body:String,etag:Option<HeaderValue>,modified:Option<HeaderValue>}
+struct Entry{key:String,location:String,body:String,etag:Option<HeaderValue>,modified:Option<HeaderValue>}
 #[derive(Default)]
 struct Cache{entries:VecDeque<Entry>,blocked:HashMap<String,Instant>}
 #[derive(Default)]
@@ -48,18 +48,73 @@ async fn public_client(url:&Url)->Result<Client,String>{
     // automatic redirect may re-resolve to a private network endpoint.
     Client::builder().no_proxy().resolve_to_addrs(host,&addresses).redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(20)).build().map_err(|_|"Catalog HTTP client unavailable.".into())
 }
-async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,location:Location,expected_scope:Option<String>)->Result<CatalogResponse,String>{
+fn credential_location(location:&Location)->Result<String,String>{
+    match location{
+        Location::Github{repo,reference,path}=>Ok(format!("{:x}",Sha256::digest(github_url(&repo.to_ascii_lowercase(),reference,path)?.as_str().as_bytes()))),
+        Location::Public{..}=>Err("Private GitHub location required.".into())
+    }
+}
+fn credential_entry(key:&str)->Result<keyring::Entry,String>{
+    keyring::Entry::new("com.livrasand.updainium.catalog",key).map_err(|_|"Catalog credential vault unavailable.".into())
+}
+fn credential_mode(value:Option<&str>)->Result<&str,String>{
+    match value{None|Some("global")=>Ok("global"),Some("dedicated")=>Ok("dedicated"),_=>Err("Invalid catalog credential reference.".into())}
+}
+async fn catalog_token(tokens:&crate::github::ApiTokenState,location:&Location,mode:&str)->Result<String,String>{
+    if mode=="global"{return crate::github::api_token(tokens.clone()).await?.ok_or("Configure an authorized GitHub API token in Settings.".into());}
+    let key=credential_location(location)?;
+    tauri::async_runtime::spawn_blocking(move||credential_entry(&key)?.get_password().map_err(|_|"Catalog credential unavailable; reauthorize the subscription.".to_owned())).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
+}
+fn github_client()->Result<Client,String>{
+    Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(20)).build().map_err(|_|"GitHub catalog HTTP client unavailable.".into())
+}
+fn scope_for(token:&str,mode:&str)->String{
+    if mode=="global"{format!("{:x}",Sha256::digest(token.as_bytes()))}
+    else{format!("{:x}",Sha256::digest(format!("dedicated:{token}").as_bytes()))}
+}
+async fn read_body(mut response:reqwest::Response)->Result<String,String>{
+    if response.content_length().is_some_and(|n|n>LIMIT as u64){return Err("Catalog exceeds 512 KiB.".into());}
+    let mut bytes=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|_|"Catalog response interrupted.")?{if chunk.len()>LIMIT.saturating_sub(bytes.len()){return Err("Catalog exceeds 512 KiB.".into());}bytes.extend_from_slice(&chunk);}
+    let body=String::from_utf8(bytes).map_err(|_|"Catalog must be UTF-8.")?;
+    let json:serde_json::Value=serde_json::from_str(&body).map_err(|_|"Invalid catalog JSON.")?;
+    if json["format"].as_str()!=Some("updainium-catalog")||json["version"].as_u64()!=Some(1){return Err("Unsupported catalog format.".into());}
+    Ok(body)
+}
+#[tauri::command]
+pub async fn save_catalog_credential(state:tauri::State<'_,CatalogFetch>,location:Location,access_token:String)->Result<(),String>{
     let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
+    let key=credential_location(&location)?;
+    let token=access_token.trim().to_owned();
+    if token.is_empty()||token.len()>512||!token.bytes().all(|b|(33..=126).contains(&b)){return Err("Enter a valid GitHub token.".into());}
+    let Location::Github{repo,reference,path}=location else{return Err("Private GitHub location required.".into());};
+    let response=github_client()?.get(github_url(&repo.to_ascii_lowercase(),&reference,&path)?).header("User-Agent","Updainium").header(ACCEPT,"application/vnd.github.raw+json").bearer_auth(&token).send().await.map_err(|_|"Catalog credential validation failed.".to_owned())?;
+    if !response.status().is_success(){return Err(format!("Catalog credential validation failed (HTTP {}).",response.status().as_u16()));}
+    read_body(response).await?;
+    let entry_key=key.clone();
+    tauri::async_runtime::spawn_blocking(move||credential_entry(&entry_key)?.set_password(&token).map_err(|_|"Could not save catalog credential.".to_owned())).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())??;
+    cache.entries.retain(|entry|entry.location!=key);
+    Ok(())
+}
+#[tauri::command]
+pub async fn clear_catalog_credential(state:tauri::State<'_,CatalogFetch>,location:Location)->Result<(),String>{
+    let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
+    let key=credential_location(&location)?;
+    cache.entries.retain(|entry|entry.location!=key);
+    tauri::async_runtime::spawn_blocking(move||match credential_entry(&key)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Could not remove catalog credential; unlock the credential vault and retry.".into())}).await.map_err(|_|"Catalog credential vault unavailable.".to_owned())?
+}
+async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,location:Location,expected_scope:Option<String>,mode:&str,allow_offline:bool)->Result<CatalogResponse,String>{
+    let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
+    let location_id=match &location{Location::Github{..}=>credential_location(&location)?,Location::Public{url}=>public_url(url)?.to_string()};
+    let selected_token=match &location{Location::Github{..}=>Some(catalog_token(tokens,&location,mode).await?),Location::Public{..}=>None};
     let (url,token,client)=match location{
         Location::Public{url}=>{let url=public_url(&url)?;let client=public_client(&url).await?;(url,None,client)}
         Location::Github{repo,reference,path}=>{
-            let url=github_url(&repo,&reference,&path)?;
-            let token=crate::github::api_token(tokens.clone()).await?.ok_or("Configure an authorized GitHub API token in Settings.")?;
-            let client=Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(20)).build().map_err(|_|"GitHub catalog HTTP client unavailable.")?;
-            (url,Some(token),client)
+            let url=github_url(&repo.to_ascii_lowercase(),&reference,&path)?;
+            (url,selected_token,github_client()?)
         }
     };
-    let credential_scope=token.as_deref().map(|t|format!("{:x}",Sha256::digest(t.as_bytes())));
+    let credential_scope=token.as_deref().map(|t|scope_for(t,mode));
     if expected_scope.is_some()&&expected_scope!=credential_scope{return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
     let scope=credential_scope.as_deref().unwrap_or("public");
     let key=format!("{:x}",Sha256::digest(format!("{scope}|{url}").as_bytes()));
@@ -67,7 +122,7 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     cache.blocked.retain(|_,until|*until>Instant::now());
     if cache.blocked.contains_key(&budget){return Err("Catalog rate limit: retry later.".into());}
     if cache.blocked.len()>=32{return Err("Catalog rate budget is full; retry later.".into());}
-    let fallback=|old:Option<&Entry>,warning:&str|old.map(|e|CatalogResponse{body:e.body.clone(),not_modified:false,stale:true,warning:Some(warning.into()),credential_scope:credential_scope.clone()});
+    let fallback=|old:Option<&Entry>,warning:&str|old.filter(|_|token.is_none()||allow_offline).map(|e|CatalogResponse{body:e.body.clone(),not_modified:false,stale:true,warning:Some(warning.into()),credential_scope:credential_scope.clone()});
     let old=cache.entries.iter().find(|e|e.key==key);
     let mut request=client.get(url).header("User-Agent","Updainium").header(ACCEPT,if token.is_some(){"application/vnd.github.raw+json"}else{"application/json"});
     if let Some(t)=token.as_ref(){request=request.bearer_auth(t);}
@@ -87,30 +142,28 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     if status.is_server_error(){return fallback(old,"Publisher temporarily unavailable; cached contents.").ok_or("Catalog publisher temporarily unavailable.".into());}
     if !status.is_success(){return Err(format!("Catalog HTTP {}. Redirects require explicit URL review.",status.as_u16()));}
     let etag=response.headers().get(ETAG).cloned();let modified=response.headers().get(LAST_MODIFIED).cloned();
-    if response.content_length().is_some_and(|n|n>LIMIT as u64){return Err("Catalog exceeds 512 KiB.".into());}
-    let mut bytes=Vec::new();
-    while let Some(chunk)=response.chunk().await.map_err(|_|"Catalog response interrupted.")?{if chunk.len()>LIMIT.saturating_sub(bytes.len()){return Err("Catalog exceeds 512 KiB.".into());}bytes.extend_from_slice(&chunk);}
-    let body=String::from_utf8(bytes).map_err(|_|"Catalog must be UTF-8.")?;
-    let json:serde_json::Value=serde_json::from_str(&body).map_err(|_|"Invalid catalog JSON.")?;
-    if json["format"].as_str()!=Some("updainium-catalog")||json["version"].as_u64()!=Some(1){return Err("Unsupported catalog format.".into());}
-    cache.entries.retain(|e|e.key!=key);cache.entries.push_back(Entry{key,body:body.clone(),etag,modified});while cache.entries.len()>4{cache.entries.pop_front();}
+    let body=read_body(response).await?;
+    cache.entries.retain(|e|e.key!=key);cache.entries.push_back(Entry{key,location:location_id,body:body.clone(),etag,modified});while cache.entries.len()>4{cache.entries.pop_front();}
     Ok(CatalogResponse{body,not_modified:false,stale:false,warning:None,credential_scope})
 }
 struct RequestGuard<'a>{state:&'a CatalogFetch,id:String}
 impl Drop for RequestGuard<'_>{fn drop(&mut self){if let Ok(mut active)=self.state.1.lock(){if active.as_ref().is_some_and(|(id,_)|id==&self.id){*active=None;}}}}
 #[tauri::command]
-pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,location:Location,request_id:String,expected_scope:Option<String>)->Result<CatalogResponse,String>{
+pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,location:Location,request_id:String,expected_scope:Option<String>,credential_ref:Option<String>,allow_offline:Option<bool>)->Result<CatalogResponse,String>{
+    let mode=credential_mode(credential_ref.as_deref())?;
+    if matches!(&location,Location::Public{..})&&mode!="global"{return Err("Public catalogs cannot use private credentials.".into());}
+    let reviewed_location=location.clone();
     if !crate::external::valid_id(&request_id){return Err("Invalid catalog request identity.".into());}
     let (send,receive)=tokio::sync::oneshot::channel();
     {let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;if active.is_some(){return Err("Another catalog refresh is active.".into());}*active=Some((request_id.clone(),send));}
     let _guard=RequestGuard{state:state.inner(),id:request_id};
     let response=tokio::select!{
-        result=tokio::time::timeout(Duration::from_secs(35),fetch_inner(&state,&tokens,location,expected_scope))=>result.map_err(|_|"Catalog refresh timed out.".to_owned())?,
+        result=tokio::time::timeout(Duration::from_secs(35),fetch_inner(&state,&tokens,location,expected_scope,mode,allow_offline==Some(true)))=>result.map_err(|_|"Catalog refresh timed out.".to_owned())?,
         _=receive=>Err("Catalog refresh cancelled.".into())
     }?;
     if let Some(scope)=response.credential_scope.as_deref(){
-        let current=tokio::time::timeout(Duration::from_secs(5),crate::github::api_token(tokens.inner().clone())).await.map_err(|_|"Credential check timed out.")??;
-        if current.as_deref().map(|t|format!("{:x}",Sha256::digest(t.as_bytes()))).as_deref()!=Some(scope){return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
+        let current=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),&reviewed_location,mode)).await.map_err(|_|"Credential check timed out.")??;
+        if scope_for(&current,mode)!=scope{return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
     }
     Ok(response)
 }
@@ -125,6 +178,15 @@ pub fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:Stri
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn dedicated_credential_identity_is_location_bound(){
+        let a=Location::Github{repo:"Owner/Repo".into(),reference:"main".into(),path:"catalog.json".into()};
+        let b=Location::Github{repo:"owner/repo".into(),reference:"main".into(),path:"catalog.json".into()};
+        let c=Location::Github{repo:"owner/repo".into(),reference:"other".into(),path:"catalog.json".into()};
+        assert_eq!(credential_location(&a).unwrap(),credential_location(&b).unwrap());
+        assert_ne!(credential_location(&a).unwrap(),credential_location(&c).unwrap());
+        assert_ne!(scope_for("test-token","global"),scope_for("test-token","dedicated"));
+        assert!(credential_mode(Some("other")).is_err());
+    }
     #[test]fn reject_nonpublic_and_unsafe_catalog_endpoints(){
         for value in ["127.0.0.1","10.0.0.1","100.64.0.1","169.254.169.254","192.0.2.1","::1","fc00::1","::ffff:127.0.0.1","2001:db8::1"]{assert!(!public_ip(value.parse().unwrap()),"{value}");}
         assert!(public_ip("8.8.8.8".parse().unwrap()));assert!(public_ip("2606:4700::1111".parse().unwrap()));
