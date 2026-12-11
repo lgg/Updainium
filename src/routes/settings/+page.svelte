@@ -16,6 +16,7 @@
   import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
   import { portableBackupContent } from "#lib/portableBackup.svelte";
   import { loadActiveTheme,loadCustomStyles } from "#lib/themes";
+  import ThemeManager from "#lib/ThemeManager.svelte";
   import { initKeymap } from "#lib/keymap";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
@@ -717,10 +718,11 @@ import { locale, locales, t } from "#lib/i18n";
       </div>
 
       <nav class="settings-jump" aria-label={t("settingsPage.sections")} inert={!!pendingBackup}>
-        {#each [["language-heading","settingsPage.language"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],["portable-root-heading","portable.defaultRoot"],["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
+        {#each [["language-heading","settingsPage.language"],["themes-heading","themes.managerTitle"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],["portable-root-heading","portable.defaultRoot"],["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
           <button type="button" class="secondary" onclick={()=>document.getElementById(item[0])?.scrollIntoView({block:"start"})}>{t(item[1])}</button>
         {/each}
       </nav>
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="themes-heading"><h2 id="themes-heading">{t("themes.managerTitle")}</h2><div class="group-body"><ThemeManager/></div></section>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="language-heading">
         <h2 id="language-heading">{t("settingsPage.language")}</h2>
         <div class="group-body">

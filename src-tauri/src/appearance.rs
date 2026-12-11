@@ -27,11 +27,11 @@ fn locale_valid(locale:&str)->bool{
         let rest:Vec<_>=parts.collect();rest.len()<=2&&rest.iter().all(|part|(2..=8).contains(&part.len())&&part.bytes().all(|b|b.is_ascii_alphanumeric()))
     }
 }
-fn name_valid(name:&str)->bool{
+pub(crate) fn name_valid(name:&str)->bool{
     name.len()>=5&&name.len()<=124&&name.as_bytes()[0].is_ascii_alphanumeric()&&name.to_ascii_lowercase().ends_with(".css")&&!name.contains("..")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._ -".contains(&b))&&
     !matches!(name.split(['.',' ']).next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM0"|"LPT0"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
 }
-fn css_valid(css:&str)->bool{
+pub(crate) fn css_valid(css:&str)->bool{
     if css.len()>CSS_LIMIT||css.chars().any(|c|c=='\\'||(c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))){return false;}
     let mut compact=String::new();let mut rest=css;
     while let Some((before,after))=rest.split_once("/*"){
@@ -39,7 +39,7 @@ fn css_valid(css:&str)->bool{
         let Some((_,tail))=after.split_once("*/")else{return false;};rest=tail;
     }
     compact.extend(rest.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase));
-    !["@","url(","image(","image-set(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(*needle))
+    !["@","url(","image(","image-set(","src(","paint(","expression(","behavior:","-moz-binding","http:","https:","file:","data:","//"].iter().any(|needle|compact.contains(*needle))
 }
 fn key_valid(command:&str,binding:&str)->bool{
     if command.is_empty()||command.len()>128||!command.as_bytes()[0].is_ascii_alphanumeric()||!command.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||matches!(command,"__proto__"|"constructor"|"prototype"){return false;}
@@ -64,7 +64,7 @@ impl Appearance{
         Ok(())
     }
 }
-fn checked_dir(dir:&Path)->Result<(),String>{
+pub(crate) fn checked_dir(dir:&Path)->Result<(),String>{
     let meta=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
     if !meta.is_dir()||meta.file_type().is_symlink(){return Err("Appearance directory is not a regular directory.".into());}
     #[cfg(windows)]{
@@ -83,7 +83,7 @@ fn read(path:&Path,limit:usize)->Result<Option<Vec<u8>>,String>{
     if bytes.len() as u64!=length{return Err("Appearance file changed while being read.".into());}
     Ok(Some(bytes))
 }
-fn read_text(path:&Path,limit:usize)->Result<Option<String>,String>{
+pub(crate) fn read_text(path:&Path,limit:usize)->Result<Option<String>,String>{
     read(path,limit)?.map(|bytes|String::from_utf8(bytes).map_err(|_|"Appearance file is not UTF-8.".to_owned())).transpose()
 }
 fn snapshot(dir:&Path)->Result<Appearance,String>{
@@ -109,9 +109,9 @@ fn snapshot(dir:&Path)->Result<Appearance,String>{
 #[tauri::command]
 pub async fn read_appearance_files(app:tauri::AppHandle)->Result<Appearance,String>{
     let dir=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move||snapshot(&dir)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{let _guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Appearance transaction unavailable.")?;snapshot(&dir)}).await.map_err(|e|e.to_string())?
 }
-fn atomic(path:&Path,data:&[u8])->Result<(),String>{
+pub(crate) fn atomic(path:&Path,data:&[u8])->Result<(),String>{
     let dir=path.parent().ok_or("Invalid appearance destination.")?;checked_dir(dir)?;
     let tmp=dir.join(format!(".appearance-{}-{}.tmp",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
     let mut options=fs::OpenOptions::new();options.create_new(true).write(true);

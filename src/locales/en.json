@@ -809,7 +809,24 @@
     "filters": {
       "css": "CSS theme"
     },
-    "chooseCssFile": "Choose a .css theme file."
+    "chooseCssFile": "Choose a .css theme file.",
+    "managerTitle": "Appearance · Themes",
+    "activeLabel": "Active theme",
+    "defaultTheme": "Default theme",
+    "importCss": "Import CSS",
+    "reset": "Reset to default",
+    "refresh": "Refresh list",
+    "invalidCss": "Unsafe CSS — not applied",
+    "preview": "Preview",
+    "remove": "Uninstall",
+    "examples": "Example themes",
+    "sampleTitle": "Application preview",
+    "sampleHint": "Secondary text and accent",
+    "previewHint": "Palette preview; full custom selectors take effect only after applying.",
+    "apply": "Apply",
+    "installApply": "Install and apply",
+    "cancel": "Cancel",
+    "installConfirm": "Install and apply {name}? Only validated CSS is accepted."
   },
   "commandPalette": {
     "toggle": "Toggle command palette",

@@ -145,6 +145,8 @@
         keywords: ["plugin", "remove", "delete"],
         run: uninstallPlugin,
       }),
+      registerCommand({id:"themes.manager",title:t("themes.managerTitle"),category:t("commands.themes.category"),keywords:["theme","appearance","settings"],run:async()=>{await goto("/settings#themes-heading");}}),
+      registerCommand({id:"themes.reset",title:t("themes.reset"),category:t("commands.themes.category"),keywords:["theme","default"],run:async()=>{await setActiveTheme(null);showSnackbar(t("themes.defaultTheme"));}}),
       registerCommand({
         id: "themes.installLocal",
         title: t("commands.themes.installLocal"),
@@ -281,6 +283,7 @@
       filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
     });
     if (!selected || Array.isArray(selected)) return;
+    if(!(await confirmDialog(t("themes.installConfirm",{name:selected.split(/[\\/]/).pop()??""}))))return;
     const name = await installLocalTheme(selected);
     showSnackbar(t("themes.installedAndApplied", { name }));
   }
