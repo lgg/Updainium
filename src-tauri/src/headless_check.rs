@@ -9,11 +9,20 @@ fn response(code:u8,state:&str,reason:&str)->(u8,Value){
 fn version(value:&str)->bool{external_store::public_version(value,false,false)}
 fn safe_opaque_tag(value:&str)->bool{external_store::public_version(value,false,true)}
 fn native_version(value:&str)->bool{external_store::public_version(value,true,false)}
-fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool,allow_opaque:bool)->(bool,Option<String>){
+// Local exact identities are not constrained by the public CLI allowlist.
+// The comparison engine may decline ordering without erasing observations.
+fn local_identity(value:&str)->bool{
+    !value.trim().is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)
+}
+fn confirmed_installed(installed:Result<Option<String>,String>,within_deadline:bool)->(bool,Option<String>){
     match installed{
-        Ok(value) if within_deadline&&value.as_deref().is_none_or(|v|version(v)||allow_opaque&&safe_opaque_tag(v))=>(true,value),
+        Ok(value) if within_deadline&&value.as_deref().is_none_or(local_identity)=>(true,value),
         _=>(false,None),
     }
+}
+fn public_direct(value:&str,opaque:bool)->bool{version(value)||opaque&&safe_opaque_tag(value)}
+fn direct_public_state(state:&'static str,installed:Option<&str>,latest:&str,opaque:bool)->&'static str{
+    if installed.is_some_and(|v|!public_direct(v,opaque))||!public_direct(latest,opaque){"unknown"}else{state}
 }
 fn blocked(row:&Value,target:&str)->bool{
     !version_semantics::policy_allows(row,Some(target),true)
@@ -74,7 +83,7 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let installed=if Instant::now()>=deadline{Err("Check deadline exceeded.".into())}else if let Some(directory)=row["portableDirectory"].as_str(){
         match row["url"].as_str(){Some(url)=>crate::portable::installed_version(directory,id,url),None=>Err("Missing repository identity.".into())}
     }else if row["installedVersionSource"].as_str()==Some("manual"){
-        row["lastKnownInstalledVersion"].as_str().filter(|s|!s.trim().is_empty()).map(|s|Some(s.trim().to_owned())).ok_or_else(||"Manual installed version is missing.".to_owned())
+        row["lastKnownInstalledVersion"].as_str().filter(|s|local_identity(s)).map(|s|Some(s.to_owned())).ok_or_else(||"Manual installed version is missing.".to_owned())
     }else if let Some(identifier)=row["appIdentifier"].as_str(){
         crate::get_installed_app_version_inner(identifier.to_owned(),None)
     }else{Err("Installed version is not known.".into())};
@@ -107,17 +116,19 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let latest=row["version"].as_str().unwrap_or("");
     let tag=row["releaseTag"].as_str().unwrap_or(latest);
     let blocked=!version_semantics::policy_allows(row,Some(tag),false)||version_semantics::policy_ignored(row,now);
-    let allow_opaque=row["versionExtractionPattern"].as_str().is_some_and(version_semantics::template_supported)&&(row["portableDirectory"].is_string()||row["installedVersionSource"]=="manual");
-    let (installed_confirmed,safe_installed)=confirmed_installed(installed,Instant::now()<deadline,allow_opaque);
-    let state=if !installed_confirmed||blocked{"unknown"}else if let Some(i)=safe_installed.as_deref(){
+    let allow_opaque=row["versionExtractionPattern"].as_str().is_some_and(version_semantics::template_supported);
+    let (installed_confirmed,local_installed)=confirmed_installed(installed,Instant::now()<deadline);
+    let state=if !installed_confirmed||blocked||!local_identity(latest){"unknown"}else if let Some(i)=local_installed.as_deref(){
         let current=version_semantics::normalized_installed(row,i);
         let target=row["normalizedVersion"].as_str().unwrap_or(latest);
         match current.as_deref().and_then(|current|version_semantics::compare(target,current)){Some(order) if order.is_gt()=>"update-available",Some(order) if order.is_eq()=>"up-to-date",_=>"unknown"}
     }else{"not-installed"};
-    let safe_latest=Some(latest).filter(|s|version(s)||row["normalizedVersion"].as_str().is_some_and(version_semantics::comparable)&&safe_opaque_tag(s)).map(str::to_owned);
-    let status=if safe_latest.is_none(){"unknown"}else{state};
-    row["externalStatus"]=json!({"installedVersion":safe_installed,"latestVersion":safe_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":status});
-    (status=="unknown",json!({"id":id,"installedVersion":safe_installed,"latestVersion":safe_latest,"updateState":status,"checkedAt":now}))
+    let public_installed=local_installed.as_deref().filter(|v|public_direct(v,allow_opaque)).map(str::to_owned);
+    let public_latest=public_direct(latest,allow_opaque).then(||latest.to_owned());
+    let public_state=direct_public_state(state,local_installed.as_deref(),latest,allow_opaque);
+    let local_latest=local_identity(latest).then(||latest.to_owned());
+    row["externalStatus"]=json!({"installedVersion":local_installed,"latestVersion":local_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":state});
+    (public_state=="unknown",json!({"id":id,"installedVersion":public_installed,"latestVersion":public_latest,"updateState":public_state,"checkedAt":now}))
 }
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     let _lease=match external_store::CatalogLease::acquire(directory){
@@ -216,16 +227,21 @@ mod tests{
         assert!(blocked(&json!({"skippedVersions":["2.0"]}),"2.0"));
         assert!(!version("ghp_secret"));
     }
-    #[test]fn installed_projection_requires_timely_safe_evidence(){
-        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),true,false),(true,Some("1.2.3".into())));
-        assert_eq!(confirmed_installed(Ok(None),true,false),(true,None));
-        assert_eq!(confirmed_installed(Ok(None),false,false),(false,None));
-        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),false,false),(false,None));
-        assert_eq!(confirmed_installed(Ok(Some("ghp_secret".into())),true,false),(false,None));
-        assert_eq!(confirmed_installed(Err("native unavailable".into()),true,false),(false,None));
-        assert_eq!(confirmed_installed(Ok(Some("release/v1.2".into())),true,true),(true,Some("release/v1.2".into())));
-        assert_eq!(confirmed_installed(Ok(Some("release/v1.2".into())),true,false),(false,None));
-        assert_eq!(confirmed_installed(Ok(Some("release/../private".into())),true,true),(false,None));
+    #[test]fn installed_projection_keeps_local_identity_and_redacts_only_public_output(){
+        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),true),(true,Some("1.2.3".into())));
+        assert_eq!(confirmed_installed(Ok(None),true),(true,None));
+        assert_eq!(confirmed_installed(Ok(None),false),(false,None));
+        assert_eq!(confirmed_installed(Ok(Some("1.2.3".into())),false),(false,None));
+        assert_eq!(confirmed_installed(Err("native unavailable".into()),true),(false,None));
+        for exact in ["release/v1.2","版本 1.2","custom label","ghp_secret"]{
+            assert_eq!(confirmed_installed(Ok(Some(exact.into())),true),(true,Some(exact.into())));
+        }
+        for invalid in ["","  ","a\n2","a\u{0080}b"]{assert_eq!(confirmed_installed(Ok(Some(invalid.into())),true),(false,None));}
+        assert_eq!(direct_public_state("update-available",Some("release/v1.2"),"release/v1.3",true),"update-available");
+        assert_eq!(direct_public_state("update-available",Some("release/v1.2"),"release/v1.3",false),"unknown");
+        assert_eq!(direct_public_state("not-installed",Some("ghp_secret"),"v2",true),"unknown");
+        assert_eq!(direct_public_state("not-installed",None,"v2",false),"not-installed");
+        assert_eq!(direct_public_state("update-available",Some("v1"),"版本 2",true),"unknown");
     }
     #[test]fn native_update_evidence_is_not_guessed_or_compared_as_semver(){
         let row=json!({});

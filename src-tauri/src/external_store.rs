@@ -277,7 +277,7 @@ fn credential_marker(value:&str)->bool{
 /// Preserve complete version identities when safe; never truncate into a
 /// different version or turn a withheld observation into verified absence.
 pub(crate) fn public_version(value:&str,native:bool,opaque:bool)->bool{
-    if value.is_empty()||value.len()>256||!value.is_ascii()||!value.as_bytes()[0].is_ascii_alphanumeric()||value.trim()!=value||credential_marker(value){return false;}
+    if value.is_empty()||value.len()>256||!value.is_ascii()||!value.as_bytes()[0].is_ascii_alphanumeric()||value.trim()!=value||credential_marker(value)||value.as_bytes().get(1)==Some(&b':')&&value.as_bytes()[0].is_ascii_alphabetic(){return false;}
     if value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b)||native&&b==b','){return true;}
     if native||!opaque{return false;}
     let lower=value.to_ascii_lowercase();
@@ -297,7 +297,7 @@ fn safe_source_url(value: &Value) -> Option<String> {
 fn public_package_identity(value:&Value)->Option<Value>{
     let manager=safe_text(&value["manager"],32)?;
     if !crate::package_managers::is_manager_id(&manager){return None;}
-    let field=|key:&str|safe_text(&value[key],256).filter(|v|v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&!v.split('/').any(|p|matches!(p,"."|"..")));
+    let field=|key:&str|safe_text(&value[key],256).filter(|v|!credential_marker(v)&&v.as_bytes()[0].is_ascii_alphanumeric()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@:/-".contains(&b))&&!v.split('/').any(|p|matches!(p,"."|"..")));
     let id=field("id")?;let source=field("source")?;let scope=field("scope")?;
     let mut result=json!({"manager":manager,"id":id,"source":source,"scope":scope});
     if manager=="flatpak"{let variant=field("variant")?;if variant.split('/').count()!=2{return None;}result["variant"]=json!(variant);}
@@ -320,7 +320,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let id = safe_text(&source["id"], 128)?;
     if !valid_id(&id) { return None; }
     let name = safe_text(&source["repo"], 1024)?.rsplit('/').next()?.to_owned();
-    if name.is_empty()||credential_marker(&name) { return None; }
+    if name.is_empty()||credential_marker(&name)||name.contains('\\')||name.as_bytes().get(1)==Some(&b':')&&name.as_bytes()[0].is_ascii_alphabetic() { return None; }
     let state = &source["externalStatus"];
     let native_identity=public_package_identity(&source["packageIdentity"]);
     let native=native_identity.is_some();
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn public_version_projection_preserves_native_formats_but_withholds_unsafe_evidence(){
         for value in ["2:1.0-2","1.2.3,build42","1.0.0~rc1+vendor","v1.2.3"]{assert!(public_version(value,true,false),"{value}");}
-        for value in ["ghp_secret","glpat-secret","https://host/path","C:\\private","/home/private","foo\nbar"," 1.0"]{assert!(!public_version(value,true,false),"{value}");}
+        for value in ["ghp_secret","glpat-secret","https://host/path","C:\\private","C:private","/home/private","foo\nbar"," 1.0"]{assert!(!public_version(value,true,false),"{value}");}
         assert!(public_version("release/v1.2",false,true));
         assert!(!public_version("release/v1.2",false,false));
         let base=json!({"id":"native","repo":"homebrew/App","url":"pkg://homebrew/App","packageIdentity":{"manager":"homebrew","id":"homebrew/cask/app","source":"cask","scope":"prefix"},"version":"1.0,2","externalStatus":{"installedVersion":"1.0,1","latestVersion":"1.0,2","releaseCheckedAt":10,"installedCheckedAt":10,"releaseSucceeded":true,"updateState":"update-available"}});

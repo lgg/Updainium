@@ -437,6 +437,12 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         crate::require_reviewed_release(&latest,&version,reviewed_url,original,published.as_deref(),historical)?;
         if crate::file_digest(&archive)?!=digest{return Err("Managed asset changed during verification.".into());}
         crate::signature::require_same_policy(config,&source_id,&signature_policy)?;
+        if let Some(from)=automatic_from.as_deref(){
+            let req=crate::automatic_updates::Request{id:&source_id,url:&source_url,directory:&directory,executable:executable.as_deref(),from,version:&version,digest:&sha256,archive:&archive};
+            let attempt=automatic_attempt.as_deref().ok_or("Missing automatic installation claim.")?;
+            let allow=crate::automatic_updates::authorize_install(config,&req,attempt)?;
+            crate::automatic_updates::require_signature(allow,&signature)?;
+        }
         run_locked(serde_json::json!({
             "operation": "install", "directory": directory, "sourceId": source_id, "sourceUrl": source_url,
             "archive": path, "version": version, "sha256": sha256, "executable": executable, "retention": validate_retention(retention)?, "retentionBudgetGiB":validate_retention_budget(retention_budget_gib)?, "repair":repair.unwrap_or(false),"automaticFrom":automatic_from,"standaloneExe":standalone
