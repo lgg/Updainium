@@ -23,7 +23,7 @@ fn public_ip(ip:IpAddr)->bool{
         IpAddr::V6(v)=>{let s=v.segments();(s[0]&0xe000)==0x2000&&s[0]!=0x2002&&!(s[0]==0x2001&&(s[1]<=0x01ff||s[1]==0xdb8))&&s[0]!=0x3fff}
     }
 }
-fn public_url(raw:&str)->Result<Url,String>{
+pub(crate) fn public_url(raw:&str)->Result<Url,String>{
     if raw.len()>2048{return Err("Catalog URL is too long.".into());}
     let url=Url::parse(raw).map_err(|_|"Invalid catalog URL.")?;
     let host=url.host_str().ok_or("Missing catalog host.")?;
