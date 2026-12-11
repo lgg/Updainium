@@ -568,8 +568,10 @@ import { locale, locales, t } from "#lib/i18n";
     void checkAtomicGit().catch(cause=>showSnackbar(messageOf(cause),6000,"error"));
     void refreshInstallerCache();
     void refreshOsScheduler();
-    try { backgroundEnabled = await invoke<boolean>("get_background_mode"); }
-    catch { backgroundEnabled = false; }
+    try {
+      await invoke("set_background_mode",{enabled:isSettingsFileValid()&&getSettings().backgroundEnabled});
+      backgroundEnabled=await invoke<boolean>("get_background_mode");
+    } catch { backgroundEnabled=false; }
     portableRoot = getSettings().portableRoot ?? "";
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
@@ -734,7 +736,7 @@ import { locale, locales, t } from "#lib/i18n";
               type="checkbox"
               checked={backgroundEnabled}
               disabled={!ready || busy || backgroundChanging}
-              onchange={(event) => run(() => setBackgroundEnabled(event.currentTarget.checked))}
+              onchange={(event) => {const enabled=event.currentTarget.checked;void run(()=>setBackgroundEnabled(enabled));}}
             />
             <span class="switch-track"></span>
           </span>
@@ -749,7 +751,7 @@ import { locale, locales, t } from "#lib/i18n";
               type="checkbox"
               checked={startOnLogin}
               disabled={!ready || busy || startOnLoginChanging}
-              onchange={(event) => run(() => setStartOnLogin(event.currentTarget.checked))}
+              onchange={(event) => {const enabled=event.currentTarget.checked;void run(()=>setStartOnLogin(enabled));}}
             />
             <span class="switch-track"></span>
           </span>
