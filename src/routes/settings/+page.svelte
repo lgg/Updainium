@@ -63,7 +63,9 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   let backgroundEnabled = $state(false);
+  let backgroundChanging = $state(false);
   let startOnLogin = $state(false);
+  let startOnLoginChanging = $state(false);
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
   let notifyUpdates = $state(false);
   let automaticUpdatesEnabled=$state(false);
@@ -566,7 +568,8 @@ import { locale, locales, t } from "#lib/i18n";
     void checkAtomicGit().catch(cause=>showSnackbar(messageOf(cause),6000,"error"));
     void refreshInstallerCache();
     void refreshOsScheduler();
-    backgroundEnabled = getSettings().backgroundEnabled;
+    try { backgroundEnabled = await invoke<boolean>("get_background_mode"); }
+    catch { backgroundEnabled = false; }
     portableRoot = getSettings().portableRoot ?? "";
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
@@ -587,22 +590,37 @@ import { locale, locales, t } from "#lib/i18n";
   });
 
   async function setBackgroundEnabled(enabled: boolean): Promise<void> {
+    if(backgroundChanging)return;
+    backgroundChanging=true;
+    const previous=backgroundEnabled;
     try {
       await invoke("set_background_mode", { enabled });
-      await updateSettings((current) => ({ ...current, backgroundEnabled: enabled }));
-      backgroundEnabled = enabled;
+      try{await updateSettings((current) => ({ ...current, backgroundEnabled: enabled }));}
+      catch(error){
+        // A failed catalog write cannot leave a hidden-on-close preference
+        // enabled only in the native process.
+        await invoke("set_background_mode",{enabled:previous}).catch(()=>{});
+        throw error;
+      }
     } catch (cause) {
       showSnackbar(messageOf(cause), 6000, "error");
+    } finally {
+      try{backgroundEnabled=await invoke<boolean>("get_background_mode");}catch{backgroundEnabled=false;}
+      backgroundChanging=false;
     }
   }
 
   async function setStartOnLogin(enabled: boolean): Promise<void> {
+    if(startOnLoginChanging)return;
+    startOnLoginChanging=true;
     try {
       if (enabled) await enable();
       else await disable();
-      startOnLogin = enabled;
     } catch (cause) {
       showSnackbar(messageOf(cause), 6000, "error");
+    } finally {
+      try{startOnLogin=await isEnabled();}catch(cause){showSnackbar(messageOf(cause),6000,"error");}
+      startOnLoginChanging=false;
     }
   }
 
@@ -715,7 +733,7 @@ import { locale, locales, t } from "#lib/i18n";
             <input
               type="checkbox"
               checked={backgroundEnabled}
-              disabled={!ready || busy}
+              disabled={!ready || busy || backgroundChanging}
               onchange={(event) => run(() => setBackgroundEnabled(event.currentTarget.checked))}
             />
             <span class="switch-track"></span>
@@ -730,7 +748,7 @@ import { locale, locales, t } from "#lib/i18n";
             <input
               type="checkbox"
               checked={startOnLogin}
-              disabled={!ready || busy}
+              disabled={!ready || busy || startOnLoginChanging}
               onchange={(event) => run(() => setStartOnLogin(event.currentTarget.checked))}
             />
             <span class="switch-track"></span>
