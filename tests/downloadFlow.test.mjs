@@ -576,3 +576,10 @@ test("automatic native mutation cannot start without a durable claim",async()=>{
      assert.equal(review,1);assert.equal(quit,state?.running===true&&state?.isSelf===false&&state.launchPath===undefined?1:0);
    }
  });
+
+test("a failing external cancellation predicate fails closed before any transfer",async()=>{
+ const manager=createDownloadManager({shouldCancel:()=>{throw Error("unavailable cancellation state");},invoke:async()=>assert.fail("unsafe transfer"),openPath:async()=>assert.fail("unsafe installation")});
+ const result=await manager.downloadAndOpen(source);
+ assert.equal(result.ok,false);assert.equal(result.source.downloadPath,undefined);
+ assert.equal(manager.getState(source.id).status,"idle");
+});

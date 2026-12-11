@@ -23,6 +23,7 @@ function bounded<T>(call:()=>Promise<T>,ms:number):Promise<T>{
 export class TransferControls {
   private readonly attempts=new Map<string,TransferAttempt>();
   private readonly tails=new Map<string,Promise<void>>();
+  private readonly waiters=new Map<TransferAttempt,Set<()=>void>>();
   private readonly delay:(ms:number)=>Promise<void>;
   private readonly deps:Dependencies;
   constructor(deps:Dependencies){
@@ -39,6 +40,29 @@ export class TransferControls {
     if(this.attempts.get(id)!==attempt)return;
     this.attempts.delete(id);
     this.tails.delete(id);
+    this.wake(attempt);
+  }
+  private wake(attempt:TransferAttempt):void{
+    const pending=this.waiters.get(attempt);
+    this.waiters.delete(attempt);
+    for(const resolve of pending??[])resolve();
+  }
+  private waitForChange(attempt:TransferAttempt):Promise<void>{
+    return new Promise(resolve=>{
+      let pending=this.waiters.get(attempt);
+      if(!pending){pending=new Set();this.waiters.set(attempt,pending);}
+      const done=()=>{
+        clearTimeout(timer);
+        pending.delete(done);
+        if(!pending.size&&this.waiters.get(attempt)===pending)this.waiters.delete(attempt);
+        resolve();
+      };
+      // External legacy cancellation predicates have no subscription API.
+      // Use a real task boundary rather than a retry-delay dependency that
+      // can resolve immediately and starve both cancellation and timers.
+      const timer=setTimeout(done,100);
+      pending.add(done);
+    });
   }
   sourceFor(nativeId:string):string|undefined{
     for(const [id,attempt] of this.attempts)if(attempt.transferring&&attempt.nativeId===nativeId)return id;
@@ -50,6 +74,7 @@ export class TransferControls {
       const intent=attempt.uncertain;attempt.uncertain=undefined;
       this.deps.update(id,intent==="pause"?"paused":intent==="cancel"?"cancelling":"downloading");
     }
+    this.wake(attempt);
   }
   async wait(id:string):Promise<void>{
     // Observe queued intent before entering any irreversible operation.
@@ -58,7 +83,7 @@ export class TransferControls {
       const pending=this.tails.get(id);
       if(pending){await pending;continue;}
       if(!["paused","control-unknown"].includes(this.deps.status(id))||this.deps.cancelled(id))return;
-      await this.delay(100);
+      await this.waitForChange(attempt);
     }
   }
   /** Wait and seal the reversible phase in a single synchronous continuation.
@@ -71,7 +96,7 @@ export class TransferControls {
       if(pending){await pending;continue;}
       if(this.deps.cancelled(id))return false;
       const status=this.deps.status(id);
-      if(status==="paused"||status==="control-unknown"){await this.delay(100);continue;}
+      if(status==="paused"||status==="control-unknown"){await this.waitForChange(attempt);continue;}
       if(status==="installing")return true;
       if(status!=="downloading")return false;
       this.deps.update(id,"installing");
@@ -128,7 +153,10 @@ export class TransferControls {
       }
     };
     const task=(previousTail??Promise.resolve()).then(run);
-    const tail=task.finally(()=>{if(this.tails.get(id)===tail)this.tails.delete(id);});
+    const tail=task.finally(()=>{
+      if(this.tails.get(id)===tail)this.tails.delete(id);
+      this.wake(attempt);
+    });
     this.tails.set(id,tail);
     return tail;
   }

@@ -104,7 +104,10 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     return () => listeners.delete(listener);
   }
 
-  function cancellationRequested(id:string):boolean{return getState(id).status==="cancelling"||dependencies.shouldCancel?.(id)===true;}
+  function cancellationRequested(id:string):boolean{
+    if(getState(id).status==="cancelling")return true;
+    try{return dependencies.shouldCancel?.(id)===true;}catch{return true;}
+  }
   const waitForControls=(id:string)=>controls.wait(id);
   const nativeProgressSource=(nativeId:string)=>controls.sourceFor(nativeId);
   function acceptNativeProgress(progress:DownloadProgress):string|undefined{
@@ -216,7 +219,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
   }
 
   async function executeDownload(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string },beginMutation:()=>Promise<string|undefined>,attempt:TransferAttempt): Promise<DownloadResult> {
-    if(dependencies.shouldCancel?.(source.id))return {source,ok:false,error:t("download.cancelled")};
+    if(cancellationRequested(source.id))return {source,ok:false,error:t("download.cancelled")};
     if(!lifecycleAllowed(source))return {source,ok:false,error:"Application updates are delegated; review its update authority first."};
     if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };

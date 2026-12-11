@@ -145,3 +145,29 @@ test("hung control and readback cannot strand the mutation gate after native com
   const a=f.controls.begin("app","native-a");a.transferring=true;
   await f.controls.request("app","pause");assert.equal(f.status,"downloading");assert.match(f.error??"",/Invalid native/);
  });
+
+test("paused reversible phases yield to timers and wake on a real control",async()=>{
+ const f=fixture(async()=>true);
+ const a=f.controls.begin("app","native-a");
+ await f.controls.request("app","pause");
+ let sealed=false;
+ const pending=f.controls.seal("app").then(value=>{sealed=true;return value;});
+ await new Promise<void>(resolve=>setTimeout(resolve,0));
+ assert.equal(sealed,false);
+ await f.controls.request("app","resume");
+ assert.equal(await pending,true);
+ assert.equal(f.status,"installing");
+ f.controls.finish("app",a);
+});
+
+test("finishing an attempt wakes all paused waiters without authorizing its replacement",async()=>{
+ const f=fixture(async()=>true);
+ const a=f.controls.begin("app","native-a");
+ await f.controls.request("app","pause");
+ const wait=f.controls.wait("app"),seal=f.controls.seal("app");
+ f.controls.finish("app",a);f.reset();
+ const b=f.controls.begin("app","native-b");
+ await wait;assert.equal(await seal,false);
+ assert.equal(f.status,"downloading");
+ f.controls.finish("app",b);
+});
