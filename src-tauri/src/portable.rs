@@ -140,7 +140,13 @@ fn read_current_portable() -> Result<Option<SelfPortableInfo>, String> {
         Err(e) => return Err(e.to_string()),
     };
     if !metadata.is_file() || metadata.len() > 4096 { return Err("Invalid portable package marker.".into()); }
-    let raw = std::fs::read_to_string(marker).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    let file=crate::open_regular_file(&marker)?;
+    let length=file.metadata().map_err(|e|e.to_string())?.len();
+    if length==0||length>4096{return Err("Invalid portable package marker.".into());}
+    let mut raw=String::new();
+    file.take(4097).read_to_string(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len() as u64!=length{return Err("Portable package marker changed.".into());}
     // Legacy marker files identify the portable data directory but not its release source.
     if raw.trim() == "1" { return Ok(None); }
     let source_url = parse_package_marker(&raw)?;
@@ -723,37 +729,44 @@ pub async fn portable_reclaim_commit(app:tauri::AppHandle,source_id:String,sourc
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original,revision);Err("Verified relocation reclamation is unavailable on this platform.".into())}
 }
 #[tauri::command]
-pub async fn portable_open_folder(directory: String, source_id: String, source_url: String) -> Result<(), String> {
-    #[cfg(windows)]
+pub async fn portable_open_folder(app:tauri::AppHandle,directory: String, source_id: String, source_url: String) -> Result<(), String> {
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            use tauri::Manager;
             crate::external::repository_url(&source_url)?;
+            let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+            crate::tracked_authority::managed_folder(&config,&source_id,&source_url,&directory)?;
             let lock = directory_lock(&directory)?;
             let _guard = lock.try_lock().map_err(|_| "Managed directory is busy; retry after the active operation.")?;
-            let path = checked_folder(&directory)?;
-            let state = match current_portable_state(&directory, &source_url)? {
-                Some(state) => state,
-                None => run_locked(serde_json::json!({
-                    "operation": "open-folder", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
-                }))?,
+            #[cfg(windows)]
+            let path=checked_folder(&directory)?;
+            #[cfg(target_os="linux")]
+            let path=appimage::directory(&directory,false)?;
+            #[cfg(target_os="macos")]
+            let path=unix_archive::directory(&directory,false)?;
+            let canonical=std::fs::canonicalize(&path).map_err(|e|e.to_string())?;
+            let state=match current_portable_state(&directory,&source_url)?{
+                Some(state)=>state,
+                None=>run_locked(serde_json::json!({"operation":"open-folder","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?,
             };
-            if state.version.is_none() { return Err("No managed portable version is installed.".into()); }
-            checked_folder(&directory)?;
-            tauri_plugin_opener::open_path(path.to_string_lossy().into_owned(), None::<&str>)
-                .map_err(|error| error.to_string())
-        }).await.map_err(|error| error.to_string())?
-    }
-    #[cfg(any(target_os="linux",target_os="macos"))]
-    {
-        tauri::async_runtime::spawn_blocking(move||{
-            let state=run(serde_json::json!({"operation":"open-folder","directory":directory,"sourceId":source_id,"sourceUrl":source_url}))?;
-            if state.version.is_none(){return Err("No managed package installed.".into());}
-            tauri_plugin_opener::open_path(directory,None::<&str>).map_err(|e|e.to_string())
-        }).await.map_err(|_|"Could not open managed directory.".to_owned())?
+            if state.version.as_deref().is_none_or(|version|version.trim().is_empty()) {return Err("No managed portable version is installed.".into());}
+            #[cfg(windows)]
+            let verified=checked_folder(&directory)?;
+            #[cfg(target_os="linux")]
+            let verified=appimage::directory(&directory,false)?;
+            #[cfg(target_os="macos")]
+            let verified=unix_archive::directory(&directory,false)?;
+            if !verified.is_dir()||std::fs::canonicalize(&verified).map_err(|e|e.to_string())?!=canonical{
+                return Err("Managed folder changed; review its location again.".into());
+            }
+            crate::tracked_authority::managed_folder(&config,&source_id,&source_url,&directory)?;
+            tauri_plugin_opener::open_path(verified.to_str().ok_or("Invalid portable folder path.")?,None::<&str>).map_err(|e|e.to_string())
+        }).await.map_err(|e|e.to_string())?
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
     {
-        let _ = (directory, source_id, source_url);
+        let _ = (app,directory, source_id, source_url);
         Err("Managed portable installation is unavailable on this platform.".into())
     }
 }

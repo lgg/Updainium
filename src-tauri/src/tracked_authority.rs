@@ -54,10 +54,16 @@ pub(crate) fn direct_identifier(root:&Value,identifier:&str)->Result<(),String>{
     if !row["id"].as_str().is_some_and(crate::external::valid_id){return Err("Invalid tracked native source ID.".into());}
     direct(row)
 }
-pub(crate) fn managed(config:&Path,id:&str,url:&str,directory:&str)->Result<(),String>{
-    let row=source(config,id)?;
-    if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||directory.trim().is_empty()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){return Err("Managed catalog binding changed.".into());}
+fn managed_binding(row:&Value,url:&str,directory:&str)->Result<(),String>{
+    if row["url"].as_str()!=Some(url)||row["portableDirectory"].as_str()!=Some(directory)||directory.trim().is_empty()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||!matches!(row.get("trackingOnly"),None|Some(Value::Null)|Some(Value::Bool(false))){return Err("Managed catalog binding changed.".into());}
     Ok(())
+}
+pub(crate) fn managed(config:&Path,id:&str,url:&str,directory:&str)->Result<(),String>{
+    managed_binding(&source(config,id)?,url,directory)
+}
+/// Browsing a folder is not authority to execute an installation or mutate it.
+pub(crate) fn managed_folder(config:&Path,id:&str,url:&str,directory:&str)->Result<(),String>{
+    managed_binding(&catalog_source(config,id)?,url,directory)
 }
 #[cfg(test)]
 mod tests{
@@ -81,6 +87,19 @@ mod tests{
             let mut denied=row.clone();denied[key]=value;assert!(native(&denied).is_err(),"{key}");
         }
         assert!(native(&json!({})).is_err());
+    }
+    #[test]fn folder_binding_requires_exact_catalog_identity_but_not_update_authority(){
+        let url="https://github.com/owner/app";let directory="C:/Apps/Test";
+        let row=json!({"url":url,"portableDirectory":directory,"updateAuthority":"vendor"});
+        assert!(managed_binding(&row,url,directory).is_ok());
+        assert!(!allowed(&row));
+        assert!(managed_binding(&row,"https://github.com/other/app",directory).is_err());
+        assert!(managed_binding(&row,url,"C:/Apps/Other").is_err());
+        assert!(managed_binding(&row,url,"").is_err());
+        for (key,value) in [("trackingOnly",json!(true)),("trackingOnly",json!("false")),("packageIdentity",json!({})),("appIdentifier",json!("other"))]{
+            let mut denied=row.clone();denied[key]=value;
+            assert!(managed_binding(&denied,url,directory).is_err(),"{key}");
+        }
     }
     #[test]fn authority_never_creates_a_route(){
         assert!(allowed(&json!({})));

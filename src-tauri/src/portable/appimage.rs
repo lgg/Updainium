@@ -348,7 +348,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         super::relocate_unix::initialize_record(&marker,&serde_json::to_vec(&m).map_err(|e|e.to_string())?)?;
     }
     let mut m=read_manifest(&root,url)?;
-    if !store.exists(){if op!="install"&&m.current.is_some(){return Err("Managed package store is missing.".into());}fs::DirBuilder::new().create(&store).map_err(|e|e.to_string())?;fs::set_permissions(&store,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;}
+    if !store.exists(){if op=="open-folder"||op!="install"&&m.current.is_some(){return Err("Managed package store is missing.".into());}fs::DirBuilder::new().create(&store).map_err(|e|e.to_string())?;fs::set_permissions(&store,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;}
     safe_owned_directory(&store,user_id()?,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
     let _lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed AppImage store is missing.")?;
@@ -376,8 +376,12 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         let manifest=read_manifest(&moved,url)?;
         return Ok(state(&moved.join(STORE),&manifest));
     }
+    if op=="open-folder"{
+        if m.pending.is_some()||m.current.is_none(){return Err("Finish recovery and install a managed version before opening its folder.".into());}
+        return Ok(state(&store,&m));
+    }
     recover(&root,&store,&mut m)?;
-    if op=="status"||op=="open-folder"{
+    if op=="status"{
         let mut observed=state(&store,&m);
         if op=="status"&&input["checkRunning"].as_bool()==Some(true){
             if let Some(digest)=m.current.as_deref(){observed.running=Some(running(&package_path(&store,digest))?);}
