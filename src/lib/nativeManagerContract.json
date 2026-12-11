@@ -450,7 +450,8 @@
       "operations": {
         "system": [
           "install",
-          "update"
+          "update",
+          "uninstall"
         ]
       },
       "options": [
@@ -473,11 +474,12 @@
         "requiresLetter": false,
         "nameStrategy": "dot-prefix",
         "osIdentifierHint": true,
-        "migrationBinding": null
+        "migrationBinding": "rpm"
       },
       "exactQuery": false,
       "versionArguments": [
-        "updateTarget"
+        "updateTarget",
+        "uninstallInstalled"
       ]
     },
     "pacman": {

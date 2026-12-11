@@ -91,8 +91,10 @@ export function nativeReviewedVersionValid(identity:PackageIdentity,kind:NativeA
   if(identity.manager==="macports"&&kind==="uninstall"&&field==="installed"){
     return nativeOperationVersionValid(value,true)&&/^[A-Za-z0-9][A-Za-z0-9._-]*_[0-9]+(?:\+[A-Za-z0-9._-]+)*$/.test(value);
   }
+  if(identity.manager==="dnf"&&commandArgument)return rpmVersionValid(value);
   return nativeOperationVersionValid(value,commandArgument);
 }
+const rpmVersionValid=(value:unknown):value is string=>nativeVersionValid(value)&&/^\d+:[A-Za-z0-9._+~]+-[A-Za-z0-9._+~]+$/.test(value)&&Number(value.split(":")[0])<=4294967295;
 export const snapChannelValid=(value:unknown):value is string=>typeof value==="string"&&value.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9.-]*\/(stable|candidate|beta|edge)$/.test(value);
 export function nativeLocationValid(value:unknown):value is string{
   if(typeof value!=="string"||new TextEncoder().encode(value).length>240||! /^[A-Za-z]:[\\/]/.test(value)||/[\u0000-\u001f\u007f-\u009f<>"|?*]/.test(value)||value.slice(3).includes(":"))return false;
@@ -105,7 +107,7 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
   return supported.length>0&&Object.keys(row).every(key=>supported.includes(key))&&
     (row.architecture===undefined||nativeArchitectures.includes(row.architecture as NativeArchitecture))&&
     (row.interactive===undefined||typeof row.interactive==="boolean")&&
-    (row.installVersion===undefined||nativeVersionValid(row.installVersion))&&
+    (row.installVersion===undefined||(identity.manager==="dnf"?rpmVersionValid(row.installVersion):nativeVersionValid(row.installVersion)))&&
     (row.installLocation===undefined||nativeLocationValid(row.installLocation))&&
     (row.channel===undefined||snapChannelValid(row.channel));
 }
@@ -139,9 +141,14 @@ export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinned
   if(source.pinnedVersion&&requested!==source.pinnedVersion)return false;
   return skipped.length===0||!!requested&&!skipped.includes(requested);
 }
+function rpmCorePackage(id:string):boolean{
+  const name=id.slice(0,id.lastIndexOf("."));
+  return ["kernel","dnf","dnf5","rpm","glibc","systemd","libdnf","libdnf5","grub","grub2","shim","filesystem","basesystem","setup","bash","coreutils","sudo","polkit","selinux-policy","dracut","fedora-release","redhat-release","centos-stream-release","rocky-release","almalinux-release"].some(base=>name===base||name.startsWith(base+"-"));
+}
 export function nativeActionSupported(identity:PackageIdentity,kind:NativeActionKind):boolean{
   if(!packageIdentity(identity)||!managerContract(identity.manager).operations[identity.scope]?.includes(kind))return false;
   if(identity.manager==="chocolatey"&&/\.(?:config|nupkg|nuspec)$/i.test(identity.id))return false;
+  if(identity.manager==="dnf"&&rpmCorePackage(identity.id))return false;
   return !managerContract(identity.manager).identity.blockedIds.includes(identity.id.toLowerCase());
 }
 export type DuplicateCandidate={repo:string;url?:string;packageIdentity?:PackageIdentity;appIdentifier?:string;portableDirectory?:string};

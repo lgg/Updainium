@@ -966,8 +966,15 @@ fn identify_windows_app_identifier_from_path(path:&Path)->Result<String,String>{
 fn identify_linux_app_identifier_from_path(path:&Path)->Result<String,String>{direct_linux::identify_path(path)}
 
 #[tauri::command]
-async fn get_installed_app_version(identifier: String, expected_scope: Option<String>) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move||get_installed_app_version_inner(identifier,expected_scope)).await.map_err(|_|"Native version worker failed.".to_owned())?
+async fn get_installed_app_version(identifier: String, expected_scope: Option<String>, expected_manager: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move||{
+        if let Some(manager)=expected_manager.as_deref(){
+            if manager!="dnf"||expected_scope.as_deref()!=Some("system"){return Err("Unsupported scoped RPM migration request.".into());}
+            #[cfg(target_os="linux")] {return direct_linux::rpm_migration_version(&identifier);}
+            #[cfg(not(target_os="linux"))] {return Err("RPM migration is unavailable on this operating system.".into());}
+        }
+        get_installed_app_version_inner(identifier,expected_scope)
+    }).await.map_err(|_|"Native version worker failed.".to_owned())?
 }
 fn get_installed_app_version_inner(identifier:String,expected_scope:Option<String>)->Result<Option<String>,String>{
     validate_identifier(&identifier)?;

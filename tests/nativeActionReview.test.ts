@@ -83,3 +83,10 @@ test("system Flatpak and global Scoop preserve reviewed scope",()=>{
   assert.equal(reviewNativeAction(app,state,"update")?.identity.scope,identity.scope);
  }
 });
+
+test("RPM removal binds an exact non-core installed EVR",()=>{
+ const app:TrackedSource={...source,packageIdentity:{manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"}};
+ assert.equal(reviewNativeAction(app,state,"uninstall"),undefined);
+ assert.ok(reviewNativeAction(app,{...state,installed:"0:1.2-3"},"uninstall"));
+ assert.equal(reviewNativeAction({...app,packageIdentity:{...app.packageIdentity!,id:"kernel-core.x86_64"}},{...state,installed:"0:1.2-3"},"uninstall"),undefined);
+});

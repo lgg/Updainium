@@ -18,6 +18,10 @@ export function migrationTargetVersion(source:TrackedSource,target:PackageIdenti
   }else if(strategy==="debian"){
     if(binding!==id.id&&binding!==id.id.split(":")[0])throw new Error("The installed Debian package identifier does not match the selected APT package.");
     candidates=inventory.packages.flatMap(row=>{const key=identityFromRow(id.manager,row);return key&&(binding===key.id||binding===key.id.split(":")[0])?[key]:[];});
+  }else if(strategy==="rpm"){
+    const name=id.id.slice(0,id.id.lastIndexOf("."));
+    if(binding!==id.id&&binding!==name)throw new Error("The direct RPM identifier does not match the selected architecture-qualified package.");
+    candidates=inventory.packages.flatMap(row=>{const key=identityFromRow(id.manager,row);return key&&(binding===key.id||binding===key.id.slice(0,key.id.lastIndexOf(".")))?[key]:[];});
   }else throw new Error("This manager does not expose a verified mapping from direct installation identifiers; tracking-only migration is unavailable.");
   if(candidates.length!==1||packageIdentityKey(candidates[0])!==packageIdentityKey(id))throw new Error("The installation identifier matches multiple packages or a different installation scope.");
   const version=installedPackageVersion(inventory,id);

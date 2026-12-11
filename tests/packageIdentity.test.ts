@@ -126,3 +126,12 @@ test("Chocolatey file-like names cannot become mutation targets",()=>{
   for(const kind of ["install","update","uninstall"] as const)assert.equal(nativeActionSupported(p,kind),false);
  }
 });
+
+test("RPM mutations protect core package names and require exact epoch versions",()=>{
+ const id=packageIdentity({manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"})!;
+ assert.equal(nativeActionSupported(id,"uninstall"),true);
+ for(const name of ["kernel-core","dnf5","rpm-libs","glibc","systemd-udev","grub2-common","sudo"])for(const kind of ["install","update","uninstall"] as const)assert.equal(nativeActionSupported({...id,id:name+".x86_64"},kind),false);
+ assert.equal(validNativeOptions({installVersion:"0:1.2-3"},id),true);
+ assert.equal(validNativeOptions({installVersion:"1.2"},id),false);
+ assert.equal(validNativeOptions({installVersion:"1:--bad"},id),false);
+});

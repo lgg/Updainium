@@ -13,6 +13,7 @@ mod flatpak;
 mod snap;
 mod apt;
 mod dnf;
+pub(super) use dnf::{protected_name as rpm_protected,version_target as rpm_version_target};
 mod pacman;
 mod aur;
 mod macports;

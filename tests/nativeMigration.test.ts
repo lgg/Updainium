@@ -23,3 +23,14 @@ test("migration confirmation becomes stale when a local execution or version pol
 });
 
 test("migration review binds tracking-only state and installer path",()=>{assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,trackingOnly:true}));assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,installerDirectory:"C:/Other"}));});
+
+test("RPM migration requires the exact package architecture and complete EVR",()=>{
+  const id={manager:"dnf",id:"curl.x86_64",scope:"system",source:"rpm"} as const;
+  const rows={manager:"dnf",packages:[{...id,version:"2:8.0-1.fc43"},{...id,id:"curl.i686",version:"2:8.0-1.fc43"}],truncated:false};
+  assert.throws(()=>migrationTargetVersion({...source,appIdentifier:"curl"},id,rows));
+  const app={...source,appIdentifier:"curl.x86_64"};
+  assert.equal(migrationTargetVersion(app,id,rows),"2:8.0-1.fc43");
+  assert.throws(()=>previewNativeMigration(app,id,"8.0","2:8.0-1.fc43",[],rows));
+  assert.equal(previewNativeMigration(app,id,"2:8.0-1.fc43","2:8.0-1.fc43",[],rows).replacement.packageIdentity?.id,id.id);
+  assert.throws(()=>migrationTargetVersion(app,id,{...rows,packages:[...rows.packages,rows.packages[0]]}));
+});

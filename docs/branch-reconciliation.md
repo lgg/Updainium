@@ -14,10 +14,11 @@ At the start of this audit the repository had exactly three branches: `master`, 
 - Restore MacPorts exact installed/candidate preflight and guarded removal, Chocolatey explicit community initial installation, DNF initial installation with exact version and unique repository, Scoop global and Flatpak system operation plans.
 - Restore private Gitea scoped attachment metadata resolution; the binary URL is derived only after authenticated verification of the numeric asset ID, exact filename and UUID. No global attachment URL is accepted directly from the catalog. Preserve the newer 2.0.0 architecture and device-local authority/backup boundaries.
 
+- Restore exact Flatpak commit and Snap store-revision update preflight and reconciliation, guarded non-cascading RPM removal, unique repository preflight for DNF upgrades and RPM tracking-only migration with separate scoped EVR observation.
+
 ## Remaining differences to resolve before retiring the reference branch
 
-- DNF removal and repository-specific persistent ownership remain separate from the initial-install repository preflight. Do not advertise removal without a non-cascading protected-package plan.
-- Review exact Flatpak commit/Snap revision selection and RPM tracking migration in the current architecture.
+- Persistent repository-specific RPM ownership is not asserted by the generic RPM database identity. Initial installation and upgrades select a unique exact repository; a separate persistent repository identity would need an independently proven DNF origin and a catalog migration. Do not invent it for existing rows.
 - Runtime executable extension adapters are intentionally not restored: the current trust boundary accepts compiled reviewed native planners only. This is a design difference, not equivalent functionality.
 - Complete the remaining feature/verification audit, compile and run the actual test suites, then check whether the old branch contains anything else that must be retained. Do not delete the old reference or claim its history has merged until this is done.
 

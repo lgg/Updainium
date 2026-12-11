@@ -221,11 +221,25 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Missing reviewed Chocolatey version.")?;
         query::verify_chocolatey_candidate(&executable,&identity.id,version)?;
     }
-    if identity.manager=="dnf"&&request.kind==Kind::Install{
-        let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Missing reviewed RPM version.")?;
-        let repository=query::verify_rpm_candidate(&executable,&identity.id,version)?;
+    if identity.manager=="dnf"&&request.kind!=Kind::Uninstall{
+        let version=if request.kind==Kind::Install{request.options.as_ref().and_then(|v|v.install_version.as_deref())}else{request.target.as_deref()}.ok_or("Missing reviewed RPM version.")?;
+        let repository=query::verify_rpm_candidate(&executable,&identity.id,version,request.kind==Kind::Update)?;
         arguments.insert(0,format!("--repo={repository}"));
     }
+    let exact_revision=if request.kind==Kind::Update&&identity.manager=="flatpak"{
+        let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
+        let old=query::flatpak_installed_commit(&executable,&identity.scope,&reference)?;
+        let target=query::flatpak_update_commit(&executable,&identity.scope,&reference,&identity.source,request.target.as_deref().ok_or("Missing reviewed Flatpak version.")?)?;
+        if old==target{return Err("Flatpak commit already matches the candidate; refresh inventory.".into());}
+        arguments.insert(1,format!("--commit={target}"));
+        Some(target)
+    }else if request.kind==Kind::Update&&identity.manager=="snap"{
+        let old=query::snap_revision(&executable,&identity.id,before.as_deref().ok_or("Missing installed Snap version.")?,true)?;
+        let target=query::snap_revision(&executable,&identity.id,request.target.as_deref().ok_or("Missing reviewed Snap version.")?,false)?;
+        if old==target{return Err("Snap revision already matches the candidate; refresh inventory.".into());}
+        arguments.push(format!("--revision={target}"));
+        Some(target)
+    }else{None};
     if identity.manager=="homebrew"&&request.kind==Kind::Install{
         let resolved=query::query(&identity.manager,ManagerQuery::Resolve{id:identity.id.clone(),source:identity.source.clone()})?;
         if resolved.truncated||resolved.packages.len()!=1||resolved.packages[0].id!=identity.id||resolved.packages[0].source.as_deref()!=Some(identity.source.as_str())||resolved.packages[0].scope.as_deref()!=Some(identity.scope.as_str()){
@@ -234,6 +248,8 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     }
     let executable=if identity.manager=="apt"&&request.kind==Kind::Uninstall{
         query::verify_apt_removal(&dirs,&identity.id,before.as_deref().ok_or("Missing installed APT version.")?)?
+    }else if identity.manager=="dnf"&&request.kind==Kind::Uninstall{
+        query::verify_rpm_removal(&dirs,&identity.id,before.as_deref().ok_or("Missing installed RPM version.")?)?
     }else{executable};
     approved_catalog(directory,&request,attempt_id)?;
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
@@ -275,7 +291,16 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         Kind::Update=>after==request.target,
         Kind::Uninstall=>after.is_none(),
     }};
-    if exit.success()&&matches{
+    let revision_matches=match (identity.manager.as_str(),exact_revision.as_deref()){
+        ("flatpak",Some(target))=>{
+            let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().unwrap_or(""));
+            query::flatpak_installed_commit(&executable,&identity.scope,&reference).is_ok_and(|v|v==target)
+        },
+        ("snap",Some(target))=>after.as_deref().is_some_and(|version|query::snap_revision(&executable,&identity.id,version,true).is_ok_and(|v|v==target)),
+        (_,None)=>true,
+        _=>false,
+    };
+    if exit.success()&&matches&&revision_matches{
         if super::journal::clear(directory,&token).is_err(){
             return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
         }
@@ -437,7 +462,7 @@ mod tests{
         for id in ["packages.config","evil.NUPKG","foo.nuspec"]{r.identity.id=id.into();assert!(args(&r).is_err());}
         r.identity=Identity{manager:"dnf".into(),id:"curl.x86_64".into(),source:"rpm".into(),scope:"system".into(),variant:None};
         r.options=Some(NativeOptions{install_version:Some("0:2.0-1".into()),..Default::default()});
-        assert_eq!(args(&r).unwrap(),vec!["--assumeyes","install","curl-0:2.0-1.x86_64"]);
+        assert_eq!(args(&r).unwrap(),vec!["--assumeyes","--setopt=allow_vendor_change=False","--setopt=obsoletes=False","install","curl-0:2.0-1.x86_64"]);
         r.identity=Identity{manager:"scoop".into(),id:"git".into(),source:"main".into(),scope:"machine".into(),variant:None};r.options=None;
         assert_eq!(args(&r).unwrap(),vec!["install","main/git","--global"]);
         r.kind=Kind::Uninstall;r.expected_installed=Some("1".into());assert_eq!(args(&r).unwrap(),vec!["uninstall","git","--global"]);

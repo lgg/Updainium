@@ -228,13 +228,79 @@ fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String
     }
     repository.ok_or("Exact RPM candidate not found in an enabled cached repository.".into())
 }
-pub(super) fn verify_rpm_candidate(executable:&Path,id:&str,version:&str)->Result<String,String>{
-    let (name,arch)=id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
+pub(super) fn verify_rpm_candidate(executable:&Path,id:&str,version:&str,update:bool)->Result<String,String>{
     let format=if executable.file_name().and_then(|n|n.to_str())==Some("dnf5"){"%{name}.%{arch}\t%{evr}\t%{repoid}\n"}else{"%{name}.%{arch}\t%{evr}\t%{repoid}"};
     // An exact NEVRA and source are required; do not resolve a generic provide.
-    let spec=format!("{name}-{version}.{arch}");
-    let output=run(executable,&["--cacheonly".into(),"repoquery".into(),"--available".into(),"--queryformat".into(),format.into(),spec],Instant::now()+TIMEOUT,false,None)?;
+    let spec=super::adapters::rpm_version_target(id,version,true)?;
+    let output=run(executable,&["--cacheonly".into(),"repoquery".into(),if update{"--upgrades".into()}else{"--available".into()},"--queryformat".into(),format.into(),spec],Instant::now()+TIMEOUT,false,None)?;
     unique_rpm_repository(&output,id,version)
+}
+fn exact_rpm_installed(output:&str,id:&str,version:&str)->Result<(),String>{
+    let mut rows=output.lines().filter(|l|!l.trim().is_empty());
+    let row=rows.next().ok_or("Exact installed RPM is missing.")?;
+    let fields:Vec<_>=row.split('\t').collect();
+    if fields.as_slice()!=[id,version]||rows.next().is_some(){return Err("Installed RPM identity or version changed or is ambiguous.".into());}
+    Ok(())
+}
+#[cfg(target_os="linux")]
+fn verify_rpm_protections(name:&str)->Result<(),String>{
+    // RPM does not read DNF's protected-package policy. Preserve the standard
+    // protected lists and refuse custom policy instead of guessing its meaning.
+    let read=|path:&Path|->Result<Option<String>,String>{
+        use std::io::Read;
+        let meta=match std::fs::symlink_metadata(path){Ok(m)=>m,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(_)=>return Err("Could not inspect RPM protection policy.".into())};
+        if !meta.file_type().is_file()||meta.len()>65536{return Err("Unsupported RPM protection policy file.".into());}
+        let file=std::fs::File::open(path).map_err(|_|"Could not read RPM protection policy.")?;
+        let mut data=String::new();file.take(65537).read_to_string(&mut data).map_err(|_|"Could not read RPM protection policy.")?;
+        if data.len()>65536{return Err("RPM protection policy is too large.".into());}
+        Ok(Some(data))
+    };
+    for file in ["/etc/dnf/dnf.conf","/etc/dnf/dnf5.conf","/etc/yum.conf"]{
+        if let Some(data)=read(Path::new(file))?{
+            if data.lines().any(|line|{let v=line.trim_start();!v.starts_with('#')&&!v.starts_with(';')&&v.split_once('=').is_some_and(|(key,_)|matches!(key.trim(),"protected_packages"|"protect_running_kernel"|"installonlypkgs"))}){return Err("Custom protected-package policy requires removal through the native package manager.".into());}
+        }
+    }
+    for dir in ["/etc/dnf/libdnf5.conf.d","/usr/share/dnf5/libdnf.conf.d","/etc/dnf/dnf.conf.d"]{
+        match std::fs::read_dir(dir){Ok(entries)=>{for entry in entries.take(257){let entry=entry.map_err(|_|"Could not inspect RPM protection overrides.")?;if entry.path().extension().and_then(|v|v.to_str())==Some("conf"){if let Some(data)=read(&entry.path())?{if data.lines().any(|line|{let v=line.trim_start();!v.starts_with('#')&&!v.starts_with(';')&&v.split_once('=').is_some_and(|(key,_)|matches!(key.trim(),"protected_packages"|"protect_running_kernel"|"installonlypkgs"))}){return Err("Custom RPM protection overrides require native removal.".into());}}}}},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Could not inspect RPM protection overrides.".into())}
+    }
+    for dir in ["/etc/dnf/protected.d","/etc/yum/protected.d"]{
+        let entries=match std::fs::read_dir(dir){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>return Err("Could not inspect protected RPM package lists.".into())};
+        for (index,entry) in entries.enumerate(){
+            if index>=256{return Err("Too many RPM protection files.".into());}
+            let entry=entry.map_err(|_|"Could not inspect RPM protection file.")?;
+            if entry.path().extension().and_then(|v|v.to_str())!=Some("conf"){continue;}
+            if let Some(data)=read(&entry.path())?{
+                for line in data.lines(){let rule=line.split('#').next().unwrap_or("").trim();if rule.is_empty(){continue;}
+                    // Unknown patterns are deliberately not evaluated by a different engine.
+                    if !rule.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))||rule==name{return Err("RPM is protected or protection policy is not understood; use native removal.".into());}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn verify_rpm_removal(dirs:&[std::path::PathBuf],id:&str,version:&str)->Result<std::path::PathBuf,String>{
+    let (name,_)=id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
+    if super::adapters::rpm_protected(name){return Err("Core RPM packages require native system maintenance.".into());}
+    let spec=super::adapters::rpm_version_target(id,version,false)?;
+    #[cfg(target_os="linux")] verify_rpm_protections(name)?;
+    let rpm=find_executable("rpm",dirs)?;
+    let args=vec!["-q".into(),"--qf".into(),"%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n".into(),"--".into(),id.into()];
+    let observe=||->Result<(),String>{exact_rpm_installed(&run(&rpm,&args,Instant::now()+TIMEOUT,false,None)?,id,version)};
+    observe()?;
+    run(&rpm,&["-e".into(),"--test".into(),"--".into(),spec],Instant::now()+TIMEOUT,false,None)?;
+    observe()?;
+    Ok(rpm)
+}
+#[cfg(test)]
+#[test]
+fn rpm_removal_requires_single_exact_nevra_and_blocks_core_names(){
+    assert!(exact_rpm_installed("foo.x86_64\t0:1.2-3\n","foo.x86_64","0:1.2-3").is_ok());
+    for row in ["foo.x86_64\t1:1.2-3","foo.i686\t0:1.2-3","foo.x86_64\t0:1.2-3\nfoo.x86_64\t0:1.2-3",""]{assert!(exact_rpm_installed(row,"foo.x86_64","0:1.2-3").is_err());}
+    for name in ["kernel-core","dnf5","rpm-libs","glibc","systemd-udev","grub2-common","sudo"]{assert!(super::adapters::rpm_protected(name));}
+    assert!(!super::adapters::rpm_protected("curl"));
+    assert_eq!(super::adapters::rpm_version_target("foo.x86_64","2:1.2-3",false).unwrap(),"foo-1.2-3.x86_64");
+    assert!(super::adapters::rpm_version_target("foo.x86_64","2:--bad",true).is_err());
 }
 #[cfg(test)]
 #[test]
@@ -251,6 +317,71 @@ fn legacy_candidate_checks_require_exact_unambiguous_metadata(){
     assert!(unique_rpm_repository("curl.x86_64\t2.0-1\tupdates\ncurl.x86_64\t2.0-1\tother","curl.x86_64","0:2.0-1").is_err());
     assert!(unique_rpm_repository("curl.i686\t2.0-1\tupdates","curl.x86_64","0:2.0-1").is_err());
     assert!(unique_rpm_repository("curl.x86_64\t2.0-1\t*","curl.x86_64","0:2.0-1").is_err());
+}
+fn flatpak_scope(scope:&str)->Result<&'static str,String>{
+    match scope{"user"=>Ok("--user"),"system"=>Ok("--system"),_=>Err("Unsupported Flatpak scope.".into())}
+}
+fn flatpak_commit(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_hexdigit())}
+fn exact_flatpak_update(output:&str,reference:&str,remote:&str,version:&str)->Result<String,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split('\t').collect();
+        if fields.len()!=4{return Err("Unexpected Flatpak update listing.".into());}
+        let raw=fields[0].trim();
+        if matches!(raw,"Ref"|"Reference")&&fields[1].trim()=="Origin"{continue;}
+        let id=if raw.starts_with("app/"){raw.to_owned()}else{format!("app/{raw}")};
+        if id!=reference{continue;}
+        let commit=fields[3].trim();
+        if fields[1].trim()!=remote||fields[2].trim()!=version||!flatpak_commit(commit)||matched.is_some(){return Err("Flatpak update version or commit is ambiguous.".into());}
+        matched=Some(commit.to_ascii_lowercase());
+    }
+    matched.ok_or("Exact Flatpak update commit is unavailable.".into())
+}
+pub(super) fn flatpak_update_commit(exe:&Path,scope:&str,reference:&str,remote:&str,version:&str)->Result<String,String>{
+    let flag=flatpak_scope(scope)?;
+    let output=run(exe,&["remote-ls".into(),"--updates".into(),"--app".into(),flag.into(),"--columns=ref:f,origin:f,version:f,commit:f".into()],Instant::now()+TIMEOUT,false,None)?;
+    exact_flatpak_update(&output,reference,remote,version)
+}
+pub(super) fn flatpak_installed_commit(exe:&Path,scope:&str,reference:&str)->Result<String,String>{
+    let flag=flatpak_scope(scope)?;
+    let output=run(exe,&["info".into(),flag.into(),"--show-commit".into(),reference.into()],Instant::now()+TIMEOUT,false,None)?;
+    let value=output.trim();
+    if !flatpak_commit(value){return Err("Flatpak installed commit is unavailable.".into());}
+    Ok(value.to_ascii_lowercase())
+}
+fn store_revision(value:&str)->bool{!value.is_empty()&&!value.starts_with('0')&&value.bytes().all(|b|b.is_ascii_digit())&&value.parse::<u64>().is_ok_and(|v|v<=i64::MAX as u64)}
+fn exact_snap_revision(output:&str,id:&str,version:&str,installed:bool)->Result<String,String>{
+    let mut matched=None;
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split_whitespace().collect();
+        if fields.first()==Some(&"Name")||matches!(line.trim(),"All snaps up to date."|"No snaps are installed yet."){continue;}
+        if fields.len()<6{return Err("Unexpected Snap revision listing.".into());}
+        if fields[0]!=id{continue;}
+        if fields[1]!=version||!store_revision(fields[2])||matched.is_some()||installed&&fields[5].split(',').any(|v|v=="disabled"){return Err("Snap version or store revision is ambiguous.".into());}
+        matched=Some(fields[2].to_owned());
+    }
+    matched.ok_or("Exact Snap store revision is unavailable.".into())
+}
+pub(super) fn snap_revision(exe:&Path,id:&str,version:&str,installed:bool)->Result<String,String>{
+    let mut args=if installed{vec!["list".into()]}else{vec!["refresh".into(),"--list".into()]};
+    args.extend(["--color=never".into(),"--unicode=never".into()]);
+    let output=run(exe,&args,Instant::now()+TIMEOUT,false,None)?;
+    exact_snap_revision(&output,id,version,installed)
+}
+#[cfg(test)]
+#[test]
+fn revision_queries_bind_exact_scope_source_and_version(){
+    let commit="a".repeat(64);
+    let row=format!("org.example.App/x86_64/stable\tflathub\t2\t{commit}");
+    let reference="app/org.example.App/x86_64/stable";
+    assert_eq!(exact_flatpak_update(&row,reference,"flathub","2").unwrap(),commit);
+    assert!(exact_flatpak_update(&row,reference,"other","2").is_err());
+    assert!(exact_flatpak_update(&row,reference,"flathub","3").is_err());
+    assert!(exact_flatpak_update(&format!("{row}\n{row}"),reference,"flathub","2").is_err());
+    assert!(exact_flatpak_update(&row.replace(&commit,"abcd"),reference,"flathub","2").is_err());
+    assert_eq!(exact_snap_revision("foo 2 14 2MB example -","foo","2",false).unwrap(),"14");
+    for row in ["foo 2 x14 2MB example -","foo 3 14 2MB example -","foo 2 14 2MB example -\nfoo 2 15 2MB example -","foo 2 0 2MB example -"]{assert!(exact_snap_revision(row,"foo","2",false).is_err());}
+    assert!(exact_snap_revision("foo 2 14 latest/stable example disabled","foo","2",true).is_err());
 }
 pub(super) fn verify_flatpak_reference(executable:&Path,scope:&str,remote:&str,reference:&str)->Result<(),String>{
     let scope=match scope{"user"=>"--user","system"=>"--system",_=>return Err("Unsupported Flatpak scope.".into())};
