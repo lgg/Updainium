@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lgg.github.io/Updainium/catalog-schema.json",
+  "title": "Updainium catalog v1",
+  "description": "Structural schema; the app additionally validates canonical URLs, package identities, uniqueness, graph depth/cycles and byte/total-variant budgets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "id",
+    "name",
+    "author",
+    "apps",
+    "collections"
+  ],
+  "properties": {
+    "format": {
+      "const": "updainium-catalog"
+    },
+    "version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "variants"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 60
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "platform",
+                "arch",
+                "provider"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+                },
+                "platform": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+                },
+                "arch": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+                },
+                "provider": {
+                  "enum": [
+                    "github",
+                    "gitlab",
+                    "gitea",
+                    "native",
+                    "metadata"
+                  ]
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri",
+                  "pattern": "^https://",
+                  "maxLength": 2048
+                },
+                "packageIdentity": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "manager",
+                    "id",
+                    "source",
+                    "scope"
+                  ],
+                  "properties": {
+                    "manager": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "id": {
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "source": {
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "scope": {
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "variant": {
+                      "type": "string",
+                      "maxLength": 256
+                    }
+                  }
+                },
+                "extension": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9.]{1,24}$"
+                },
+                "asset": {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                "channel": {
+                  "enum": [
+                    "stable",
+                    "pre-release"
+                  ]
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "provider": {
+                        "const": "native"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "packageIdentity"
+                    ],
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "url"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "extension"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "asset"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "channel"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "else": {
+                    "required": [
+                      "url"
+                    ],
+                    "not": {
+                      "required": [
+                        "packageIdentity"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "maxItems": 12,
+            "minItems": 1
+          }
+        }
+      },
+      "maxItems": 500,
+      "minItems": 0
+    },
+    "collections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "apps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+            },
+            "maxItems": 500,
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "uniqueItems": true
+          }
+        }
+      },
+      "maxItems": 100,
+      "minItems": 0
+    }
+  }
+}
