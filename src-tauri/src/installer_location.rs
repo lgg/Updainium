@@ -149,6 +149,12 @@ mod windows{
         let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("Windows directory unavailable.")?;
         let system=dos_path(&fs::canonicalize(system).map_err(|_|"Windows directory cannot be verified.")?)?;
         if same_or_ancestor(&system,&canonical)||same_or_ancestor(&canonical,&system){return Err("Windows system directory is not an application location.".into());}
+        for name in ["ProgramFiles","ProgramFiles(x86)","ProgramData","USERPROFILE","APPDATA","LOCALAPPDATA"]{
+            if let Some(raw)=std::env::var_os(name){
+                let root=dos_path(&fs::canonicalize(raw).map_err(|_|"Shared application directory cannot be verified.")?)?;
+                if same_or_ancestor(&canonical,&root){return Err("Choose an app-specific subdirectory, not a shared directory.".into());}
+            }
+        }
         Ok(canonical)
     }
     #[cfg(test)]

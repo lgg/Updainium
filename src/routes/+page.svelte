@@ -233,18 +233,22 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     const binding={sourceId:source.id,sourceUrl:source.url,version:source.version,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null,historical};
     if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
       const location=source.installerDirectory;
-      const confirmedAbsent=Boolean(source.appIdentifier)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id);
+      const confirmedAbsent=Boolean(source.appIdentifier)&&installedSourceIsCurrent(source)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id)&&!checkingInstalledIds.includes(source.id);
+      let reason="";
       if(confirmedAbsent){
-        const capability=await invoke<{kind:string;properties:string[];reason?:string}>("inspect_installer_location",{path,sha256});
-        if(capability.properties.length===1){
+        let capability:{kind:string;properties:string[];reason?:string}|undefined;
+        try{capability=await invoke<{kind:string;properties:string[];reason?:string}>("inspect_installer_location",{path,sha256});}
+        catch(error){reason=messageOf(error);}
+        if(capability?.properties.length===1){
           const property=capability.properties[0];
           if(!await requestConfirm(t("installerLocation.confirm",{kind:capability.kind.toUpperCase(),property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
           await validateDownloadMutation(source,historical);
           await invoke("open_installer_with_location",{path,sha256,...binding,property,location});
           return;
         }
+        reason=reason||capability?.reason||"";
       }
-      if(!await requestConfirm(t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
+      if(!await requestConfirm(reason?t("installerLocation.launchFailed",{location,detail:reason}):t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
     }
     await validateDownloadMutation(source,historical);
     await invoke("open_cached_installer",{path,sha256,...binding});
@@ -1967,6 +1971,20 @@ const downloadStatusLabel = $derived(
       const name = repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g, "-");
       sourcePortableDirectory = root.replace(/[\\/]+$/, "") + (platform?.os==="windows"?"\\":"/") + name;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  async function useDefaultInstallerDirectory():Promise<void>{
+    try{
+      const current=()=>JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceInstallerDirectory,sourcePortable,sourceTrackingOnly]);
+      const binding=current();
+      const repo=resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
+      const root=getSettings().portableRoot||await invoke<string>("portable_default_root");
+      if(!showAddSection||binding!==current()||sourcePortable||sourceTrackingOnly||platform?.os!=="windows")return;
+      const name="installer-"+repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g,"-").slice(0,160).replace(/[. ]+$/,"");
+      const path=root.replace(/[\\/]+$/,"")+"\\"+name;
+      if(portablePathConflicts(path,editingSourceId??""))throw Error(t("portable.folderConflict"));
+      sourceInstallerDirectory=path;
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
 
   function normalizedPortablePath(path:string):string{return portablePathKey(path,platform?.os??"");}
@@ -3793,6 +3811,7 @@ const downloadStatusLabel = $derived(
             {#if !sourcePortable}<label class="filter-field"><input type="checkbox" bind:checked={sourceTrackingOnly}/>{t("installationLink.trackingOnly")}</label>{/if}
             {#if !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"}
               <label class="add-field"><span>{t("installerLocation.title")}</span><input bind:value={sourceInstallerDirectory} maxlength="1024" placeholder={t("installerLocation.placeholder")} /></label>
+              <button type="button" class="secondary-button" disabled={!sourceUrl.trim()} onclick={useDefaultInstallerDirectory}>{t("installerLocation.useDefault")}</button>
               <p class="app-file-hint">{t("installerLocation.hint")}</p>
             {/if}
             <label class="add-field add-field-multiline">

@@ -1362,7 +1362,8 @@
     "fallback": "Cannot safely apply the preferred folder {location} for this package or installed state. Open the ordinary interactive installer instead?",
     "launchFailed": "Could not apply the requested installer location {location}: {detail}. Open the verified installer without a location request instead?",
     "interactive": "Open interactive setup",
-    "invalid": "Invalid preferred installer location."
+    "invalid": "Invalid preferred installer location.",
+    "useDefault": "Suggest folder under the default applications root"
   },
   "installationLink": {
     "title": "Link existing installation",
