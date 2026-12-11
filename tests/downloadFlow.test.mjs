@@ -620,3 +620,9 @@ test("queued downloads retain their reviewed source ID, URL and operation option
  assert.deepEqual(opened,["/tmp/queued.msi"]);
  assert.equal((await manager.downloadAndOpen({...source,id:"snapshot-target"})).ok,true);
 });
+
+test("a failed durable outcome write never reports a successful installation",async()=>{
+ const manager=createDownloadManager({invoke:async()=>({path:"/tmp/app.msi",sha256:source.sha256,verified:true}),beginMutation:async()=>"attempt",openPath:async()=>{},onOutcome:async()=>{throw Error("disk full");}});
+ const result=await manager.downloadAndOpen(source);
+ assert.equal(result.ok,false);assert.equal(result.reconciliationRequired,true);assert.match(result.error,/outcome could not be saved/);assert.equal(manager.getState(source.id).status,"error");
+});

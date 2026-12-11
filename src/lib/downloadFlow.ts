@@ -218,7 +218,11 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
         }
         // Keep the application operation reserved until its outcome is recorded.
         try { await dependencies.onOutcome?.(source,kind,from,result,attemptId); }
-        catch(error) { console.error("Could not record operation outcome",error instanceof Error?error.name:"Error"); }
+        catch {
+          const error="Operation outcome could not be saved. Review the installed state before retrying.";
+          result={...result,ok:false,error,reconciliationRequired:attemptId!==undefined||result.reconciliationRequired===true};
+          setState(source.id,{status:"error",error});
+        }
         return result;
       },owner);
     } catch(error) { return {source,ok:false,error:cancellationRequested(source.id)||error instanceof Error&&error.message==="Operation cancelled before execution."?t("download.cancelled"):error instanceof Error?error.message:String(error)}; }
