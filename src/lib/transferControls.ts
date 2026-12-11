@@ -99,7 +99,9 @@ export class TransferControls {
           const remaining=deadline-performance.now();
           if(remaining<=0)throw Error("Native download control response timed out.");
           const accepted=await bounded(()=>this.deps.invoke(action,attempt.nativeId,sequence),remaining);
-          if(accepted!==false||!attempt.transferring||!current())return;
+          if(!attempt.transferring||!current())return;
+          if(accepted===true)return;
+          if(accepted!==false)throw Error("Invalid native download control acknowledgement.");
           if(retry>=39){
             // A negative acknowledgement is not proof of the previous state
             // when the previous command itself had an uncertain outcome.

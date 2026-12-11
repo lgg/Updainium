@@ -131,3 +131,17 @@ test("hung control and readback cannot strand the mutation gate after native com
  f.controls.endTransfer("app",a);
  assert.equal(await f.controls.seal("app"),false);
 });
+
+ test("malformed native acknowledgement cannot authorize an irreversible operation",async()=>{
+  const f=fixture(async()=>undefined as unknown as boolean,async()=>"missing");
+  const a=f.controls.begin("app","native-a");a.transferring=true;
+  await f.controls.request("app","cancel");
+  assert.equal(f.status,"control-unknown");assert.match(f.error??"",/Invalid native/);
+  f.controls.endTransfer("app",a);
+  assert.equal(await f.controls.seal("app"),false);
+ });
+ test("malformed native acknowledgement can be resolved by exact readback",async()=>{
+  const f=fixture(async()=>"true" as unknown as boolean,async()=>"running");
+  const a=f.controls.begin("app","native-a");a.transferring=true;
+  await f.controls.request("app","pause");assert.equal(f.status,"downloading");assert.match(f.error??"",/Invalid native/);
+ });

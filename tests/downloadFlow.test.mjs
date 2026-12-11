@@ -562,3 +562,17 @@ test("automatic native mutation cannot start without a durable claim",async()=>{
  assert.equal((await manager.downloadAndOpen(item,{automaticFrom:"1.0.0"})).ok,false);
  assert.deepEqual(calls,["download_release_asset_resilient"]);
 });
+
+ test("malformed process or quit evidence cannot silently authorize installer launch",async()=>{
+   for(const state of [null,{}, {running:"false",isSelf:false}, {running:false,isSelf:"false"}, {running:true,isSelf:false,launchPath:42}, {running:true,isSelf:false}]){
+     let quit=0,review=0;
+     const manager=createDownloadManager({invoke:async command=>{
+       if(command==="download_release_asset_resilient")return {path:"/tmp/app.msi",sha256:source.sha256,verified:true};
+       if(command==="get_running_app_state")return state;
+       if(command==="quit_running_app"){quit++;return "true";}
+       assert.fail(command);
+     },confirmManualClose:async()=>{review++;return false;},openPath:async()=>assert.fail("no installer"),saveResumeSession:()=>assert.fail("no restart consent")});
+     assert.equal((await manager.downloadAndOpen({...source,appIdentifier:"example.app"})).ok,false);
+     assert.equal(review,1);assert.equal(quit,state?.running===true&&state?.isSelf===false&&state.launchPath===undefined?1:0);
+   }
+ });

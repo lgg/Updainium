@@ -147,6 +147,10 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     } catch (error) {
       return await manualClose(`Could not check whether ${appName} is running: ${error instanceof Error?error.message:String(error)}`);
     }
+    if (!state || typeof state.running !== "boolean" || typeof state.isSelf !== "boolean" ||
+      (state.launchPath != null && (typeof state.launchPath !== "string" || !state.launchPath.trim() || /[\u0000-\u001f]/.test(state.launchPath)))) {
+      return await manualClose(`Could not check whether ${appName} is running: invalid native process evidence.`);
+    }
     if (state.isSelf) return {ok:false,message:t("download.selfUpdateManual")};
     {
       await waitForControls(source.id);
@@ -166,7 +170,7 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
       }catch(error){
         return await manualClose(`Could not close ${appName}: ${error instanceof Error?error.message:String(error)}`);
       }
-      if (!exited) {
+      if (exited !== true) {
         return await manualClose(`Could not update ${appName}: it is still running after a graceful close request.`);
       }
       return {

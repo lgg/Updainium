@@ -37,7 +37,7 @@ test("portable downloads use the install command, not the system archive opener"
   assert.equal(result.ok, true);
   assert.equal(manager.getState(source.id).status, "completed");
   assert.deepEqual(calls.map(c => c[0]), ["download_release_asset_resilient", "portable_install"]);
-  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe", assetName: source.assetName, assetUrl: source.assetUrl, expectedSha256: null });
+  assert.deepEqual(calls[1][1], { directory, sourceId: source.id, sourceUrl: source.url, path: "C:\\Cache\\app.zip", version: source.version, sha256: digest, executable: "WebTorrent.exe", assetName: source.assetName, assetUrl: source.assetUrl, expectedSha256: null, historical: false });
 });
 
 test("portable install errors fail without retrying extraction or opening archive", async () => {
@@ -85,6 +85,10 @@ test("portable asset selection rejects ambiguous and auxiliary ZIP files", () =>
   assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-win-arm64.zip")], {...platform,arch:"aarch64"})?.name, "app-win-arm64.zip");
   assert.equal(selectReleaseAsset({...source,assetPattern:"app.zip",assetPatternMode:"exact"}, [zip("app.zip"), zip("app-win-arm64.zip")], platform)?.name, "app.zip");
   assert.equal(selectReleaseAsset(source, [zip("app.zip"), zip("app-symbols.zip")], platform)?.name, "app.zip");
+  for(const name of ["app-win-checksum.zip","app-win-sha256.zip","app-win-signature.zip","app-win-license.zip","app-win-readme.zip"]){
+    assert.equal(selectReleaseAsset(source,[zip(name)],platform),undefined);
+    assert.equal(selectReleaseAsset(source,[zip("app.zip"),zip(name)],platform)?.name,"app.zip");
+  }
 });
 
 test("published hashes permit portable batch updates but failed checks do not", () => {
@@ -161,7 +165,8 @@ test("self tracking downloads a ZIP without invoking the portable installer", as
   });
   const result = await manager.downloadAndOpen({ ...source, sha256: digest }, { downloadOnly: true });
   assert.equal(result.ok, true);
-  assert.deepEqual(calls, ["download_release_asset_resilient", "C:\\Cache\\app.zip"]);
+  assert.deepEqual(calls, ["download_release_asset_resilient"]);
+  assert.equal(result.source.downloadPath, "C:\\Cache\\app.zip");
 });
 
 

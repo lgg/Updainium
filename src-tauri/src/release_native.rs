@@ -146,7 +146,7 @@ fn select_asset(assets:&[(&Asset,String)],source:&Value,os:&str,arch:&str)->Opti
         return matches.next().is_none().then_some(first);
     }
     if managed{
-        let binary:Vec<_>=local.iter().copied().filter(|&i|!any(&assets[i].0.name.to_ascii_lowercase(),&["source","sources","src","debug","symbols","pdb","sdk","checksums"],Boundary::Marker)).collect();
+        let binary:Vec<_>=local.iter().copied().filter(|&i|!any(&assets[i].0.name.to_ascii_lowercase(),&["source","sources","src","debug","symbols","pdb","sdk","checksum","checksums","sha256","sha512","signature","signatures","readme","license","changelog","notice"],Boundary::Marker)).collect();
         let native:Vec<_>=binary.iter().copied().filter(|&i|any(&assets[i].0.name.to_ascii_lowercase(),os_words(os),Boundary::Marker)).collect();
         if !native.is_empty(){
             return best(native.iter().filter_map(|&i|specificity(&assets[i].0.name,selected).map(|s|(0,s,i))).collect());

@@ -78,7 +78,7 @@ export function selectReleaseAsset(
     const localFormats = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name) && (extension!==".exe"||!marker("setup|installer|uninstaller|unins[0-9]*").test(asset.name)));
     assets = localFormats.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
     if (!source.assetPattern) {
-      const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksums");
+      const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksum|checksums|sha256|sha512|signature|signatures|readme|license|changelog|notice");
       const nativeMarker = marker(managedOsMarkers[platform.os]);
       const binaryCandidates = localFormats.filter(asset => !auxiliary.test(asset.name));
       const native = binaryCandidates.filter(asset => nativeMarker.test(asset.name));
