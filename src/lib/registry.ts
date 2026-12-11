@@ -2,7 +2,7 @@ import { BaseDirectory } from "@tauri-apps/api/path";
 import { getVersion } from "@tauri-apps/api/app";
 import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { registerCommand, type Command } from "./commands";
-import { t } from "./i18n.ts";
+import { pluginRelativePath } from "./pluginContract.ts";
 import { isMac, registerKeybinding } from "./keymap";
 import type { Provider } from "./providers/types";
 import { registerProvider, isProvider, resetProviders } from "./providers/registry.ts";
@@ -163,7 +163,7 @@ async function loadManifestPlugin(
   disposers: (() => void)[],
 ): Promise<void> {
   async function readSource(relativePath: string): Promise<string> {
-    const cleanPath = relativePath.replace(/^\/+/, "");
+    const cleanPath = pluginRelativePath(relativePath);
     const fullPath = `${pluginDir}/${cleanPath}`;
     return options?.baseDir
       ? readTextFile(fullPath, { baseDir: options.baseDir })
@@ -171,11 +171,12 @@ async function loadManifestPlugin(
   }
 
   let mainExports: unknown = undefined;
-  const mainFile = manifest.main ?? "index.js";
+  const mainFile = pluginRelativePath(manifest.main ?? "index.js");
   const mainExists = options?.baseDir
     ? await exists(`${pluginDir}/${mainFile}`, { baseDir: options.baseDir })
     : await exists(`${pluginDir}/${mainFile}`);
 
+  if (!mainExists && manifest.main !== undefined) throw Error("Declared plugin entry point is missing");
   if (mainExists) {
     try {
       const source = await readSource(mainFile);
@@ -183,15 +184,15 @@ async function loadManifestPlugin(
       mainExports = (mod as { default?: unknown })?.default ?? mod;
       registerPluginModule(mainExports, disposers);
       if (typeof mainExports === "function") {
-        mainExports();
+        await mainExports();
       } else if (
         mainExports &&
         typeof mainExports === "object" &&
         typeof (mainExports as { activate?: unknown }).activate === "function"
       ) {
-        (mainExports as { activate: () => void }).activate();
+        await (mainExports as { activate: () => void | Promise<void> }).activate();
       }
-    } catch {}
+    } catch (error) { console.error("Plugin operation failed", error); }
   }
 
   if (manifest.contributes?.providers && Array.isArray(manifest.contributes.providers)) {
@@ -213,7 +214,7 @@ async function loadManifestPlugin(
               if (isProvider(p)) registerProvider(p);
             }
           }
-        } catch {}
+        } catch (error) { console.error("Plugin operation failed", error); }
       } else if (isProvider(item)) {
         registerProvider(item);
       }
@@ -239,7 +240,7 @@ async function loadManifestPlugin(
               if (isCommand(c)) disposers.push(registerCommand(c));
             }
           }
-        } catch {}
+        } catch (error) { console.error("Plugin operation failed", error); }
       } else if (isCommand(item)) {
         disposers.push(registerCommand(item));
       } else if (item && typeof item === "object") {
@@ -297,7 +298,7 @@ async function loadManifestPlugin(
                 if (typeof combo === "string") disposers.push(registerKeybinding(cmd, combo));
               }
             }
-          } catch {}
+          } catch (error) { console.error("Plugin operation failed", error); }
         } else if (item && typeof item === "object") {
           const def = item as Record<string, unknown>;
           const cmd =
@@ -368,7 +369,7 @@ async function findPluginsInLocation(
         });
         return results;
       }
-    } catch {}
+    } catch (error) { console.error("Plugin operation failed", error); }
   }
 
   const entries = options?.baseDir
@@ -401,7 +402,7 @@ async function findPluginsInLocation(
           });
           continue;
         }
-      } catch {}
+      } catch (error) { console.error("Plugin operation failed", error); }
     }
 
     if (entry.isFile && entry.name.endsWith(".js")) {
@@ -445,7 +446,7 @@ export async function listInstalledPlugins(): Promise<string[]> {
           pluginIds.push(plugin.id);
         }
       }
-    } catch {}
+    } catch (error) { console.error("Plugin operation failed", error); }
   }
 
   return pluginIds.sort((left, right) => left.localeCompare(right));
@@ -478,9 +479,9 @@ export async function loadUserPlugins(): Promise<void> {
         seenIds.add(plugin.id);
         try {
           await plugin.load();
-        } catch {}
+        } catch (error) { console.error("Plugin operation failed", error); }
       }
-    } catch {}
+    } catch (error) { console.error("Plugin operation failed", error); }
   }
 }
 
