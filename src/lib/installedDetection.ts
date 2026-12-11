@@ -7,12 +7,12 @@ export function getInstalledVersion(
   source: TrackedSource,
   detected: string | null | undefined,
 ): string | null {
-  return resolveInstalledVersion(source, detected ?? null);
+  return resolveInstalledVersion(source, detected);
 }
 
 export function applyDetectedVersion(source: TrackedSource, version: string | null | undefined): TrackedSource {
-  const normalized = (version ?? "").trim();
-  if (!validVersionIdentity(normalized)) return source;
+  if (!validVersionIdentity(version)) return source;
+  const normalized = version.trim();
   if (source.installedVersionSource === "manual") return source;
   return {
     ...source,
@@ -22,8 +22,8 @@ export function applyDetectedVersion(source: TrackedSource, version: string | nu
 }
 
 export function applyManualVersion(source: TrackedSource, version: string): TrackedSource {
+  if (!validVersionIdentity(version)) return source;
   const normalized = version.trim();
-  if (!validVersionIdentity(normalized)) return source;
   return {
     ...source,
     lastKnownInstalledVersion: normalized,

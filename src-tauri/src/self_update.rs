@@ -321,6 +321,7 @@ fn release_version(tag:&str)->Option<[u32;3]>{
     parts.try_into().ok()
 }
 
+#[cfg(any(windows,test))]
 fn exact_published_asset(response:&serde_json::Value,tag:&str,name:&str,url:&str,sha256:&str)->bool{
     if release_version(tag).is_none()||sha256.len()!=64||!sha256.bytes().all(|byte|byte.is_ascii_hexdigit())||
        response["tag_name"].as_str()!=Some(tag)||response["draft"].as_bool()!=Some(false)||response["prerelease"].as_bool()!=Some(false){return false;}
@@ -330,6 +331,18 @@ fn exact_published_asset(response:&serde_json::Value,tag:&str,name:&str,url:&str
     let Some(asset)=matching.next() else{return false;};
     matching.next().is_none()&&asset["name"].as_str()==Some(name)&&asset["browser_download_url"].as_str()==Some(url)&&
         asset["digest"].as_str().is_some_and(|digest|digest.eq_ignore_ascii_case(&format!("sha256:{sha256}")))
+}
+
+#[cfg(any(windows,test))]
+fn reviewed_self_update_row(row:&serde_json::Value,tag:&str,url:&str,name:&str,digest:&str)->Result<(),String>{
+    if row["releaseCheckSucceeded"].as_bool()!=Some(true)||!row["privateProvider"].is_null()||
+       !row["packageIdentity"].is_null()||!row["appIdentifier"].is_null()||
+       !matches!(row.get("trackingOnly"),None|Some(serde_json::Value::Null)|Some(serde_json::Value::Bool(false)))||
+       row["releaseTag"].as_str().or_else(||row["version"].as_str())!=Some(tag){
+        return Err("Self-update requires a confirmed public managed release.".into());
+    }
+    let expected=crate::normalize_expected_sha256(Some(digest.to_owned()))?.ok_or("Missing self-update digest.")?;
+    crate::require_reviewed_release(row,tag,url,name,Some(&expected),None)
 }
 
 #[tauri::command]
@@ -352,34 +365,29 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         if !exact_published_asset(&response,&tag,&asset_name,&expected_url,&sha256){
             return Err("The exact stable release asset and its published SHA-256 could not be verified.".into());
         }
-        let directory=std::fs::canonicalize(app.path().app_cache_dir().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-        crate::check_regular_file(Path::new(&path))?;
-        let archive=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
-        if archive.parent()!=Some(directory.as_path())||!archive.is_file(){return Err("Self-update archive must be in the local installer cache.".into());}
-        let name=archive.file_name().and_then(|v|v.to_str()).ok_or("Invalid self-update cache name.")?;
-        let id=crate::load_download_meta(&directory,name).and_then(|m|m.source_id).ok_or("Self-update cache source binding is missing.")?;
+        let cache_dir=app.path().app_cache_dir().map_err(|e|e.to_string())?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        let row=crate::tracked_authority::source(&config,&id)?;
         let root=std::path::PathBuf::from(info.directory);
-        let saved_root=row["portableDirectory"].as_str().ok_or("Self-update catalog path is missing.")?;
-        if std::fs::canonicalize(saved_root).map_err(|e|e.to_string())?!=std::fs::canonicalize(&root).map_err(|e|e.to_string())?||row["url"].as_str()!=Some(source_url.as_str())||
-           row["releaseTag"].as_str().or_else(||row["version"].as_str())!=Some(tag.as_str())||row["assetName"].as_str()!=Some(asset_name.as_str())||
-           row["sha256"].as_str().is_none_or(|v|!v.eq_ignore_ascii_case(&sha256)){
-            return Err("Self-update catalog selection changed.".into());
-        }
-        let selected_url=row["assetUrl"].as_str().ok_or("Self-update asset URL is missing.")?;
-        if selected_url!=expected_url||crate::verified_cache_name(selected_url,&asset_name,&sha256.to_ascii_lowercase(),Some(&id))?!=name{
-            return Err("Self-update cached asset does not match the reviewed release.".into());
-        }
         let app_worker=app.clone();
         tauri::async_runtime::spawn_blocking(move||{
             let transfers=app_worker.state::<crate::DownloadsState>();
             let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
-            if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
+            let directory=std::fs::canonicalize(cache_dir).map_err(|e|e.to_string())?;
+            crate::check_regular_file(Path::new(&path))?;
+            let archive=std::fs::canonicalize(path).map_err(|e|e.to_string())?;
+            if archive.parent()!=Some(directory.as_path())||!archive.is_file(){return Err("Self-update archive must be in the local installer cache.".into());}
             let name=archive.file_name().and_then(|v|v.to_str()).ok_or("Invalid self-update cache name.")?;
-            let selected=row["assetUrl"].as_str().ok_or("Self-update asset URL is missing.")?;
-            crate::require_cached_asset_binding(&directory,name,&id,selected,&asset_name,Some(&sha256.to_ascii_lowercase()),&sha256)?;
-            windows::prepare(&root,&archive,&sha256,&source_url)
+            let id=crate::load_download_meta(&directory,name).and_then(|m|m.source_id).ok_or("Self-update cache source binding is missing.")?;
+            let row=crate::tracked_authority::source(&config,&id)?;
+            let saved_root=row["portableDirectory"].as_str().ok_or("Self-update catalog path is missing.")?;
+            if std::fs::canonicalize(saved_root).map_err(|e|e.to_string())?!=std::fs::canonicalize(&root).map_err(|e|e.to_string())?||
+               row["url"].as_str()!=Some(source_url.as_str()){return Err("Self-update catalog selection changed.".into());}
+            reviewed_self_update_row(&row,&tag,&expected_url,&asset_name,&sha256)?;
+            let digest=sha256.to_ascii_lowercase();
+            if crate::verified_cache_name(&expected_url,&asset_name,&digest,Some(&id))?!=name{return Err("Self-update cached asset does not match the reviewed release.".into());}
+            crate::require_cached_asset_binding(&directory,name,&id,&expected_url,&asset_name,Some(&digest),&digest)?;
+            if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
+            windows::prepare(&root,&archive,&digest,&source_url)
         }).await.map_err(|e|e.to_string())??;
         app.exit(0);
         Ok(())
@@ -410,4 +418,19 @@ fn self_update_requires_one_exact_published_asset(){
         assert!(!exact_published_asset(&bad,tag,name,url,&sha));
     }
     for bad in ["+2.0.1","v02.0.1","v2.0.01","v2.0.1-rc.1","2.0.1.0"]{assert!(release_version(bad).is_none());}
+}
+
+#[cfg(test)]
+#[test]
+fn self_update_respects_current_catalog_policy_and_verification(){
+    use serde_json::json;
+    let tag="v2.0.1";let name="Updainium_2.0.1_x64_portable.zip";
+    let url="https://github.com/owner/repo/releases/download/v2.0.1/Updainium_2.0.1_x64_portable.zip";
+    let digest="a".repeat(64);
+    let row=json!({"version":tag,"releaseTag":tag,"releaseCheckSucceeded":true,"assetUrl":url,"assetName":name,"sha256":digest});
+    assert!(reviewed_self_update_row(&row,tag,url,name,&digest).is_ok());
+    for patch in [json!({"pinnedVersion":"v2.0.0"}),json!({"skippedVersions":[tag]}),json!({"hashVerified":false}),json!({"verificationStatus":"failed"}),json!({"releaseCheckSucceeded":null}),json!({"trackingOnly":true}),json!({"privateProvider":"github"}),json!({"appIdentifier":"Other.App"}),json!({"releaseTag":"v2.0.2"})]{
+        let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        assert!(reviewed_self_update_row(&denied,tag,url,name,&digest).is_err());
+    }
 }

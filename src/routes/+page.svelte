@@ -6,6 +6,7 @@
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
+  import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
   import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -758,7 +759,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   const translationLanguage=$derived(String(getSetting("plugins.releaseNotes.language")||"en"));
 
   const translationKey = $derived(selectedSource ? JSON.stringify([selectedSource.id,selectedSource.releaseTag??selectedSource.version,selectedSource.releaseNotes??"",translationLanguage]) : "");
-  const translationIsShown = $derived(translatedNotesShown !== null && translatedNotesShown === translationKey);
+  const translationIsShown = $derived(releaseNotesTranslationEnabled && translatedNotesShown !== null && translatedNotesShown === translationKey);
 
   async function toggleLatestReleaseNotesTranslation(): Promise<void> {
     const source = selectedSource;
@@ -790,7 +791,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         translationError = { key, message: t("errors.translationFailed", { error: result.error }) };
         return;
       }
-      translatedNotes = { ...translatedNotes, [key]: result.translated };
+      translatedNotes = Object.fromEntries([...Object.entries(translatedNotes).filter(([id])=>id!==key),[key,result.translated]].slice(-8));
       if(translationKey===key&&releaseNotesTranslationEnabled)translatedNotesShown = key;
     } catch (e) {
       console.error("Translation failed:", e);
@@ -984,7 +985,7 @@ const downloadStatusLabel = $derived(
       }
     }
     ready = true;
-    void tick().then(()=>{if(!pageDisposed&&screen==="library"&&contentScroll)contentScroll.scrollTop=scrollState.libraryOffset();});
+    void tick().then(()=>{if(!pageDisposed&&screen==="library"&&contentScroll)contentScroll.scrollTop=cachedLibraryView?.scrollTop??scrollState.libraryOffset();});
     if (platform && isSettingsFileValid()) {
       await checkInBatches(sources.filter(source=>!source.packageIdentity),source=>checkInstalled(source));
       await persistSources();
@@ -1956,18 +1957,12 @@ const downloadStatusLabel = $derived(
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
   }
 
-  function normalizedPortablePath(path: string): string {
-    return platform?.os==="windows"?path.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase():platform?.os==="macos"?path.trim().replace(/\/+$/,"").toLowerCase():path.trim().replace(/\/+$/,"");
-  }
+  function normalizedPortablePath(path:string):string{return portablePathKey(path,platform?.os??"");}
 
-  function portablePathConflicts(path: string, id: string): boolean {
-    const target = normalizedPortablePath(path);
-    return sources.some((source) => {
-      if (source.id === id || !source.portableDirectory) return false;
-      const other = normalizedPortablePath(source.portableDirectory);
-      const separator=platform?.os==="windows"?"\\":"/";
-      return target === other || target.startsWith(other + separator) || other.startsWith(target + separator);
-    });
+  function portablePathConflicts(path:string,id:string):boolean{
+    const os=platform?.os??"";
+    return sources.some(source=>source.id!==id&&!!source.portableDirectory&&
+      (sameOrNestedPortablePath(path,source.portableDirectory,os)||sameOrNestedPortablePath(source.portableDirectory,path,os)));
   }
 
   function isSelfPortable(source: TrackedSource): boolean {
@@ -2673,7 +2668,7 @@ const downloadStatusLabel = $derived(
     if (source.installedVersionSource === "manual" && source.lastKnownInstalledVersion) {
       return source.lastKnownInstalledVersion;
     }
-    if (typeof detected === "string" && detected.trim()) return detected;
+    if (validVersionIdentity(detected)) return detected;
     if (detected === null && source.installedVersionSource !== "manual") return null;
     return source.lastKnownInstalledVersion ?? null;
   }
@@ -2814,7 +2809,8 @@ const downloadStatusLabel = $derived(
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
     if (!lifecycleAllowed(source) || source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded !== true || checking.includes(source.id) || anyOperationInFlight()) return false;
-    if (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
+    if (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id))) return false;
+    if(source.portableDirectory&&installedVersions[source.id]===null&&!managedObservationComplete(portableStates[source.id]))return false;
     if(source.trackingOnly)return source.verificationStatus!=="failed"&&!(source.sha256&&source.hashVerified===false);
     if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||(typeof installedVersions[source.id]==="string"&&!installedVersions[source.id]?.trim())))return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
@@ -2976,13 +2972,14 @@ const downloadStatusLabel = $derived(
   }
 
   function canRepairPortable(source:TrackedSource):boolean{
-    return Boolean(lifecycleAllowed(source)&&source.portableDirectory&&!isSelfPortable(source)&&source.sha256&&/^[a-f0-9]{64}$/i.test(source.sha256)&&installedVersions[source.id]===source.version&&source.releaseCheckSucceeded===true&&!isReleaseBlocked(source)&&source.assetUrl&&source.verificationStatus!=="failed"&&!installedCheckErrors.includes(source.id)&&!anyOperationInFlight()&&!checking.includes(source.id));
+    return Boolean(lifecycleAllowed(source)&&source.portableDirectory&&!isSelfPortable(source)&&source.sha256&&/^[a-f0-9]{64}$/i.test(source.sha256)&&installedVersions[source.id]===source.version&&portableStates[source.id]?.version===source.version&&!checkingInstalledIds.includes(source.id)&&source.releaseCheckSucceeded===true&&!isReleaseBlocked(source)&&source.assetUrl&&source.verificationStatus!=="failed"&&!installedCheckErrors.includes(source.id)&&!anyOperationInFlight()&&!checking.includes(source.id));
   }
   async function repairPortable(source:TrackedSource):Promise<void>{
     if(!canRepairPortable(source))return;
     if(!await requestConfirm(t("portable.repairExactConfirm",{version:source.version}),{title:t("portable.repair"),actionLabel:t("portable.repair")}))return;
-    if(!canRepairPortable(source))return;
-    await downloadAndOpen(source,true);
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!installedSourceIsCurrent(source)||!sameReleaseAsset(current,source)||releaseSignature(current)!==releaseSignature(source)||!canRepairPortable(current))return;
+    await downloadAndOpen(current,true);
   }
   async function downloadAndOpen(source: TrackedSource,repair=false,automaticFrom?:string): Promise<boolean> {
     if(!automaticFrom&&(weeklyRunning||scheduledCheckRunning))return false;
@@ -3669,7 +3666,7 @@ const downloadStatusLabel = $derived(
         </button>
       </div>
     </header>
-    <section class="content" bind:this={contentScroll} onscroll={event=>scrollState.observe(screen,event.currentTarget.scrollTop)}>
+    <section class="content" bind:this={contentScroll} onscroll={event=>{if(ready)scrollState.observe(screen,event.currentTarget.scrollTop);}}>
       {#if nativePending||nativeRecoveryError}
         <section class="native-recovery" role="status">
           <strong>{t("nativeManagers.recoveryTitle")}</strong>

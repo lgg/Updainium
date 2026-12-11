@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {sameOrNestedPortablePath} from "#lib/portablePaths";
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import ExternalAdapterSettings from "#lib/ExternalAdapterSettings.svelte";
@@ -43,10 +44,12 @@ import { locale, locales, t } from "#lib/i18n";
       const path = await openFolderDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
       if (typeof path !== "string") return;
       const validated = await invoke<string>("portable_validate_root", {directory:path});
-      const normalized = (value:string) => value.replace(/\//g,"\\").replace(/\\+$/,"").toLowerCase();
-      const root = normalized(validated);
-      if (getSettings().sources.some(source => source.portableDirectory && (root === normalized(source.portableDirectory) || root.startsWith(normalized(source.portableDirectory)+"\\")))) throw new Error(t("portable.folderConflict"));
-      await updateSettings((current) => ({ ...current, portableRoot: validated }));
+      const {os}=await invoke<{os:string}>("get_platform");
+      if(!["windows","linux","macos"].includes(os))throw Error(t("portable.folderConflict"));
+      await updateSettings(current=>{
+        if(current.sources.some(source=>source.portableDirectory&&sameOrNestedPortablePath(validated,source.portableDirectory,os)))throw Error(t("portable.folderConflict"));
+        return {...current,portableRoot:validated};
+      });
       portableRoot = validated;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
     finally { portableRootBusy = false; }

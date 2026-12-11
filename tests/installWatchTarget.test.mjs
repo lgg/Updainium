@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {watchForInstalledVersion,confirmedInstallReadback,checkInstalledFlow} from "../src/lib/installedDetection.ts";
+import {watchForInstalledVersion,confirmedInstallReadback,checkInstalledFlow,getInstalledVersion,applyDetectedVersion,applyManualVersion} from "../src/lib/installedDetection.ts";
 const source={id:"a",repo:"github.com/a/b",appIdentifier:"app",version:"2.0.0"};
 test("an update watcher waits for the intended version rather than accepting an older installation",async()=>{
   const versions=["1.0.0","1.0.0","2.0.0"];let calls=0;
@@ -72,4 +72,12 @@ test("malformed reported native versions never become detected state",async()=>{
   assert.equal(watch.detected,false);
   assert.match(watch.error,/no usable version/);
  }
+});
+
+test("unknown native observation retains last-known display but confirmed absence clears it",()=>{
+ const cached={...source,lastKnownInstalledVersion:"1.0",installedVersionSource:"detected"};
+ assert.equal(getInstalledVersion(cached,undefined),"1.0");
+ assert.equal(getInstalledVersion(cached,null),null);
+ assert.equal(applyDetectedVersion(cached,"\n2.0"),cached);
+ assert.equal(applyManualVersion(cached,"2.0\n"),cached);
 });
