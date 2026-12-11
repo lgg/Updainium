@@ -9,7 +9,8 @@ import { normalizeOrganization } from "./libraryOrganization.ts";
 import { packageIdentity, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
-import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import { isValidAssetPattern, normalizeAssetPatternMode } from "./assets.ts";
 import {updateCheckIntervals} from "./updateSchedule.ts";
 
 export const backupFileName = "updainium-settings.json";
@@ -143,7 +144,7 @@ export function parseBackup(text: string): Backup {
     if(source.updateAuthority!==undefined){if(!validAuthority(source.updateAuthority))throw Error(t("backup.invalidApp"));result.updateAuthority=source.updateAuthority;}
     if(source.trackingOnly!==undefined){if(typeof source.trackingOnly!=="boolean"||native&&source.trackingOnly)throw new Error(t("backup.invalidApp"));if(source.trackingOnly)result.trackingOnly=true;}
     if (source.privateProvider !== undefined) {
-      if (native||!isPrivateProvider(source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
+      if (native||!isPrivateProvider(source.privateProvider)||source.privateProvider==="github"&&url.origin!=="https://github.com") throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
     }
     // Older backups may contain a device-local native identifier. Accept
@@ -185,11 +186,22 @@ export function parseBackup(text: string): Backup {
       if (source.versionExtractionSource !== "tag" && source.versionExtractionSource !== "asset") throw new Error(t("backup.invalidField",{field:"versionExtractionSource"}));
       result.versionExtractionSource = source.versionExtractionSource;
     }
-    for (const key of ["skippedVersion", "ignoredUntil"] as const) {
-      if (source[key] !== undefined) {
-        if (typeof source[key] !== "string") throw new Error(t("backup.invalidField", { field: key }));
-        result[key] = source[key];
+    if (result.assetPattern && !isValidAssetPattern(result.assetPattern, normalizeAssetPatternMode(result.assetPatternMode))) {
+      throw new Error(t("backup.invalidField", { field: "assetPattern" }));
+    }
+    if (!validReleasePreferences(result)) {
+      throw new Error(t("backup.invalidField", { field: "release preferences" }));
+    }
+    // Older backups may contain an empty string for a cleared policy.
+    if (source.skippedVersion !== undefined && source.skippedVersion !== "") {
+      if (!validVersionIdentity(source.skippedVersion)) throw new Error(t("backup.invalidField", { field: "skippedVersion" }));
+      result.skippedVersion = source.skippedVersion;
+    }
+    if (source.ignoredUntil !== undefined && source.ignoredUntil !== "") {
+      if (typeof source.ignoredUntil !== "string" || source.ignoredUntil.length > 64 || !Number.isFinite(Date.parse(source.ignoredUntil))) {
+        throw new Error(t("backup.invalidField", { field: "ignoredUntil" }));
       }
+      result.ignoredUntil = source.ignoredUntil;
     }
     if (source.pinnedVersion !== undefined) {
       if (!validVersionIdentity(source.pinnedVersion)) throw new Error(t("backup.invalidField", { field: "pinnedVersion" }));

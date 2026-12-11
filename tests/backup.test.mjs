@@ -301,3 +301,32 @@ test("replace restore keeps matching interrupted review local while revoking all
  assert.deepEqual(restored.automaticUpdates,{enabled:false,apps:{local:{pendingAttempt}}});
  assert.equal(restoreLibraryPreferences(backup,[],plugins,"replace",false,false).automaticUpdates,undefined);
 });
+
+
+test("malformed restored release policies cannot silently disable filtering or ignore rules", () => {
+  const raw = fixture();
+  const backupWith = patch => JSON.stringify({...raw,sources:[{...raw.sources[0],...patch}]});
+  for (const patch of [
+    {assetPattern:"app(",assetPatternMode:"regex"},
+    {assetPattern:"a".repeat(1025),assetPatternMode:"exact"},
+    {releaseTagPattern:"("},
+    {updateChannel:"custom"},
+    {versionExtractionPattern:"no-capture"},
+    {skippedVersion:"v1\u0000"},
+    {skippedVersion:"x".repeat(1025)},
+    {ignoredUntil:"not-a-date"},
+    {ignoredUntil:42},
+    {privateProvider:"github",url:"https://forge.example/owner/app"},
+    {privateProvider:"github",url:"https://github.com:8443/owner/app"},
+  ]) assert.throws(() => parseBackup(backupWith(patch)), JSON.stringify(patch));
+  for (const version of [1,2]) {
+    const valid=parseBackup(JSON.stringify({...raw,version,sources:[{...raw.sources[0],assetPattern:"app(",assetPatternMode:"exact",skippedVersion:"",ignoredUntil:""}]}));
+    assert.equal(valid.sources[0].assetPattern,"app(");
+    assert.equal(valid.sources[0].skippedVersion,undefined);
+    assert.equal(valid.sources[0].ignoredUntil,undefined);
+  }
+  const valid=parseBackup(backupWith({updateChannel:"custom",releaseTagPattern:"^v",versionExtractionPattern:"(v[0-9]+)",skippedVersion:"v1",ignoredUntil:"2027-01-01",privateProvider:"github"}));
+  assert.equal(valid.sources[0].skippedVersion,"v1");
+  assert.equal(valid.sources[0].ignoredUntil,"2027-01-01");
+  assert.equal(valid.sources[0].privateProvider,"github");
+});
