@@ -1,37 +1,41 @@
 <script lang="ts">
- import {onDestroy,onMount} from "svelte";
+ import {onDestroy,onMount,tick} from "svelte";
+ import {startupViewCache,startupRowsForView,type StartupSection} from "#lib/startupView";
  import {invoke} from "@tauri-apps/api/core";
  import {confirm} from "@tauri-apps/plugin-dialog";
  import {startupContractVersion,startupAdapterComplete,startupRows,startupFilterOptions,startupFilterFields,startupSourceFilter,replaceStartupEntry,canToggleStartup,canControlStartupRuntime,type StartupEntry,type StartupInventory,type StartupFilters} from "#lib/startupContract";
  import {t} from "#lib/i18n";
- let result=$state<StartupInventory|null>(null),query=$state(""),section=$state<"all"|"application"|"service">("all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
+ const cached=startupViewCache.read();
+ let result=$state<StartupInventory|null>(cached?.result??null),query=$state(cached?.query??""),section=$state<StartupSection>(cached?.section??"all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
+ let stale=$state(!!cached?.result),scrollArea:HTMLDivElement;
  let disposed=false;
- let nativeSettings=$state(false),includeDiagnostics=$state(false);
- onMount(()=>{const id=startupSourceFilter(new URLSearchParams(location.search).get("source"));if(id)filters={sourceId:id};void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(()=>{});});
+ let nativeSettings=$state(false),includeDiagnostics=$state(cached?.includeDiagnostics??false);
+ onMount(()=>{const id=startupSourceFilter(new URLSearchParams(location.search).get("source"));if(id!==(filters.sourceId??""))filters={...filters,sourceId:id||undefined};void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=cached?.scrollTop??0;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
  async function openNativeSettings(){try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}}
- let page=$state(1);const pageSize=100;
- let filters=$state<StartupFilters>({});
+ let page=$state(cached?.page??1);const pageSize=100;
+ let filters=$state<StartupFilters>(cached?.filters??{});
+ let previousFilterKey:string|undefined;
  const allRows=$derived(startupRows(result,"all",""));
- const rows=$derived(startupRows(result,section,query,filters));
+ const rows=$derived(startupRowsForView(result,section,query,filters,stale));
  const visible=$derived(rows.slice((page-1)*pageSize,page*pageSize));
- $effect(()=>{query;section;JSON.stringify(filters);page=1;});
+ $effect(()=>{const key=JSON.stringify([query,section,filters]);if(previousFilterKey!==undefined&&key!==previousFilterKey)page=1;previousFilterKey=key;});
  $effect(()=>{if(page>Math.max(1,Math.ceil(rows.length/pageSize)))page=Math.max(1,Math.ceil(rows.length/pageSize));});
  async function refresh(){
   if(request||mutating)return;
-  const id=crypto.randomUUID();request=id;error="";result=null;
-  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(!disposed&&request===id){if(response.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));result=response;}}
+  const id=crypto.randomUUID();request=id;error="";stale=!!result;
+  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(!disposed&&request===id){if(response.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));result=response;stale=false;}}
   catch(e){if(!disposed&&request===id)error=String(e);}
   finally{if(request===id)request=null;}
  }
  async function cancel(){if(request)await invoke("cancel_startup_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
- onDestroy(()=>{disposed=true;void cancel();});
+ onDestroy(()=>{disposed=true;startupViewCache.save({result:$state.snapshot(result),query,section,filters:$state.snapshot(filters),page,scrollTop:scrollArea?.scrollTop??0,includeDiagnostics});void cancel();});
  async function review(row:StartupEntry){
-  if(request||mutating||!row.canReview)return;mutating=true;error="";
+  if(request||mutating||stale||!row.canReview)return;mutating=true;error="";
   try{const updated=await invoke<StartupEntry>("startup_review_entry",{adapter:row.adapter,id:row.id});if(!disposed&&result){if(!updated.canToggle&&!updated.runtimeActions?.length)throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}}
   catch(e){if(!disposed){error=String(e);result=null;}}finally{mutating=false;}
  }
  async function runtimeAction(row:StartupEntry,action:string){
-  if(request||mutating||!canControlStartupRuntime(row,action))return;
+  if(request||mutating||stale||!canControlStartupRuntime(row,action))return;
   mutating=true;error="";
   try{
    if(!await confirm(t("startup.runtimeConfirm",{name:row.name,action:t("startup.runtimeActions."+action)}),{title:t("startup.title")}))return;
@@ -42,7 +46,7 @@
   finally{mutating=false;}
  }
  async function toggle(row:StartupEntry){
-  if(request||mutating||!canToggleStartup(row))return;
+  if(request||mutating||stale||!canToggleStartup(row))return;
   const enabled=row.configured==="disabled";mutating=true;error="";
   try{
    if(!await confirm(t("startup.confirm",{name:row.name,from:row.configured,to:enabled?"enabled":"disabled"}),{title:t("startup.title")}))return;
@@ -54,25 +58,43 @@
  }
 </script>
 <main class="startup">
- <header><a href="/">{t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1><p>{t("startup.description")}</p></header>
- <div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if nativeSettings}<button type="button" disabled={!!request||mutating} onclick={openNativeSettings}>{t("startup.nativeSettings")} ↗</button><label><input type="checkbox" bind:checked={includeDiagnostics} disabled={!!request||mutating}/>{t("startup.diagnostics")}</label>{/if}{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
+ <header><div class="heading"><a class="back" href="/" aria-label={t("dialogs.backToApps")}><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1></div><div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}</div></header>
+ <div class="content" bind:this={scrollArea}>
+ <p class="status">{t("startup.description")}</p>
+ <div class="controls">{#if nativeSettings}<button type="button" disabled={!!request||mutating} onclick={openNativeSettings}>{t("startup.nativeSettings")} ↗</button><label class="check"><input type="checkbox" bind:checked={includeDiagnostics} disabled={!!request||mutating}/>{t("startup.diagnostics")}</label>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
  {#if filters.sourceId}<p role="status">{t("startup.sourceFocus",{id:filters.sourceId})} <button type="button" onclick={()=>filters={...filters,sourceId:undefined}}>{t("startup.clearSourceFocus")}</button></p>{/if}
  {#if error}<p role="alert">{error}</p>{/if}
+ {#if stale}<p class="notice" role="status">{t("startup.cachedResults")}</p>{/if}
  {#if result}
-  <div class="controls">
+  <details class="filter-panel"><summary>{t("startup.moreFilters")}</summary><div class="controls">
    {#each startupFilterFields as field}<label>{t("startup.filters."+field)}<select value={filters[field]??""} onchange={event=>filters={...filters,[field]:event.currentTarget.value}}><option value="">{t("startup.all")}</option>{#each startupFilterOptions(allRows,field) as value}<option {value}>{value}</option>{/each}</select></label>{/each}
    <label>{t("startup.filters.ownership")}<select bind:value={filters.ownership}><option value="">{t("startup.all")}</option><option value="tracked">{t("startup.filters.tracked")}</option><option value="unmatched">{t("startup.filters.unmatched")}</option></select></label>
    <button type="button" onclick={()=>{filters={};query="";section="all";}}>{t("startup.filters.reset")}</button>
-  </div>
+  </div></details>
   {#if result.cancelled}<p role="status">{t("localInventory.cancelled",{count:allRows.length})}</p>{/if}
-  {#each result.adapters as adapter}<p class="status">{adapter.adapter}: {startupAdapterComplete(result,adapter)?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}
-  <p>{t("nativeManagers.count",{count:rows.length})}</p>{#if rows.length>pageSize}<div class="controls"><button type="button" disabled={page<=1} onclick={()=>page--}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page})}</span><button type="button" disabled={page*pageSize>=rows.length} onclick={()=>page++}>{t("repositorySearch.next")}</button></div>{/if}
+  <details class="filter-panel"><summary>{t("startup.inventorySources")}</summary>{#each result.adapters as adapter}<p class="status">{adapter.adapter}: {startupAdapterComplete(result,adapter)?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}</details>
+  <p>{t("startup.entryCount",{count:rows.length,total:allRows.length})}</p>{#if rows.length>pageSize}<div class="controls"><button type="button" disabled={page<=1} onclick={()=>page--}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page})}</span><button type="button" disabled={page*pageSize>=rows.length} onclick={()=>page++}>{t("repositorySearch.next")}</button></div>{/if}
   {#if !rows.length}<p role="status">{t("startup.filters.empty")}</p>{/if}
   {#each visible as row (JSON.stringify([row.adapter,row.id]))}
-   <article><div><strong>{row.name}</strong><p>{row.adapter} · {row.scope} · {row.trigger}</p><p>{row.id}</p>{#if row.trackedSourceId}<p>{t("startup.trackedApp",{name:row.trackedSourceName??row.trackedSourceId})}</p>{/if}{#if row.target}<p>{row.target}</p>{/if}</div><div><p>{t("startup.configured")}: {row.configured}</p><p>{t("startup.runtime")}: {row.runtime}</p>{#if canToggleStartup(row)}<button type="button" disabled={!!request||mutating} onclick={()=>toggle(row)}>{t(row.configured==="disabled"?"startup.enable":"startup.disable")}</button>{:else if row.canReview}<button type="button" disabled={!!request||mutating} onclick={()=>review(row)}>{t("startup.review")}</button><p>{row.limitation??""}</p>{:else}<p>{row.limitation??t("startup.partial")}</p>{/if}{#each row.runtimeActions??[] as action}{#if canControlStartupRuntime(row,action)}<button type="button" disabled={!!request||mutating} onclick={()=>runtimeAction(row,action)}>{t("startup.runtimeActions."+action)}</button>{/if}{/each}</div></article>
+   <article><div><strong>{row.name}</strong><p class="status">{row.scope} · {row.trigger}</p><details class="technical"><summary>{t("startup.technicalDetails")}</summary><p>{row.adapter}</p><p>{row.id}</p>{#if row.target}<p>{row.target}</p>{/if}</details>{#if row.trackedSourceId}<p>{t("startup.trackedApp",{name:row.trackedSourceName??row.trackedSourceId})}</p>{/if}</div><div><p>{t("startup.configured")}: {row.configured}</p><p>{t("startup.runtime")}: {row.runtime}</p>{#if canToggleStartup(row)}<button type="button" disabled={!!request||mutating} onclick={()=>toggle(row)}>{t(row.configured==="disabled"?"startup.enable":"startup.disable")}</button>{:else if row.canReview}<button type="button" disabled={!!request||mutating} onclick={()=>review(row)}>{t("startup.review")}</button><p>{row.limitation??""}</p>{:else if !stale&&row.limitation}<p class="status">{row.limitation}</p>{/if}{#each row.runtimeActions??[] as action}{#if canControlStartupRuntime(row,action)}<button type="button" disabled={!!request||mutating} onclick={()=>runtimeAction(row,action)}>{t("startup.runtimeActions."+action)}</button>{/if}{/each}</div></article>
   {/each}
  {/if}
+ </div>
 </main>
 <style>
- .startup{max-width:980px;margin:auto;padding:20px;display:grid;gap:12px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;border:1px solid var(--border);border-radius:10px;padding:12px;overflow-wrap:anywhere}p{margin:4px 0}.status{color:var(--muted)}label{display:grid;gap:4px;font-size:13px;color:var(--muted)}button,input,select{font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}button:disabled{opacity:.5}
+ .startup{box-sizing:border-box;max-width:980px;height:100dvh;margin:auto;padding:0 20px;display:flex;flex-direction:column;min-width:0}
+ header{flex:none;padding:16px 0 12px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+ .heading{min-width:0}h1{font-size:clamp(20px,3vw,26px);margin:6px 0 0;overflow-wrap:anywhere}
+ .back{display:inline-flex;align-items:center;gap:6px;color:var(--text);text-decoration:none;font-size:13px}
+ .content{flex:1;min-height:0;min-width:0;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:12px 4px 20px;scrollbar-gutter:stable}
+ .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+ article{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:16px;border:1px solid var(--border);border-radius:10px;padding:12px;overflow-wrap:anywhere}
+ article>div{min-width:0}article button{margin:4px 4px 0 0}
+ p{margin:4px 0}.status{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+ .notice,.filter-panel{border:1px solid var(--border);border-radius:10px;padding:10px 12px}.filter-panel .controls{margin-top:10px}
+ summary{cursor:pointer;overflow-wrap:anywhere}.technical{color:var(--muted);font-size:12px;margin:6px 0}
+ label{display:grid;gap:4px;font-size:13px;color:var(--muted);min-width:0}.check{display:inline-flex;align-items:center;gap:6px}.check input{margin:0;flex:none}
+ button,input,select{box-sizing:border-box;max-width:100%;font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
+ button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+ input[type=checkbox]{width:16px;height:16px;padding:0;accent-color:var(--accent,currentColor)}
 </style>
