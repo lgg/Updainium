@@ -371,6 +371,7 @@ pub async fn portable_install(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,directory:String,source_id:String,source_url:String,path:String,version:String,sha256:String,executable:Option<String>,retention:Option<u8>,repair:Option<bool>,retention_budget_gib:Option<u16>,automatic_from:Option<String>,automatic_attempt:Option<String>,asset_name:Option<String>,asset_url:Option<String>,expected_sha256:Option<String>,historical:Option<&crate::release_native::HistoricalProof>)->Result<PortableState,String>{
         ensure_not_current_directory(&directory)?;
+        crate::package_managers::require_native_idle(config)?;
         crate::tracked_authority::managed(config,&source_id,&source_url,&directory)?;
         let cache=std::fs::canonicalize(cache).map_err(|e|e.to_string())?;
         crate::check_regular_file(std::path::Path::new(&path))?;
@@ -779,7 +780,10 @@ pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id
         crate::external::repository_url(&source_url)?;
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
+        let state=app.state::<crate::DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::package_managers::require_native_idle(&config)?;
         crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
         let expected=reviewed_version(&expected_current)?;
         let lock=directory_lock(&directory)?;
@@ -799,7 +803,10 @@ pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_i
         crate::external::repository_url(&source_url)?;
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
+        let state=app.state::<crate::DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        crate::package_managers::require_native_idle(&config)?;
         crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;
         if expected_version.trim().is_empty()||expected_version.len()>1024||expected_version.chars().any(char::is_control){return Err("Invalid installed-version review.".into());}
         let lock=directory_lock(&directory)?;

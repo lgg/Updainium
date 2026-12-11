@@ -327,6 +327,8 @@ pub fn run() {
             package_managers::query_package_manager,
             package_managers::cancel_package_query,
             package_managers::execute_package_action,
+            package_managers::pending_package_action,
+            package_managers::acknowledge_package_action,
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,
             read_settings,
@@ -565,6 +567,7 @@ fn require_cached_asset_binding(cache:&Path,name:&str,source_id:&str,asset_url:&
     Ok(())
 }
 fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
+    package_managers::require_native_idle(config)?;
     let row=tracked_authority::source(config,source_id)?;
     tracked_authority::direct(&row)?;
     if row["url"].as_str()!=Some(source_url){return Err("Reviewed repository binding changed.".into());}
@@ -1002,7 +1005,10 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
     validate_identifier(&identifier)?;
     tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        package_managers::require_native_idle(&config)?;
         let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
         let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
         tracked_authority::direct_identifier(&root,&identifier)?;

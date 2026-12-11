@@ -4,11 +4,11 @@ use std::path::Path;
 use serde::{Deserialize,Serialize};
 use std::{process::Stdio,sync::Mutex};
 
-static ACTION:Mutex<()>=Mutex::new(());
-#[derive(Debug,Clone,PartialEq,Eq,Deserialize)]
+pub(super) static ACTION:Mutex<()>=Mutex::new(());
+#[derive(Debug,Clone,PartialEq,Eq,Deserialize,Serialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Identity {pub(super) manager:String,pub(super) id:String,pub(super) source:String,pub(super) scope:String,pub(super) variant:Option<String>}
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Deserialize)]
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Deserialize,Serialize)]
 #[serde(rename_all="camelCase")]
 pub enum Kind {Install,Update,Uninstall}
 impl Kind{pub(super) fn name(self)->&'static str{match self{Self::Install=>"install",Self::Update=>"update",Self::Uninstall=>"uninstall"}}}
@@ -137,12 +137,33 @@ fn conflicting_slot(left:&Identity,right:&Identity)->bool{
         _=>false,
     }
 }
-fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),String>{
+fn history_target(request:&NativeActionRequest)->Option<&str>{
+    match request.kind{Kind::Install=>request.options.as_ref().and_then(|v|v.install_version.as_deref()),Kind::Update=>request.target.as_deref(),Kind::Uninstall=>None}
+}
+fn require_history_attempt(root:&serde_json::Value,request:&NativeActionRequest,attempt_id:&str)->Result<(),String>{
+    if !crate::external::valid_id(attempt_id){return Err("Invalid native operation attempt ID.".into());}
+    let entries=root["operationHistory"].as_array().filter(|rows|rows.len()<=200).ok_or("Native operation requires a durable catalog attempt.")?;
+    let mut matched=entries.iter().filter(|row|row["id"].as_str()==Some(attempt_id));
+    let entry=matched.next().ok_or("Native operation attempt is unavailable.")?;
+    let id=&request.identity;
+    let mut parts=vec![id.manager.as_str(),id.source.as_str(),id.id.as_str(),id.scope.as_str()];
+    if let Some(variant)=id.variant.as_deref(){parts.push(variant);}
+    let source_ref=parts.join(" / ");
+    let exact=|value:&serde_json::Value,expected:Option<&str>|match expected{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
+    if matched.next().is_some()||entry["sourceId"].as_str()!=Some(request.source_id.as_str())||
+        entry["sourceRef"].as_str()!=Some(source_ref.as_str())||entry["operation"].as_str()!=Some(request.kind.name())||
+        entry["outcome"]!="reconciliation-required"||!exact(&entry["from"],request.expected_installed.as_deref())||!exact(&entry["to"],history_target(request)){
+        return Err("Native operation attempt does not match the reviewed catalog action.".into());
+    }
+    Ok(())
+}
+fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str)->Result<(),String>{
     require_enabled(directory,&request.identity.manager)?;
     if !crate::external::valid_id(&request.source_id){return Err("Invalid catalog ID.".into());}
     let content=crate::external_store::read_settings(directory)?.ok_or("Library is unavailable.")?;
     let root:serde_json::Value=serde_json::from_str(&content).map_err(|_|"Library data is corrupt.")?;
     if root["version"]!=1{return Err("Unsupported catalog schema.".into());}
+    require_history_attempt(&root,request,attempt_id)?;
     let sources=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid library sources.")?;
     let mut matched=sources.iter().filter(|row|row["id"].as_str()==Some(request.source_id.as_str()));
     let row=matched.next().ok_or("Native package is no longer tracked.")?;
@@ -161,10 +182,11 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     }
     Ok(())
 }
-pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<NativeActionResult,String>{
+pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&str)->Result<NativeActionResult,String>{
     let arguments=args(&request)?;
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
-    approved_catalog(directory,&request)?;
+    super::journal::require_idle(directory)?;
+    approved_catalog(directory,&request,attempt_id)?;
     let identity=&request.identity;
     let descriptor=adapters::contracts().get(&identity.manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
@@ -193,14 +215,20 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
             return Err("The selected Homebrew tap did not confirm the exact package identity.".into());
         }
     }
-    approved_catalog(directory,&request)?;
+    approved_catalog(directory,&request,attempt_id)?;
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
     // The blocking worker waits for the manager; the GUI remains responsive.
     let mut command=query::native_command(&executable,&arguments,false)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-    let mut child=command.spawn().map_err(|_|"Could not start the native package manager.")?;
+    let pending=super::journal::PendingNative{schema:1,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
+        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned)};
+    let token=super::journal::begin(directory,&pending)?;
+    let mut child=match command.spawn(){
+        Ok(child)=>child,
+        Err(_)=>{super::journal::clear(directory,&token)?;return Err("Could not start the native package manager.".into());}
+    };
     let exit=match child.wait(){
         Ok(status)=>status,
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
@@ -220,6 +248,9 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
         Kind::Uninstall=>after.is_none(),
     };
     if exit.success()&&matches{
+        if super::journal::clear(directory,&token).is_err(){
+            return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
+        }
         Ok(NativeActionResult{outcome:"completed",installed_version:after,message:"Native operation completed and package state was verified.".into()})
     }else{
         let message=if exit.success(){"Native command exited successfully but the resulting package version differs from the approved operation."}else{"Native command reported a failure. Review the resulting package state and native manager permissions before retrying."};
@@ -339,6 +370,14 @@ mod tests{
         assert!(needs_exact_observation(&inventory(vec![row(None),row(None)],true),&identity).is_err());
         assert_eq!(observed(&inventory(vec![row(Some("1.2,345"))],false),&identity).unwrap().as_deref(),Some("1.2,345"));
         for invalid in ["","-2",".2","+2","2\n","2\n3"]{assert!(!version_safe(invalid));}
+    }
+    #[test]fn native_mutation_requires_exact_pending_catalog_attempt(){
+        let r=request();let entry=serde_json::json!({"id":"attempt","sourceId":"test","sourceRef":"flatpak / flathub / org.example.App / user / x86_64/stable","operation":"update","outcome":"reconciliation-required","from":"1.0","to":"2.0"});
+        let root=|entries:Vec<serde_json::Value>|serde_json::json!({"operationHistory":entries});
+        assert!(require_history_attempt(&root(vec![entry.clone()]),&r,"attempt").is_ok());
+        assert!(require_history_attempt(&root(vec![entry.clone(),entry.clone()]),&r,"attempt").is_err());
+        for (key,value) in [("sourceId","other"),("sourceRef","other"),("outcome","completed"),("operation","uninstall"),("from","0.1"),("to","3.0")]{let mut changed=entry.clone();changed[key]=serde_json::json!(value);assert!(require_history_attempt(&root(vec![changed]),&r,"attempt").is_err());}
+        assert!(require_history_attempt(&root(vec![entry]),&r,"missing").is_err());
     }
     #[test]fn floating_update_cannot_bypass_pin_or_skip_policy(){
         let mut r=request();let target="2.0";

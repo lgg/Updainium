@@ -880,6 +880,7 @@ const downloadStatusLabel = $derived(
       await loadSettings();
       sources = [...getSettings().sources];
       committedSources=snapshotCatalog(getSettings().sources);
+      await refreshNativeRecovery();
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
        const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
       const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
@@ -1037,6 +1038,30 @@ const downloadStatusLabel = $derived(
     });
   }
   let nativeActionId=$state<string|null>(null);
+  type NativePendingReview={token:string;record:{attemptId:string;sourceId:string;identity:PackageIdentity;kind:NativeActionKind;from?:string;to?:string}};
+  let nativePending=$state<NativePendingReview|null>(null);
+  let nativeRecoveryError=$state("");
+  let nativeRecoveryBusy=$state(false);
+  async function refreshNativeRecovery(){
+    try{nativePending=await invoke<NativePendingReview|null>("pending_package_action");nativeRecoveryError="";}
+    catch(error){nativeRecoveryError=messageOf(error);}
+  }
+  async function acknowledgeNativeRecovery(){
+    if(nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress||!nativePending)return;
+    const review=nativePending;
+    nativeRecoveryBusy=true;
+    try{
+      if(!await requestConfirm(t("nativeManagers.recoveryConfirm",{manager:review.record.identity.manager,package:review.record.identity.id}),{actionLabel:t("nativeManagers.recoveryAcknowledge")}))return;
+      if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress)return;
+      await invoke("acknowledge_package_action",{token:review.token});
+      nativeInventoryBatch.invalidate(review.record.identity.manager);
+      for(const row of sources.filter(row=>row.packageIdentity?.manager===review.record.identity.manager)){
+        nativeInstalledComplete[row.id]=false;nativeUpdatesComplete[row.id]=false;
+      }
+      showSnackbar(t("nativeManagers.recoveryAcknowledged"),6000);
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{await refreshNativeRecovery();nativeRecoveryBusy=false;}
+  }
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
     if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id))return;
     if(!validNativeOptions(options,source.packageIdentity)){showSnackbar(t("nativeManagers.invalidOptions"),6000,"error");return;}
@@ -1054,7 +1079,7 @@ const downloadStatusLabel = $derived(
       installed:installedVersions[source.id],installedComplete:nativeInstalledComplete[source.id]===true,updatesComplete:nativeUpdatesComplete[source.id]===true};
   }
   function canReviewNativeAction(source:TrackedSource):boolean{
-    return !pageDisposed&&isSettingsFileValid()&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
+    return !pageDisposed&&isSettingsFileValid()&&!nativePending&&!nativeRecoveryError&&!nativeRecoveryBusy&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
   }
   function nativeReviewMessage(plan:NativeActionReview):string{
     const {identity,kind,expectedInstalled:installed,target,options}=plan;
@@ -1080,7 +1105,7 @@ const downloadStatusLabel = $derived(
       await persistSources(true);
       const result=await operationCoordinator.run(current.id,kind,async()=>{
         attemptId=await beginOperationAttempt(current,kind,installed,plannedTarget);
-        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}});
+        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}});
       });
       await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??result.installedVersion:plannedTarget,result.outcome==="completed"?undefined:result.message);
       nativeInventoryBatch.invalidate(identity.manager);
@@ -1097,6 +1122,7 @@ const downloadStatusLabel = $derived(
       return "failed";
     }finally{
       nativeActionId=null;
+      await refreshNativeRecovery();
       await persistSources();
     }
   }
@@ -3571,6 +3597,18 @@ const downloadStatusLabel = $derived(
       </div>
     </header>
     <section class="content">
+      {#if nativePending||nativeRecoveryError}
+        <section class="native-recovery" role="status">
+          <strong>{t("nativeManagers.recoveryTitle")}</strong>
+          {#if nativeRecoveryError}<p>{nativeRecoveryError}</p>{:else if nativePending}
+            <p>{t("nativeManagers.recoveryDetail",{manager:nativePending.record.identity.manager,package:nativePending.record.identity.id})}</p>
+          {/if}
+          <div class="detail-actions">
+            <button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()} onclick={refreshNativeRecovery}>{t("cards.checkAgain")}</button>
+            {#if nativePending&&!nativeRecoveryError}<button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning||batchBusy||updateAllInProgress} onclick={acknowledgeNativeRecovery}>{t("nativeManagers.recoveryAcknowledge")}</button>{/if}
+          </div>
+        </section>
+      {/if}
       {#if showAddSection}
         <section class="add-section" aria-labelledby="add-title">
           <div class="add-heading">
@@ -4883,6 +4921,8 @@ aria-label={t("dialogs.checkForUpdates")}
   .detail-name { min-width: 0; }
   .detail-name h1 { overflow: hidden; margin: 0 0 5px; color: var(--text, #24212a); font-size: 24px; font-weight: 450; letter-spacing: -.35px; text-overflow: ellipsis; white-space: nowrap; }
   .detail-name span { color: var(--muted, #56515d); font-size: 14px; }
+  .native-recovery { display:grid;gap:8px;margin:12px 0;padding:16px;border:1px solid var(--border,#e9e0ec);border-radius:16px;background:var(--surface,#f7f0f8);color:var(--text,#24212a);overflow-wrap:anywhere; }
+  .native-recovery p { margin:0; }
   .detail-card { overflow: hidden; margin-top: 17px; border-radius: 22px; background: var(--surface, #f7f0f8); color: var(--text, #24212a); }
   .release-card { padding: 23px 24px; }
   .release-notes-card { padding: 21px 24px; }

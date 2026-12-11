@@ -5,6 +5,9 @@ pub(crate) mod query;
 pub(crate) mod process;
 mod adapters;
 mod actions;
+mod journal;
+pub(crate) use journal::PendingReview;
+pub(crate) fn require_native_idle(directory:&Path)->Result<(),String>{journal::require_idle(directory)}
 pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
 use std::{path::{Path, PathBuf}, ffi::OsString,collections::HashMap,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}}};
@@ -171,9 +174,28 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
     }).await.map_err(|_|"Package manager query failed.".to_owned())?
 }
 #[tauri::command]
-pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest)->Result<NativeActionResult,String>{
+pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest,attempt_id:String)->Result<NativeActionResult,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    tauri::async_runtime::spawn_blocking(move||actions::execute(&directory,request)).await.map_err(|_|"Native package operation worker failed.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<crate::DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        actions::execute(&directory,request,&attempt_id)
+    }).await.map_err(|_|"Native package operation worker failed.".to_owned())?
+}
+#[tauri::command]
+pub fn pending_package_action(app:tauri::AppHandle)->Result<Option<PendingReview>,String>{
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    journal::read(&directory)
+}
+#[tauri::command]
+pub fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+    let state=app.state::<crate::DownloadsState>();
+    let _transfer=state.transfer.try_lock().map_err(|_|"An installer is still active.")?;
+    let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    // Explicit acknowledgment is not installation success. The next action
+    // must independently refresh inventory and obtain a new review.
+    journal::clear(&directory,&token)
 }
 #[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{

@@ -1153,7 +1153,7 @@
     "skip": "Skip reported version",
     "unskip": "Reconsider skipped version {version}",
     "architecture": "WinGet installer architecture",
-    "installVersion": "Exact version for initial installation (optional)",
+    "installVersion": "Exact version for initial installation (required by APT; optional where supported)",
     "installLocation": "Requested installer location (optional; installer may ignore it)",
     "channel": "Snap channel (track/risk)",
     "invalidOptions": "Invalid native installer options. Enter a supported version, channel or local directory.",
@@ -1170,7 +1170,12 @@
     },
     "storeReview": "Microsoft Store may require account sign-in or license acceptance through its own interface. Updainium does not store your Store account or accept agreements automatically. Only an independently confirmed user-scope package is eligible for mutation.",
     "aurForeignHint": "Foreign Arch packages are listed from pacman's local database. A matching AUR update is only a hint; foreign packages may have been built or installed elsewhere. Tracking is read-only and no AUR build or privilege prompt is launched.",
-    "installedUnconfirmedUpdates": "Installed · updates not confirmed"
+    "installedUnconfirmedUpdates": "Installed · updates not confirmed",
+    "recoveryTitle": "Native operation needs review",
+    "recoveryDetail": "The previous {manager} operation for {package} did not finish with a durable verified result. Check the native manager before starting another installation.",
+    "recoveryAcknowledge": "Confirm installer stopped",
+    "recoveryConfirm": "Confirm that the {manager} process and its installer for {package} are no longer running. This removes the recovery interlock only. It does not mark the operation as successful. Refresh inventory before trying again.",
+    "recoveryAcknowledged": "Recovery acknowledged. Refresh the package inventory before another operation."
   },
   "gistSync": {
     "title": "Automatic Gist backup",
