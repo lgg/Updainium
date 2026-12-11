@@ -1563,6 +1563,7 @@
     "inventory": "Installed inventory",
     "updates": "Check updates",
     "search": "Search",
-    "results": "Results: {count}"
+    "results": "Results: {count}",
+    "refresh": "Refresh"
   }
 }

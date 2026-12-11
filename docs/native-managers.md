@@ -118,3 +118,5 @@ The executable receives `--updainium-contract 1 version`, `inventory`, `search T
 WinGet mutations independently check unscoped exact installation evidence before and after the operation; conflicting or unknown scope is not treated as absence. MacPorts inventory reports a unique active version, retains inactive-only or multiply-active slots as unknown, and still refuses removal when inactive copies coexist.
 
 AUR search and tracked foreign packages offer an explicit manual command review. The helper is queried for the exact candidate and the local foreign inventory; the result displays an interactive review command, never launches it or asserts AUR provenance. Users must inspect the PKGBUILD and dependencies themselves.
+
+The MacPorts inventory queries every installed version (not only the active selector), so an inactive-only installation remains unknown rather than absent. WinGet unscoped positive evidence requires an actual source column. AUR search marks malformed catalog rows incomplete; manual review checks all local Pacman records as well as foreign records to reject a competing official installation. These checks do not execute package mutations.

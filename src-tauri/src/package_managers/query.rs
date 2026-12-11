@@ -77,6 +77,7 @@ pub(super) enum Output {
     MacportsSearch,
     AurBaseline,
     AurUpdates,
+    AurSearch,
     PacmanSearch,
     AptUpdates,
     ArrowUpdates,
@@ -106,6 +107,11 @@ pub(super) fn verify_winget_reference(executable:&Path,manager:&str,id:&str)->Re
     Ok(())
 }
 fn winget_slot_evidence(output:&str,source:&'static str,id:&str,expected:Option<&str>)->Result<(),String>{
+    // Unscoped output is used as independent evidence of source and competing
+    // installations; a missing source column is not evidence of correlation.
+    if expected.is_some()&&!windows_parsers::winget_has_source_column(output){
+        return Err("WinGet global installation source is unavailable.".into());
+    }
     let plan=Plan{executable:"winget.exe",args:vec![],output:Output::Winget,source:Some(source),scope:None};
     let (rows,partial)=parse_winget(output,&plan)?;
     let matches=match expected{
@@ -491,6 +497,21 @@ pub(super) fn package(id: &str, version: Option<&str>, source: Option<&str>, sco
     Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None,repository:None})
 }
 
+fn aur_search_rows(text:&str)->Result<(Vec<Package>,bool),String>{
+    let mut rows=Vec::new();
+    let mut partial=false;
+    for line in text.lines().filter(|line|!line.trim().is_empty()&&!line.starts_with(char::is_whitespace)){
+        let mut fields=line.split_whitespace();
+        let row=fields.next().and_then(|v|v.strip_prefix("aur/")).zip(fields.next()).and_then(|(id,version)|{
+            if !id.as_bytes().first().is_some_and(|b|b.is_ascii_alphanumeric())||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@-".contains(&b))||
+                !super::adapters::valid_identity(&super::actions::Identity{manager:"aur".into(),id:id.into(),source:"foreign".into(),scope:"system".into(),variant:None}){return None;}
+            package(id,Some(version),Some("aur"),Some("system")).filter(|p|p.version.is_some())
+        });
+        if let Some(row)=row{rows.push(row);}else{partial=true;}
+        if rows.len()>500{rows.truncate(500);partial=true;break;}
+    }
+    Ok((rows,partial))
+}
 fn macports_inventory(text:&str,plan:&Plan)->Result<Vec<Package>,String>{
     use std::collections::BTreeMap;
     let mut groups:BTreeMap<&str,Vec<(&str,bool)>>=BTreeMap::new();
@@ -591,7 +612,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
-            Output::RpmRepository|Output::RpmOrigin|Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates|Output::BrewResolve|Output::AptResolve=>None,
+            Output::AurSearch|Output::RpmRepository|Output::RpmOrigin|Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates|Output::BrewResolve|Output::AptResolve=>None,
         };
         if let Some(row)=row { result.push(row); if result.len()>MAX_ROWS {break;} }
     }
@@ -636,7 +657,7 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
     let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(runner(name,&["--default-arch".into()],false)?.trim().to_owned())}else{None};
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();let mut aur_baseline=Vec::new();
     for plan in plans {
-        let empty_ok=matches!(manager,"pacman"|"aur")&&matches!(&request,ManagerQuery::Installed|ManagerQuery::Updates);
+        let empty_ok=matches!(manager,"pacman"|"aur")&&matches!(&request,ManagerQuery::Installed|ManagerQuery::Updates)||manager=="aur"&&matches!(&request,ManagerQuery::Search{..});
         // Optional origin evidence must never hide the independently observed RPM database.
         let output=match runner(plan.executable,&plan.args,empty_ok){
             Ok(output)=>output,Err(_) if matches!(plan.output,Output::RpmOrigin)=>continue,Err(error)=>return Err(error),
@@ -649,6 +670,7 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
                 Output::RpmOrigin=>{if let Ok(rows)=rpm_repo_rows(&output,true){merge_rpm_origin(&mut packages,&rows);}continue;},
                 Output::RpmRepository=>rpm_repo_rows(&output,false)?,
                 Output::Macports=>macports_inventory(&output,&plan)?,
+                Output::AurSearch=>{let (rows,partial)=aur_search_rows(&output)?;truncated|=partial;rows},
                 Output::Winget|Output::WingetUpdates=>{let (rows,partial)=parse_winget(&output,&plan)?;truncated|=partial;rows},
                 Output::Scoop=>{let (rows,partial)=parse_scoop(&output)?;truncated|=partial;rows},
                 Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
@@ -714,6 +736,18 @@ mod tests {
         assert!(winget_slot_evidence(&table,"winget","Vendor.App",Some("2.0")).is_err());
         assert!(winget_slot_evidence("\0winget-no-applications","winget","Vendor.App",None).is_ok());
         assert!(winget_slot_evidence("unrecognized output","winget","Vendor.App",None).is_err());
+        let no_source=format!("{:<24}{:<24}{:<16}\n{}\n{:<24}{:<24}{:<16}\n","Name","Id","Version","-".repeat(64),"Example","Vendor.App","1.2");
+        assert!(winget_slot_evidence(&no_source,"winget","Vendor.App",Some("1.2")).is_err());
+        assert!(winget_slot_evidence(&winget_table(false,"Vendor.App","1.2","msstore"),"winget","Vendor.App",Some("1.2")).is_err());
+    }
+    #[test] fn aur_search_preserves_only_literal_catalog_rows_and_reports_partial(){
+        let (rows,partial)=aur_search_rows("aur/example-git 1.0.r2-1 (+1 0.00)\n    Description").unwrap();
+        assert_eq!(rows.len(),1);assert!(!partial);assert_eq!(rows[0].source.as_deref(),Some("aur"));
+        for malformed in ["core/example 1","aur/example","aur/../x 1","unexpected diagnostic"]{
+            let (rows,partial)=aur_search_rows(malformed).unwrap();assert!(partial);assert!(rows.is_empty());
+        }
+        let (rows,partial)=aur_search_rows("aur/example 1\nunknown diagnostic").unwrap();
+        assert_eq!(rows.len(),1);assert!(partial);
     }
     #[test] fn macports_inventory_projects_active_version_without_losing_inactive_slots(){
         let plan=Plan{executable:"port",args:vec![],output:Output::Macports,source:Some("macports"),scope:Some("prefix")};

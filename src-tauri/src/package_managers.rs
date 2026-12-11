@@ -170,6 +170,18 @@ fn aur_review_row(result:&QueryResult,id:&str,source:&str)->Result<Option<String
     if matching.next().is_some(){return Err("AUR package identity is ambiguous.".into());}
     Ok(value)
 }
+fn aur_local_version(output:&str,id:&str)->Result<Option<String>,String>{
+    let mut found=None;
+    let mut seen=std::collections::HashSet::new();
+    for line in output.lines().filter(|line|!line.trim().is_empty()){
+        let fields:Vec<_>=line.split_whitespace().collect();
+        if fields.len()!=2||!fields[0].as_bytes().first().is_some_and(|b|b.is_ascii_alphanumeric())||!fields[0].bytes().all(|b|b.is_ascii_alphanumeric()||b"._+@-".contains(&b))||fields[1].len()>256||fields[1].chars().any(char::is_control)||!seen.insert(fields[0]){
+            return Err("Ambiguous Pacman local inventory.".into());
+        }
+        if fields[0]==id{found=Some(fields[1].to_owned());}
+    }
+    Ok(found)
+}
 #[tauri::command]
 pub async fn review_aur_package(app:tauri::AppHandle,id:String)->Result<AurReview,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
@@ -184,6 +196,12 @@ pub async fn review_aur_package(app:tauri::AppHandle,id:String)->Result<AurRevie
         let candidate=aur_review_row(&result,&id,"aur")?.ok_or("Exact AUR candidate is unavailable.")?;
         let installed=query::query_until("aur",ManagerQuery::Installed,None,deadline)?;
         let installed=aur_review_row(&installed,&id,"foreign")?;
+        // An official repository package in the local database must not be
+        // offered as a fresh AUR installation just because it is not foreign.
+        let pacman=query::find_executable("pacman",&dirs)?;
+        let local=query::run(&pacman,&["-Q".into()],deadline,false,None)?;
+        let local_version=aur_local_version(&local,&id)?;
+        if local_version!=installed{return Err("The installed package is not an unambiguous foreign package; review source ownership in Pacman.".into());}
         // Never start the helper or infer that a foreign package came from AUR.
         require_enabled(&directory,"aur")?;
         Ok(AurReview{program:program.into(),arguments,candidate,installed})
@@ -261,6 +279,10 @@ mod tests {
         }
         for id in ["--force","foo;echo","foo bar","foo\nbar","$(id)","foo/bar"]{assert!(aur_review_arguments("yay",id).is_err());}
         assert!(aur_review_arguments("unknown","foo").is_err());
+        assert_eq!(aur_local_version("foo 1:2.0-1\nbar 3-1","foo").unwrap(),Some("1:2.0-1".into()));
+        assert_eq!(aur_local_version("bar 3-1","foo").unwrap(),None);
+        assert!(aur_local_version("foo 1\nfoo 2","foo").is_err());
+        assert!(aur_local_version("unexpected diagnostic here","foo").is_err());
     }
     #[test]
     fn disabling_one_manager_cancels_only_its_active_queries(){

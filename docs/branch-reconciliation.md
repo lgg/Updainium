@@ -28,3 +28,5 @@ Compile and run the actual test suites and review the remaining roadmap acceptan
 This document records a source audit, not a passing build or test report. CI is manually dispatched after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.
 
 Backup restore/recovery now acquires the shared transfer interlock and refuses a pending native journal. Catalog writes also preserve the pending exact source/history binding until explicit reconciliation, with final native journal publication serialized against settings changes. This retains operation evidence across failed installs, removal of tracked entries, and merge/replace restores.
+
+Final adapter reconciliation follow-up: all MacPorts installed versions are scanned, WinGet requires positive global source evidence, and AUR manual review excludes existing official Pacman installations using independent local evidence.

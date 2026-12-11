@@ -11,7 +11,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
         ManagerQuery::Updates=>vec![plan("pacman",&["-Qm"],Output::AurBaseline,Some("foreign"),Some("system")),plan(executable,&["-Qua","--color","never"],Output::AurUpdates,Some("foreign"),Some("system"))],
         ManagerQuery::Search{query}=>{
             let pattern=query.replace('.',"\\.").replace('+',"\\+");
-            vec![plan(executable,&["-Ss","--aur","--color","never",&pattern],Output::PacmanSearch,None,Some("system"))]
+            vec![plan(executable,&["-Ss","--aur","--color","never",&pattern],Output::AurSearch,Some("aur"),Some("system"))]
         },
     })
 }

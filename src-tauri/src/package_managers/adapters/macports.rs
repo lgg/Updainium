@@ -7,7 +7,7 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     Ok(match request{
         ManagerQuery::Exact{..}|ManagerQuery::Resolve{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["version"],Output::Version,None,None)],
-        ManagerQuery::Installed=>vec![plan("port",&["-q","installed","active"],Output::Macports,Some("macports"),Some("prefix"))],
+        ManagerQuery::Installed=>vec![plan("port",&["-q","installed"],Output::Macports,Some("macports"),Some("prefix"))],
         ManagerQuery::Updates=>vec![plan("port",&["-q","outdated"],Output::ArrowUpdates,Some("macports"),Some("prefix"))],
         ManagerQuery::Search{query}=>vec![plan("port",&["-q","search","--name","--line",query],Output::MacportsSearch,Some("macports"),Some("prefix"))],
     })
