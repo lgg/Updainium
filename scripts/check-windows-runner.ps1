@@ -12,7 +12,18 @@ foreach ($tool in @('node.exe','npm.cmd','cargo.exe','rustc.exe')) {
     }
 }
 $node = & node.exe --version
-if ($LASTEXITCODE -ne 0 -or $node -notmatch '^v22\.(\d+)\.\d+$' -or [int]$Matches[1] -lt 18) { throw "Node.js 22.18.0 or newer in the 22.x series is required for SvelteKit and native TypeScript tests; found $node. Ask the owner. No toolchain was installed." }
+$nodeExit = $LASTEXITCODE
+$nodeVersion = [regex]::Match(([string]$node).Trim(), '^v(\d+)\.(\d+)\.(\d+)$')
+$nodeSupported = $false
+if ($nodeVersion.Success) {
+    $major = [int]$nodeVersion.Groups[1].Value
+    $minor = [int]$nodeVersion.Groups[2].Value
+    $nodeSupported = ($major -eq 22 -and $minor -ge 18) -or $major -eq 24
+}
+if ($nodeExit -ne 0 -or !$nodeSupported) {
+    throw "Node.js 22.18+ (22.x) or 24.x is required for SvelteKit and native TypeScript tests; found $node. Ask the owner. No toolchain was installed."
+}
+Write-Output "Existing supported Node.js: $node"
 $npm = & npm.cmd --version
 if ($LASTEXITCODE -ne 0) { throw 'Existing npm is unavailable.' }
 # rustup proxies can download a missing default toolchain on invocation.
