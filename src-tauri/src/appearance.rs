@@ -42,7 +42,7 @@ fn key_valid(command:&str,binding:&str)->bool{
     !last.is_empty()&&last.len()<=32&&last.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.,;:'[]/=\x60-".contains(&b))&&parts[..parts.len()-1].iter().all(|part|matches!(part.to_ascii_lowercase().as_str(),"mod"|"meta"|"cmd"|"command"|"ctrl"|"alt"|"shift"))
 }
 impl Appearance{
-    fn validate(&self)->Result<(),String>{
+    pub(crate) fn validate(&self)->Result<(),String>{
         if self.themes.len()>MAX_THEMES{return Err("Too many portable themes.".into());}
         let mut names=BTreeSet::new();let mut total=0;
         for (name,css) in &self.themes{

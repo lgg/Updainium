@@ -11,6 +11,95 @@ pub fn validate_backup_size(content: &str) -> Result<(), String> {
     Ok(())
 }
 
+use serde_json::Value;
+
+fn fields(value:&Value,allowed:&[&str])->Result<(),String>{
+    if value.as_object().is_some_and(|row|row.keys().all(|key|allowed.contains(&key.as_str()))){Ok(())}
+    else{Err("Unexpected nonportable backup field.".into())}
+}
+fn strings(value:&Value)->bool{value.as_array().is_some_and(|items|items.iter().all(Value::is_string))}
+fn string_map(value:&Value)->bool{value.as_object().is_some_and(|items|items.values().all(strings))}
+fn check_preferences(value:&Value)->Result<(),String>{
+    fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks"])?;
+    for key in ["favorites","pinned"]{if value.get(key).is_some_and(|v|!strings(v)){return Err("Invalid portable library IDs.".into());}}
+    if let Some(org)=value.get("libraryOrganization"){
+        fields(org,&["categories","assignments","tags"])?;
+        if !strings(&org["categories"])||!string_map(&org["assignments"])||!string_map(&org["tags"]){return Err("Invalid portable organization.".into());}
+    }
+    if let Some(view)=value.get("applicationView"){if !matches!(view.as_str(),Some("all"|"ignored")){return Err("Invalid library view.".into());}}
+    if let Some(sort)=value.get("sort"){
+        fields(sort,&["sortBy","sortDirection"])?;
+        if !matches!(sort["sortBy"].as_str(),Some("name"|"author"|"lastUpdated"|"updateStatus"|"pinned"|"favorites"|"provider"))||!matches!(sort["sortDirection"].as_str(),Some("asc"|"desc")){return Err("Invalid portable sorting.".into());}
+    }
+    if let Some(checks)=value.get("updateChecks"){
+        fields(checks,&["interval","apps"])?;
+        let interval=|v:&Value|matches!(v.as_str(),Some("disabled"|"hourly"|"daily"|"weekly"|"monthly"));
+        if checks.get("interval").is_some_and(|v|!interval(v)){return Err("Invalid portable check interval.".into());}
+        if let Some(apps)=checks.get("apps"){
+            for (id,app) in apps.as_object().ok_or("Invalid portable app intervals.")?{
+                fields(app,&["interval"])?;
+                if !crate::external::valid_id(id)||!interval(&app["interval"]){return Err("Invalid portable app interval.".into());}
+            }
+        }
+    }
+    if let Some(catalogs)=value.get("sharedCatalogs"){
+        let rows=catalogs.as_array().filter(|rows|rows.len()<=16).ok_or("Invalid portable subscriptions.")?;
+        for row in rows{
+            fields(row,&["location","intervalHours","paused"])?;
+            let location=&row["location"];fields(location,&["kind","url"])?;
+            let url=reqwest::Url::parse(location["url"].as_str().ok_or("Invalid public subscription URL.")?).map_err(|_|"Invalid public subscription URL.")?;
+            if location["kind"]!="public"||row["paused"]!=true||!row["intervalHours"].as_u64().is_some_and(|v|(1..=720).contains(&v))||
+                url.scheme()!="https"||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||url.port().is_some(){
+                return Err("Only paused public subscriptions may be exported.".into());
+            }
+        }
+    }
+    Ok(())
+}
+/// Outbound v2 only. Legacy imports remain separately validated by the frontend.
+/// Serialize the inspected value, never the original untrusted JSON bytes:
+/// duplicate keys cannot smuggle an overwritten field into a file or Gist.
+pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
+    validate_backup_size(content)?;
+    let root:Value=serde_json::from_str(content).map_err(|_|"Invalid backup JSON.")?;
+    fields(&root,&["format","version","exportedAt","settings","sources"])?;
+    if root["format"]!="updainium-backup"||root["version"]!=2||!root["exportedAt"].is_string(){return Err("Expected a portable version 2 backup.".into());}
+    let settings=&root["settings"];
+    fields(settings,&["appearance","backgroundEnabled","startOnLogin","portableRollbackRetention","portableRollbackBudgetGiB","plugins"])?;
+    if settings["backgroundEnabled"]!=false||settings["startOnLogin"]!=false{return Err("Device execution permissions cannot be exported.".into());}
+    for (key,max) in [("portableRollbackRetention",5),("portableRollbackBudgetGiB",128)]{
+        if settings.get(key).is_some_and(|v|!v.as_u64().is_some_and(|n|(1..=max).contains(&n))){return Err("Invalid portable retention preference.".into());}
+    }
+    if let Some(appearance)=settings.get("appearance"){
+        let value:crate::appearance::Appearance=serde_json::from_value(appearance.clone()).map_err(|_|"Invalid portable appearance.")?;
+        value.validate()?;
+    }
+    if let Some(plugins)=settings.get("plugins"){check_preferences(plugins)?;}
+    let sources=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid backup catalog.")?;
+    let mut ids=std::collections::HashSet::new();
+    for row in sources{
+        fields(row,&["id","repo","url","privateProvider","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"])?;
+        let id=row["id"].as_str().filter(|id|crate::external::valid_id(id)).ok_or("Invalid backup source ID.")?;
+        if !ids.insert(id)||!row["repo"].as_str().is_some_and(|v|!v.trim().is_empty()){return Err("Invalid or duplicate backup source.".into());}
+        let url=row["url"].as_str().ok_or("Invalid backup source URL.")?;
+        if let Some(identity)=row.get("packageIdentity"){
+            fields(identity,&["manager","id","source","scope","variant"])?;
+            if !crate::package_managers::valid_package_identity(identity)||!url.starts_with("pkg://")||row.get("privateProvider").is_some()||row["trackingOnly"]==true{return Err("Invalid native backup identity.".into());}
+            let parsed=reqwest::Url::parse(url).map_err(|_|"Invalid native backup URL.")?;
+            if parsed.password().is_some()||!parsed.username().is_empty()||parsed.fragment().is_some()||parsed.port().is_some()||parsed.query_pairs().any(|(key,_)|!matches!(key.as_ref(),"source"|"scope"|"variant")){return Err("Invalid native backup URL.".into());}
+        }else{crate::external::repository_url(url)?;}
+        for key in ["privateProvider","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","pinnedVersion","ignoredUntil"]{
+            if row.get(key).is_some_and(|v|!v.is_string()){return Err("Invalid portable source field.".into());}
+        }
+        for key in ["trackingOnly","ignoreIndefinitely"]{if row.get(key).is_some_and(|v|!v.is_boolean()){return Err("Invalid portable source flag.".into());}}
+        if row.get("skippedVersions").is_some_and(|v|!strings(v)){return Err("Invalid portable skipped versions.".into());}
+        if row.get("privateProvider").is_some()&&!matches!(row["privateProvider"].as_str(),Some("github"|"gitlab"|"gitea")){return Err("Invalid private provider.".into());}
+    }
+    let output=serde_json::to_string_pretty(&root).map_err(|_|"Could not encode portable backup.")?;
+    validate_backup_size(&output)?;
+    Ok(output)
+}
+
 static NEXT:AtomicU64=AtomicU64::new(0);
 
 fn protected_directory(path:&Path)->Result<Option<PathBuf>,String>{
@@ -108,7 +197,7 @@ fn read_import(path:&Path)->Result<String,String>{
 
 #[tauri::command]
 pub async fn export_settings_file(app: tauri::AppHandle, content: String) -> Result<bool, String> {
-    validate_backup_size(&content)?;
+    let content=outbound_backup(&content)?;
     tauri::async_runtime::spawn_blocking(move || {
         let selected = app
             .dialog()
@@ -171,6 +260,19 @@ mod tests{
     fn fixture()->Fixture{
         let root=std::env::temp_dir().join(format!("updainium-backup-test-{}-{}-{}",std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
         fs::create_dir(&root).unwrap();Fixture(root)
+    }
+    #[test]fn outbound_backup_rejects_nonportable_fields_at_every_level(){
+        use serde_json::json;
+        let base=json!({"format":"updainium-backup","version":2,"exportedAt":"2026-12-12","settings":{"backgroundEnabled":false,"startOnLogin":false},"sources":[{"id":"app","repo":"owner/app","url":"https://github.com/owner/app"}]});
+        assert!(outbound_backup(&base.to_string()).is_ok());
+        let mut bad=base.clone();bad["sources"][0]["launchEnvironment"]=json!("SECRET=x");assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut bad=base.clone();bad["settings"]["plugins"]=json!({"gistSync":{"token":"secret"}});assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut bad=base.clone();bad["settings"]["plugins"]=json!({"updateChecks":{"apps":{"app":{"interval":"daily","token":"secret"}}}});assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut bad=base.clone();bad["settings"]["plugins"]=json!({"sharedCatalogs":[{"location":{"kind":"github","repo":"private/app"},"intervalHours":24,"paused":true}]});assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut bad=base.clone();bad["settings"]["appearance"]=json!({"themes":{},"init":"script"});assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut bad=base.clone();bad["sources"][0]["url"]=json!("https://user:secret@github.com/owner/app");assert!(outbound_backup(&bad.to_string()).is_err());
+        let duplicate=base.to_string().replace("\"repo\":\"owner/app\"","\"repo\":\"SHOULD-NOT-LEAK\",\"repo\":\"owner/app\"");
+        let projected=outbound_backup(&duplicate).unwrap();assert!(!projected.contains("SHOULD-NOT-LEAK"));
     }
     #[test]fn atomic_backup_preserves_previous_export_and_protects_live_storage(){
         let root=fixture();

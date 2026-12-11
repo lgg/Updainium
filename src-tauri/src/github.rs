@@ -1,4 +1,4 @@
-use crate::backup::{validate_backup_size, MAX_BACKUP_BYTES};
+use crate::backup::{validate_backup_size, outbound_backup, MAX_BACKUP_BYTES};
 use futures_util::future::{AbortHandle, Abortable};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
@@ -905,7 +905,8 @@ pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>
 
 async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool,sync_target:Option<(&Path,&str)>)->Result<GistSummary,String>{
     let lease=Arc::new(crate::gist_git::WriteLease::acquire()?);
-    validate_backup_size(&content)?;
+    let content_digest=backup_content_digest(&content);
+    let content=outbound_backup(&content)?;
     ensure_gist_private_consent(&content,allow_private_sources)?;
     let token = token(&state)?;
     let body = gist_write_payload(&content, id.is_none().then_some(is_public));
@@ -922,7 +923,6 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
         if !existing.value["owner"]["login"].as_str().is_some_and(|owner| login(state).is_ok_and(|account|owner.eq_ignore_ascii_case(&account))) {
             return Err("You can only update your own backup gists.".into());
         }
-        let content_digest=backup_content_digest(&content);
         if let Some((directory,account))=sync_target{
             let allowed=stored_sync_permission(directory,account,&id,Some((expected,&content_digest))).await?;
             ensure_gist_private_consent(&content,allowed&&allow_private_sources)?;
