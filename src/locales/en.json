@@ -309,7 +309,8 @@
     "showUpdateErrorFor": "Could not show update for {name}: {error}",
     "translationFailed": "Translation failed: {error}",
     "translationFailedGeneric": "Translation failed.",
-    "updateCheckError": "Could not check for updates: {error}"
+    "updateCheckError": "Could not check for updates: {error}",
+    "installerArchiveReview": "This release offers a ZIP named as an installer, not an automatically recognized portable package. Review its contents and use an explicit asset selection only if it contains a portable app, or select ordinary Setup installation."
   },
   "snackbar": {
     "appRunningNoFocus": "{appName} is already running. Its window could not be activated.",
@@ -944,7 +945,8 @@
       "alpha": "Alpha only",
       "nightly": "Nightly / canary / development",
       "custom": "Custom tag filter"
-    }
+    },
+    "opaqueHint": "This tag is not directly comparable to an installed numeric version. If you know the version format, use a release-tag filter and a version extraction template, then preview and save. No version is guessed."
   },
   "trackedAuthority": {
     "configured": "Existing configured route",

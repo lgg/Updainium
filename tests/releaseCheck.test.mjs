@@ -406,3 +406,11 @@ test("release metadata requires exact unique tag and typed publication flags",as
  }
  assert.equal(await fetchReleaseNotesForVersion(source,"v2",{fetchReleaseMetadata:async()=>[{...release,body:"first"},{...release,body:"second"}]}),undefined);
 });
+
+test("real installer archive metadata gives an actionable portable selection error",async()=>{
+ const payload={"tag_name":"browserclaw/v0.51.2.4","published_at":"2026-10-24T01:28:36Z","assets":[{"name":"BrowserOS_neo_v0.51.2.4_x64_installer.exe","browser_download_url":"https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.51.2.4/BrowserOS_neo_v0.51.2.4_x64_installer.exe","digest":"sha256:f457cd856ccdd0aeeb75f467a6e6985cd67f1378288d1fbfa8b2932a9d08d5d3"},{"name":"BrowserOS_neo_v0.51.2.4_x64_installer.zip","browser_download_url":"https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.51.2.4/BrowserOS_neo_v0.51.2.4_x64_installer.zip","digest":"sha256:fd61f8da504bf9dc01e6138cef5616bffd1ac13ada127d7f9f2e43d3db78a619"}]};
+ const result=await checkSourceFlow({...source,url:"https://github.com/browseros-ai/BrowserOS",portableDirectory:"C:/Apps/Browser",assetExtension:".zip"},{os:"windows",arch:"x86_64"},{fetchReleaseMetadata:async()=>payload});
+ assert.equal(result.ok,false);
+ assert.match(result.error,/ZIP named as an installer/);
+ assert.equal(result.source.releaseCheckSucceeded,false);
+});

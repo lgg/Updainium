@@ -39,7 +39,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {reviewNativeAction,reviewNativeInstallOrUpdate,type NativeActionReview,type NativeObservationState} from "#lib/nativeActionReview";
   import {SourceChecks} from "#lib/sourceChecks";
   import { historicalSource } from "#lib/releaseHistory";
-  import { updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
+  import { comparableVersion, updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
@@ -3878,6 +3878,7 @@ const downloadStatusLabel = $derived(
               {/each}
               <button class="mark-current-button" type="button" disabled={patternPreviewLoading || !sourceUrl.trim()} onclick={previewAssetPattern}>{t("releasePolicy.preview")}</button>
             </div>
+            {#if editingSourceId && sources.find(item=>item.id===editingSourceId)?.version && !comparableVersion(sources.find(item=>item.id===editingSourceId)?.version) && !versionExtractionPattern.trim()}<p class="detail-hint">{t("releasePolicy.opaqueHint")}</p>{/if}
             {#if policyPreview}<p class="detail-hint" role="status">{policyPreview}</p>{/if}
             {#if patternPreviewError && !sourceAssetPattern.trim()}<p class="detail-error" role="alert">{patternPreviewError}</p>{/if}
             {#if editingSourceId}
@@ -5569,6 +5570,6 @@ aria-label={t("dialogs.checkForUpdates")}
   .padded-detail .filter-field:has(input[type=checkbox]) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
   .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }
-  @media(max-width:760px){.detail-sticky{top:49px}.app-detail .padded-detail{padding:14px 16px}}
+  @media(max-width:740px){.detail-sticky{top:49px}.app-detail .padded-detail{padding:14px 16px}}
   @media(max-height:500px){.detail-sticky{position:static}}
 </style>

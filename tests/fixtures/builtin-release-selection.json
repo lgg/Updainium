@@ -511,5 +511,158 @@
     ],
     "tag": "v1",
     "asset": "app-win-x64.exe"
+  },
+  {
+    "name": "ContextMenuManager actual release metadata, explicit managed EXE",
+    "source": {
+      "url": "https://github.com/Jack251970/ContextMenuManager",
+      "portableDirectory": "C:/Apps/CMM",
+      "portableExecutable": "ContextMenuManager.exe",
+      "assetExtension": ".exe"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "4.0.0.9",
+      "published_at": "2026-10-04T13:20:37Z",
+      "assets": [
+        {
+          "name": "ContextMenuManager.exe",
+          "browser_download_url": "https://github.com/Jack251970/ContextMenuManager/releases/download/4.0.0.9/ContextMenuManager.exe",
+          "digest": "sha256:78516ece00be50d1f90427df7748d674a87ab9b1c92bf4e96adb3c0d3b2f8b52"
+        }
+      ]
+    },
+    "tag": "4.0.0.9",
+    "asset": "ContextMenuManager.exe"
+  },
+  {
+    "name": "Ghost-Downloader actual x64 portable archive, competing Setup and ARM64",
+    "source": {
+      "url": "https://github.com/XiaoYouChR/Ghost-Downloader-3",
+      "portableDirectory": "C:/Apps/Ghost",
+      "assetExtension": ".zip"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "v4.6.6",
+      "published_at": "2026-12-08T06:59:49Z",
+      "assets": [
+        {
+          "name": "Ghost-Downloader-v4.6.6-Windows-arm64.zip",
+          "browser_download_url": "https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/download/v4.6.6/Ghost-Downloader-v4.6.6-Windows-arm64.zip",
+          "digest": "sha256:cd04b6d8a5ec4d975ba7dfcdf880058cf8d5353ae2ce00020fbe8fa775090fec"
+        },
+        {
+          "name": "Ghost-Downloader-v4.6.6-Windows-x86_64-Setup.exe",
+          "browser_download_url": "https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/download/v4.6.6/Ghost-Downloader-v4.6.6-Windows-x86_64-Setup.exe",
+          "digest": "sha256:2233c778887acd47fdaeaa39e4fdc613a9030579e59e8b0186c7d72f35fb9aa3"
+        },
+        {
+          "name": "Ghost-Downloader-v4.6.6-Windows-x86_64.zip",
+          "browser_download_url": "https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/download/v4.6.6/Ghost-Downloader-v4.6.6-Windows-x86_64.zip",
+          "digest": "sha256:20e0793e19f972055b272183c895fd2cd034aea8583d8c147b49ed0086f7b568"
+        }
+      ]
+    },
+    "tag": "v4.6.6",
+    "asset": "Ghost-Downloader-v4.6.6-Windows-x86_64.zip"
+  },
+  {
+    "name": "Ghost-Downloader ordinary x64 Setup",
+    "source": {
+      "url": "https://github.com/XiaoYouChR/Ghost-Downloader-3",
+      "assetExtension": ".exe"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "v4.6.6",
+      "published_at": "2026-12-08T06:59:49Z",
+      "assets": [
+        {
+          "name": "Ghost-Downloader-v4.6.6-Windows-arm64.zip",
+          "browser_download_url": "https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/download/v4.6.6/Ghost-Downloader-v4.6.6-Windows-arm64.zip",
+          "digest": "sha256:cd04b6d8a5ec4d975ba7dfcdf880058cf8d5353ae2ce00020fbe8fa775090fec"
+        },
+        {
+          "name": "Ghost-Downloader-v4.6.6-Windows-x86_64-Setup.exe",
+          "browser_download_url": "https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/download/v4.6.6/Ghost-Downloader-v4.6.6-Windows-x86_64-Setup.exe",
+          "digest": "sha256:2233c778887acd47fdaeaa39e4fdc613a9030579e59e8b0186c7d72f35fb9aa3"
+        },
+        {
+          "name": "Ghost-Downloader-v4.6.6-Windows-x86_64.zip",
+          "browser_download_url": "https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/download/v4.6.6/Ghost-Downloader-v4.6.6-Windows-x86_64.zip",
+          "digest": "sha256:20e0793e19f972055b272183c895fd2cd034aea8583d8c147b49ed0086f7b568"
+        }
+      ]
+    },
+    "tag": "v4.6.6",
+    "asset": "Ghost-Downloader-v4.6.6-Windows-x86_64-Setup.exe"
+  },
+  {
+    "name": "BrowserOS namespaced actual release ordinary installer",
+    "source": {
+      "url": "https://github.com/browseros-ai/BrowserOS"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "browserclaw/v0.51.2.4",
+      "published_at": "2026-10-24T01:28:36Z",
+      "assets": [
+        {
+          "name": "BrowserOS_neo_v0.51.2.4_x64_installer.exe",
+          "browser_download_url": "https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.51.2.4/BrowserOS_neo_v0.51.2.4_x64_installer.exe",
+          "digest": "sha256:f457cd856ccdd0aeeb75f467a6e6985cd67f1378288d1fbfa8b2932a9d08d5d3"
+        },
+        {
+          "name": "BrowserOS_neo_v0.51.2.4_x64_installer.zip",
+          "browser_download_url": "https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.51.2.4/BrowserOS_neo_v0.51.2.4_x64_installer.zip",
+          "digest": "sha256:fd61f8da504bf9dc01e6138cef5616bffd1ac13ada127d7f9f2e43d3db78a619"
+        }
+      ]
+    },
+    "tag": "browserclaw/v0.51.2.4",
+    "asset": "BrowserOS_neo_v0.51.2.4_x64_installer.exe"
+  },
+  {
+    "name": "BrowserOS installer ZIP not automatically portable",
+    "source": {
+      "url": "https://github.com/browseros-ai/BrowserOS",
+      "portableDirectory": "C:/Apps/Browser",
+      "assetExtension": ".zip"
+    },
+    "platform": {
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "payload": {
+      "tag_name": "browserclaw/v0.51.2.4",
+      "published_at": "2026-10-24T01:28:36Z",
+      "assets": [
+        {
+          "name": "BrowserOS_neo_v0.51.2.4_x64_installer.exe",
+          "browser_download_url": "https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.51.2.4/BrowserOS_neo_v0.51.2.4_x64_installer.exe",
+          "digest": "sha256:f457cd856ccdd0aeeb75f467a6e6985cd67f1378288d1fbfa8b2932a9d08d5d3"
+        },
+        {
+          "name": "BrowserOS_neo_v0.51.2.4_x64_installer.zip",
+          "browser_download_url": "https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.51.2.4/BrowserOS_neo_v0.51.2.4_x64_installer.zip",
+          "digest": "sha256:fd61f8da504bf9dc01e6138cef5616bffd1ac13ada127d7f9f2e43d3db78a619"
+        }
+      ]
+    },
+    "tag": "browserclaw/v0.51.2.4",
+    "asset": null
   }
 ]

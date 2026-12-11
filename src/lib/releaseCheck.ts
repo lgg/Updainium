@@ -82,7 +82,8 @@ export function selectReleaseAsset(
     if (!source.assetPattern) {
       const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksum|checksums|sha256|sha512|signature|signatures|readme|license|changelog|notice");
       const nativeMarker = marker(managedOsMarkers[platform.os]);
-      const binaryCandidates = localFormats.filter(asset => !auxiliary.test(asset.name));
+      const installerArchive = marker("setup|installer|uninstaller|unins[0-9]*");
+      const binaryCandidates = localFormats.filter(asset => !auxiliary.test(asset.name) && !(platform.os==="windows" && extension===".zip" && installerArchive.test(asset.name)));
       const native = binaryCandidates.filter(asset => nativeMarker.test(asset.name));
       if (native.length) return assetForExtension(native, extension, source.assetArchitecture ?? "auto", platform, true);
       const candidates = binaryCandidates.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
@@ -240,6 +241,9 @@ export type ReleaseObservation={
 };
 
 function noCompatibleAsset(source:TrackedSource,release:Release,platform:Platform|null):Error{
+  if(source.portableDirectory&&platform?.os==="windows"&&!source.assetPattern&&(!source.assetExtension||source.assetExtension.toLowerCase()===".zip")&&
+     (release.assets??[]).some(asset=>asset.name.toLowerCase().endsWith(".zip")&&marker("setup|installer|uninstaller|unins[0-9]*").test(asset.name)&&assetMatchesArchitecture(asset.name,source.assetArchitecture??"auto",platform)))
+    return new Error(t("errors.installerArchiveReview"));
   if(source.assetPattern)return new Error(t("errors.noAssetMatchesPattern",{pattern:source.assetPattern}));
   if(source.assetExtension){
     const architecture=source.assetArchitecture??"auto";
