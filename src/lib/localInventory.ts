@@ -16,7 +16,8 @@ export type LocalEntry=InventoryCandidate&{id:string;observedAt:number;originOve
 export type LocalInventory={version:1;entries:LocalEntry[]};
 const MAX_ENTRIES=1000;
 const MAX_BYTES=1024*1024;
-const text=(value:unknown,max:number):value is string=>typeof value==="string"&&!!value.trim()&&value.length<=max&&!/[\x00-\x1f\x7f]/.test(value);
+const text=(value:unknown,max:number):value is string=>typeof value==="string"&&!!value.trim()&&value.length<=max&&!/[\x00-\x1f\x7f-\x9f]/.test(value)&&wellFormed(value);
+function wellFormed(value:string):boolean{try{encodeURIComponent(value);return true;}catch{return false;}}
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
 const validId=(v:unknown):v is string=>typeof v==="string"&&/^local-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 export const validOrigin=(v:unknown):v is Origin=>originChoices.some(x=>x===v);
@@ -49,6 +50,7 @@ export function parseLocalInventory(value:unknown):LocalInventory{
 }
 export function importObservations(current:LocalInventory,items:readonly InventoryCandidate[],now:number,makeId:()=>string):LocalInventory{
   if(!Number.isSafeInteger(now)||now<=0||now>Date.now()+86400000||items.length===0||items.length>100)throw Error("Invalid inventory import or selection limit");
+  current=parseLocalInventory(current);
   const entries=new Map(current.entries.map(row=>[candidateKey(row),row]));
   const incoming=new Set<string>(),ids=new Set(current.entries.map(row=>row.id));
   for(const raw of items){
@@ -59,6 +61,10 @@ export function importObservations(current:LocalInventory,items:readonly Invento
     if(previous){
       // A preview can stay open while a newer scan is imported elsewhere.
       if(now<previous.observedAt)throw Error("Inventory observation is older than the saved observation; scan again.");
+      if(now===previous.observedAt){
+        if(previous.name!==row.name||previous.build!==row.build||previous.evidence!==row.evidence)throw Error("Conflicting inventory observations have the same timestamp; scan again.");
+        continue;
+      }
       entries.set(key,{...row,id:previous.id,observedAt:now,...(previous.originOverride?{originOverride:previous.originOverride}:{}),...(previous.authorityOverride?{authorityOverride:previous.authorityOverride}:{})});continue;}
     const id=makeId();if(!validId(id)||ids.has(id))throw Error("Invalid or conflicting local ID");
     ids.add(id);entries.set(key,{...row,id,observedAt:now});

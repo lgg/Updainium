@@ -130,19 +130,40 @@ impl Scan<'_>{
     }
     fn reject(&mut self){self.complete=false;self.rejected+=1;}
 }
-fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candidate>,String>{
+type Observations=BTreeMap<(String,PathBuf),Option<Candidate>>;
+/// Canonicalize at the first reconciliation boundary. Distinct directories are
+/// distinct installations; duplicate records of one directory are ambiguous.
+fn canonical_candidate(mut row:Candidate)->Result<((String,PathBuf),Candidate),String>{
+    local_directory(&row.path)?;
+    let canonical=fs::canonicalize(&row.path).map_err(|_|"Application directory unavailable.")?;
+    #[cfg(windows)]
+    {
+        let local=canonical.to_str().and_then(|v|v.strip_prefix(r"\\?\")).filter(|v|v.as_bytes().get(1)==Some(&b':')).ok_or("Invalid local application directory.")?;
+        row.path=PathBuf::from(local);
+    }
+    #[cfg(not(windows))]
+    {row.path=canonical.clone();}
+    if row.path.to_str().is_none(){return Err("Application path is not representable.".into());}
+    Ok(((row.product_id.clone(),canonical),row))
+}
+fn merge_observation(candidates:&mut Observations,key:(String,PathBuf),row:Option<Candidate>,same_root:bool,scan:&mut Scan<'_>){
+    use std::collections::btree_map::Entry;
+    match candidates.entry(key){
+        Entry::Vacant(slot)=>{slot.insert(row);},
+        Entry::Occupied(mut slot)=>{
+            if !same_root&&matches!((slot.get().as_ref(),row.as_ref()),(Some(old),Some(new)) if old.build==new.build&&old.name==new.name){return;}
+            // Ambiguity is sticky across all selected roots: a later matching
+            // manifest cannot resurrect an installation already quarantined.
+            slot.insert(None);scan.reject();
+        }
+    }
+}
+fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Observations,String>{
     adapter.check_root(root)?;
-    let mut candidates=BTreeMap::<(String,PathBuf),Option<Candidate>>::new();
+    let mut candidates=Observations::new();
     let mut insert=|result:Result<Candidate,String>,scan:&mut Scan<'_>|{
-        match result{
-            Ok(row)=>{
-                use std::collections::btree_map::Entry;
-                let path_key=if matches!(adapter,Adapter::Minecraft){row.path.clone()}else{PathBuf::new()};
-                match candidates.entry((row.product_id.clone(),path_key)){
-                    Entry::Vacant(slot)=>{slot.insert(Some(row));},
-                    Entry::Occupied(mut slot)=>{slot.insert(None);scan.reject();}
-                }
-            },
+        match result.and_then(canonical_candidate){
+            Ok((key,row))=>merge_observation(&mut candidates,key,Some(row),true,scan),
             Err(_)=>scan.reject(),
         }
     };
@@ -162,7 +183,7 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candi
         };
         for result in rows{insert(result,scan);}
     }else if matches!(adapter,Adapter::Legendary|Adapter::HeroicEpic|Adapter::HeroicGog){
-        if scan.interrupted(){return Ok(vec![]);}
+        if scan.interrupted(){return Ok(Observations::new());}
         let raw=read_manifest(&root.join("installed.json"),&mut scan.remaining)?;
         // One bounded manifest per selected directory; validate each returned row.
         let rows=match adapter{
@@ -188,7 +209,7 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Vec<Candi
             insert(result,scan);
         }
     }
-    Ok(candidates.into_values().flatten().collect())
+    Ok(candidates)
 }
 fn inspect_roots_with_libraries(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool,include_library_folders:bool)->Result<StoreInventory,String>{
     let implementation=Adapter::parse(adapter)?;
@@ -224,25 +245,8 @@ fn inspect_roots_with_libraries(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool
         match inspect_root(implementation,root,&mut scan){
             Ok(rows)=>{
                 roots_inspected+=1;
-                for mut row in rows{
-                    if local_directory(&row.path).is_err(){scan.reject();continue;}
-                    let canonical=match fs::canonicalize(&row.path){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
-                    #[cfg(windows)]
-                    {
-                        let Some(local)=canonical.to_str().and_then(|v|v.strip_prefix(r"\\?\")).filter(|v|v.as_bytes().get(1)==Some(&b':')) else{scan.reject();continue;};
-                        row.path=PathBuf::from(local);
-                    }
-                    #[cfg(not(windows))]
-                    {row.path=canonical.clone();}
-                    let key=(row.product_id.clone(),canonical);
-                    use std::collections::btree_map::Entry;
-                    match candidates.entry(key){
-                        Entry::Vacant(slot)=>{slot.insert(Some(row));},
-                        Entry::Occupied(mut slot)=>{
-                            if slot.get().as_ref().is_some_and(|old|old.build==row.build&&old.name==row.name){continue;}
-                            slot.insert(None);scan.reject();
-                        }
-                    }
+                for (key,row) in rows{
+                    merge_observation(&mut candidates,key,row,false,&mut scan);
                 }
             },
             Err(_)=>scan.reject(),
@@ -455,8 +459,18 @@ mod tests{
         let manifest=serde_json::json!({"AppName":"Fixture","DisplayName":"Epic game","InstallLocation":game,"LaunchExecutable":"app","bIsIncompleteInstall":false,"AppVersionString":"1","AccountId":"private"});
         fs::write(epic.join("first.item"),manifest.to_string()).unwrap();
         let result=inspect("epic",&epic,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(result.complete);assert!(!serde_json::to_string(&result).unwrap().contains("AccountId"));
-        fs::write(epic.join("second.item"),manifest.to_string()).unwrap();
-        let result=inspect("epic",&epic,&cancel).unwrap();assert!(result.rows.is_empty());assert!(!result.complete);
+        let other=root.join("EpicGameCopy");fs::create_dir(&other).unwrap();fs::write(other.join("app"),b"fixture").unwrap();
+        let mut copy=manifest.clone();copy["InstallLocation"]=serde_json::json!(other);
+        fs::write(epic.join("second.item"),copy.to_string()).unwrap();
+        let result=inspect("epic",&epic,&cancel).unwrap();assert_eq!(result.rows.len(),2);assert!(result.complete);
+        fs::write(epic.join("third.item"),manifest.to_string()).unwrap();
+        let result=inspect("epic",&epic,&cancel).unwrap();assert_eq!(result.rows.len(),1);assert!(!result.complete);assert_eq!(result.rows[0].path,other);
+        let another=root.join("another/Manifests");fs::create_dir_all(&another).unwrap();
+        fs::write(another.join("first.item"),manifest.to_string()).unwrap();
+        let result=inspect_roots("epic",&[epic.clone(),another.clone()],&cancel).unwrap();
+        assert_eq!(result.rows.len(),1);assert!(!result.complete);assert_eq!(result.rows[0].path,other);
+        let result=inspect_roots("epic",&[another,epic],&cancel).unwrap();
+        assert_eq!(result.rows.len(),1);assert!(!result.complete);assert_eq!(result.rows[0].path,other);
         cancel.store(true,Ordering::Release);let result=inspect("steam",&steam,&cancel).unwrap();assert!(result.cancelled);assert!(result.rows.is_empty());assert!(!result.complete);
     }
 }

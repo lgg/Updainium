@@ -63,7 +63,8 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
     let budget=root["portableRollbackBudgetGiB"].as_u64().and_then(|v|u16::try_from(v).ok());
     // Persist an uncertain outcome before entering the native transaction. A crash
     // must not erase the attempt or allow the next tick to report success.
-    let history=&mut root["operationHistory"];
+    let mut claimed=root.clone();
+    let history=&mut claimed["operationHistory"];
     if history.is_null(){*history=json!([]);}
     let entries=history.as_array_mut().ok_or("Invalid operation history.")?;
     let attempt=format!("{run_id}-install");
@@ -71,8 +72,9 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
     let reference=history_source(&row).ok_or("Cannot bind automatic installation history to its repository.")?;
     entries.push(json!({"id":attempt,"sourceId":id,"sourceRef":reference,"operation":"update","outcome":"reconciliation-required","at":external_store::now_ms(),"from":from,"to":version}));
     if entries.len()>200{entries.drain(..entries.len()-200);}
-    crate::automatic_updates::begin_attempt(root,&request,&attempt)?;
-    save(config,root,expected_catalog)?;
+    crate::automatic_updates::begin_attempt(&mut claimed,&request,&attempt)?;
+    save(config,&claimed,expected_catalog)?;
+    *root=claimed;
     let transaction=(||->Result<(),String>{
     require_current(config,expected_catalog)?;
     let actual=portable::install_cached(config,cache,directory.into(),id.into(),url.into(),asset_result.path.clone(),version.into(),asset_result.sha256.clone(),row["portableExecutable"].as_str().map(str::to_owned),retention,None,budget,Some(from.into()),Some(attempt.clone()),Some(asset.into()),Some(asset_url.into()),Some(digest.into()),None)?;

@@ -30,6 +30,7 @@ test("conflicting builds, stale observations and independent user authority requ
  assert.equal(exactObservationGroup({...a,path:"D:/"}),undefined);
  assert.equal(exactObservationGroup({...a,path:"/"}),undefined);
  assert.equal(exactObservationGroup({...a,path:"D:/Games//Game"}),undefined);
+ for(const path of ["D:/Games/Game:stream","D:/Games./Game","D:/Games /Game","/games/\u0085Game"])assert.equal(exactObservationGroup({...a,path}),undefined);
 });
 test("aggregate filters respect explicit origins without inferring an updater",()=>{
  assert.equal(matchesOriginFilter("heroic","group:games-launchers"),true);

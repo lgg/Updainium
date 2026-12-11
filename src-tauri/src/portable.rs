@@ -340,7 +340,7 @@ fn require_stopped_version(state:&PortableState,from:&str)->Result<(),String>{
 }
 pub(crate) fn installed_version(directory:&str,id:&str,url:&str)->Result<Option<String>,String>{
     let state=observed_state(directory,id,url)?;
-    if state.version.is_some()&&state.executable.is_none(){return Err("Managed installation requires reconciliation.".into());}
+    if state.version.is_some()!=state.executable.is_some()||state.version.as_deref().is_some_and(|v|v.trim().is_empty())||state.executable.as_deref().is_some_and(|v|v.trim().is_empty()){return Err("Managed installation requires reconciliation.".into());}
     Ok(state.version)
 }
 #[tauri::command]

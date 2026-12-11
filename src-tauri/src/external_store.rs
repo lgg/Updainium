@@ -399,7 +399,13 @@ pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
 /// Separate read-only projection of device-local observations; no paths, native
 /// identifiers, URLs, credentials, command fields or execution capabilities.
 fn inventory_text(value:&Value,max:usize)->Option<&str>{
-    value.as_str().filter(|v|!v.trim().is_empty()&&v.encode_utf16().count()<=max&&!v.chars().any(|c|c<='\u{1f}'||c=='\u{7f}'))
+    value.as_str().filter(|v|!v.trim().is_empty()&&v.encode_utf16().count()<=max&&!v.chars().any(char::is_control))
+}
+fn inventory_public_name(name:&str)->Option<&str>{
+    let lower=name.to_ascii_lowercase();
+    (!credential_marker(name)&&!name.contains('/')&&!name.contains('\\')&&
+     !(name.as_bytes().get(1)==Some(&b':')&&name.as_bytes()[0].is_ascii_alphabetic())&&
+     !["token=","password=","secret=","token:","password:","secret:"].iter().any(|marker|lower.contains(marker))).then_some(name)
 }
 pub fn local_inventory(directory:&Path)->Result<Value,String>{
     let Some(bytes)=read_settings_bytes(directory)? else{return Ok(json!({"apiVersion":API_VERSION,"state":"missing","entries":[]}));};
@@ -430,7 +436,7 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
         let authority=if row.get("authorityOverride").is_none(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
         let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now_ms().saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
         let evidence=match row.get("evidence"){Some(v)=>Some(v.as_str().filter(|v|contract["evidence"].get(*v).is_some()).ok_or("Invalid local inventory evidence.")?),None=>None};
-        entries.push(json!({"evidence":evidence,"id":id,"name":name,"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
+        entries.push(json!({"evidence":evidence,"id":id,"name":inventory_public_name(name),"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"installedState":"unknown","readOnly":true}));
     }
     Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":entries}))
 }
@@ -533,6 +539,9 @@ mod tests {
     }
     #[test]
     fn local_inventory_projection_has_no_device_paths_or_execution_bindings(){
+        for name in ["https://host/private","C:private","C:\\private","ghp_secret","TOKEN=secret","Bearer private"]{assert!(inventory_public_name(name).is_none());}
+        assert_eq!(inventory_public_name("Example Application"),Some("Example Application"));
+        assert!(inventory_text(&json!("bad\u{0085}name"),1024).is_none());
         let dir=std::env::temp_dir().join(format!("updainium-inventory-projection-{}-{}",std::process::id(),now_ms()));
         fs::create_dir_all(&dir).unwrap();
         let data=json!({"version":1,"sources":[],"plugins":{"localInventory":{"version":1,"entries":[{"id":"local-00000000-0000-4000-8000-000000000001","name":"Fixture","adapter":"steam","nativeId":"private-native-id","scope":"library","path":"/private/path","url":"https://private.example/a/b","command":"private-command","observedAt":now_ms(),"authorityOverride":"vendor"}]}}});

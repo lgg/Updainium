@@ -8,7 +8,7 @@ test("same exact observation refreshes without granting ownership, other path st
  let index=0;let state=importObservations(parseLocalInventory(undefined),[a,{...a,path:"/games/B"}],now,()=>ids[index++]);
  assert.equal(state.entries.length,2);assert.equal(originOf(state.entries[0]),"steam");assert.equal(authorityOf(state.entries[0]),"unknown");
  state=classifyEntries(state,[ids[0]],"manual","vendor");
- state=importObservations(state,[{...a,build:"456"}],now,()=>{throw Error("must not allocate")});
+ state=importObservations(state,[{...a,build:"456"}],now+1,()=>{throw Error("must not allocate")});
  assert.equal(state.entries[0].build,"456");assert.equal(originOf(state.entries[0]),"manual");assert.equal(authorityOf(state.entries[0]),"vendor");
  state=classifyEntries(state,[ids[0]],undefined,undefined);
  assert.equal(originOf(state.entries[0]),"steam");assert.equal(authorityOf(state.entries[0]),"unknown");
@@ -49,4 +49,13 @@ test("classification and forget reviews reject changed evidence and classificati
  for(const changed of [newer,assigned,forgetEntries(state,[ids[0]])])assert.throws(()=>reviewedInventoryIds(changed,review),/selection changed/);
  assert.throws(()=>reviewedInventoryIds(state,[...review,...review]));
  assert.throws(()=>reviewedInventoryIds(state,[]));
+});
+
+test("conflicting equal-clock observations cannot replace exact saved evidence",()=>{
+ const state=importObservations(parseLocalInventory(undefined),[a],now,()=>ids[0]);
+ assert.deepEqual(importObservations(state,[a],now,()=>ids[1]),state);
+ assert.throws(()=>importObservations(state,[{...a,build:"different"}],now,()=>ids[1]),/same timestamp/);
+ assert.throws(()=>importObservations(state,[{...a,evidence:"launcher-registration"}],now,()=>ids[1]),/same timestamp/);
+ assert.throws(()=>importObservations({...state,entries:[state.entries[0],state.entries[0]]},[a],now+1,()=>ids[1]));
+ for(const name of ["bad\u0085name","bad\ud800name"])assert.throws(()=>importObservations(state,[{...a,name}],now+1,()=>ids[1]));
 });

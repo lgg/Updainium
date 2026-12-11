@@ -24,8 +24,9 @@ export function observedDirectory(row:InventoryCandidate):string|undefined{
   if(/^[a-zA-Z]:[\\/]/.test(path)){
     path=path.replaceAll("\\","/");
     path=path[0].toUpperCase()+path.slice(1);
+    if(path.slice(2).includes(":")||path.split("/").slice(1).some(part=>/[ .]$/.test(part)))return;
   }else if(!path.startsWith("/")||path.startsWith("//"))return;
-  if(path.includes("\\")||path.split("/").slice(1).some(part=>part==="."||part===".."))return;
+  if(path.includes("\\")||/[\x00-\x1f\x7f-\x9f]/.test(path)||path.split("/").slice(1).some(part=>part==="."||part===".."))return;
   const normalized=path.replace(/\/+$/,"");
   return normalized&&!/^[A-Z]:$/.test(normalized)&&!normalized.includes("//")?normalized:undefined;
 }
