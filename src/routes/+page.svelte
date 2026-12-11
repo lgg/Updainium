@@ -76,7 +76,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
   import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
-  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
+  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
   import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
@@ -2230,7 +2230,14 @@ const downloadStatusLabel = $derived(
         await refreshSource(source);
       });
       if(pageDisposed||options.cancelled?.())return "cancelled";
-      const targetIds=new Set(targets.filter(source=>freshScheduledObservation(source,sources.find(item=>item.id===source.id),attempted.get(source.id))&&!installedCheckErrors.includes(source.id)).map(source=>source.id));
+      const comparisonTime=Date.now();
+      const targetIds=new Set(targets.filter(source=>{
+        const current=sources.find(item=>item.id===source.id);
+        if(!current||installedCheckErrors.includes(source.id))return false;
+        const installedAt=installedObservedAt[source.id];
+        const state=externalStatusFor(current,installedAt,installedVersions[source.id],comparisonTime).updateState;
+        return freshScheduledComparison(source,current,attempted.get(source.id),installedAt,state,comparisonTime);
+      }).map(source=>source.id));
       if(targetIds.size!==targets.length)outcome="partial";
       // Persist the reviewed observation before any native background download.
       await persistSources(true);

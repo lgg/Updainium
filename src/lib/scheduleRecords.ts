@@ -1,6 +1,6 @@
 import {executionBinding} from "./sourceAuthorization.ts";
 import {validSourceId} from "./sourceId.ts";
-import type {TrackedSource} from "./catalog.ts";
+import type {TrackedSource,ExternalStatus} from "./catalog.ts";
 
 /** Merge observations into the latest catalog transaction. A removed or rebound
  * source must not inherit the previous binding's attempt or notification. */
@@ -48,6 +48,21 @@ export function freshScheduledObservation(
      attemptedAt===undefined||!Number.isSafeInteger(attemptedAt)||attemptedAt<=0||observed.releaseCheckSucceeded!==true)return false;
   const checked=Date.parse(observed.checkedAt);
   return Number.isFinite(checked)&&checked>=attemptedAt&&checked<=now;
+}
+
+/** A release fetch alone does not establish a completed comparison. A manual
+ * version is an explicit declaration, not a fresh native observation; only
+ * an unchanged declaration may be used for a check-only comparison. */
+export function freshScheduledComparison(
+  target:TrackedSource,observed:TrackedSource|undefined,attemptedAt:number|undefined,
+  installedAt:number|undefined,state:ExternalStatus["updateState"],now=Date.now(),
+):boolean{
+  if(!observed||!freshScheduledObservation(target,observed,attemptedAt,now)||state==="unknown")return false;
+  if(!observed.portableDirectory&&!observed.packageIdentity&&observed.installedVersionSource==="manual"){
+    return target.installedVersionSource==="manual"&&!!observed.lastKnownInstalledVersion?.trim()&&
+      observed.lastKnownInstalledVersion===target.lastKnownInstalledVersion&&state!=="not-installed";
+  }
+  return typeof installedAt==="number"&&Number.isSafeInteger(installedAt)&&installedAt>=attemptedAt!&&installedAt<=now;
 }
 
 /** Identity of the actual offer, excluding local cache and transient UI fields. */

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mergeScheduleRecords,freshScheduledObservation,sameNotificationOffer} from "../src/lib/scheduleRecords.ts";
+import {mergeScheduleRecords,freshScheduledObservation,freshScheduledComparison,sameNotificationOffer} from "../src/lib/scheduleRecords.ts";
 const offer={id:"app",url:"https://github.com/a/b",version:"v2",releaseTag:"v2",assetUrl:"https://example.com/v2.zip",assetName:"v2.zip",sha256:"a".repeat(64),checkedAt:new Date(2000).toISOString(),releaseCheckSucceeded:true};
 test("a delivered notification is recorded only for the same current offer",()=>{
  const old={notified:{app:"v1",other:"v3"}};
@@ -27,4 +27,20 @@ test("fresh observation requires exact binding and attempt time",()=>{
 test("attempt records keep newer observations and replace future timestamps after a clock rollback",()=>{
  assert.deepEqual(mergeScheduleRecords({attempts:{app:2000}},[offer],"attempts",[{source:offer,value:1000}],3000).attempts,{app:2000});
  assert.deepEqual(mergeScheduleRecords({attempts:{app:2000}},[offer],"attempts",[{source:offer,value:1000}],1000).attempts,{app:1000});
+});
+test("scheduled comparisons require fresh installation evidence or an unchanged manual declaration",()=>{
+ const check=(row,installedAt,state,target=offer)=>freshScheduledComparison(target,row,1000,installedAt,state,3000);
+ assert.equal(check(offer,1500,"up-to-date"),true);
+ assert.equal(check(offer,1500,"not-installed"),true);
+ assert.equal(check(offer,999,"update-available"),false);
+ assert.equal(check(offer,3001,"up-to-date"),false);
+ assert.equal(check(offer,undefined,"up-to-date"),false);
+ assert.equal(check(offer,1500,"unknown"),false);
+ assert.equal(check({...offer,releaseCheckSucceeded:false},1500,"up-to-date"),false);
+ const manual={...offer,installedVersionSource:"manual",lastKnownInstalledVersion:"v1"};
+ assert.equal(check(manual,undefined,"update-available",manual),true);
+ assert.equal(check({...manual,lastKnownInstalledVersion:"v2"},undefined,"up-to-date",manual),false);
+ assert.equal(check(manual,undefined,"not-installed",manual),false);
+ const managed={...manual,portableDirectory:"/apps/a"};
+ assert.equal(check(managed,undefined,"update-available",managed),false);
 });

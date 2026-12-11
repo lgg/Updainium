@@ -63,4 +63,4 @@ export function needsVerifiedPrefetch(source: TrackedSource): boolean {
 }
 
 
-export {mergeScheduleRecords,freshScheduledObservation,sameNotificationOffer} from "./scheduleRecords.ts";
+export {mergeScheduleRecords,freshScheduledObservation,freshScheduledComparison,sameNotificationOffer} from "./scheduleRecords.ts";
