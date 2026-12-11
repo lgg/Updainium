@@ -247,14 +247,9 @@ pub(crate) fn extract_verified_control(archive: &Path, stage: &Path, expected_ha
     if expected_hash.len() != 64 || !expected_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(failure("Invalid ZIP checksum."));
     }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1); // FILE_SHARE_READ: the verified handle denies writers and deletion.
-    }
-    let file: File = options.open(archive)?;
+    // The common opener rejects non-regular files and reparse points and,
+    // on Windows, denies writers/deletion for the entire verified extraction.
+    let file: File = crate::open_regular_file(archive).map_err(failure)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() { return Err(failure("ZIP archive is not a regular file.")); }
     let length = metadata.len();
@@ -340,7 +335,7 @@ pub(crate) fn extract_unix_verified(archive:&Path,stage:&Path,expected_hash:&str
     if expected_hash.len()!=64||!expected_hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err(failure("Invalid archive checksum."));}
     let metadata=fs::symlink_metadata(archive)?;
     if !metadata.is_file()||metadata.file_type().is_symlink()||metadata.len()>MAX_BYTES{return Err(failure("Unsafe or oversized archive."));}
-    let mut reader=BufReader::new(File::open(archive)?);
+    let mut reader=BufReader::new(crate::open_regular_file(archive).map_err(failure)?);
     let mut sha=Sha256::new();let mut buffer=[0u8;65536];let mut bytes=0u64;
     loop{check()?;let n=reader.read(&mut buffer)?;if n==0{break;}bytes+=n as u64;if bytes>MAX_BYTES||bytes>metadata.len(){return Err(failure("Archive changed during verification."));}sha.update(&buffer[..n]);}
     if bytes!=metadata.len()||!format!("{:x}",sha.finalize()).eq_ignore_ascii_case(expected_hash){return Err(failure("Archive checksum mismatch."));}
@@ -465,6 +460,17 @@ mod tests {
         assert!(fs::read_dir(&stage.0).unwrap().next().is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn verified_archive_rejects_symbolic_link_input(){
+        let files=Stage::new();let stage=Stage::new();
+        let data=fixture(&[("App.exe",0,0,0,vec![1],1,crc32fast::hash(&[1]))]);
+        let archive=files.0.join("original.zip");let alias=files.0.join("alias.zip");
+        fs::write(&archive,&data).unwrap();std::os::unix::fs::symlink(&archive,&alias).unwrap();
+        let digest=format!("{:x}",Sha256::digest(&data));
+        assert!(extract_verified(&alias,&stage.0,&digest).is_err());
+        assert!(fs::read_dir(&stage.0).unwrap().next().is_none());
+    }
     #[test]
     fn limits_and_sha256_are_enforced() {
         let data = vec![1u8;8];

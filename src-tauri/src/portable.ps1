@@ -7,15 +7,18 @@ $inputData = ConvertFrom-Json $env:UPDAINIUM_PORTABLE_INPUT
 $marker = '.updainium-portable.json'
 function Fail([string]$message) { throw $message }
 function Check-Name([string]$name) {
-    if (!$name -or $name -match '[<>:"/\\|?*\x00-\x1f]' -or $name -match '[ .]$' -or
-        $name -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])(\.|$)' -or $name -in @('.', '..')) {
+    $stem = ($name.Split('.')[0]).TrimEnd(' ')
+    if (!$name -or $name.Length -gt 255 -or $name -match '[<>:"/\\|?*\x00-\x1f\x7f-\x9f]' -or $name -match '[ .]$' -or
+        $stem -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])$' -or $name -in @('.', '..')) {
         Fail "Unsafe Windows path component: $name"
     }
 }
 function Relative-Path([string]$value) {
     $value = $value.Replace('/', '\')
-    foreach ($part in $value.Split('\')) { Check-Name $part }
-    if ($value.Split('\')[0] -ieq $marker) { Fail 'Reserved manifest filename.' }
+    $parts = $value.Split('\')
+    if ($value.Length -gt 4096 -or $parts.Count -gt 128) { Fail 'Portable path budget exceeded.' }
+    foreach ($part in $parts) { Check-Name $part }
+    if ($parts[0] -ieq $marker) { Fail 'Reserved manifest filename.' }
     return $value
 }
 function Check-Item([string]$path) {
@@ -32,6 +35,42 @@ function Check-Ancestors([string]$path) {
         $next = [IO.Path]::GetDirectoryName($current)
         if ($next -eq $current) { break }
         $current = $next
+    }
+}
+function Read-BoundedText([string]$path,[int]$limit) {
+    Check-Ancestors ([IO.Path]::GetDirectoryName($path))
+    $item=Check-Item $path
+    if(!$item -or $item.PSIsContainer -or $item.Length -gt $limit){Fail 'Invalid or oversized portable metadata.'}
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        if($stream.Length -gt $limit -or $stream.Length -ne $item.Length){Fail 'Portable metadata changed or exceeds its size limit.'}
+        $bytes=New-Object byte[] ([int]$stream.Length)
+        $offset=0
+        while($offset -lt $bytes.Length){
+            $n=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if($n -le 0){Fail 'Portable metadata changed while being read.'}
+            $offset+=$n
+        }
+        if($stream.ReadByte() -ne -1){Fail 'Portable metadata grew while being read.'}
+        $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        # Windows PowerShell legacy JSON files can contain a UTF-8 BOM.
+        if($text.Length -and $text[0] -eq [char]0xfeff){$text=$text.Substring(1)}
+        return $text
+    }finally{$stream.Dispose()}
+}
+function Managed-Siblings([string]$parent,[string]$prefix) {
+    if(!(Check-Item $parent)){return}
+    Check-Ancestors $parent
+    $clock=[Diagnostics.Stopwatch]::StartNew();$count=0;$matches=0
+    foreach($path in [IO.Directory]::EnumerateFileSystemEntries($parent)){
+        $count++
+        if($count -gt 100000 -or $clock.Elapsed.TotalSeconds -gt 30){Fail 'Portable sibling inventory budget exceeded.'}
+        if(![IO.Path]::GetFileName($path).StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+        $matches++
+        if($matches -gt 32){Fail 'Too many portable recovery copies; review the managed directory.'}
+        $entry=Check-Item $path
+        if(!$entry -or !$entry.PSIsContainer){Fail 'Invalid portable recovery directory.'}
+        $entry
     }
 }
 function Safe-Entries([string]$root) {
@@ -87,12 +126,13 @@ function Read-Manifest([string]$root) {
     if (!$item.PSIsContainer) { Fail 'The installation path is not a folder.' }
     $file = Join-Path $root $marker
     if (!(Test-Path -LiteralPath $file)) {
-        if (@(Get-ChildItem -LiteralPath $root -Force).Count) { Fail "Folder is not empty and is not owned by Updainium: $root" }
+        $items=[IO.Directory]::EnumerateFileSystemEntries($root).GetEnumerator()
+        try{if($items.MoveNext()){Fail "Folder is not empty and is not owned by Updainium: $root"}}finally{$items.Dispose()}
         return $null
     }
     $manifestItem = Check-Item $file
     if (!$manifestItem -or $manifestItem.PSIsContainer -or $manifestItem.Length -gt 16MB) { Fail 'Invalid or oversized portable manifest.' }
-    $m = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+    $m = (Read-BoundedText $file 16MB) | ConvertFrom-Json
     $sameSource = if ($m.sourceUrl) { Same-Source $m.sourceUrl $inputData.sourceUrl } else { $m.sourceId -ceq $inputData.sourceId }
     if ($m.schema -ne 1 -or !$sameSource -or ($m.directoryKey -and $m.directoryKey -cne $key)) {
         Fail 'The folder belongs to a different portable application or installation path.'
@@ -221,7 +261,7 @@ function Snapshot-Path([string]$id) {
 function Snapshot-List {
     $prefix = '.updainium-snapshot-' + $key + '-'
     if (!(Check-Item $parent)) { return }
-    foreach ($entry in @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } | Sort-Object Name -Descending)) {
+    foreach ($entry in @(Managed-Siblings $parent $prefix | Sort-Object Name -Descending)) {
         $id = $entry.Name.Substring($prefix.Length)
         $path = Snapshot-Path $id
         $manifest = Read-Manifest $path
@@ -349,7 +389,7 @@ function State([string]$root, [string]$backup) {
     if ($previous -and $previous.version) { $snapshots += @{ id = 'previous'; version = [string]$previous.version } }
     $snapshots += @(Snapshot-List | ForEach-Object { @{ id = $_.id; version = $_.version } })
     $preservedPrefix = '.updainium-preserved-' + $key + '-'
-    $protected = if (Check-Item $parent) { @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name.StartsWith($preservedPrefix,[StringComparison]::OrdinalIgnoreCase) }).Count } else { 0 }
+    $protected = if (Check-Item $parent) { @(Managed-Siblings $parent $preservedPrefix).Count } else { 0 }
     return @{ version = $version; executable = $executable; rollback = [bool]$snapshots.Count; snapshots = @($snapshots); cleanupPending = $protected }
 }
 function Test-PackageIntact([string]$root, $manifest) {
@@ -368,7 +408,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     $journalPath = Join-Path $txn 'transaction.json'
     $journalItem = Check-Item $journalPath
     if (!$journalItem) {
-        $items = @(Get-ChildItem -LiteralPath $txn -Force)
+        $items = @(Get-ChildItem -LiteralPath $txn -Force | Select-Object -First 2)
         if ($items.Count -eq 1 -and $items[0].Name -ceq 'transaction.pending') {
             $pending = Check-Item $items[0].FullName
             if ($pending.PSIsContainer) { Fail 'Invalid pending portable journal.' }
@@ -378,7 +418,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
         return
     }
     if ($journalItem.PSIsContainer) { Fail 'Invalid portable transaction journal.' }
-    $journal = Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $journal = (Read-BoundedText $journalPath 64KB) | ConvertFrom-Json
     $sameSource = if ($journal.sourceUrl) { Same-Source $journal.sourceUrl $inputData.sourceUrl } else { $journal.sourceId -ceq $inputData.sourceId }
     if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key) {
         Fail 'Portable transaction belongs to a different application.'
@@ -553,7 +593,7 @@ function Move-Plan([string]$root,[string]$backup,[string]$dest,[string]$destKey)
         $plan=@(@{from=$root;target=$dest})
         if(Check-Item $backup){$plan+=@{from=$backup;target=(Join-Path $destParent ('.updainium-previous-'+$destKey))}}
         foreach($snapshot in @(Snapshot-List)){$plan+=@{from=$snapshot.path;target=(Join-Path $destParent ('.updainium-snapshot-'+$destKey+'-'+$snapshot.id))}}
-        foreach($entry in @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name.StartsWith(('.updainium-preserved-'+$key+'-'),[StringComparison]::OrdinalIgnoreCase)} | Sort-Object Name)){
+        foreach($entry in @(Managed-Siblings $parent ('.updainium-preserved-'+$key+'-') | Sort-Object Name)){
             $suffix=$entry.Name.Substring(('.updainium-preserved-'+$key+'-').Length)
             if($suffix -notmatch '^[0-9]{19}-[a-f0-9]{32}$'){Fail 'Unrecognized recovery directory.'}
             $plan+=@{from=$entry.FullName;target=(Join-Path $destParent ('.updainium-preserved-'+$destKey+'-'+$suffix))}
@@ -603,7 +643,7 @@ function Move-Managed([string]$root,[string]$backup,$old){
         }else{
             Check-Ancestors $stage;$file=Check-Item $journal
             if(!$file -or $file.PSIsContainer -or $file.Length -gt 16384){Fail 'Incomplete relocation journal; original is retained.'}
-            $record=Get-Content -LiteralPath $journal -Raw -Encoding UTF8|ConvertFrom-Json
+            $record=(Read-BoundedText $journal 16384)|ConvertFrom-Json
             if($record.schema -ne 1 -or $record.source -cne $root -or $record.destination -cne $dest -or $record.id -cne $inputData.sourceId -or $record.url -cne $inputData.sourceUrl -or $record.revision -cne $revision){Fail 'Relocation plan changed; original and staged files are retained.'}
         }
         foreach($item in $planned){
@@ -716,7 +756,7 @@ function Reclaim-Write([string]$path,[string]$data) {
 function Reclaim-Read([string]$path,[long]$limit) {
     $item=Check-Item $path
     if(!$item -or $item.PSIsContainer -or $item.Length -gt $limit){Fail 'Invalid recovery journal or catalog.'}
-    return Get-Content -LiteralPath $path -Raw -Encoding UTF8
+    return Read-BoundedText $path ([int]$limit)
 }
 function Reclaim-ReadPlan([string]$path) {
     $item=Check-Item $path

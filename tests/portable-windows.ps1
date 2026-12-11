@@ -110,7 +110,16 @@ try {
         @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $manifest.directoryKey } |
             ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $txn 'transaction.json') -Encoding UTF8
     }
+    # Oversized/unrecognized metadata must never trigger recovery or mutate live data.
+    [IO.Directory]::CreateDirectory($txn) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $txn 'transaction.json'),('x'*65537))
+    Run-Operation status '' '' $directory $true '' 'App.exe' 'oversized portable metadata'
+    Assert (Test-Path -LiteralPath $txn) 'Oversized transaction evidence was deleted'
+    Assert ((Get-Content -LiteralPath (Join-Path $directory 'App.exe') -Raw) -eq 'version 2') 'Invalid recovery journal changed installed files'
+    Remove-Item -LiteralPath $txn -Recurse -Force
     New-Transaction
+    Run-Operation open-folder '' '' $directory $true '' 'App.exe' 'requires recovery'
+    Assert (Test-Path -LiteralPath $txn) 'Folder browsing triggered transaction recovery'
     [IO.Directory]::CreateDirectory((Join-Path $txn 'stage')) | Out-Null
     [IO.Directory]::Move($directory, (Join-Path $txn 'current'))
     Assert ((Run-Operation status).version -eq 'v2') 'Interrupted swap did not restore original directory'
@@ -147,6 +156,10 @@ try {
     $bad = New-Zip 'bad.zip' @{ '../escape.txt' = 'bad'; 'App.exe' = 'bad' }
     Run-Operation install $bad 'bad' $directory $true
     Assert (!(Test-Path (Join-Path $root 'escape.txt'))) 'ZIP traversal escaped the staging folder'
+    Assert ((Run-Operation status).version -eq 'v1') 'Rejected ZIP changed the active version'
+    Assert ((Get-Content -LiteralPath (Join-Path $directory 'config.ini') -Raw).Trim() -eq 'my settings') 'Rejected ZIP changed user data'
+    Assert (!(Test-Path -LiteralPath $txn)) 'Rejected ZIP left an unexpected transaction'
+    Assert (Test-Path -LiteralPath $backup) 'Rejected ZIP removed rollback evidence'
     $reserved = New-Zip 'reserved.zip' @{ 'CON.txt' = 'bad'; 'App.exe' = 'bad' }
     Run-Operation install $reserved 'bad' $directory $true
     $foreign = Join-Path $root 'Foreign'
