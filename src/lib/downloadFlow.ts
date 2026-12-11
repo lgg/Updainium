@@ -1,4 +1,5 @@
 import {notifyObserver} from "./progressObservers.ts";
+import {snapshotCatalog} from "./catalogSnapshot.ts";
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import type { TrackedSource } from "./catalog.ts";
 import { privateArgs } from "./privateAccess.ts";
@@ -183,7 +184,13 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     }
   }
 
-  async function downloadAndOpen(source: TrackedSource, options: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string } = {}): Promise<DownloadResult> {
+  async function downloadAndOpen(input: TrackedSource, requestedOptions: { downloadOnly?: boolean; stageOnly?: boolean; repair?:boolean; historical?:boolean; automaticFrom?:string } = {}): Promise<DownloadResult> {
+    // The operation may wait behind another application. Preserve the exact
+    // reviewed identity, asset, policy and options instead of a live UI object.
+    let source:TrackedSource;
+    try{source=snapshotCatalog([input])[0];}
+    catch{return {source:input,ok:false,error:"The reviewed download source could not be captured."};}
+    const options={...requestedOptions};
     if (submitted.has(source.id)) return {source,ok:false,error:"An operation for this application is already queued or running."};
     const owner=Symbol(source.id);
     submitted.set(source.id,owner);
