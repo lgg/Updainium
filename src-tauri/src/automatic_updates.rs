@@ -28,6 +28,9 @@ fn consent(root:&Value,req:&Request<'_>,attempt:Option<&str>)->Result<bool,Strin
     let config=&root["plugins"]["automaticUpdates"];
     let entry=&config["apps"][req.id];
     let binding=entry["binding"].as_object().ok_or_else(refuse)?;
+    if !BINDING_FIELDS.iter().all(|key|row[*key].is_null()||row[*key].is_string())||
+        req.directory.trim().is_empty()||req.url.trim().is_empty()||
+        !row["trackingOnly"].is_null()&&row["trackingOnly"].as_bool()!=Some(false){return Err(refuse());}
     if !pending_matches(entry,req,attempt){return Err("Automatic update is paused for review or lacks its exact durable claim.".into());}
     if let Some(id)=attempt{
         let history=root["operationHistory"].as_array().ok_or_else(refuse)?;
@@ -61,6 +64,7 @@ fn consent(root:&Value,req:&Request<'_>,attempt:Option<&str>)->Result<bool,Strin
     if !supported{return Err(refuse());}
     let url=row["assetUrl"].as_str().ok_or_else(refuse)?;
     if url!=req.asset_url{return Err(refuse());}
+    if req.digest.len()!=64||!req.digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err(refuse());}
     let digest=crate::normalize_expected_sha256(Some(req.digest.into()))?.ok_or_else(refuse)?;
     let name=crate::verified_cache_name(url,asset,&digest,Some(req.id))?;
     if req.archive.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err(refuse());}

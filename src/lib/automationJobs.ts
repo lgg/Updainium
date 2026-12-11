@@ -92,7 +92,7 @@ export function nextJobRun(job:WeeklyJob,now:number):number|undefined{
 }
 const jobGraceMs=(job:WeeklyJob)=>job.missed==="within-day"?24*60*60*1000:5*60*1000;
 function dueSlot(job:WeeklyJob,now:number):Slot|undefined{
-  if(!job.enabled||job.lastRun?.outcome==="running")return;
+  if(!job.enabled||job.lastRun?.outcome==="running"||job.lastRun&&now<job.lastRun.at)return;
   const candidate=slot(job,now,false);
   if(!candidate||!validDay(candidate.day,job.weekday)||candidate.at<job.createdAt||claimed(job,candidate))return;
   if(now-candidate.at>=0&&now-candidate.at<jobGraceMs(job))return candidate;

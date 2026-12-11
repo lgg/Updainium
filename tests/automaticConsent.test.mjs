@@ -53,3 +53,19 @@ test("late completion cannot clear a claim on a route no longer eligible for aut
  for(const patch of [{trackingOnly:true},{appIdentifier:"different"},{installerDirectory:"/other"}])
   assert.equal(finishAutomaticAttempt(pending,{...app,...patch},"attempt","1.2.3",true),pending);
 });
+
+test("malformed automatic binding, checksum or release policy cannot acquire consent or a claim",()=>{
+ const raw=configured();
+ for(const patch of [{portableDirectory:42},{url:""},{trackingOnly:"false"},{portableExecutable:[]},{installerDirectory:""},{appIdentifier:""},{launchEnvironment:{}}]){
+  const source={...app,...patch};
+  assert.equal(automaticConsent(raw,source),undefined);
+  assert.throws(()=>setAutomaticConsent(raw,source,true));
+ }
+ assert.throws(()=>setAutomaticConsent(raw,app,"false"));
+ assert.throws(()=>setAutomaticConsent(raw,app,true,"false"));
+ for(const patch of [{sha256:"a".repeat(64)+"\n"},{sha256:42},{pinnedVersion:"1.3.0"},{skippedVersions:["1.3.0"]},{skippedVersions:"1.3.0"},{ignoreIndefinitely:true},{hashVerified:false},{verificationStatus:"failed"},{releasePrerelease:true},{releaseTag:"other"},{versionExtractionPattern:""}]){
+  assert.throws(()=>beginAutomaticAttempt(raw,{...app,...patch},"attempt","1.2.3"));
+ }
+ const pending=beginAutomaticAttempt(raw,app,"attempt","1.2.3");
+ assert.equal(finishAutomaticAttempt(pending,app,"attempt","1.2.3","true"),pending);
+});

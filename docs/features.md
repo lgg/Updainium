@@ -164,3 +164,5 @@ Cached installers are rehashed at the native open boundary, including the reopen
 ## Native package managers and private releases
 
 See [native manager capabilities](native-managers.md) for the exact operations supported by each adapter, local permissions, import and migration constraints. Private release providers use explicit repository identity, host-scoped credentials in the OS credential store, and authenticated asset downloads. See [providers](providers.md) for access and redirect limitations. [Backups](backups.md) cover portable settings and optional Gist synchronization.
+
+Weekly jobs reject repeated run IDs, invalid clocks and execution before creation or before the previous run. A completed claim must match the exact persisted running attempt; a stale release callback cannot clear a later execution lease. Unattended managed updates also reject malformed binding fields, non-boolean consent, invalid exact checksums and blocked release policy before an attempt is recorded. Native authorization still independently checks fresh observations, signatures, power and the installation window.
