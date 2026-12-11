@@ -66,6 +66,8 @@ export function selectReleaseAsset(
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
+  if(source.assetPatternMode!==undefined&&source.assetPatternMode!=="exact"&&source.assetPatternMode!=="regex"||
+     source.assetPattern!==undefined&&!isValidAssetPattern(source.assetPattern,normalizeAssetPatternMode(source.assetPatternMode)))throw Error(t("errors.invalidAssetPattern"));
   assets = safeReleaseAssets(source, assets);
   if (source.portableDirectory) {
     const formats = managedFormats[platform.os];
@@ -258,6 +260,9 @@ function noCompatibleAsset(source:TrackedSource,release:Release,platform:Platfor
 export async function collectReleaseObservation(source:TrackedSource,platform:Platform|null,dependencies:ReleaseCheckDependencies):Promise<ReleaseObservation|undefined>{
   const active=dependencies.active??(()=>true);
   if(!active())return;
+  if(!validReleasePreferences(source))throw Error(t("releasePolicy.invalid"));
+  if(source.assetPatternMode!==undefined&&source.assetPatternMode!=="exact"&&source.assetPatternMode!=="regex"||
+     source.assetPattern!==undefined&&!isValidAssetPattern(source.assetPattern,normalizeAssetPatternMode(source.assetPatternMode)))throw Error(t("errors.invalidAssetPattern"));
   const {provider,reference}=resolveProvider(source.url,source.privateProvider);
   const access=privateAccess(source);
   const apiUrls=provider.releaseApiUrls(reference,legacyProviderChannel(getUpdateChannel(source)));

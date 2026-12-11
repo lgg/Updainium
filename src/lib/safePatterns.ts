@@ -7,6 +7,7 @@ const MAX_CACHE = 32;
 const cache = new Map<string, RE2JS>();
 
 export function compileSafePattern(value: string): RE2JS {
+  if(typeof value!=="string"||value.length>MAX_PATTERN||/[\x00-\x1f\x7f-\x9f]/.test(value))throw Error("Invalid pattern.");
   const pattern = value.trim();
   if (!pattern || pattern.length > MAX_PATTERN) throw new Error("Pattern must contain 1–256 characters.");
   const found = cache.get(pattern);
@@ -25,7 +26,8 @@ export function compileSafePattern(value: string): RE2JS {
   cache.set(pattern,expression);
   return expression;
 }
-export function validSafePattern(value: string): boolean {
+export function validSafePattern(value: unknown): boolean {
+  if(typeof value!=="string"||value.length>MAX_PATTERN||/[\x00-\x1f\x7f-\x9f]/.test(value))return false;
   if (!value.trim()) return true;
   try { compileSafePattern(value); return true; } catch { return false; }
 }
@@ -42,7 +44,8 @@ export function capturedVersion(pattern: string, value: string): string | undefi
   const index = expression.namedGroups().version ?? 1;
   return match?.[index] ?? undefined;
 }
-export function validVersionPattern(pattern: string): boolean {
+export function validVersionPattern(pattern: unknown): boolean {
+  if(typeof pattern!=="string"||pattern.length>MAX_PATTERN||/[\x00-\x1f\x7f-\x9f]/.test(pattern))return false;
   if (!pattern.trim()) return true;
   try {
     const expression = compileSafePattern(pattern);

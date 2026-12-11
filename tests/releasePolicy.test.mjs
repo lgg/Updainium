@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validSafePattern,safePatternMatches,capturedVersion } from "../src/lib/safePatterns.ts";
-import { normalizedReleaseVersion,releaseMatchesPreferences,comparableVersion } from "../src/lib/releasePolicy.ts";
+import { normalizedReleaseVersion,releaseMatchesPreferences,comparableVersion,validReleasePreferences } from "../src/lib/releasePolicy.ts";
 import { checkSourceFlow } from "../src/lib/releaseCheck.ts";
 import { hasTrackedVersionUpdate } from "../src/lib/versionComparison.ts";
 test("RE2 matching rejects unsupported constructs and caps input",()=>{
@@ -41,4 +41,21 @@ test("built-in extraction templates match the shared native parity fixtures",asy
   const pattern=extractionTemplates.find(t=>t.id===row.template).pattern;
   assert.equal(normalizedReleaseVersion({versionExtractionPattern:pattern},row.input,"")??null,row.expected);
  }
+});
+
+test("malformed release preferences do not silently become the default channel or filter",async()=>{
+ const source={id:"app",repo:"a/b",url:"https://github.com/a/b",version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};
+ for(const patch of [{updateChannel:"unexpected"},{releaseTagPattern:0},{versionExtractionPattern:false},{versionExtractionSource:"unexpected"},{releaseTagPattern:" ".repeat(257)}]){
+   assert.equal(validReleasePreferences(patch),false);
+   assert.equal(releaseMatchesPreferences(patch,"v2"),false);
+   let fetched=false;const result=await checkSourceFlow({...source,...patch},{os:"windows",arch:"x86_64"},{fetchReleaseMetadata:async()=>{fetched=true;return [];}});
+   assert.equal(result.ok,false);assert.equal(fetched,false);
+ }
+ for(const patch of [{assetPatternMode:"unexpected"},{assetPattern:42},{assetPattern:" ".repeat(1025),assetPatternMode:"exact"}]){
+   let fetched=false;const result=await checkSourceFlow({...source,...patch},{os:"windows",arch:"x86_64"},{fetchReleaseMetadata:async()=>{fetched=true;return [];}});
+   assert.equal(result.ok,false);assert.equal(fetched,false);
+ }
+ assert.equal(comparableVersion("1.2\n"),false);
+ assert.equal(comparableVersion(" 1.2 "),true);
+ assert.equal(releaseMatchesPreferences({},"v2","true"),false);
 });

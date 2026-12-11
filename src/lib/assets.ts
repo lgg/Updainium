@@ -61,14 +61,14 @@ export function normalizeAssetPatternMode(input: unknown): AssetPatternMode {
 }
 
 export function isValidAssetPattern(pattern: string, mode: AssetPatternMode): boolean {
-  const value = pattern.trim();
-  return !value || (mode === "exact" ? value.length <= 1024 : validSafePattern(value));
+  if(typeof pattern!=="string"||!["exact","regex"].includes(mode)||/[\x00-\x1f\x7f-\x9f]/.test(pattern))return false;
+  return mode==="exact"?pattern.length<=1024:validSafePattern(pattern);
 }
 
 export function buildAssetPattern(pattern: string, mode: AssetPatternMode): { test(value: string): boolean } | undefined {
+  if (!isValidAssetPattern(pattern,mode)) throw new Error("Invalid or unsupported filename pattern.");
   const value = pattern.trim();
   if (!value) return undefined;
-  if (!isValidAssetPattern(value,mode)) throw new Error("Invalid or unsupported filename pattern.");
   if (mode === "exact") return {test: candidate => candidate.length <= 1024 && candidate.toLowerCase() === value.toLowerCase()};
   const expression = compileSafePattern(value);
   return {test: candidate => candidate.length <= 1024 && expression.test(candidate)};

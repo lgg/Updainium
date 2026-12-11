@@ -171,7 +171,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.launchEnvironment === undefined || typeof source.launchEnvironment === "string") &&
     (source.assetExtension === undefined || typeof source.assetExtension === "string") &&
     (source.assetArchitecture === undefined ||
-      architectureValues.includes(String(source.assetArchitecture))) &&
+      typeof source.assetArchitecture==="string"&&architectureValues.includes(source.assetArchitecture)) &&
     (source.assetPattern === undefined || typeof source.assetPattern === "string") &&
     (source.assetPatternMode === undefined ||
       source.assetPatternMode === "exact" ||
@@ -196,9 +196,9 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.downloadedSha256 === undefined || typeof source.downloadedSha256 === "string") &&
     (source.hashVerified === undefined || typeof source.hashVerified === "boolean") &&
     (source.verificationStatus === undefined ||
-      ["verified", "pending", "unverified", "failed", "unavailable"].includes(String(source.verificationStatus))) &&
+      typeof source.verificationStatus==="string"&&["verified", "pending", "unverified", "failed", "unavailable"].includes(source.verificationStatus)) &&
     (source.signatureStatus === undefined ||
-      ["valid", "invalid", "unavailable"].includes(String(source.signatureStatus))) &&
+      typeof source.signatureStatus==="string"&&["valid", "invalid", "unavailable"].includes(source.signatureStatus)) &&
     (source.signatureIdentity === undefined || typeof source.signatureIdentity === "string") &&
     (source.iconUrl === undefined || typeof source.iconUrl === "string") &&
     (source.updateChannel === undefined || isUpdateChannel(source.updateChannel)) &&
