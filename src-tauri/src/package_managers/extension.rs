@@ -170,8 +170,8 @@ fn register(dir:&Path,row:&Registration)->Result<(),String>{
     if registered_ids(dir)?.len()>=MAX_ADAPTERS{return Err("External adapter approval limit reached.".into());}
     if !registry_exists(dir)?{
         fs::create_dir_all(dir).map_err(|_|"Cannot locate application configuration.")?;
-        let mut builder=fs::DirBuilder::new();
-        #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+        let builder=fs::DirBuilder::new();
+        #[cfg(unix)] let builder={use std::os::unix::fs::DirBuilderExt;let mut builder=builder;builder.mode(0o700);builder};
         builder.create(registry(dir)).map_err(|_|"Cannot create external adapter trust directory.")?;
     }
     let (fingerprint,_)=reviewed_binary(&row.manifest)?;
@@ -269,7 +269,7 @@ pub fn query_manual(dir:&Path,id:&str,request:ManagerQuery)->Result<QueryResult,
                 if CANCEL.load(Ordering::Acquire){return Err("External adapter query cancelled.".into());}
                 if Instant::now()>=deadline{result.truncated=true;break;}
                 let proof=execute(dir,&row,"check-update",&[&installed.identity.source,&installed.identity.scope,&installed.identity.id],deadline);
-                let proof=match proof{Ok(v)=>v,Err(e) if Instant::now()>=deadline&&!CANCEL.load(Ordering::Acquire)=>{result.truncated=true;break;},Err(e)=>return Err(e)};
+                let proof=match proof{Ok(v)=>v,Err(_) if Instant::now()>=deadline&&!CANCEL.load(Ordering::Acquire)=>{result.truncated=true;break;},Err(e)=>return Err(e)};
                 let (version,partial)=candidate(&proof,&installed)?;result.truncated|=partial;
                 if let Some(version)=version{result.packages.push(package(Item{version,..installed}));}
             }
