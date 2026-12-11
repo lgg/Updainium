@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from "svelte";
   import {beforeNavigate} from "$app/navigation";
+  import {page} from "$app/state";
   import {invoke} from "@tauri-apps/api/core";
   import {confirm} from "@tauri-apps/plugin-dialog";
   import {getSettings,loadSettings,isSettingsFileValid,updateSettings} from "#lib/settings.svelte";
@@ -20,6 +21,7 @@
   const rows=$derived(manifest?variantsFor(manifest,group).filter(({app,variant})=>(allPlatforms||variant.platform===os||variant.platform==="any")&&(!query.trim()||[app.name,app.description,...app.tags,variant.provider,variant.url??"",variant.packageIdentity?.id??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))):[]);
   const currentSubscription=$derived(previewLocation?subscriptions.find(s=>locationKey(s.location)===locationKey(previewLocation!)):undefined);
   $effect(()=>{group;query;allPlatforms;pageNumber=1;selected=new Set();});
+  $effect(()=>{const incoming=page.url.searchParams.get("url");const intent=page.url.searchParams.get("intent");if(incoming&&(intent==="catalog"||intent==="subscribe-catalog")){try{url=catalogLocation({kind:"public",url:incoming}).kind==="public"?incoming:"";mode="public";message="Review the linked catalog URL, then choose Preview. No automatic import or subscription.";}catch{error="Invalid catalog link.";}}});
   onMount(()=>{
     void (async()=>{try{await loadSettings();if(!isSettingsFileValid())throw Error("Repair the local catalog before using subscriptions.");const device=await invoke<{os:string;arch:string}>("get_platform");if(!disposed){os=device.os;arch=device.arch;ready=true;}}catch(e){if(!disposed)error=String(e);}})();
     return()=>{disposed=true;if(requestId)void cancelCatalog(requestId).catch(()=>{});};
@@ -47,9 +49,9 @@
   async function cancel(){const id=requestId;if(!id)return;requestId=null;busy=false;resetPreview();error="Refresh cancelled.";try{await cancelCatalog(id);}catch(e){error=String(e);}}
   async function localFile(event:Event){
     const target=event.currentTarget as HTMLInputElement;const file=target.files?.[0];target.value="";
-    if(!file||busy||writing)return;resetPreview();error="";
+    if(!file||busy||writing)return;resetPreview();error="";busy=true;
     try{if(file.size>MAX_CATALOG_BYTES)throw Error("Catalog exceeds 512 KiB.");const text=await file.text();if(!disposed)manifest=parseCatalog(text);}
-    catch(e){if(!disposed)error=String(e);}
+    catch(e){if(!disposed)error=String(e);}finally{if(!disposed)busy=false;}
   }
   function openCached(row:Subscription){
     if(busy||writing)return;resetPreview();error="";previewLocation=row.location;interval=row.intervalHours;
@@ -153,7 +155,7 @@
         {#if previewLocation&&!currentSubscription}<button disabled={busy||writing} onclick={subscribe}>Subscribe</button>{/if}
         {#if currentSubscription?.location.kind==="public"}<label>Refresh interval (hours) <input type="number" min="1" max="720" bind:value={interval}/></label><button disabled={busy||writing} onclick={()=>currentSubscription&&configure(currentSubscription,currentSubscription.paused,interval)}>Save interval</button>{/if}
         <button disabled={busy||writing} onclick={discover}>Check native managers</button>
-        {#if previewLocation?.kind==="public"}<button onclick={()=>previewLocation?.kind==="public"&&copy(previewLocation.url)}>Copy catalog URL</button>{/if}
+        {#if previewLocation?.kind==="public"}<button onclick={()=>previewLocation?.kind==="public"&&copy(previewLocation.url)}>Copy catalog URL</button><button onclick={()=>previewLocation?.kind==="public"&&copy("updainium://action/catalog?url="+encodeURIComponent(previewLocation.url))}>Copy review link</button><button onclick={()=>previewLocation?.kind==="public"&&copy("updainium://action/subscribe-catalog?url="+encodeURIComponent(previewLocation.url))}>Copy subscription link</button>{/if}
       </div>
       <div class="filters"><label>Collection <select bind:value={group}><option value="">All applications</option>{#each manifest.collections as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>Search <input bind:value={query}/></label><label class="inline"><input type="checkbox" bind:checked={allPlatforms}/> All platforms</label></div>
       <div class="actions"><button disabled={busy||writing} onclick={selectAll}>Select compatible</button><button disabled={busy||writing||!selected.size} onclick={add}>Review and add ({selected.size})</button></div>
