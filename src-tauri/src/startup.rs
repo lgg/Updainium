@@ -84,6 +84,26 @@ fn managed_reserved(adapter:&Adapter,id:&str)->bool{
 fn require_native_mutation(adapter:&Adapter,id:&str)->Result<(),String>{
     if managed_reserved(adapter,id){return Err("Managed login entries must be changed through the tracked application shortcut controls.".into());}Ok(())
 }
+fn valid_entry_identity(row:&Entry,adapter:&str)->bool{
+    row.adapter==adapter&&clean(&row.id)&&clean(&row.name)&&clean(&row.scope)&&clean(&row.kind)&&clean(&row.trigger)&&clean(&row.configured)&&clean(&row.runtime)
+}
+fn normalize_entries(entries:&mut Vec<Entry>,adapter:&str)->bool{
+    let mut counts=std::collections::HashMap::new();
+    for row in entries.iter(){*counts.entry(row.id.clone()).or_insert(0usize)+=1;}
+    let before=entries.len();
+    entries.retain(|row|valid_entry_identity(row,adapter)&&counts.get(&row.id)==Some(&1));
+    let complete=entries.len()==before&&entries.len()<=MAX_ROWS;
+    entries.truncate(MAX_ROWS);
+    complete
+}
+fn checked_response(row:Entry,adapter:&Adapter,id:&str)->Result<Entry,String>{
+    if !valid_entry_identity(&row,adapter.id)||row.id!=id||
+        (row.can_toggle||!row.runtime_actions.is_empty())&&!row.revision.as_deref().is_some_and(|r|r.len()==64&&r.bytes().all(|b|b.is_ascii_hexdigit()))||
+        row.can_toggle&&adapter.toggle.is_none()||row.can_review&&adapter.review.is_none()||!row.runtime_actions.is_empty()&&adapter.runtime.is_none(){
+        return Err("Native response does not match the reviewed startup entry; scan again.".into());
+    }
+    Ok(row)
+}
 fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagnostics:bool)->Inventory{
     let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel};
     let mut adapters=Vec::new();
@@ -93,11 +113,8 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
         let result=ctx.check().and_then(|_|(a.scan)(ctx));
         let result=match result{
             Ok((mut entries,complete))=>{
-                let mut ids=std::collections::HashSet::new();
-                let before=entries.len();
-                entries.retain(|e|e.adapter==a.id&&clean(&e.id)&&clean(&e.name)&&ids.insert(e.id.clone()));
-                let mut complete=complete&&entries.len()==before&&entries.len()<=MAX_ROWS;
-                entries.truncate(MAX_ROWS);
+                let valid=normalize_entries(&mut entries,a.id);
+                let mut complete=complete&&valid;
                 let mut error=if complete{None}else{Some("Startup evidence is incomplete, ambiguous or exceeds its bound.".into())};
                 if let (Some(app),Some(prefix))=(app.filter(|_|complete),a.association_prefix){
                     let candidates=entries.iter().filter(|row|row.scope=="user"&&row.id.starts_with(prefix)).map(|row|row.id.clone()).collect();
@@ -124,7 +141,8 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
     if cancelled{for result in &mut adapters{result.complete=false;for row in &mut result.entries{row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();}}}
     Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled}
 }
-fn unique_entry(rows:Vec<Entry>,adapter:&str,id:&str)->Result<Entry,String>{
+fn unique_entry(mut rows:Vec<Entry>,adapter:&str,id:&str)->Result<Entry,String>{
+    if !normalize_entries(&mut rows,adapter){return Err("Startup inventory is ambiguous or incomplete; scan again.".into());}
     let mut matched=rows.into_iter().filter(|row|row.id==id);
     let row=matched.next().ok_or("Startup entry no longer exists.")?;
     if matched.next().is_some()||row.adapter!=adapter{return Err("Startup identity is ambiguous; refresh and review again.".into());}
@@ -167,7 +185,7 @@ pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String
     require_native_mutation(a,&id)?;
     let review=a.review.ok_or("This startup source does not support additional review.")?;
     let lease=Lease::acquire("review".into())?;
-    reviewed_worker(lease,move|ctx|review(ctx,&id),false).await
+    reviewed_worker(lease,move|ctx|checked_response(review(ctx,&id)?,a,&id),false).await
 }
 #[tauri::command]
 pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
@@ -188,7 +206,7 @@ pub async fn startup_set_enabled(adapter:String,id:String,revision:String,enable
         ctx.check()?;
         let updated=toggle(ctx,&id,&revision,enabled)?;
         if updated.adapter!=a.id||updated.id!=id||updated.configured!=if enabled{"enabled"}else{"disabled"}{return Err("Native configuration requires reconciliation.".into());}
-        Ok(updated)
+        checked_response(updated,a,&id)
     },true).await
 }
 #[tauri::command]
@@ -198,7 +216,12 @@ pub async fn startup_runtime_action(adapter:String,id:String,revision:String,exp
     require_native_mutation(a,&id)?;
     let run=a.runtime.ok_or("Runtime control is unavailable for this source.")?;
     let lease=Lease::acquire("runtime-action".into())?;
-    reviewed_worker(lease,move|ctx|run(ctx,&id,&revision,&expected_runtime,&action),true).await
+    reviewed_worker(lease,move|ctx|{
+        let updated=checked_response(run(ctx,&id,&revision,&expected_runtime,&action)?,a,&id)?;
+        if updated.scope!="user"||updated.kind!="service"||updated.revision.as_deref()!=Some(revision.as_str())||
+            updated.runtime!=if action=="stop"{"inactive"}else{"active"}{return Err("Native service runtime requires reconciliation.".into());}
+        Ok(updated)
+    },true).await
 }
 #[tauri::command]
 pub async fn startup_open_native_settings()->Result<(),String>{
@@ -247,6 +270,18 @@ mod tests{
         assert!(unique_entry(vec![row.clone(),row.clone()],"xdg","app.desktop").is_err());
         assert!(unique_entry(vec![row.clone()],"systemd-user","app.desktop").is_err());
         assert_eq!(unique_entry(vec![row.clone()],"xdg","app.desktop").unwrap(),row);
+    }
+    #[test]fn duplicate_startup_identities_are_all_excluded_and_invalidate_mutations(){
+        let row=readonly("xdg","app.desktop","App","user","application","login","enabled","unknown","");
+        let mut other=row.clone();other.id="other.desktop".into();
+        let mut rows=vec![row.clone(),other.clone(),row.clone()];
+        assert!(!normalize_entries(&mut rows,"xdg"));assert_eq!(rows,vec![other.clone()]);
+        assert!(unique_entry(vec![row.clone(),row,other.clone()],"xdg",&other.id).is_err());
+        let adapter=ADAPTERS.iter().find(|a|a.id=="xdg").unwrap();
+        let mut invalid=other.clone();invalid.can_toggle=true;
+        assert!(checked_response(invalid,adapter,&other.id).is_err());
+        assert!(checked_response(other.clone(),adapter,"different.desktop").is_err());
+        assert!(checked_response(other.clone(),adapter,&other.id).is_ok());
     }
     #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag,None,true);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }

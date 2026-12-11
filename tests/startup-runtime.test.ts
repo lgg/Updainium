@@ -18,3 +18,9 @@ test("cancelled and incomplete inventories remove service runtime capabilities",
     assert.equal(canControlStartupRuntime(startupRows({...inventory,cancelled:true},"service","")[0],"stop"),false);
     assert.equal(canControlStartupRuntime(startupRows({...inventory,adapters:[{...inventory.adapters[0],complete:false}]},"service","")[0],"stop"),false);
 });
+
+test("runtime buttons are restricted to stable states and the supported user-service adapter",()=>{
+ for(const bad of [{...row,adapter:"windows-services"},{...row,runtime:"activating"},{...row,runtime:"inactive"}])assert.equal(canControlStartupRuntime(bad,"stop"),false);
+ assert.equal(canControlStartupRuntime({...row,runtimeActions:["start","stop"]},"start"),false);
+ assert.equal(canControlStartupRuntime({...row,runtime:"failed",runtimeActions:["start"]},"start"),true);
+});

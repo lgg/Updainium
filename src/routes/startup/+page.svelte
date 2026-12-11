@@ -2,7 +2,7 @@
  import {onDestroy,onMount} from "svelte";
  import {invoke} from "@tauri-apps/api/core";
  import {confirm} from "@tauri-apps/plugin-dialog";
- import {startupContractVersion,startupRows,startupFilterOptions,startupFilterFields,startupSourceFilter,replaceStartupEntry,canToggleStartup,canControlStartupRuntime,type StartupEntry,type StartupInventory,type StartupFilters} from "#lib/startupContract";
+ import {startupContractVersion,startupAdapterComplete,startupRows,startupFilterOptions,startupFilterFields,startupSourceFilter,replaceStartupEntry,canToggleStartup,canControlStartupRuntime,type StartupEntry,type StartupInventory,type StartupFilters} from "#lib/startupContract";
  import {t} from "#lib/i18n";
  let result=$state<StartupInventory|null>(null),query=$state(""),section=$state<"all"|"application"|"service">("all"),error=$state(""),request=$state<string|null>(null),mutating=$state(false);
  let disposed=false;
@@ -37,7 +37,7 @@
    if(!await confirm(t("startup.runtimeConfirm",{name:row.name,action:t("startup.runtimeActions."+action)}),{title:t("startup.title")}))return;
    if(disposed)return;
    const updated=await invoke<StartupEntry>("startup_runtime_action",{adapter:row.adapter,id:row.id,revision:row.revision,expectedRuntime:row.runtime,action});
-   if(!disposed&&result){if(updated.configured!==row.configured||updated.runtime!==(action==="stop"?"inactive":"active"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}
+   if(!disposed&&result){if(updated.configured!==row.configured||updated.revision!==row.revision||updated.trigger!==row.trigger||updated.runtime!==(action==="stop"?"inactive":"active"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}
   }catch(e){if(!disposed){error=String(e);result=null;}}
   finally{mutating=false;}
  }
@@ -65,7 +65,7 @@
    <button type="button" onclick={()=>{filters={};query="";section="all";}}>{t("startup.filters.reset")}</button>
   </div>
   {#if result.cancelled}<p role="status">{t("localInventory.cancelled",{count:allRows.length})}</p>{/if}
-  {#each result.adapters as adapter}<p class="status">{adapter.adapter}: {adapter.complete?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}
+  {#each result.adapters as adapter}<p class="status">{adapter.adapter}: {startupAdapterComplete(result,adapter)?t("startup.complete"):t("startup.partial")} {adapter.error??""}</p>{/each}
   <p>{t("nativeManagers.count",{count:rows.length})}</p>{#if rows.length>pageSize}<div class="controls"><button type="button" disabled={page<=1} onclick={()=>page--}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page})}</span><button type="button" disabled={page*pageSize>=rows.length} onclick={()=>page++}>{t("repositorySearch.next")}</button></div>{/if}
   {#if !rows.length}<p role="status">{t("startup.filters.empty")}</p>{/if}
   {#each visible as row (JSON.stringify([row.adapter,row.id]))}

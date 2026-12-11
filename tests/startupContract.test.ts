@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {startupRows,canToggleStartup,startupFilterOptions,startupSourceFilter,startupSourceUrl,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
+import {startupRows,startupAdapterComplete,canToggleStartup,startupFilterOptions,startupSourceFilter,startupSourceUrl,replaceStartupEntry,type StartupInventory,type StartupEntry} from "../src/lib/startupContract.ts";
 const base:StartupEntry={id:"app",adapter:"xdg",name:"App",scope:"user",kind:"application",trigger:"login",configured:"enabled",runtime:"unknown",canToggle:true,revision:"a".repeat(64)};
 test("startup rows keep scope and source and gate partial inventories",()=>{const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",entries:[base],complete:true},{adapter:"other",entries:[{...base,adapter:"other",scope:"system",kind:"service"}],complete:false}]};assert.equal(startupRows(inv,"all","").length,2);assert.equal(startupRows(inv,"service","system")[0].canToggle,false);assert.equal(canToggleStartup(startupRows(inv,"application","user")[0]),true);assert.equal(canToggleStartup(startupRows({...inv,cancelled:true},"application","")[0]),false);assert.equal(startupRows({...inv,contractVersion:2},"all","").length,0);});
 
@@ -51,4 +51,13 @@ test("tracked-app startup focus uses exact stable ID, not text matches",()=>{
  assert.equal(startupSourceUrl("app-1"),"/startup?source=app-1");
  for(const bad of ["../app","a/b","x?x=1",".hidden","constructor","",null])assert.equal(startupSourceFilter(bad),"");
  assert.throws(()=>startupSourceUrl("../app"));
+});
+
+test("ambiguous rows are excluded even when their claimed adapter differs",()=>{
+ const inv:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"xdg",complete:true,entries:[base,{...base,adapter:"other"},{...base,id:"good"}]}]};
+ assert.deepEqual(startupRows(inv,"all","").map(row=>row.id),["good"]);
+ assert.equal(startupAdapterComplete(inv,inv.adapters[0]),false);
+ assert.equal(canToggleStartup(startupRows(inv,"all","")[0]),false);
+ const valid={...inv,adapters:[{...inv.adapters[0],entries:[base]}]};
+ assert.throws(()=>replaceStartupEntry(valid,base,{...base,trigger:"boot",configured:"disabled"},true));
 });
