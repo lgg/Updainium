@@ -2,41 +2,9 @@ name: Publish release
 
 on:
   workflow_dispatch:
-    inputs:
-      verification_run_id:
-        description: Successful Verify workflow run for this exact commit
-        required: true
-        type: string
-      tag_name:
-        description: Release tag (for example, v0.1.0)
-        required: true
-        type: string
-      release_channel:
-        description: Release channel to publish
-        required: false
-        default: stable
-        type: choice
-        options:
-          - stable
-          - beta
-      prerelease:
-        description: Mark the GitHub release as a prerelease
-        required: false
-        default: false
-        type: boolean
-      create_discussion:
-        description: Create a discussion for the release
-        required: false
-        default: false
-        type: boolean
-      discussion_category:
-        description: Discussion category used when "Create a discussion" is enabled (must already exist in the repository)
-        required: false
-        default: Announcements
-        type: string
 
 permissions:
-  contents: write  # needed by the publish job to create the GitHub release
+  contents: read
 
 env:
   RELEASE_CHANNEL: ${{ github.event_name == 'push' && 'canary' || inputs.release_channel || 'stable' }}
@@ -44,7 +12,8 @@ env:
 
 jobs:
   verify-source:
-    runs-on: ubuntu-latest
+    if: ${{ false }} # Paused until owner approves self-hosted execution
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     permissions:
       actions: read
       contents: read
@@ -59,55 +28,66 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
             jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .path == ".github/workflows/test.yml" and .event == "workflow_dispatch" and .conclusion == "success"'
   build:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     needs: verify-source
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
           # Linux x64
-          - os: ubuntu-22.04
+          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
             target: x86_64-unknown-linux-gnu
             rustTargets: x86_64-unknown-linux-gnu
             bundles: deb,rpm,appimage
           # Linux ARM64 (cross-compiled on x64: the aarch64 linuxdeploy AppImage
           # tooling cannot execute here, so no AppImage for this target)
-          - os: ubuntu-22.04
+          - os: [self-hosted, Linux, X64, updainium-runner-linux-ci]
             target: aarch64-unknown-linux-gnu
             rustTargets: aarch64-unknown-linux-gnu
             bundles: deb,rpm
           # Windows x64
-          - os: windows-latest
+          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
             target: x86_64-pc-windows-msvc
             rustTargets: x86_64-pc-windows-msvc
             bundles: msi,nsis
           # Windows ARM64
-          - os: windows-latest
+          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
             target: aarch64-pc-windows-msvc
             rustTargets: aarch64-pc-windows-msvc
             bundles: msi
           # macOS Apple Silicon
-          - os: macos-latest
+          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
             target: aarch64-apple-darwin
             rustTargets: aarch64-apple-darwin
             bundles: dmg
           # macOS Intel x64
-          - os: macos-latest
+          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
             target: x86_64-apple-darwin
             rustTargets: x86_64-apple-darwin
             bundles: dmg
           # macOS Universal (ARM64 + x64)
-          - os: macos-latest
+          - os: [self-hosted, macOS, ARM64, updainium-runner-macos-arm64-ci]
             target: universal-apple-darwin
             rustTargets: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check existing Windows toolchain (no installation)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/check-windows-runner.ps1 -Target "${{ matrix.target }}"
       - uses: actions/setup-node@v4
+        if: runner.os != 'Windows'
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'Windows'
         with:
           targets: ${{ matrix.rustTargets }}
       - name: Install Linux build dependencies (x64)
@@ -195,6 +175,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}"
+      - name: Package native CLI companion (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          bash scripts/package-unix-cli.sh "$CLI_TARGET"
       - name: Verify Linux glibc baseline
         if: runner.os == 'Linux'
         run: |
@@ -222,10 +209,12 @@ jobs:
           name: bundles-${{ matrix.target }}
           path: src-tauri/target/${{ matrix.target }}/release/bundle
           if-no-files-found: error
+          retention-days: 1
 
   publish:
+    if: ${{ false }} # Paused until owner approves self-hosted execution
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     permissions:
       contents: write
       discussions: write  # needed when a release discussion is requested
