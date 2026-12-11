@@ -108,3 +108,6 @@ Automatic Gist synchronization also requires the exact previously synchronized G
 
 
 Appearance restore rejects case-insensitive theme filename collisions and filesystem aliases rather than silently replacing a differently named local theme. Theme inventory has a bounded entry count. If a failed restore encounters a file changed independently after it was written, rollback preserves that newer edit and reports the incomplete rollback rather than overwriting it. The existing multi-file restore remains a best-effort transaction across files; arbitrary external edits or a process crash can still require manual reconciliation.
+
+
+GitHub account and Gist REST operations now use the same in-process rate-limit lease and cooldown as release/history requests using the same API origin and credential. The repository-search primary rate bucket remains separate. Cooldowns are kept for active leases, are never shortened by a later response, and are checked again after waiting for another request. There is no automatic replay of a failed Gist write. Rate state is process-local, not a cross-device quota service.

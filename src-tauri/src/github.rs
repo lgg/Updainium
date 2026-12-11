@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager,State};
 use std::path::Path;
@@ -329,43 +329,14 @@ async fn api(
         .map(|response| response.value)
 }
 
-const MAX_GITHUB_BUDGETS:usize=128;
-#[derive(Default)]
-struct GithubBudgets{blocked:HashMap<String,Instant>}
-impl GithubBudgets{
-    fn check(&mut self,scope:&str,now:Instant)->Result<(),String>{
-        self.blocked.retain(|_,until|*until>now);
-        if let Some(until)=self.blocked.get(scope){
-            let seconds=until.saturating_duration_since(now).as_secs().max(1);
-            return Err(format!("GitHub rate limit reached. Retry in at least {seconds} seconds."));
-        }
-        if self.blocked.len()>=MAX_GITHUB_BUDGETS{return Err("GitHub rate-budget table is full; retry after existing limits expire.".into());}
-        Ok(())
-    }
-    fn block(&mut self,scope:&str,now:Instant,seconds:u64){
-        self.blocked.retain(|_,until|*until>now);
-        if self.blocked.len()>=MAX_GITHUB_BUDGETS&&!self.blocked.contains_key(scope){return;}
-        let until=now+Duration::from_secs(seconds.clamp(1,31_536_000));
-        self.blocked.entry(scope.to_owned()).and_modify(|previous|*previous=(*previous).max(until)).or_insert(until);
-    }
-}
-fn github_budgets()->&'static Mutex<GithubBudgets>{
-    static BUDGETS:OnceLock<Mutex<GithubBudgets>>=OnceLock::new();
-    BUDGETS.get_or_init(||Mutex::new(GithubBudgets::default()))
-}
-fn github_budget_scope(token:&str)->String{
-    use sha2::{Digest,Sha256};
-    if token.is_empty(){"anonymous".into()}else{format!("{:x}",Sha256::digest(token.as_bytes()))}
-}
-
 async fn api_request(
     token: &str,
     method: Method,
     path: &str,
     body: Option<Value>,
 ) -> Result<ApiResponse, String> {
-    let scope=github_budget_scope(token);
-    github_budgets().lock().map_err(|_|"GitHub rate-budget state is unavailable.")?.check(&scope,Instant::now())?;
+    let scope=crate::provider_http::github_core_budget(token);
+    let _budget_lease=crate::provider_http::acquire_rate_budget(&scope).await?;
     let mut request = client()?
         .request(method, format!("https://api.github.com{path}"))
         .header("Accept", "application/vnd.github+json")
@@ -384,7 +355,7 @@ async fn api_request(
     // not keep a user operation sleeping through a potentially long rate limit.
     let delay=retry.or_else(||(status==429).then_some(60));
     if let Some(seconds)=delay{
-        github_budgets().lock().map_err(|_|"GitHub rate-budget state is unavailable.")?.block(&scope,Instant::now(),seconds);
+        crate::provider_http::mark_blocked(&scope,seconds)?;
         if status==429||status==403{return Err(format!("GitHub rate limit reached. Retry in at least {seconds} seconds."));}
     }
     if status==403&&delay.is_none(){
@@ -398,7 +369,7 @@ async fn api_request(
         }
         let message=serde_json::from_slice::<Value>(&bytes).ok().and_then(|v|v.get("message").and_then(Value::as_str).map(str::to_ascii_lowercase)).unwrap_or_default();
         if message.contains("rate limit")||message.contains("abuse"){
-            github_budgets().lock().map_err(|_|"GitHub rate-budget state is unavailable.")?.block(&scope,Instant::now(),60);
+            crate::provider_http::mark_blocked(&scope,60)?;
             return Err("GitHub secondary rate limit reached. Retry in at least 60 seconds.".into());
         }
         return Err("GitHub denied this request. Check gist permissions or try again after the rate limit resets.".into());
@@ -1028,22 +999,6 @@ mod tests {
             assert!(sync_permission(&root,"alice","abc").is_ok());
             assert!(check(&root).is_err());
         }
-    }
-    #[test]
-    fn rate_budgets_are_scoped_monotonic_and_never_shorten_active_limits(){
-        let mut budgets=GithubBudgets::default();
-        let now=Instant::now();
-        let scope=github_budget_scope("test-token");
-        assert_ne!(scope,"test-token");
-        assert!(budgets.check(&scope,now).is_ok());
-        budgets.block(&scope,now,120);
-        budgets.block(&scope,now+Duration::from_secs(10),5);
-        assert!(budgets.check(&scope,now+Duration::from_secs(119)).is_err());
-        assert!(budgets.check(&github_budget_scope("different-token"),now).is_ok());
-        assert!(budgets.check(&scope,now+Duration::from_secs(120)).is_ok());
-        for i in 0..MAX_GITHUB_BUDGETS{budgets.block(&i.to_string(),now,60);}
-        assert!(budgets.check("extra",now).is_err());
-        assert!(budgets.check("extra",now+Duration::from_secs(60)).is_ok());
     }
     #[test]
     fn revision_checks_reject_invalid_paths_and_stale_updates() {

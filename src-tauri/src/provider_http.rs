@@ -4,7 +4,7 @@ use reqwest::{header::{HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIE
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, VecDeque}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::{HashMap, VecDeque},sync::{Arc,Weak,OnceLock,Mutex as StdMutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tokio::sync::Mutex;
 use tauri::Manager;
 
@@ -31,7 +31,6 @@ struct Cached {
 #[derive(Default)]
 struct State {
     pages: VecDeque<(String, Cached)>,
-    blocked: HashMap<String, Instant>,
 }
 #[derive(Default)]
 pub struct PageCache(Mutex<State>);
@@ -108,13 +107,58 @@ fn has_next(headers: &HeaderMap, url: &Url) -> Option<bool> {
 fn rate_key(url: &Url, token: Option<&str>, search: bool) -> String {
     format!("{}|{}|{}",url.origin().ascii_serialization(),auth_scope(token),if search {"search"} else {"core"})
 }
-fn mark_blocked(state: &mut State, budget: String, seconds: u64) {
-    // Limit stored origins; never discard an active budget to permit an immediate retry.
-    if state.blocked.len() >= MAX_BUDGETS && !state.blocked.contains_key(&budget) { return; }
-    let duration = Duration::from_secs(seconds.min(31_536_000).max(1));
-    let until = Instant::now() + duration;
-    state.blocked.entry(budget).and_modify(|previous| *previous = (*previous).max(until)).or_insert(until);
+pub(crate) fn github_core_budget(token:&str)->String{
+    format!("https://api.github.com|{}|core",auth_scope((!token.is_empty()).then_some(token)))
 }
+#[derive(Default)]
+struct RateBudgets{entries:HashMap<String,BudgetEntry>}
+struct BudgetEntry{gate:Weak<Mutex<()>>,blocked_until:Option<Instant>}
+impl RateBudgets{
+    fn prune(&mut self,now:Instant){
+        self.entries.retain(|_,entry|entry.gate.strong_count()>0||entry.blocked_until.is_some_and(|until|until>now));
+    }
+    fn check(&self,key:&str,now:Instant)->Result<(),String>{
+        if let Some(until)=self.entries.get(key).and_then(|entry|entry.blocked_until).filter(|until|*until>now){
+            let seconds=until.saturating_duration_since(now).as_secs().max(1);
+            return Err(format!("Provider rate limit reached. Retry in at least {seconds} seconds."));
+        }
+        Ok(())
+    }
+    fn reserve(&mut self,key:&str,now:Instant)->Result<Arc<Mutex<()>>,String>{
+        self.prune(now);
+        self.check(key,now)?;
+        if let Some(entry)=self.entries.get_mut(key){
+            if let Some(gate)=entry.gate.upgrade(){return Ok(gate);}
+            let gate=Arc::new(Mutex::new(()));entry.gate=Arc::downgrade(&gate);return Ok(gate);
+        }
+        if self.entries.len()>=MAX_BUDGETS{return Err("Provider rate-budget table is full; retry after existing requests or limits expire.".into());}
+        let gate=Arc::new(Mutex::new(()));
+        self.entries.insert(key.to_owned(),BudgetEntry{gate:Arc::downgrade(&gate),blocked_until:None});
+        Ok(gate)
+    }
+    fn block(&mut self,key:&str,now:Instant,seconds:u64)->Result<(),String>{
+        let entry=self.entries.get_mut(key).ok_or("Provider rate-budget lease is unavailable.")?;
+        let until=now+Duration::from_secs(seconds.clamp(1,31_536_000));
+        entry.blocked_until=Some(entry.blocked_until.map_or(until,|previous|previous.max(until)));
+        Ok(())
+    }
+}
+fn budgets()->&'static StdMutex<RateBudgets>{
+    static BUDGETS:OnceLock<StdMutex<RateBudgets>>=OnceLock::new();
+    BUDGETS.get_or_init(||StdMutex::new(RateBudgets::default()))
+}
+/// The same origin, credential and API resource group share one bounded lease
+/// across release/history/search and native GitHub account/Gist requests.
+pub(crate) async fn acquire_rate_budget(key:&str)->Result<tokio::sync::OwnedMutexGuard<()>,String>{
+    let gate=budgets().lock().map_err(|_|"Provider rate-budget state is unavailable.")?.reserve(key,Instant::now())?;
+    let guard=gate.lock_owned().await;
+    budgets().lock().map_err(|_|"Provider rate-budget state is unavailable.")?.check(key,Instant::now())?;
+    Ok(guard)
+}
+pub(crate) fn mark_blocked(key:&str,seconds:u64)->Result<(),String>{
+    budgets().lock().map_err(|_|"Provider rate-budget state is unavailable.")?.block(key,Instant::now(),seconds)
+}
+
 fn put_cache(state: &mut State, key: String, entry: Cached) {
     state.pages.retain(|(old,_)| old != &key);
     state.pages.push_back((key,entry));
@@ -164,14 +208,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
             let mut page = entry.page.clone(); page.cached = true; return Ok(page);
         }
     }
-    state.blocked.retain(|_,until| *until > Instant::now());
-    if let Some(until) = state.blocked.get(&budget) {
-        let seconds = until.saturating_duration_since(Instant::now()).as_secs().max(1);
-        return Err(Failure::Other(format!("Provider rate limit reached. Retry in {seconds} seconds.")));
-    }
-    if state.blocked.len() >= MAX_BUDGETS {
-        return Err(Failure::Other("Provider rate-budget table is full; retry after existing limits expire.".into()));
-    }
+    let _budget_lease=acquire_rate_budget(&budget).await.map_err(Failure::Other)?;
     let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
     let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
     if let Some(credential) = credential { request = private_provider::apply(request,credential).map_err(Failure::Other)?; }
@@ -182,7 +219,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
     let mut response = request.send().await.map_err(|_| Failure::Other("Provider request failed or timed out.".into()))?;
     let status = response.status();
     let headers = response.headers().clone();
-    if let Some(seconds) = retry_seconds(&headers,now_epoch()) { mark_blocked(state,budget.clone(),seconds); }
+    if let Some(seconds) = retry_seconds(&headers,now_epoch()) { mark_blocked(&budget,seconds).map_err(Failure::Other)?; }
     if status.as_u16() == 304 {
         if let Some(mut entry) = old {
             entry.time = Instant::now();
@@ -203,7 +240,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
     if status.as_u16() == 401 { return Err(Failure::Unauthorized); }
     if status.as_u16() == 429 || (status.as_u16() == 403 && retry_seconds(&headers,now_epoch()).is_some()) {
         let seconds = retry_seconds(&headers,now_epoch()).unwrap_or(60);
-        mark_blocked(state,budget,seconds);
+        mark_blocked(&budget,seconds).map_err(Failure::Other)?;
         return Err(Failure::Other(format!("Provider rate limit reached. Retry in {seconds} seconds.")));
     }
     if response.content_length().is_some_and(|size| size > MAX_BODY as u64) {
@@ -221,7 +258,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
             let message = serde_json::from_slice::<Value>(&body).ok()
                 .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_ascii_lowercase)).unwrap_or_default();
             if message.contains("rate limit") || message.contains("abuse") {
-                mark_blocked(state,budget,60);
+                mark_blocked(&budget,60).map_err(Failure::Other)?;
                 return Err(Failure::Other("GitHub secondary rate limit reached. Retry in at least 60 seconds.".into()));
             }
         }
@@ -362,6 +399,39 @@ mod tests {
         assert!(github_credential_endpoint(&validated_url("https://api.github.com/repos/a/b/releases").unwrap()));
         assert!(!github_credential_endpoint(&validated_url("https://api.github.com/user/repos").unwrap()));
         assert!(!github_credential_endpoint(&validated_url("https://api.github.com/repos/a/b/contents/private").unwrap()));
+    }
+    #[test]
+    fn shared_budget_preserves_active_limits_and_never_evicts_live_leases(){
+        let mut table=RateBudgets::default();let now=Instant::now();
+        let url=Url::parse("https://api.github.com/repos/a/b/releases").unwrap();
+        let key=rate_key(&url,Some("token"),false);
+        assert_eq!(key,github_core_budget("token"));
+        assert_eq!(rate_key(&url,None,false),github_core_budget(""));
+        assert_ne!(key,rate_key(&url,Some("token"),true));
+        let one=table.reserve(&key,now).unwrap();
+        let two=table.reserve(&key,now).unwrap();
+        assert!(Arc::ptr_eq(&one,&two));
+        table.block(&key,now,120).unwrap();
+        table.block(&key,now+Duration::from_secs(10),5).unwrap();
+        assert!(table.reserve(&key,now+Duration::from_secs(119)).is_err());
+        assert!(table.reserve(&github_core_budget("other"),now).is_ok());
+        drop(one);drop(two);
+        assert!(table.reserve(&key,now+Duration::from_secs(119)).is_err());
+        assert!(table.reserve(&key,now+Duration::from_secs(120)).is_ok());
+        let leases=(0..MAX_BUDGETS).map(|i|table.reserve(&format!("scope-{i}"),now+Duration::from_secs(120)).unwrap()).collect::<Vec<_>>();
+        assert!(table.reserve("extra",now+Duration::from_secs(120)).is_err());
+        drop(leases);assert!(table.reserve("extra",now+Duration::from_secs(120)).is_ok());
+    }
+    #[tokio::test]
+    async fn waiting_request_rechecks_a_limit_recorded_by_the_other_api(){
+        let key=github_core_budget("shared-budget-test");
+        let guard=acquire_rate_budget(&key).await.unwrap();
+        let waiting=acquire_rate_budget(&key);
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(1),&mut waiting).await.is_err());
+        mark_blocked(&key,60).unwrap();
+        drop(guard);
+        assert!(waiting.await.is_err());
     }
     #[test]
     fn rate_limits_and_page_headers_are_interpreted() {
