@@ -4,9 +4,9 @@
   import {getSetting,setSetting,getSettings} from "./settings.svelte";
   import {t} from "./i18n";
   import {searchMode,searchEnabled,parseRepositorySearch,type ProviderPage,type RepositorySearchMode} from "./releaseHistory";
-  import {managerEnabled,type NativeQueryResult,type NativePackage,type PackageIdentity,identityFromRow,nativeActionSupported} from "./packageIdentity";
+  import {managerEnabled,type NativeQueryResult,type NativePackage,type PackageIdentity,type NativeOptions,rpmRepositoryValid,identityFromRow,nativeActionSupported} from "./packageIdentity";
   import {searchSelected,nativeSearchRows,SearchCache,type SearchOutcome} from "./unifiedSearch";
-  let {onSelect,onTrack}:{onSelect:(url:string)=>void;onTrack?:(items:PackageIdentity[])=>Promise<void>}=$props();
+  let {onSelect,onTrack}:{onSelect:(url:string)=>void;onTrack?:(items:PackageIdentity[],options?:NativeOptions)=>Promise<void>}=$props();
   type Manager={id:string;platformSupported:boolean;executableFound:boolean;capabilities:string[]};
   type GithubResult=ReturnType<typeof parseRepositorySearch>;
   type Result={kind:"github";data:GithubResult}|{kind:"native";rows:NativePackage[];partial:boolean};
@@ -106,10 +106,10 @@
     }catch(cause){if(!disposed&&generation===requestGeneration)error=String(cause);}
     finally{requests.delete(requestId);if(!disposed&&generation===requestGeneration)busy=false;}
   }
-  async function track(identity:PackageIdentity){
+  async function track(identity:PackageIdentity,row:NativePackage){
     if(!onTrack||busy||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))return;
     busy=true;error="";
-    try{await onTrack([identity]);}catch(cause){error=String(cause);}finally{busy=false;}
+    try{await onTrack([identity],identity.manager==="dnf"&&rpmRepositoryValid(row.repository)?{rpmRepository:row.repository}:undefined);}catch(cause){error=String(cause);}finally{busy=false;}
   }
   function close(){discoveryGeneration++;cancel();cache.clear();opened=false;ready=false;results=[];nativePages={};activeQuery="";error="";}
 </script>
@@ -141,7 +141,7 @@
       {:else}
         {#if outcome.value.partial}<p>{t("nativeManagers.truncated")}</p>{/if}
         {#if !outcome.value.rows.length}<p>{t("repositorySearch.noResults")}</p>{/if}
-        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel].filter(Boolean).join(" · ")}</span>{#if onTrack}{#if canResolve(outcome.source,row)}<button type="button" disabled={busy} onclick={()=>resolveRow(outcome.source,row)}>{t("unifiedSearch.resolveIdentity")}</button>{/if}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity)}>{t(nativeActionSupported(identity,"install")?"unifiedSearch.trackScope":"unifiedSearch.trackReadOnly",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
+        <ul>{#each outcome.value.rows.slice(((nativePages[outcome.source]??1)-1)*50,(nativePages[outcome.source]??1)*50) as row}<li class="result"><strong>{row.id}</strong><span>{[row.version,row.source,row.scope,row.variant,row.channel,row.repository].filter(Boolean).join(" · ")}</span>{#if onTrack}{#if canResolve(outcome.source,row)}<button type="button" disabled={busy} onclick={()=>resolveRow(outcome.source,row)}>{t("unifiedSearch.resolveIdentity")}</button>{/if}{#each candidates(outcome.source,row) as identity}<button type="button" disabled={busy} onclick={()=>track(identity,row)}>{t(nativeActionSupported(identity,"install")?"unifiedSearch.trackScope":"unifiedSearch.trackReadOnly",{scope:identity.scope})}</button>{/each}{/if}</li>{/each}</ul>
         {#if outcome.value.rows.length>50}<div class="pager"><button type="button" disabled={busy||(nativePages[outcome.source]??1)<=1} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)-1}}>{t("repositorySearch.previous")}</button><span>{t("repositorySearch.page",{page:nativePages[outcome.source]??1})}</span><button type="button" disabled={busy||(nativePages[outcome.source]??1)*50>=outcome.value.rows.length} onclick={()=>nativePages={...nativePages,[outcome.source]:(nativePages[outcome.source]??1)+1}}>{t("repositorySearch.next")}</button></div>{/if}
       {/if}</section>
     {/each}

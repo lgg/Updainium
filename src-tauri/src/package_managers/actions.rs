@@ -24,7 +24,7 @@ pub struct NativeActionRequest {
 }
 #[derive(Debug,Clone,Default,PartialEq,Eq,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub(super) struct NativeOptions{pub(super) architecture:Option<String>,pub(super) interactive:Option<bool>,pub(super) install_version:Option<String>,pub(super) channel:Option<String>,pub(super) install_location:Option<String>}
+pub(super) struct NativeOptions{pub(super) architecture:Option<String>,pub(super) interactive:Option<bool>,pub(super) install_version:Option<String>,pub(super) channel:Option<String>,pub(super) install_location:Option<String>,pub(super) rpm_repository:Option<String>}
 fn valid_install_location(value:&str)->bool{
     let b=value.as_bytes();
     if b.len()<4||b.len()>240||!b[0].is_ascii_alphabetic()||b[1]!=b':'||!matches!(b[2],b'\\'|b'/')||value.chars().any(|c|c.is_control()||"<>:\"|?*".contains(c)&&c!=':')||value[3..].contains(':'){return false;}
@@ -107,7 +107,8 @@ fn args(request:&NativeActionRequest)->Result<Vec<String>,String>{
           (options.interactive.is_none()||allows("interactive"))&&
           options.install_version.as_deref().map_or(true,|v|allows("installVersion")&&version_safe(v)&&v.as_bytes()[0].is_ascii_alphanumeric())&&
           options.install_location.as_deref().map_or(true,|v|allows("installLocation")&&valid_install_location(v))&&
-          options.channel.as_deref().map_or(true,|v|allows("channel")&&valid_channel(v));
+          options.channel.as_deref().map_or(true,|v|allows("channel")&&valid_channel(v))&&
+          options.rpm_repository.as_deref().map_or(true,|v|allows("rpmRepository")&&query::rpm_repository_valid(v));
         if !valid{return Err("Unsupported native installation options.".into());}
     }
     super::adapters::action_args(request)
@@ -194,8 +195,11 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let installed_inventory=inventory(identity,false)?;
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}
+    let selected_repository=request.options.as_ref().and_then(|v|v.rpm_repository.as_deref());
+    if let Some(repo)=selected_repository{query::rpm_repository_observation(&installed_inventory,&identity.id,repo,false)?;}
     if request.kind==Kind::Update{
-        let offered=observed(&inventory(identity,true)?,identity)?;
+        let updates=inventory(identity,true)?;
+        let offered=if let Some(repo)=selected_repository{observed(&query::rpm_repository_observation(&updates,&identity.id,repo,true)?,identity)?}else{observed(&updates,identity)?};
         if offered!=request.target{return Err("Available version changed. Refresh and review the operation again.".into());}
     }
     if adapters::contracts()[&identity.manager].exact_query&&request.kind==Kind::Install{
@@ -221,11 +225,12 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Missing reviewed Chocolatey version.")?;
         query::verify_chocolatey_candidate(&executable,&identity.id,version)?;
     }
-    if identity.manager=="dnf"&&request.kind!=Kind::Uninstall{
+    let rpm_target_repository=if identity.manager=="dnf"&&request.kind!=Kind::Uninstall{
         let version=if request.kind==Kind::Install{request.options.as_ref().and_then(|v|v.install_version.as_deref())}else{request.target.as_deref()}.ok_or("Missing reviewed RPM version.")?;
-        let repository=query::verify_rpm_candidate(&executable,&identity.id,version,request.kind==Kind::Update)?;
-        arguments.insert(0,format!("--repo={repository}"));
-    }
+        let (repository,major)=query::verify_rpm_candidate(&executable,&identity.id,version,request.kind==Kind::Update,selected_repository)?;
+        if major==5{arguments.insert(arguments.len()-1,format!("--from-repo={repository}"));}else{arguments.insert(0,format!("--repo={repository}"));}
+        Some(repository)
+    }else{None};
     let exact_revision=if request.kind==Kind::Update&&identity.manager=="flatpak"{
         let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
         let old=query::flatpak_installed_commit(&executable,&identity.scope,&reference)?;
@@ -304,7 +309,8 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         (_,None)=>true,
         _=>false,
     };
-    if exit.success()&&matches&&revision_matches{
+    let repository_matches=rpm_target_repository.as_deref().is_none_or(|repo|after_inventory.as_ref().is_ok_and(|result|query::rpm_repository_observation(result,&identity.id,repo,false).is_ok())&&after.is_some());
+    if exit.success()&&matches&&revision_matches&&repository_matches{
         if super::journal::clear(directory,&token).is_err(){
             return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
         }
@@ -344,16 +350,16 @@ mod tests{
     #[test]fn conflicting_native_ownership_never_proves_absence(){
         use super::super::query::Package;
         let identity=request().identity;
-        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None};
+        let row=Package{id:identity.id.clone(),version:Some("1.0".into()),source:Some("other".into()),scope:Some(identity.scope.clone()),variant:identity.variant.clone(),channel:None,repository:None};
         let result=QueryResult{manager:identity.manager.clone(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         let mut identity=identity;
         identity.manager="scoop".into();identity.id="git".into();identity.source="main".into();identity.variant=None;
-        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None};
+        let row=Package{id:"Git".into(),version:Some("1.0".into()),source:Some("main".into()),scope:Some("machine".into()),variant:None,channel:None,repository:None};
         let result=QueryResult{manager:"scoop".into(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         identity.manager="homebrew".into();identity.id="homebrew/core/git".into();identity.source="formula".into();identity.scope="prefix".into();
-        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None};
+        let row=Package{id:"other/tools/git".into(),version:Some("1.0".into()),source:Some("formula".into()),scope:Some("prefix".into()),variant:None,channel:None,repository:None};
         let result=QueryResult{manager:"homebrew".into(),version:None,packages:vec![row],truncated:false};
         assert!(observed(&result,&identity).is_err());
         let result=QueryResult{packages:vec![],..result};
@@ -378,10 +384,10 @@ mod tests{
         let mut r=request();r.identity.scope="system".into();assert_eq!(args(&r).unwrap(),vec!["update","--system","--noninteractive","--assumeyes","app/org.example.App/x86_64/stable"]);
     }
     #[test]fn install_options_are_exact_and_never_implicit_upgrade(){
-        let mut r=request();r.identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};r.kind=Kind::Install;r.expected_installed=None;r.target=None;r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:Some("1.2.3".into()),channel:None,install_location:None});
+        let mut r=request();r.identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};r.kind=Kind::Install;r.expected_installed=None;r.target=None;r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:Some("1.2.3".into()),channel:None,install_location:None,rpm_repository:None});
         let argv=args(&r).unwrap();assert!(argv.windows(2).any(|p|p==["--version","1.2.3"]));assert!(argv.contains(&"--no-upgrade".into()));
         r.options.as_mut().unwrap().install_version=Some("--force".into());assert!(args(&r).is_err());
-        r.identity=Identity{manager:"snap".into(),id:"example".into(),source:"snap".into(),scope:"system".into(),variant:None};r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:None,channel:Some("latest/beta".into()),install_location:None});assert_eq!(args(&r).unwrap(),vec!["install","example","--channel=latest/beta"]);r.options.as_mut().unwrap().channel=Some("latest/--devmode".into());assert!(args(&r).is_err());
+        r.identity=Identity{manager:"snap".into(),id:"example".into(),source:"snap".into(),scope:"system".into(),variant:None};r.options=Some(NativeOptions{architecture:None,interactive:None,install_version:None,channel:Some("latest/beta".into()),install_location:None,rpm_repository:None});assert_eq!(args(&r).unwrap(),vec!["install","example","--channel=latest/beta"]);r.options.as_mut().unwrap().channel=Some("latest/--devmode".into());assert!(args(&r).is_err());
     }
     #[test]fn store_operations_use_source_and_auth_without_auto_accept(){
         let mut r=request();r.identity=Identity{manager:"msstore".into(),id:"9WZDNCRFJ3Q8".into(),source:"msstore".into(),scope:"user".into(),variant:None};
@@ -414,7 +420,7 @@ mod tests{
     }
     #[test]fn exact_observation_cannot_turn_a_matching_unknown_or_partial_row_into_absence(){
         let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
-        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None};
+        let row=|version:Option<&str>|query::Package{id:identity.id.clone(),version:version.map(str::to_owned),source:Some(identity.source.clone()),scope:Some(identity.scope.clone()),variant:None,channel:None,repository:None};
         let inventory=|packages,truncated|QueryResult{manager:identity.manager.clone(),version:None,packages,truncated};
         let missing=inventory(vec![],false);
         for baseline in [inventory(vec![row(None)],false),inventory(vec![row(Some("1"))],true),inventory(vec![row(Some("2\n3"))],false)]{

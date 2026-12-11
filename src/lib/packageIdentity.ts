@@ -20,7 +20,7 @@ export function managerEnabled(value:unknown,id:string):boolean{
   return enabledManagerIds(value).some(item=>item===id);
 }
 export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string;variant?:string};
-export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string;channel?:string};
+export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string;channel?:string;repository?:string};
 export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};
 const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
 export function packageIdentity(value:unknown):PackageIdentity|undefined{
@@ -83,7 +83,7 @@ export function nativeUpdateVersion(result:NativeQueryResult,identity:PackageIde
 export type NativeActionKind="install"|"update"|"uninstall";
 export const nativeArchitectures=["auto","x86","x64","arm64"] as const;
 export type NativeArchitecture=typeof nativeArchitectures[number];
-export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean;installVersion?:string;channel?:string;installLocation?:string};
+export type NativeOptions={architecture?:NativeArchitecture;interactive?:boolean;installVersion?:string;channel?:string;installLocation?:string;rpmRepository?:string};
 export function nativeReviewedVersionValid(identity:PackageIdentity,kind:NativeActionKind,field:"installed"|"target",value:unknown):value is string{
   const args=managerContract(identity.manager).versionArguments;
   const commandArgument=kind==="update"&&field==="target"&&args.includes("updateTarget")||
@@ -100,6 +100,14 @@ export function nativeLocationValid(value:unknown):value is string{
   if(typeof value!=="string"||new TextEncoder().encode(value).length>240||! /^[A-Za-z]:[\\/]/.test(value)||/[\u0000-\u001f\u007f-\u009f<>"|?*]/.test(value)||value.slice(3).includes(":"))return false;
   return value.slice(3).split(/[\\/]/).every(part=>part.length>0&&part!=="."&&part!==".."&&!/[. ]$/.test(part)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(part.split(".")[0].trimEnd()));
 }
+export const rpmRepositoryValid=(value:unknown):value is string=>typeof value==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
+export function rpmRepositoryObservation(result:NativeQueryResult,identity:PackageIdentity,repository:string,updates:boolean):NativeQueryResult{
+  if(result.manager!=="dnf"||identity.manager!=="dnf"||!rpmRepositoryValid(repository))throw Error("Invalid RPM repository observation.");
+  const matched=result.packages.filter(row=>row.id===identity.id);
+  if(!updates&&matched.length&&(matched.length!==1||matched[0].repository!==repository))throw Error("Installed RPM repository is unknown or differs from the selected repository.");
+  const packages=matched.filter(row=>!updates||row.repository===repository);
+  return {...result,packages,truncated:result.truncated||updates&&!packages.length};
+}
 export function validNativeOptions(value:unknown,identity:PackageIdentity):value is NativeOptions{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
@@ -109,7 +117,8 @@ export function validNativeOptions(value:unknown,identity:PackageIdentity):value
     (row.interactive===undefined||typeof row.interactive==="boolean")&&
     (row.installVersion===undefined||(identity.manager==="dnf"?rpmVersionValid(row.installVersion):nativeVersionValid(row.installVersion)))&&
     (row.installLocation===undefined||nativeLocationValid(row.installLocation))&&
-    (row.channel===undefined||snapChannelValid(row.channel));
+    (row.channel===undefined||snapChannelValid(row.channel))&&
+    (row.rpmRepository===undefined||rpmRepositoryValid(row.rpmRepository));
 }
 export function nativeMutationReady(kind:NativeActionKind,installedComplete:boolean,updatesComplete:boolean):boolean{
   return installedComplete&&(kind!=="update"||updatesComplete);

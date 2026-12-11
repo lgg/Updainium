@@ -175,7 +175,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
             else if Instant::now()>=deadline{"deadline"}
             else {""};
         if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}
-        let result=batch.check(directory,&identity,deadline);
+        let result=batch.check(directory,&identity,deadline,sources[index]["nativeOptions"]["rpmRepository"].as_str());
         let row=&mut sources[index];
         let now=external_store::now_ms();
         let (installed,available)=match result {

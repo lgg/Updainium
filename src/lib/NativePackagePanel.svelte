@@ -27,7 +27,7 @@
   {#if !enabled}<p role="status">{t("nativeManagers.disabled")}</p>{/if}
   {#if !lifecycleAllowed(source)}<p class="hint">{t("trackedAuthority.blocked")}</p>{/if}
 
-  {#if nativeOptionSupported(identity,"architecture")||nativeOptionSupported(identity,"interactive")||
+  {#if nativeOptionSupported(identity,"architecture")||nativeOptionSupported(identity,"interactive")||nativeOptionSupported(identity,"rpmRepository")||
     installed===null&&(nativeOptionSupported(identity,"installVersion")||nativeOptionSupported(identity,"installLocation")||nativeOptionSupported(identity,"channel"))}
     <div class="options">
       {#if nativeOptionSupported(identity,"architecture")}
@@ -39,6 +39,10 @@
       {/if}
       {#if nativeOptionSupported(identity,"interactive")}
         <label class="checkbox"><input type="checkbox" checked={source.nativeOptions?.interactive===true} disabled={optionsDisabled} onchange={event=>onOptions({...source.nativeOptions,interactive:event.currentTarget.checked})}/>{t("nativeManagers.interactive")}</label>
+      {/if}
+      {#if nativeOptionSupported(identity,"rpmRepository")}
+        <label>{t("nativeManagers.rpmRepository")}<input type="text" maxlength="128" placeholder="updates" disabled={optionsDisabled} value={source.nativeOptions?.rpmRepository??""} onchange={event=>onOptions({...source.nativeOptions,rpmRepository:event.currentTarget.value.trim()||undefined})}/></label>
+        <p class="hint">{t("nativeManagers.rpmRepositoryHint")}</p>
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"installVersion")}
         <label>{t(nativeInitialVersionRequired(identity)?"nativeManagers.requiredInstallVersion":"nativeManagers.installVersion")}<input type="text" maxlength="256" disabled={optionsDisabled} value={source.nativeOptions?.installVersion??""} onchange={event=>onOptions({...source.nativeOptions,installVersion:event.currentTarget.value.trim()||undefined})}/></label>

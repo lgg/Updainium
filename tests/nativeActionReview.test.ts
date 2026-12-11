@@ -90,3 +90,11 @@ test("RPM removal binds an exact non-core installed EVR",()=>{
  assert.ok(reviewNativeAction(app,{...state,installed:"0:1.2-3"},"uninstall"));
  assert.equal(reviewNativeAction({...app,packageIdentity:{...app.packageIdentity!,id:"kernel-core.x86_64"}},{...state,installed:"0:1.2-3"},"uninstall"),undefined);
 });
+
+test("RPM repository choice is part of the reviewed operation",()=>{
+ const app:TrackedSource={...source,packageIdentity:{manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"},version:"0:2.0-1"};
+ const observed={...state,installed:"0:1.0-1"};
+ const first=reviewNativeAction({...app,nativeOptions:{rpmRepository:"fedora"}},observed,"update");
+ const second=reviewNativeAction({...app,nativeOptions:{rpmRepository:"updates"}},observed,"update");
+ assert.ok(first&&second);assert.notEqual(first.key,second.key);
+});

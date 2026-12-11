@@ -111,7 +111,7 @@ pub(crate) struct NativeCheckBatch {
     inventories: HashMap<(String,bool),Result<QueryResult,String>>,
 }
 impl NativeCheckBatch {
-    fn observe(&mut self,identity:&actions::Identity,updates:bool,deadline:std::time::Instant)->Result<Option<String>,String>{
+    fn observe(&mut self,identity:&actions::Identity,updates:bool,deadline:std::time::Instant,repository:Option<&str>)->Result<Option<String>,String>{
         if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         let contract=adapters::contracts().get(&identity.manager).ok_or("Unknown manager.")?;
         if !contract.queries.iter().any(|q|q==if updates{"updates"}else{"installed"}){return Err("Manager query unsupported.".into());}
@@ -119,6 +119,7 @@ impl NativeCheckBatch {
         let result=self.inventories.entry(key).or_insert_with(||query::query_until(&identity.manager,if updates{ManagerQuery::Updates}else{ManagerQuery::Installed},None,deadline));
         match result {
             Ok(inventory)=>{
+                if let Some(repo)=repository{return actions::observed(&query::rpm_repository_observation(inventory,&identity.id,repo,updates)?,identity);}
                 if contract.exact_query&&actions::needs_exact_observation(inventory,identity)?{
                     if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
                     let exact=query::query_until(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates},None,deadline)?;
@@ -128,12 +129,12 @@ impl NativeCheckBatch {
             Err(error)=>Err(error.clone()),
         }
     }
-    pub(crate) fn check(&mut self,directory:&Path,value:&serde_json::Value,deadline:std::time::Instant)->Result<(Option<String>,Option<String>),String>{
+    pub(crate) fn check(&mut self,directory:&Path,value:&serde_json::Value,deadline:std::time::Instant,repository:Option<&str>)->Result<(Option<String>,Option<String>),String>{
         let identity=serde_json::from_value::<actions::Identity>(value.clone()).map_err(|_|"Invalid package identity.")?;
         if !adapters::valid_identity(&identity){return Err("Invalid package identity.".into());}
         require_enabled(directory,&identity.manager)?;
-        let installed=self.observe(&identity,false,deadline)?;
-        let available=if installed.is_some(){self.observe(&identity,true,deadline)?}else{None};
+        let installed=self.observe(&identity,false,deadline,repository)?;
+        let available=if installed.is_some(){self.observe(&identity,true,deadline,repository)?}else{None};
         require_enabled(directory,&identity.manager)?;
         if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         Ok((installed,available))

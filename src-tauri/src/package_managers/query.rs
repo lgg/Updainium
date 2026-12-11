@@ -39,6 +39,8 @@ pub struct Package {
     pub variant: Option<String>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub channel: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,6 +62,8 @@ pub(super) enum Output {
     BrewUpdates,
     AptInstalled,
     RpmInventory,
+    RpmRepository,
+    RpmOrigin,
     AptSearch,
     Flatpak,
     Macports,
@@ -216,6 +220,58 @@ pub(super) fn verify_chocolatey_candidate(executable:&Path,id:&str,version:&str)
     let output=run(executable,&["search".into(),id.into(),"--exact".into(),"--version".into(),version.into(),"--source".into(),"https://community.chocolatey.org/api/v2/".into(),"--limit-output".into(),"--no-progress".into()],Instant::now()+TIMEOUT,false,None)?;
     exact_chocolatey_candidate(&output,id,version)
 }
+pub(super) fn rpm_repository_valid(repo:&str)->bool{
+    !repo.is_empty()&&repo.len()<=128&&repo.as_bytes()[0].is_ascii_alphanumeric()&&repo.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))
+}
+fn rpm_major(output:&str)->Option<u32>{
+    for line in output.lines().take(8){
+        let line=line.trim();
+        if line.starts_with("dnf5 version ")||line.starts_with("dnf5 version:")||line.starts_with("5."){return Some(5);}
+        if line.starts_with("4.")||line.starts_with("dnf version: 4."){return Some(4);}
+    }
+    None
+}
+fn rpm_repo_format(major:u32,origin:bool)->String{
+    let tag=if origin{"from_repo"}else{"repoid"};
+    format!("%{{name}}.%{{arch}}\t%{{evr}}\t%{{{tag}}}{}",if major==5{"\\n"}else{""})
+}
+fn rpm_repo_rows(output:&str,origin:bool)->Result<Vec<Package>,String>{
+    let mut rows=Vec::new();
+    for line in output.lines().filter(|l|!l.trim().is_empty()){
+        let fields:Vec<_>=line.split('\t').collect();
+        let [id,version,repo]=fields.as_slice()else{return Err("Unexpected DNF repository metadata.".into());};
+        let version=if version.contains(':'){version.to_string()}else{format!("0:{version}")};
+        if super::adapters::rpm_version_target(id,&version,true).is_err(){return Err("Invalid RPM identity or EVR.".into());}
+        let mut row=package(id,Some(&version),Some("rpm"),Some("system")).ok_or("Invalid RPM package row.")?;
+        if rpm_repository_valid(repo){row.repository=Some((*repo).into());}
+        else if !origin||!matches!(*repo,""|"@System"|"@commandline"|"(none)"|"<unknown>"){return Err("Invalid RPM repository metadata.".into());}
+        rows.push(row);
+        if rows.len()>MAX_ROWS{return Err("RPM repository query exceeds the result limit.".into());}
+    }
+    Ok(rows)
+}
+fn merge_rpm_origin(rows:&mut [Package],evidence:&[Package]){
+    let mut by_id=std::collections::HashMap::<&str,Option<&Package>>::new();
+    for row in evidence{by_id.entry(row.id.as_str()).and_modify(|v|*v=None).or_insert(Some(row));}
+    let mut counts=std::collections::HashMap::<String,usize>::new();
+    for row in rows.iter(){*counts.entry(row.id.clone()).or_default()+=1;}
+    for row in rows{
+        if counts.get(&row.id)==Some(&1){
+            if let Some(Some(proof))=by_id.get(row.id.as_str()){if row.version==proof.version{row.repository=proof.repository.clone();}}
+        }
+    }
+}
+pub(super) fn rpm_repository_observation(result:&QueryResult,id:&str,repository:&str,updates:bool)->Result<QueryResult,String>{
+    if result.manager!="dnf"||!rpm_repository_valid(repository){return Err("Invalid RPM repository observation.".into());}
+    let matching:Vec<_>=result.packages.iter().filter(|row|row.id==id).collect();
+    if !updates&&(!matching.is_empty()&&(matching.len()!=1||matching[0].repository.as_deref()!=Some(repository))){
+        return Err("Installed RPM repository is unknown or differs from the selected repository.".into());
+    }
+    let packages=result.packages.iter().filter(|row|row.id==id&&(!updates||row.repository.as_deref()==Some(repository))).cloned().collect();
+    // An empty repository-filtered upgrade result is not proof of no updates.
+    let truncated=result.truncated||updates&&matching.iter().all(|row|row.repository.as_deref()!=Some(repository));
+    Ok(QueryResult{manager:result.manager.clone(),version:result.version.clone(),packages,truncated})
+}
 fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String>{
     let mut repository=None;
     for line in output.lines().filter(|l|!l.trim().is_empty()){
@@ -223,17 +279,21 @@ fn unique_rpm_repository(output:&str,id:&str,version:&str)->Result<String,String
         if fields.len()!=3||fields[0]!=id{return Err("Unexpected RPM candidate identity.".into());}
         let found=if fields[1].contains(':'){fields[1].to_owned()}else{format!("0:{}",fields[1])};
         let repo=fields[2];
-        if found!=version||repo.is_empty()||!repo.as_bytes()[0].is_ascii_alphanumeric()||!repo.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||repo.len()>128{return Err("Invalid RPM version or repository metadata.".into());}
+        if found!=version||!rpm_repository_valid(repo){return Err("Invalid RPM version or repository metadata.".into());}
         if repository.replace(repo.to_owned()).is_some(){return Err("RPM candidate repository is ambiguous.".into());}
     }
     repository.ok_or("Exact RPM candidate not found in an enabled cached repository.".into())
 }
-pub(super) fn verify_rpm_candidate(executable:&Path,id:&str,version:&str,update:bool)->Result<String,String>{
-    let format=if executable.file_name().and_then(|n|n.to_str())==Some("dnf5"){"%{name}.%{arch}\t%{evr}\t%{repoid}\n"}else{"%{name}.%{arch}\t%{evr}\t%{repoid}"};
-    // An exact NEVRA and source are required; do not resolve a generic provide.
+pub(super) fn verify_rpm_candidate(executable:&Path,id:&str,version:&str,update:bool,selected:Option<&str>)->Result<(String,u32),String>{
+    let major=rpm_major(&run(executable,&["--version".into()],Instant::now()+TIMEOUT,false,None)?).ok_or("Unsupported DNF version.")?;
     let spec=super::adapters::rpm_version_target(id,version,true)?;
-    let output=run(executable,&["--cacheonly".into(),"repoquery".into(),if update{"--upgrades".into()}else{"--available".into()},"--queryformat".into(),format.into(),spec],Instant::now()+TIMEOUT,false,None)?;
-    unique_rpm_repository(&output,id,version)
+    let mut args=vec!["--cacheonly".into(),"--quiet".into()];
+    if let Some(repo)=selected{if !rpm_repository_valid(repo){return Err("Invalid RPM repository.".into());}args.push(format!("--repo={repo}"));}
+    args.extend(["repoquery".into(),if update{"--upgrades".into()}else{"--available".into()},"--queryformat".into(),rpm_repo_format(major,false),spec]);
+    let output=run(executable,&args,Instant::now()+TIMEOUT,false,None)?;
+    let repository=unique_rpm_repository(&output,id,version)?;
+    if selected.is_some_and(|repo|repo!=repository){return Err("Selected RPM repository did not confirm the reviewed candidate.".into());}
+    Ok((repository,major))
 }
 fn exact_rpm_installed(output:&str,id:&str,version:&str)->Result<(),String>{
     let mut rows=output.lines().filter(|l|!l.trim().is_empty());
@@ -261,7 +321,7 @@ fn verify_rpm_protections(name:&str)->Result<(),String>{
         }
     }
     for dir in ["/etc/dnf/libdnf5.conf.d","/usr/share/dnf5/libdnf.conf.d","/etc/dnf/dnf.conf.d"]{
-        match std::fs::read_dir(dir){Ok(entries)=>{for entry in entries.take(257){let entry=entry.map_err(|_|"Could not inspect RPM protection overrides.")?;if entry.path().extension().and_then(|v|v.to_str())==Some("conf"){if let Some(data)=read(&entry.path())?{if data.lines().any(|line|{let v=line.trim_start();!v.starts_with('#')&&!v.starts_with(';')&&v.split_once('=').is_some_and(|(key,_)|matches!(key.trim(),"protected_packages"|"protect_running_kernel"|"installonlypkgs"))}){return Err("Custom RPM protection overrides require native removal.".into());}}}}},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Could not inspect RPM protection overrides.".into())}
+        match std::fs::read_dir(dir){Ok(entries)=>{for (index,entry) in entries.enumerate(){if index>=256{return Err("Too many RPM protection override files.".into());}let entry=entry.map_err(|_|"Could not inspect RPM protection overrides.")?;if entry.path().extension().and_then(|v|v.to_str())==Some("conf"){if let Some(data)=read(&entry.path())?{if data.lines().any(|line|{let v=line.trim_start();!v.starts_with('#')&&!v.starts_with(';')&&v.split_once('=').is_some_and(|(key,_)|matches!(key.trim(),"protected_packages"|"protect_running_kernel"|"installonlypkgs"))}){return Err("Custom RPM protection overrides require native removal.".into());}}}}},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Could not inspect RPM protection overrides.".into())}
     }
     for dir in ["/etc/dnf/protected.d","/etc/yum/protected.d"]{
         let entries=match std::fs::read_dir(dir){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>return Err("Could not inspect protected RPM package lists.".into())};
@@ -404,7 +464,7 @@ pub(super) fn package(id: &str, version: Option<&str>, source: Option<&str>, sco
     let id=id.trim();
     if id.is_empty() || id.len()>256 || id.starts_with('-') || !id.bytes().all(|b|b.is_ascii_alphanumeric() || b"._+@:/-".contains(&b)) { return None; }
     let field=|value:Option<&str>|value.map(str::trim).filter(|v|!v.is_empty() && v.len()<=256 && !v.chars().any(char::is_control)).map(str::to_owned);
-    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None})
+    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None,repository:None})
 }
 
 pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
@@ -485,7 +545,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                     _=>None,
                 }
             },
-            Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates|Output::BrewResolve|Output::AptResolve=>None,
+            Output::RpmRepository|Output::RpmOrigin|Output::Version|Output::Winget|Output::WingetUpdates|Output::Scoop|Output::ScoopBaseline|Output::ScoopUpdates|Output::ScoopSearch|Output::BrewInventory|Output::BrewUpdates|Output::BrewResolve|Output::AptResolve=>None,
         };
         if let Some(row)=row { result.push(row); if result.len()>MAX_ROWS {break;} }
     }
@@ -522,18 +582,26 @@ fn query_with_runner(manager:&str,primary:&Path,request:ManagerQuery,mut runner:
     let major=if manager=="chocolatey" && matches!(&request,ManagerQuery::Installed) {
         let output=runner(name,&["--version".into()],false)?;
         output.trim().split('.').next().and_then(|v|v.parse::<u32>().ok())
+    }else if manager=="dnf"&&!matches!(&request,ManagerQuery::Version){
+        let output=runner(name,&["--version".into()],false)?;
+        Some(rpm_major(&output).ok_or("Unsupported DNF version.")?)
     }else{None};
     let plans=adapters::plans(manager,primary,&request,major)?;
     let flatpak_arch=if manager=="flatpak"&&matches!(&request,ManagerQuery::Search{..}){Some(runner(name,&["--default-arch".into()],false)?.trim().to_owned())}else{None};
     let mut packages=Vec::new(); let mut version=None; let mut truncated=false;let mut scoop_baseline=Vec::new();let mut aur_baseline=Vec::new();
     for plan in plans {
         let empty_ok=matches!(manager,"pacman"|"aur")&&matches!(&request,ManagerQuery::Installed|ManagerQuery::Updates);
-        let output=runner(plan.executable,&plan.args,empty_ok)?;
+        // Optional origin evidence must never hide the independently observed RPM database.
+        let output=match runner(plan.executable,&plan.args,empty_ok){
+            Ok(output)=>output,Err(_) if matches!(plan.output,Output::RpmOrigin)=>continue,Err(error)=>return Err(error),
+        };
         if matches!(plan.output,Output::Version) {
             version=output.lines().map(str::trim).find(|line|!line.is_empty()).map(|line|line.chars().take(256).collect());
             if version.is_none() {return Err("Package manager returned no version.".into());}
         } else {
             let mut rows=match plan.output {
+                Output::RpmOrigin=>{if let Ok(rows)=rpm_repo_rows(&output,true){merge_rpm_origin(&mut packages,&rows);}continue;},
+                Output::RpmRepository=>rpm_repo_rows(&output,false)?,
                 Output::Winget|Output::WingetUpdates=>{let (rows,partial)=parse_winget(&output,&plan)?;truncated|=partial;rows},
                 Output::Scoop=>{let (rows,partial)=parse_scoop(&output)?;truncated|=partial;rows},
                 Output::ScoopBaseline=>{let (rows,partial)=parse_scoop(&output)?;scoop_baseline=rows;truncated|=partial;continue;},
@@ -730,4 +798,24 @@ fn expired_or_cancelled_batch_query_never_discovers_or_launches_a_manager(){
     assert!(query_until("not-a-manager",ManagerQuery::Installed,None,now).err().unwrap().contains("deadline"));
     let flag=AtomicBool::new(true);
     assert!(query_until("not-a-manager",ManagerQuery::Installed,Some(&flag),now+std::time::Duration::from_secs(10)).err().unwrap().contains("cancelled"));
+}
+
+#[cfg(test)]
+#[test]
+fn rpm_origin_is_independent_and_repository_selection_filters_only_offers(){
+    let plan=Plan{executable:"rpm",args:vec![],output:Output::RpmInventory,source:Some("rpm"),scope:Some("system")};
+    let mut rows=parse("foo.x86_64\t0:1-1\nbar.x86_64\t0:1-1",&plan);
+    let origin=rpm_repo_rows("foo.x86_64\t1-1\tupdates\nbar.x86_64\t2-1\tupdates",true).unwrap();
+    merge_rpm_origin(&mut rows,&origin);
+    assert_eq!(rows[0].repository.as_deref(),Some("updates"));assert!(rows[1].repository.is_none());
+    let result=QueryResult{manager:"dnf".into(),version:None,packages:rows,truncated:false};
+    assert!(rpm_repository_observation(&result,"foo.x86_64","other",false).is_err());
+    assert!(rpm_repository_observation(&result,"bar.x86_64","updates",false).is_err());
+    assert!(rpm_repository_observation(&result,"foo.x86_64","updates",false).is_ok());
+    let updates=QueryResult{manager:"dnf".into(),version:None,packages:rpm_repo_rows("foo.x86_64\t2-1\tupdates\nfoo.x86_64\t3-1\tother",false).unwrap(),truncated:false};
+    let exact=rpm_repository_observation(&updates,"foo.x86_64","updates",true).unwrap();
+    assert_eq!(exact.packages.len(),1);assert_eq!(exact.packages[0].version.as_deref(),Some("0:2-1"));
+    assert!(rpm_repository_observation(&updates,"foo.x86_64","unknown",true).unwrap().truncated);
+    assert!(rpm_repo_rows("foo.x86_64\t1-1\t*",false).is_err());
+    assert_eq!(rpm_major("dnf5 version 5.2.0"),Some(5));assert_eq!(rpm_major("4.21.1"),Some(4));
 }

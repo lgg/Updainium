@@ -455,7 +455,8 @@
         ]
       },
       "options": [
-        "installVersion"
+        "installVersion",
+        "rpmRepository"
       ],
       "queries": [
         "version",

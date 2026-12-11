@@ -1178,7 +1178,9 @@
     "recoveryAcknowledged": "Recovery acknowledged. Refresh the package inventory before another operation.",
     "requiredInstallVersion": "Exact version for initial installation (required)",
     "chocolateyInstallReview": "Install this exact version from the Chocolatey community repository. The local package ID does not assert the original repository of an existing installation.",
-    "rpmInstallReview": "The exact RPM version and architecture must be present in one unambiguous enabled repository. The native manager still controls dependencies."
+    "rpmInstallReview": "The exact RPM version and architecture must be present in one unambiguous enabled repository. The native manager still controls dependencies.",
+    "rpmRepository": "RPM repository (optional local binding)",
+    "rpmRepositoryHint": "A selected repository is checked against the installed package and exact update candidate. Unknown or different ownership blocks operations. Clear the binding only after review."
   },
   "gistSync": {
     "title": "Automatic Gist backup",

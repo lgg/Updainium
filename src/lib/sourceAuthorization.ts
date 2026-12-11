@@ -10,7 +10,7 @@ export function executionBinding(source:TrackedSource):string{
     source.url,source.privateProvider,source.appIdentifier,source.installerDirectory,source.trackingOnly===true,source.updateAuthority,
     source.portableDirectory,source.portableExecutable,source.launchArguments,source.launchEnvironment,
     p?[p.manager,p.id,p.source,p.scope,p.variant]:null,
-    o?[o.architecture,o.interactive,o.installVersion,o.channel,o.installLocation]:null,
+    o?[o.architecture,o.interactive,o.installVersion,o.channel,o.installLocation,o.rpmRepository]:null,
     source.assetExtension,source.assetArchitecture,source.assetPattern,source.assetPatternMode,
     source.updateChannel,source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource
   ]);

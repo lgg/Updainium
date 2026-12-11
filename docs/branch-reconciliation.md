@@ -18,7 +18,7 @@ At the start of this audit the repository had exactly three branches: `master`, 
 
 ## Remaining differences to resolve before retiring the reference branch
 
-- Persistent repository-specific RPM ownership is not asserted by the generic RPM database identity. Initial installation and upgrades select a unique exact repository; a separate persistent repository identity would need an independently proven DNF origin and a catalog migration. Do not invent it for existing rows.
+- RPM repository-specific operations are restored through a separate explicit device-local repository binding on the stable RPM identity, with exact search selection, independent installed origin evidence, scoped update selection and post-operation verification. Old unbound records remain valid; no duplicate repository aliases for a single RPM slot.
 - Runtime executable extension adapters are intentionally not restored: the current trust boundary accepts compiled reviewed native planners only. This is a design difference, not equivalent functionality.
 - Complete the remaining feature/verification audit, compile and run the actual test suites, then check whether the old branch contains anything else that must be retained. Do not delete the old reference or claim its history has merged until this is done.
 

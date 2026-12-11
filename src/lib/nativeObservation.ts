@@ -1,4 +1,4 @@
-import {installedPackageVersion,nativeExactQuery,identityFromRow,packageIdentityKey,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
+import {rpmRepositoryObservation,installedPackageVersion,nativeExactQuery,identityFromRow,packageIdentityKey,type PackageIdentity,type NativeQueryResult} from "./packageIdentity.ts";
 
 import {nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 
@@ -8,6 +8,7 @@ export type NativeObservationDependencies={
   exact:(identity:PackageIdentity,updates:boolean)=>Promise<NativeQueryResult>;
   active:()=>boolean;
   enabled:()=>boolean;
+  rpmRepository?:string;
 };
 
 export async function observeNativePackage(identity:PackageIdentity,kind:"installed"|"updates",deps:NativeObservationDependencies):Promise<NativeObservation|undefined>{
@@ -16,6 +17,7 @@ export async function observeNativePackage(identity:PackageIdentity,kind:"instal
   try{
     let result=await deps.query(identity.manager,kind);
     if(!active())return;
+    if(deps.rpmRepository!==undefined)result=rpmRepositoryObservation(result,identity,deps.rpmRepository,kind==="updates");
     let version=installedPackageVersion(result,identity);
     const known=()=>version===null||nativeDisplayVersion(version);
     if((!known()||result.truncated)&&nativeExactQuery(identity.manager)){

@@ -983,7 +983,7 @@ const downloadStatusLabel = $derived(
     showSnackbar(t("nativeManagers.migrationDone"));
   }
 
-  async function importNativePackages(items:PackageIdentity[]):Promise<void>{
+  async function importNativePackages(items:PackageIdentity[],options?:NativeOptions):Promise<void>{
     if(!ready||adding||anyOperationInFlight()||!isSettingsFileValid())throw new Error(t("external.invalidCatalog"));
     const existing=new Set(sources.flatMap(source=>source.packageIdentity?[packageIdentityKey(source.packageIdentity)]:[]));
     const additions:TrackedSource[]=[];
@@ -997,7 +997,8 @@ const downloadStatusLabel = $derived(
       if(existing.has(key))continue;
       existing.add(key);
       possible.push(...packageDuplicateMatches([...sources,...additions],identity).map(match=>match.repo+" ("+t("nativeManagers.duplicate."+match.kind)+")"));
-      additions.push({id:crypto.randomUUID(),repo:identity.manager+"/"+identity.id,url,packageIdentity:identity,version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",addedAt:new Date().toISOString()});
+      if(options&&(!validNativeOptions(options,identity)||items.length!==1))throw Error(t("nativeManagers.invalidOptions"));
+      additions.push({id:crypto.randomUUID(),repo:identity.manager+"/"+identity.id,url,packageIdentity:identity,...(options?{nativeOptions:options}:{}),version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",addedAt:new Date().toISOString()});
     }
     if(!additions.length)return;
     if(sources.length+additions.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
@@ -1029,11 +1030,11 @@ const downloadStatusLabel = $derived(
       return result;
     });
   }
-  function observeNative(identity:PackageIdentity,kind:"installed"|"updates",active:()=>boolean){
+  function observeNative(identity:PackageIdentity,kind:"installed"|"updates",active:()=>boolean,rpmRepository?:string){
     return observeNativePackage(identity,kind,{
       query:queryNative,
       exact:({manager,id,scope},updates)=>invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind:"exact",id,scope,updates}}),
-      active,
+      active,rpmRepository,
       enabled:()=>managerEnabled(getSettings().plugins.nativeManagers,identity.manager),
     });
   }
@@ -1089,7 +1090,8 @@ const downloadStatusLabel = $derived(
       (kind==="install"&&options?.channel?"\n"+t("nativeManagers.channel")+": "+options.channel:"")+
       (identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):"")+
       (identity.manager==="chocolatey"&&kind==="install"?"\n"+t("nativeManagers.chocolateyInstallReview"):"")+
-      (identity.manager==="dnf"&&kind==="install"?"\n"+t("nativeManagers.rpmInstallReview"):"");
+      (identity.manager==="dnf"&&kind==="install"?"\n"+t("nativeManagers.rpmInstallReview"):"")+
+      (options?.rpmRepository?"\n"+t("nativeManagers.rpmRepository")+": "+options.rpmRepository:"");
   }
   type NativeActionOutcome="completed"|"cancelled"|"blocked"|"failed"|"reconciliation-required";
   async function performNativeAction(source:TrackedSource,kind:NativeActionKind,reviewed?:NativeActionReview):Promise<NativeActionOutcome>{
@@ -1148,7 +1150,7 @@ const downloadStatusLabel = $derived(
         sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:installed===null&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:""}:item);
         return;
       }
-      const observation=await observeNative(identity,"updates",isCurrent);
+      const observation=await observeNative(identity,"updates",isCurrent,source.nativeOptions?.rpmRepository);
       if(!observation){
         if(isCurrent())sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false}:item);
         return;
@@ -2450,7 +2452,7 @@ const downloadStatusLabel = $derived(
       nativeInstalledComplete[source.id]=false;
       if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
       try{
-        const observation=await observeNative(source.packageIdentity,"installed",isCurrent);
+        const observation=await observeNative(source.packageIdentity,"installed",isCurrent,source.nativeOptions?.rpmRepository);
         if(!observation)return;
         const {version,complete}=observation;
         installedVersions[source.id]=version;

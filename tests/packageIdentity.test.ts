@@ -135,3 +135,10 @@ test("RPM mutations protect core package names and require exact epoch versions"
  assert.equal(validNativeOptions({installVersion:"1.2"},id),false);
  assert.equal(validNativeOptions({installVersion:"1:--bad"},id),false);
 });
+
+test("RPM repository preference is exact and device-specific",()=>{
+ const id=packageIdentity({manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"})!;
+ assert.equal(validNativeOptions({rpmRepository:"updates"},id),true);
+ for(const value of ["*","--repo","a,b","https://example.com","@System",""])assert.equal(validNativeOptions({rpmRepository:value},id),false);
+ assert.equal(validNativeOptions({rpmRepository:"updates"},{manager:"apt",id:"curl:amd64",source:"apt",scope:"system"}),false);
+});
