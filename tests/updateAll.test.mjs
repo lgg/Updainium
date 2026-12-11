@@ -127,3 +127,22 @@ test("a failing eligibility observer skips only that item and keeps completed re
  const result=await manager.run([source,{...source,id:"next"}],{installedVersions:{app:"1",next:"1"}});
  assert.equal(result.completed,1);assert.equal(result.skipped,1);assert.equal(result.results.length,2);
 });
+
+test("skip requested by the final eligibility observer prevents any transfer",async()=>{
+ let manager;let requested=false;
+ manager=createUpdateAllManager({confirmMajor:()=>true,stillEligible:()=>{
+   if(!requested){requested=true;assert.equal(manager.skipPending("app"),true);}
+   return true;
+ },invoke:async()=>assert.fail("skipped application downloaded"),openPath:async()=>assert.fail("skipped application installed")});
+ const result=await manager.run([source],options);
+ assert.equal(result.skipped,1);assert.equal(result.completed,0);assert.equal(result.failed,0);
+});
+test("terminal progress cannot retain a pause when all pending items have been skipped",async()=>{
+ let manager;let last,requested=false;
+ manager=createUpdateAllManager({confirmMajor:()=>true,onProgress:p=>{
+   last=p;
+   if(p.currentId===null&&!requested&&p.statuses?.app==="pending"){requested=true;assert.equal(manager.pause(),true);assert.equal(manager.skipPending("app"),true);}
+ },invoke:async()=>assert.fail("skipped application downloaded"),openPath:async()=>assert.fail("skipped application installed")});
+ const result=await manager.run([source],options);
+ assert.equal(result.skipped,1);assert.equal(last.paused,false);assert.equal(last.statuses.app,"skipped");
+});
