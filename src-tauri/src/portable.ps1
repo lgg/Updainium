@@ -718,6 +718,18 @@ function Reclaim-Read([string]$path,[long]$limit) {
     if(!$item -or $item.PSIsContainer -or $item.Length -gt $limit){Fail 'Invalid recovery journal or catalog.'}
     return Get-Content -LiteralPath $path -Raw -Encoding UTF8
 }
+function Reclaim-ReadPlan([string]$path) {
+    $item=Check-Item $path
+    if(!$item -or $item.PSIsContainer -or $item.Length -gt 32MB){Fail 'Invalid recovery journal or catalog.'}
+    # Unlike settings.json, this journal is written as strict UTF-8 without
+    # a BOM. Preserve its exact text and reject invalid encoding.
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        if($stream.Length -gt 32MB){Fail 'Invalid recovery journal or catalog.'}
+        $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false)
+        try{return $reader.ReadToEnd()}finally{$reader.Dispose()}
+    }finally{$stream.Dispose()}
+}
 function Reclaim-Manifest([string]$target,[string]$destKey) {
     $key=$destKey
     return Read-Manifest $target
@@ -837,7 +849,7 @@ function Reclaim-Managed([string]$root,[string]$backup){
             # The receipt binds the exact persisted JSON, not a reserialization.
             # Windows PowerShell can wrap a JSON array in another array when its
             # output is captured directly in @(...), including a one-tree plan.
-            $raw=Reclaim-Read $pending 32MB
+            $raw=Reclaim-ReadPlan $pending
         }else{
             if(!(Check-Item $root)){Fail 'Original relocation copy is missing.'}
             $planned=@(Move-Plan $root $backup $dest $destKey)
