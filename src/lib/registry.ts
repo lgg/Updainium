@@ -2,7 +2,7 @@ import { BaseDirectory } from "@tauri-apps/api/path";
 import { getVersion } from "@tauri-apps/api/app";
 import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { registerCommand, type Command } from "./commands";
-import { pluginRelativePath, compatiblePluginManifest, activateContributions } from "./pluginContract.ts";
+import { pluginRelativePath, compatiblePluginManifest, activateContributions,pluginDirectoryEntries } from "./pluginContract.ts";
 export { satisfiesEngine } from "./pluginContract.ts";
 import { isMac, registerKeybinding } from "./keymap";
 import type { Provider } from "./providers/types";
@@ -329,20 +329,20 @@ async function findPluginsInLocation(
           id: manifest.id,
           load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(dir,manifest,options,disposers)),
         });
-        return results;
-      }
+      } else throw Error("Incompatible or invalid root plugin manifest");
     } catch (error) { console.error("Plugin operation failed", error); }
+    return results;
   }
 
   const entries = options?.baseDir
     ? await readDir(dir, { baseDir: options.baseDir })
     : await readDir(dir);
 
-  for (const entry of entries) {
+  for (const entry of pluginDirectoryEntries(entries)) {
     const subManifestPath = `${dir}/${entry.name}/updainium.json`;
-    const hasSubManifest = options?.baseDir
+    const hasSubManifest = entry.isDirectory && (options?.baseDir
       ? await exists(subManifestPath, { baseDir: options.baseDir })
-      : await exists(subManifestPath);
+      : await exists(subManifestPath));
 
     if (hasSubManifest) {
       try {
@@ -358,6 +358,7 @@ async function findPluginsInLocation(
           continue;
         }
       } catch (error) { console.error("Plugin operation failed", error); }
+      continue;
     }
 
     if (entry.isFile && entry.name.endsWith(".js")) {
@@ -405,10 +406,18 @@ export async function listInstalledPlugins(): Promise<string[]> {
   return pluginIds.sort((left, right) => left.localeCompare(right));
 }
 
-export async function loadUserPlugins(): Promise<void> {
+let loadingPlugins:Promise<void>|undefined;
+export function loadUserPlugins():Promise<void>{
+  if(loadingPlugins)return loadingPlugins;
+  loadingPlugins=reloadUserPlugins().finally(()=>{loadingPlugins=undefined;});
+  return loadingPlugins;
+}
+async function reloadUserPlugins(): Promise<void> {
   const appVersion = await getVersion();
-  for (const disposeCommands of loadedPlugins.values()) {
-    for (const dispose of [...disposeCommands].reverse()) dispose();
+  for (const disposeCommands of [...loadedPlugins.values()].reverse()) {
+    for (const dispose of [...disposeCommands].reverse()){
+      try{dispose();}catch(error){console.error("Plugin disposal failed",error);}
+    }
   }
   loadedPlugins.clear();
   resetProviders();

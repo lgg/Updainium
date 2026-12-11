@@ -38,7 +38,9 @@ test("keybinding disposal restores previous values and never removes local defau
     try{assert.equal(getActiveKeymap()["source.check"],"ctrl+shift+u");}
     finally{local();}
     assert.equal(getActiveKeymap()["source.check"],"ctrl+shift+u");
-    assert.equal(normalizeCombo("ctrl+unknown+k"),"");
+    for(const invalid of ["ctrl+unknown+k","ctrl++k","+k","ctrl+k+","ctrl+ctrl+k","ctrl+shift","ctrl+k\n","x".repeat(129)])assert.equal(normalizeCombo(invalid),"",invalid);
+    assert.equal(normalizeCombo("ctrl+shift+k"),"ctrl+shift+k");
+    assert.throws(()=>registerKeybinding("audit.test\n","ctrl+c"));
     assert.deepEqual(normalizeKeymap(JSON.parse('{"__proto__":"ctrl+x","constructor":"ctrl+c"}')),{});
     assert.throws(()=>registerKeybinding("constructor","ctrl+c"));
   }finally{a();b();a2();}

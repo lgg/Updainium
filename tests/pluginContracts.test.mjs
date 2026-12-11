@@ -52,3 +52,13 @@ test("failed activation rolls back every registration despite failing cleanup",a
     assert.equal(listCommands().find(c=>c.id==="audit-rollback").title,"Base");
   }finally{base();}
 });
+
+import {pluginDirectoryEntries} from "../src/lib/pluginContract.ts";
+test("plugin discovery excludes symbolic links, malformed paths and non-plugin files",()=>{
+ const file=name=>({name,isDirectory:false,isFile:true,isSymlink:false});
+ const dir=name=>({name,isDirectory:true,isFile:false,isSymlink:false});
+ assert.deepEqual(pluginDirectoryEntries([file("z.js"),dir("b"),file("a.js"),file("note.txt"),file("../bad.js"),{...file("alias.js"),isSymlink:true},dir("CON")]).map(row=>row.name),["a.js","b","z.js"]);
+ assert.throws(()=>pluginDirectoryEntries(Array(1025).fill(file("a.js"))));
+ assert.equal(compatiblePluginManifest({id:"test\n"},"2.0.1"),false);
+ assert.equal(satisfiesEngine("2.0.1\n","*"),false);
+});

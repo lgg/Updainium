@@ -16,13 +16,12 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function normalizeCombo(input: string): string {
-  const parts = input
-    .toLowerCase()
-    .split("+")
-    .map((part) => part.trim())
-    .filter(Boolean);
+  if(typeof input!=="string"||input.length>128||/[\x00-\x1f\x7f-\x9f]/.test(input))return "";
+  const parts = input.toLowerCase().split("+").map(part=>part.trim());
+  if(parts.length>5||parts.some(part=>!part))return "";
   const key = parts.pop() ?? "";
-  if (!key||parts.some(part=>!["meta","cmd","command","mod","ctrl","alt","shift"].includes(part))) return "";
+  const modifierNames=["meta","cmd","command","mod","ctrl","alt","shift"];
+  if (!key||modifierNames.includes(key)||parts.some(part=>!modifierNames.includes(part))||new Set(parts).size!==parts.length) return "";
   const modifiers = new Set(parts);
   if (modifiers.has("cmd") || modifiers.has("command")) modifiers.add("meta");
   if (modifiers.has("mod")) {
@@ -32,12 +31,12 @@ export function normalizeCombo(input: string): string {
   const ordered = ["meta", "ctrl", "alt", "shift"].filter((modifier) =>
     modifiers.has(modifier),
   );
-  ordered.push(key === " " ? "space" : key);
+  ordered.push(key);
   return ordered.join("+");
 }
 
 function validKeymapCommand(value:string):boolean{
-  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)&&!["constructor","prototype","__proto__"].includes(value);
+  return typeof value==="string"&&value.trim()===value&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)&&!["constructor","prototype","__proto__"].includes(value);
 }
 
 export function normalizeKeymap(input: unknown): Keymap {

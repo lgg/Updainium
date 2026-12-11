@@ -10,7 +10,7 @@ export function pluginRelativePath(value:unknown):string{
 
 type EngineVersion={core:bigint[];specified:number;pre:string[]};
 function engineVersion(raw:string,partial:boolean):EngineVersion|undefined{
-  if(raw.length>256)return;
+  if(raw.length>256||raw.trim()!==raw||/[\x00-\x1f\x7f-\x9f]/.test(raw))return;
   const m=raw.match(/^v?((?:0|[1-9]\d{0,31})(?:\.(?:0|[1-9]\d{0,31})){0,2})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
   if(!m)return;
   const core=m[1].split(".").map(BigInt),specified=core.length,pre=m[2]?.split(".")??[];
@@ -60,7 +60,7 @@ export function satisfiesEngine(appVersion:string,requirement:unknown):boolean{
 export function compatiblePluginManifest(value:unknown,appVersion:string):boolean{
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
-  if(typeof row.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(row.id)||["constructor","prototype","__proto__"].includes(row.id))return false;
+  if(typeof row.id!=="string"||row.id.trim()!==row.id||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(row.id)||["constructor","prototype","__proto__"].includes(row.id))return false;
   if(row.main!==undefined){try{pluginRelativePath(row.main);}catch{return false;}}
   if(row.contributes!==undefined){
     if(!row.contributes||typeof row.contributes!=="object"||Array.isArray(row.contributes))return false;
@@ -87,4 +87,13 @@ export async function activateContributions(activate:(disposers:(()=>void)[])=>P
     if(failures.length>1)throw new AggregateError(failures,"Plugin activation and rollback failed");
     throw error;
   }
+}
+
+export type PluginDirectoryEntry={name:string;isDirectory:boolean;isFile:boolean;isSymlink:boolean};
+export function pluginDirectoryEntries(entries:readonly PluginDirectoryEntry[]):PluginDirectoryEntry[]{
+  if(entries.length>1024)throw Error("Plugin directory exceeds the entry limit");
+  return entries.filter(entry=>{
+    if(entry.isSymlink||entry.isDirectory===entry.isFile||typeof entry.name!=="string"||entry.name.includes("/"))return false;
+    try{pluginRelativePath(entry.isDirectory?entry.name+"/index.js":entry.name);return entry.isDirectory||entry.name.endsWith(".js");}catch{return false;}
+  }).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
 }
