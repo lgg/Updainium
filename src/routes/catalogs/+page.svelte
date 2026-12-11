@@ -8,10 +8,11 @@
   import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
   import {sourceKey} from "#lib/sourceIdentity";
   import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription} from "#lib/sharedCatalog";
-  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription} from "#lib/sharedCatalogStore";
+  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
+  let preview=$state<CatalogPreview|null>(null);
   let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
   let group=$state(""),query=$state(""),allPlatforms=$state(false),pageNumber=$state(1),selected=$state<Set<string>>(new Set());
   let exportName=$state("My applications"),exportScope=$state("all"),exportText=$state(""),interval=$state(24);
@@ -21,13 +22,13 @@
   const rows=$derived(manifest?variantsFor(manifest,group).filter(({app,variant})=>(allPlatforms||variant.platform===os||variant.platform==="any")&&(!query.trim()||[app.name,app.description,...app.tags,variant.provider,variant.url??"",variant.packageIdentity?.id??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))):[]);
   const currentSubscription=$derived(previewLocation?subscriptions.find(s=>locationKey(s.location)===locationKey(previewLocation!)):undefined);
   $effect(()=>{group;query;allPlatforms;pageNumber=1;selected=new Set();});
-  $effect(()=>{const incoming=page.url.searchParams.get("url");const intent=page.url.searchParams.get("intent");if(incoming&&(intent==="catalog"||intent==="subscribe-catalog")){try{url=catalogLocation({kind:"public",url:incoming}).kind==="public"?incoming:"";mode="public";message="Review the linked catalog URL, then choose Preview. No automatic import or subscription.";}catch{error="Invalid catalog link.";}}});
+  $effect(()=>{const incoming=page.url.searchParams.get("url");const intent=page.url.searchParams.get("intent");if(incoming&&(intent==="catalog"||intent==="subscribe-catalog")){try{resetPreview();url=catalogLocation({kind:"public",url:incoming}).kind==="public"?incoming:"";mode="public";message="Review the linked catalog URL, then choose Preview. No automatic import or subscription.";}catch{error="Invalid catalog link.";}}});
   onMount(()=>{
     void (async()=>{try{await loadSettings();if(!isSettingsFileValid())throw Error("Repair the local catalog before using subscriptions.");const device=await invoke<{os:string;arch:string}>("get_platform");if(!disposed){os=device.os;arch=device.arch;ready=true;}}catch(e){if(!disposed)error=String(e);}})();
     return()=>{disposed=true;if(requestId)void cancelCatalog(requestId).catch(()=>{});};
   });
   beforeNavigate(event=>{if(writing)event.cancel();});
-  function resetPreview(){manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
+  function resetPreview(){preview=null;manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
   function location():Location{return mode==="public"?catalogLocation({kind:"public",url:url.trim()}):catalogLocation({kind:"github",repo:repo.trim(),ref:reference.trim(),path:path.trim()});}
   function githubBlob(){
     try{const u=new URL(url.trim());const parts=u.pathname.split("/").filter(Boolean);if(u.origin!=="https://github.com"||u.search||u.hash||parts.length<5||parts[2]!=="blob")throw Error("Use a GitHub file URL, or enter repository, ref and path explicitly.");
@@ -41,9 +42,9 @@
       const loc=target??location();
       previewLocation=loc;
       const result=subscription?await refreshSubscription(subscription,id,()=>!disposed&&requestId===id):await fetchCatalog(loc,id);
-      if(!disposed&&requestId===id){manifest=result;message="Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
+      if(!disposed&&requestId===id){preview=result;manifest=result.catalog;message=result.stale?(result.warning??"Cached catalog contents."):"Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
     }catch(e){
-      if(!disposed&&requestId===id){error=String(e);if(subscription?.location.kind==="public"&&subscription.catalog){manifest=subscription.catalog;message="Showing last-known-good public contents.";}}
+      if(!disposed&&requestId===id){error=String(e);if(subscription?.location.kind==="public"&&subscription.catalog){manifest=subscription.catalog;preview={catalog:subscription.catalog,stale:true};message="Showing last-known-good public contents.";}}
     }finally{if(!disposed&&requestId===id){requestId=null;busy=false;}}
   }
   async function cancel(){const id=requestId;if(!id)return;requestId=null;busy=false;resetPreview();error="Refresh cancelled.";try{await cancelCatalog(id);}catch(e){error=String(e);}}
@@ -55,7 +56,7 @@
   }
   function openCached(row:Subscription){
     if(busy||writing)return;resetPreview();error="";previewLocation=row.location;interval=row.intervalHours;
-    if(row.location.kind==="public"&&row.catalog){manifest=row.catalog;message="Cached public contents. Refresh to check the publisher.";}
+    if(row.location.kind==="public"&&row.catalog){manifest=row.catalog;preview={catalog:row.catalog,stale:true};message="Cached public contents. Refresh to check the publisher.";}
     else void load(row.location,row);
   }
   async function discover(){
@@ -77,6 +78,7 @@
   }
   async function add(){
     if(!manifest||!selected.size||busy||writing)return;
+    if(previewLocation?.kind==="github"&&(!preview||preview.stale)){error="Refresh the private catalog before adding entries.";return;}
     const reviewed=manifest,keys=new Set(selected),location=previewLocation,available=[...enabled];
     writing=true;error="";
     try{
@@ -94,8 +96,8 @@
     }catch(e){error=String(e);}finally{writing=false;}
   }
   async function subscribe(){
-    if(!manifest||!previewLocation||busy||writing)return;writing=true;error="";
-    try{await saveSubscription(previewLocation,manifest,interval);message="Subscribed. Refresh is manual by default.";}
+    if(!manifest||!previewLocation||!preview||preview.stale||busy||writing)return;writing=true;error="";
+    try{await saveSubscription(previewLocation,preview,interval);message="Subscribed. Refresh is manual by default.";}
     catch(e){error=String(e);}finally{writing=false;}
   }
   async function configure(row:Subscription,paused:boolean,hours:number){
@@ -128,7 +130,7 @@
       <label>HTTPS JSON URL <input bind:value={url} placeholder="https://example.com/catalog.json" disabled={busy||writing}/></label>
       <button onclick={githubBlob} disabled={busy||writing||!url}>Use GitHub file URL</button>
     {:else}
-      <p>Uses the GitHub API token from Settings. The private manifest is not saved to disk or exported.</p>
+      <p>Uses the GitHub API token from Settings. The private manifest is cached in memory for the active credential; it is not saved to disk or exported.</p>
       <label>Repository <input bind:value={repo} placeholder="owner/repository" disabled={busy||writing}/></label>
       <label>Branch, tag or ref <input bind:value={reference} disabled={busy||writing}/></label>
       <label>JSON path <input bind:value={path} disabled={busy||writing}/></label>
@@ -144,7 +146,7 @@
         {#if row.error}<small role="status">{row.error}</small>{/if}
         {#if row.changes}<small>Last changes: +{row.changes.added} / −{row.changes.removed} / {row.changes.changed} changed</small>{/if}
         {#if Number.isFinite(nextRefresh(row))}<small>Next check: {new Date(nextRefresh(row)).toLocaleString()}</small>{/if}
-        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}<button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
+        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}<button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
       </article>
     {:else}<p>No subscriptions yet.</p>{/each}
   </section>
@@ -152,8 +154,8 @@
     <section>
       <h2>{manifest.name}</h2><p>{manifest.author} · {manifest.description}</p>
       <div class="actions">
-        {#if previewLocation&&!currentSubscription}<button disabled={busy||writing} onclick={subscribe}>Subscribe</button>{/if}
-        {#if currentSubscription?.location.kind==="public"}<label>Refresh interval (hours) <input type="number" min="1" max="720" bind:value={interval}/></label><button disabled={busy||writing} onclick={()=>currentSubscription&&configure(currentSubscription,currentSubscription.paused,interval)}>Save interval</button>{/if}
+        {#if previewLocation&&preview&&!preview.stale&&(!currentSubscription||previewLocation.kind==="github"&&currentSubscription.credentialScope!==preview.credentialScope)}<button disabled={busy||writing} onclick={subscribe}>{currentSubscription?"Reauthorize":"Subscribe"}</button>{/if}
+        {#if currentSubscription}<label>Refresh interval (hours) <input type="number" min="1" max="720" bind:value={interval}/></label><button disabled={busy||writing} onclick={()=>currentSubscription&&configure(currentSubscription,currentSubscription.paused,interval)}>Save interval</button>{/if}
         <button disabled={busy||writing} onclick={discover}>Check native managers</button>
         {#if previewLocation?.kind==="public"}<button onclick={()=>previewLocation?.kind==="public"&&copy(previewLocation.url)}>Copy catalog URL</button><button onclick={()=>previewLocation?.kind==="public"&&copy("updainium://action/catalog?url="+encodeURIComponent(previewLocation.url))}>Copy review link</button><button onclick={()=>previewLocation?.kind==="public"&&copy("updainium://action/subscribe-catalog?url="+encodeURIComponent(previewLocation.url))}>Copy subscription link</button>{/if}
       </div>
