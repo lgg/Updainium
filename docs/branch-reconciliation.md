@@ -1,0 +1,23 @@
+# Development branch reconciliation
+
+The active integration branch is `develop/v1.8.0-core-management` (PR #20 into `master`). All new work belongs there. The branch name is historical; the release under development is 2.0.0. Do not start a parallel implementation branch for the earlier milestones.
+
+## Reference snapshot
+
+At the start of this audit the repository had exactly three branches: `master`, `develop/v1.8.0-core-management`, and `develop/v1.9.0-package-integrations`. PR #20 was the only open PR. The old v1.9.0 branch head is `6968f94813af4258fc0173aba30b45ee06fc76db`. Compared with the initial integration head `4755217a5949135e8dcc4b75e536acdbd4188426`, it has 53 commits not in the integration ancestry; the integration branch has 330 commits not in the old ancestry. A wholesale merge or replacement of the current tree would mix incompatible generations of the native adapter, catalog, and UI implementations.
+
+## Reconciled in PR #20
+
+- Retain the current shared compiled adapter contract, unified identity and review architecture rather than restoring the old parallel runtime extension layer.
+- Restore guarded exact APT initial installation and removal, native bulk/pseudo-selector exclusions, conflict checks for competing native ownership, and pin/skip protection for floating update commands.
+- Restore durable native package-operation recovery across restart, tied to the exact pending catalog attempt, with a shared installer interlock and explicit acknowledgement of uncertain outcomes.
+- Preserve the newer 2.0.0 architecture and device-local authority/backup boundaries.
+
+## Remaining differences to resolve before retiring the reference branch
+
+- Review MacPorts install/removal, broader Scoop/Flatpak scopes, Chocolatey initial installs, and DNF install/removal/repository-specific operations against the current identity and privilege model. Do not advertise a mutation without exact evidence and a safe native plan.
+- Review exact Flatpak commit/Snap revision selection, RPM tracking migration and Gitea private attachment resolution in the current architecture.
+- Runtime executable extension adapters are intentionally not restored: the current trust boundary accepts compiled reviewed native planners only. This is a design difference, not equivalent functionality.
+- Complete the remaining feature/verification audit, compile and run the actual test suites, then check whether the old branch contains anything else that must be retained. Do not delete the old reference or claim its history has merged until this is done.
+
+This document records a source audit, not a passing build or test report. CI is manually dispatched after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.

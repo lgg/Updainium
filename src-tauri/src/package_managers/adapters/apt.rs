@@ -32,6 +32,9 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
             push(if request.kind==Kind::Install{"--no-upgrade"}else{"--only-upgrade"});
             push(&format!("{}={}",id.id,target));
         },
+        "apt" if id.source=="apt" && id.scope=="system" && id.variant.is_none() && id.id.split(':').count()==2 && !id.id.contains('/') && request.kind==Kind::Uninstall=>{
+            push("--remove");push("--");push(&id.id);
+        },
         _=>return Err("This package scope or operation is not supported by the adapter.".into()),
     }
     Ok(out)

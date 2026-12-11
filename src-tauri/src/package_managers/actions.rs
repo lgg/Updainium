@@ -215,6 +215,9 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
             return Err("The selected Homebrew tap did not confirm the exact package identity.".into());
         }
     }
+    let executable=if identity.manager=="apt"&&request.kind==Kind::Uninstall{
+        query::verify_apt_removal(&dirs,&identity.id,before.as_deref().ok_or("Missing installed APT version.")?)?
+    }else{executable};
     approved_catalog(directory,&request,attempt_id)?;
     // Never auto-elevate, execute shell strings, or kill a running installer midway.
     // The blocking worker waits for the manager; the GUI remains responsive.
@@ -396,6 +399,12 @@ mod tests{
         r.options=Some(NativeOptions{install_version:Some("1:2.0-1".into()),..Default::default()});
         assert_eq!(args(&r).unwrap(),vec!["--assume-yes","--no-remove","install","--no-upgrade","curl:amd64=1:2.0-1"]);
         r.options.as_mut().unwrap().install_version=Some("--force".into());assert!(args(&r).is_err());
+    }
+    #[test]fn apt_removal_plan_never_purges_or_forces_dependencies(){
+        let mut r=request();r.identity=Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None};
+        r.kind=Kind::Uninstall;r.target=None;
+        assert_eq!(args(&r).unwrap(),vec!["--remove","--","curl:amd64"]);
+        r.identity.id="--force:amd64".into();assert!(args(&r).is_err());
     }
     #[test]fn native_bulk_selectors_and_conflicting_slots_are_blocked(){
         let mut r=request();

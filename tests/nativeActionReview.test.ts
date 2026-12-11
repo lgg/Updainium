@@ -61,3 +61,10 @@ test("APT initial installation requires an explicit exact version",()=>{
  assert.ok(reviewNativeAction({...apt,nativeOptions:{installVersion:"1:2.0-1"}},absent,"install"));
  assert.equal(reviewNativeAction({...apt,nativeOptions:{installVersion:"--force"}},absent,"install"),undefined);
 });
+
+test("APT removal needs complete exact installed evidence",()=>{
+ const apt:TrackedSource={...source,packageIdentity:{manager:"apt",id:"curl:amd64",source:"apt",scope:"system"}};
+ assert.equal(reviewNativeAction(apt,state,"uninstall")?.expectedInstalled,"1");
+ assert.equal(reviewNativeAction(apt,{...state,installedComplete:false},"uninstall"),undefined);
+ assert.equal(reviewNativeAction(apt,{...state,installed:null},"uninstall"),undefined);
+});

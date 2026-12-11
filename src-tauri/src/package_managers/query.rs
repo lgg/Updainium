@@ -123,6 +123,48 @@ fn apt_initial_reference_requires_exact_architecture_and_version(){
     assert!(exact_apt_metadata(metadata,"other:amd64","1:2.0-1").is_err());
     assert!(exact_apt_metadata("", "example:amd64","1:2.0-1").is_err());
 }
+fn exact_apt_removal_metadata(output:&str,id:&str,version:&str)->Result<(),String>{
+    let mut lines=output.lines();
+    let row=lines.next().ok_or("APT removal requires installed package metadata.")?;
+    let fields:Vec<_>=row.split('\t').collect();
+    if lines.next().is_some()||fields.len()!=6||fields[0]!=id||fields[1]!=version||fields[2]!="ii "||
+        !matches!(fields[3],""|"no")||!matches!(fields[4],""|"no")||!matches!(fields[5],"optional"|"extra"){
+        return Err("APT removal is limited to exact, installed, unheld, non-essential, unprotected optional packages. Refresh or use the native manager for system packages.".into());
+    }
+    Ok(())
+}
+pub(super) fn verify_apt_removal(dirs:&[std::path::PathBuf],id:&str,version:&str)->Result<std::path::PathBuf,String>{
+    let dpkg_query=find_executable("dpkg-query",dirs)?;
+    let dpkg=find_executable("dpkg",dirs)?;
+    let args=vec!["-W".into(),"-f=${Package}:${Architecture}\\t${Version}\\t${db:Status-Abbrev}\\t${Essential}\\t${Protected}\\t${Priority}\\n".into(),"--".into(),id.into()];
+    let output=run(&dpkg_query,&args,Instant::now()+TIMEOUT,false,None)?;
+    exact_apt_removal_metadata(&output,id,version)?;
+    // Native dry-run enforces dependency checks without removing or purging anything.
+    run(&dpkg,&["--no-act".into(),"--remove".into(),"--".into(),id.into()],Instant::now()+TIMEOUT,false,None)?;
+    let output=run(&dpkg_query,&args,Instant::now()+TIMEOUT,false,None)?;
+    exact_apt_removal_metadata(&output,id,version)?;
+    Ok(dpkg)
+}
+#[cfg(test)]
+#[test]
+fn apt_removal_rejects_protected_held_ambiguous_and_stale_packages(){
+    let valid="curl:amd64\t8.1\tii \tno\tno\toptional\n";
+    assert!(exact_apt_removal_metadata(valid,"curl:amd64","8.1").is_ok());
+    for row in [
+        "curl:amd64\t8.1\thi \tno\tno\toptional\n",
+        "curl:amd64\t8.1\tii \tyes\tno\toptional\n",
+        "curl:amd64\t8.1\tii \tno\tyes\toptional\n",
+        "curl:amd64\t8.1\tii \tno\tno\trequired\n",
+        "curl:amd64\t8.1\tii \tno\tno\timportant\n",
+        "curl:amd64\t8.1\tii \tno\tno\tstandard\n",
+        "curl:arm64\t8.1\tii \tno\tno\toptional\n",
+        "curl:amd64\t8.2\tii \tno\tno\toptional\n",
+        "curl:amd64\t8.1\trc \tno\tno\toptional\n",
+        "curl:amd64\t8.1\tii \tno\tno\n",
+        ""
+    ]{assert!(exact_apt_removal_metadata(row,"curl:amd64","8.1").is_err(),"{row:?}");}
+    assert!(exact_apt_removal_metadata(&format!("{valid}{valid}"),"curl:amd64","8.1").is_err());
+}
 pub(super) fn verify_flatpak_reference(executable:&Path,scope:&str,remote:&str,reference:&str)->Result<(),String>{
     let scope=match scope{"user"=>"--user","system"=>"--system",_=>return Err("Unsupported Flatpak scope.".into())};
     let output=run(executable,&["remote-info".into(),scope.into(),"--show-ref".into(),remote.into(),reference.into()],Instant::now()+TIMEOUT,false,None)?;

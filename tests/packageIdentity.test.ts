@@ -27,7 +27,7 @@ assert.equal(nativeUpdateVersion({manager:"apt",packages:[],truncated:false},id)
 
 test("native install options and actions stay manager-specific",()=>{
 const apt=identityFromRow("apt",{id:"curl:amd64",scope:"system",source:"apt"})!;
-assert.equal(nativeActionSupported(apt,"install"),true);assert.equal(nativeActionSupported(apt,"uninstall"),false);assert.equal(nativeActionSupported(apt,"update"),true);
+assert.equal(nativeActionSupported(apt,"install"),true);assert.equal(nativeActionSupported(apt,"uninstall"),true);assert.equal(nativeActionSupported(apt,"update"),true);
 const snap=identityFromRow("snap",{id:"hello-world",scope:"system",source:"snap"})!;
 assert.equal(nativeActionSupported(snap,"install"),true);assert.equal(validNativeOptions({channel:"latest/beta"},snap),true);assert.equal(validNativeOptions({channel:"latest/--devmode"},snap),false);assert.equal(validNativeOptions({interactive:true},snap),false);
 const winget=identityFromRow("winget",{id:"Vendor.App",scope:"user",source:"winget"})!;
