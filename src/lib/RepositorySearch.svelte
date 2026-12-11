@@ -22,6 +22,15 @@
   let nativePages=$state<Record<string,number>>({});
   const nativeSources=$derived(managers.filter(row=>row.platformSupported&&row.executableFound&&row.capabilities.includes("search")&&managerEnabled(getSettings().plugins.nativeManagers,row.id)));
   const available=$derived([...(searchEnabled(mode,token)?["github"]:[]),...nativeSources.map(row=>row.id)]);
+  let previousAvailability:string|undefined;
+  $effect(()=>{
+    const current=JSON.stringify(available);
+    if(previousAvailability!==undefined&&previousAvailability!==current){
+      cancel();cache.clear();results=[];nativePages={};activeQuery="";page=1;
+      chosen=chosen.filter(id=>available.includes(id));
+    }
+    previousAvailability=current;
+  });
   function cancel(){
     generation++;busy=false;
     for(const requestId of requests)void invoke("cancel_package_query",{requestId}).catch(()=>{});
@@ -72,7 +81,7 @@
     finally{if(active())busy=false;}
   }
   async function githubPage(next:number){
-    if(busy||next<1||next>50||!activeQuery)return;
+    if(busy||next<1||next>50||!activeQuery||!available.includes("github"))return;
     const request=++generation;busy=true;error="";
     try{const value=await githubRequest(activeQuery,next);if(!disposed&&generation===request){results=results.map(row=>row.source==="github"?{source:"github",value}:row);page=next;}}
     catch(cause){if(!disposed&&generation===request)error=String(cause);}

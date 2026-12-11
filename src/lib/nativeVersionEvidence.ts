@@ -1,6 +1,7 @@
 /** Observed native version text is an exact comparison identity, not argv. */
 export function nativeDisplayVersion(value:unknown):value is string{
-  return typeof value==="string"&&value.length>0&&value.trim()===value&&new TextEncoder().encode(value).length<=256&&!/[\x00-\x1f\x7f-\x9f]/.test(value);
+  if(typeof value!=="string"||!value.length||value.trim()!==value||new TextEncoder().encode(value).length>256||/[\x00-\x1f\x7f-\x9f]/.test(value))return false;
+  try{encodeURIComponent(value);return true;}catch{return false;}
 }
 /** Only versions interpolated into a native command use this narrower syntax. */
 export function nativeVersionValid(value:unknown):value is string{

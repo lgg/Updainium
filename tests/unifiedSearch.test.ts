@@ -34,3 +34,23 @@ test("Homebrew resolution verifies a single exact name or qualified tap and sour
  for(const requested of [{id:"other/tools/curl",source:"formula"},{id:"curl",source:"cask"},{id:"git",source:"formula"}])assert.throws(()=>resolvedNativeRows(result,"homebrew",requested));
  assert.throws(()=>resolvedNativeRows({...result,packages:[row,{...row,id:"other/tools/curl"}]},"homebrew",{id:"curl",source:"formula"}));
 });
+
+test("search rejects invalid source selections and queries before invoking requests",async()=>{
+ const request=async()=>{throw Error("must not request");};
+ for(const [sources,query] of [[["constructor","bad/source"],"q"],[Array.from({length:14},(_,i)=>"source"+i),"q"],[["apt"],"q\nnext"]] as const){
+  await assert.rejects(searchSelected(sources,query,request,()=>true,()=>{}),/Invalid search/);
+ }
+});
+test("duplicate rows are incomplete without collapsing distinct repository offers",()=>{
+ const row={id:"curl.x86_64",source:"rpm",scope:"system",version:"0:1-1",repository:"updates"};
+ const data={manager:"dnf",truncated:false,packages:[row,{...row,repository:"fedora"},row]};
+ assert.deepEqual(nativeSearchPage(data,"dnf"),{rows:[row,{...row,repository:"fedora"}],partial:true});
+});
+test("cache expires on backwards or invalid clock and clamps unbounded configuration",()=>{
+ let now=100;const cache=new SearchCache<string>(Infinity,Infinity,()=>now);
+ cache.put("apt","curl","a");now=99;assert.equal(cache.get("apt","curl"),undefined);
+ cache.put("apt","curl","b");now=NaN;assert.equal(cache.get("apt","curl"),undefined);
+ cache.put("apt","curl","c");now=100;assert.equal(cache.get("apt","curl"),undefined);
+ for(let i=0;i<70;i++)cache.put("apt","q"+i,"a");
+ assert.equal(cache.get("apt","q0"),undefined);
+});
