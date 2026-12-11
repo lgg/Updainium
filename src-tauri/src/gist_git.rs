@@ -30,8 +30,8 @@ impl Workspace{
     fn new()->Result<Self,String>{
         for _ in 0..32{
             let path=std::env::temp_dir().join(format!("updainium-gist-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
-            let mut builder=fs::DirBuilder::new();
-            #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+            let builder=fs::DirBuilder::new();
+            #[cfg(unix)] let builder={use std::os::unix::fs::DirBuilderExt;let mut builder=builder;builder.mode(0o700);builder};
             match builder.create(&path){
                 Ok(())=>return Ok(Self(path)),
                 Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>continue,
