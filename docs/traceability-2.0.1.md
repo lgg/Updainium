@@ -231,3 +231,5 @@ Matrix checkpoint: 52 implemented (source-reviewed), 48 missing, 13 owner-depend
 ## Source checkpoint — native catalog identity and scheduler revocation
 
 - 18-57/61/63/105/106: shared exact native binding validator now checks canonical pkg URL, repository label, manager/scope/variant and incompatible direct fields before package mutations, headless queries or backup export. Malformed mixed routes fail headless checks before provider or manager I/O; read-only observation of valid delegated routes remains supported. OS scheduler disable persists revoked authorization before checking native availability or attempting task removal, preserving a disabled recovery journal on failure. Native regression tests added; compilation/execution remains deferred to final CI.
+
+- 18-18/18-58: GitHub search now has a bounded native abort registry, early-cancellation tombstones, credential checks before/after network/cache access and a persisted preference recheck before publishing results. UI cancel/close revokes actual in-flight HTTP requests as well as native queries; tracking is not presented as a cancellable search. Added native cancellation and capacity fixtures; no CI.

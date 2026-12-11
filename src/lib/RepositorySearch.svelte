@@ -18,6 +18,8 @@
   let results=$state<SearchOutcome<Result>[]>([]);
   let generation=0,disposed=false,discoveryGeneration=0;
   const requests=new Set<string>();
+  const githubRequests=new Set<string>();
+  let tracking=$state(false);
   const cache=new SearchCache<Result>();
   let nativePages=$state<Record<string,number>>({});
   const nativeSources=$derived(managers.filter(row=>row.platformSupported&&row.executableFound&&row.capabilities.includes("search")&&managerEnabled(getSettings().plugins.nativeManagers,row.id)));
@@ -32,9 +34,11 @@
     previousAvailability=current;
   });
   function cancel(){
-    generation++;busy=false;
+    generation++;if(!tracking)busy=false;
     for(const requestId of requests)void invoke("cancel_package_query",{requestId}).catch(()=>{});
     requests.clear();
+    for(const requestId of githubRequests)void invoke("cancel_github_repository_search",{requestId}).catch(()=>{});
+    githubRequests.clear();
   }
   onMount(()=>{
     return()=>{disposed=true;discoveryGeneration++;cancel();cache.clear();};
@@ -68,7 +72,9 @@
   }
   async function githubRequest(value:string,nextPage:number):Promise<Result>{
     if(!searchEnabled(mode,token))throw new Error(t("repositorySearch.tokenRequired"));
-    return {kind:"github",data:parseRepositorySearch(await invoke<ProviderPage>("search_github_repositories",{query:value,page:nextPage,allowAnonymous:mode==="anonymous"}))};
+    const requestId=crypto.randomUUID();githubRequests.add(requestId);
+    try{return {kind:"github",data:parseRepositorySearch(await invoke<ProviderPage>("search_github_repositories",{query:value,page:nextPage,allowAnonymous:mode==="anonymous",requestId}))};}
+    finally{githubRequests.delete(requestId);}
   }
   async function search(){
     if(busy||!ready||!query.trim())return;
@@ -118,13 +124,13 @@
   }
   async function track(identity:PackageIdentity,row:NativePackage){
     if(!onTrack||busy||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))return;
-    busy=true;error="";
-    try{await onTrack([identity],identity.manager==="dnf"&&rpmRepositoryValid(row.repository)?{rpmRepository:row.repository}:undefined);}catch(cause){error=String(cause);}finally{busy=false;}
+    busy=true;tracking=true;error="";
+    try{await onTrack([identity],identity.manager==="dnf"&&rpmRepositoryValid(row.repository)?{rpmRepository:row.repository}:undefined);}catch(cause){error=String(cause);}finally{tracking=false;busy=false;}
   }
-  function close(){discoveryGeneration++;cancel();cache.clear();opened=false;ready=false;results=[];nativePages={};activeQuery="";error="";}
+  function close(){if(tracking)return;discoveryGeneration++;cancel();cache.clear();opened=false;ready=false;results=[];nativePages={};activeQuery="";error="";}
 </script>
 <section class="repository-search">
-  <button type="button" class="link" aria-expanded={opened} onclick={()=>opened?close():void open()}>{t("unifiedSearch.title")}</button>
+  <button type="button" class="link" disabled={tracking} aria-expanded={opened} onclick={()=>opened?close():void open()}>{t("unifiedSearch.title")}</button>
   {#if opened}
     <label>{t("repositorySearch.mode")}<select value={mode} disabled={!ready||busy} onchange={event=>changeMode(event.currentTarget.value)}>
       <option value="auto">{t("repositorySearch.tokenOnly")}</option><option value="anonymous">{t("repositorySearch.allowAnonymous")}</option><option value="disabled">{t("repositorySearch.disabled")}</option>
@@ -136,7 +142,7 @@
       <form class="search-fields" onsubmit={event=>{event.preventDefault();void search();}}><label class="query">{t("repositorySearch.query")}<input bind:value={query} maxlength="256" disabled={busy}/></label>
         <button type="submit" disabled={busy||!query.trim()||!chosen.some(id=>available.includes(id))}>{t("repositorySearch.search")}</button></form>
     {/if}
-    {#if busy}<p role="status">{t("repositorySearch.loading")}</p><button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}
+    {#if busy}<p role="status">{t("repositorySearch.loading")}</p>{#if !tracking}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button>{/if}{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#each results.filter(result=>available.includes(result.source)) as outcome (outcome.source)}
       <section class="search-group"><strong>{outcome.source==="github"?"GitHub":outcome.source}</strong>

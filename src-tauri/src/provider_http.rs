@@ -1,4 +1,5 @@
 use crate::github::{self, ApiTokenState};
+use futures_util::future::{AbortHandle,AbortRegistration,Abortable};
 use crate::private_provider::{self, PrivateAccess, Scope, Credential, Provider};
 use reqwest::{header::{HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, ETAG, LINK}, Client, Url};
 use serde::Serialize;
@@ -315,7 +316,9 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
         }
+        if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
         let result = fetch_one(&mut state,&client,url,credential,search,private_scope.is_some()).await;
+        if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
         if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
         }
@@ -348,9 +351,55 @@ fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>
         _ => Ok(false),
     }
 }
+#[derive(Default)]
+struct SearchRegistry {
+    active:HashMap<String,AbortHandle>,
+    cancelled:VecDeque<(String,Instant)>,
+}
+#[derive(Default)]
+pub struct SearchRequests(StdMutex<SearchRegistry>);
+struct SearchLease<'a>{requests:&'a SearchRequests,id:String}
+impl Drop for SearchLease<'_>{
+    fn drop(&mut self){if let Ok(mut state)=self.requests.0.lock(){state.active.remove(&self.id);}}
+}
+fn valid_search_id(id:&str)->bool{
+    !id.is_empty()&&id.len()<=100&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
+}
+impl SearchRequests{
+    fn start(&self,id:String)->Result<(SearchLease<'_>,AbortRegistration),String>{
+        if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
+        let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
+        state.cancelled.retain(|(_,at)|at.elapsed()<Duration::from_secs(60));
+        if state.cancelled.iter().any(|(cancelled,_)|cancelled==&id){return Err("Repository search cancelled.".into());}
+        if state.active.len()>=4||state.active.contains_key(&id){return Err("Too many active or duplicate repository search requests.".into());}
+        let (abort,registration)=AbortHandle::new_pair();
+        state.active.insert(id.clone(),abort);
+        Ok((SearchLease{requests:self,id},registration))
+    }
+    fn cancel(&self,id:String)->Result<(),String>{
+        if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
+        let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
+        if let Some(abort)=state.active.get(&id){abort.abort();}
+        state.cancelled.retain(|(old,at)|old!=&id&&at.elapsed()<Duration::from_secs(60));
+        if state.cancelled.len()>=64{state.cancelled.pop_front();}
+        state.cancelled.push_back((id,Instant::now()));
+        Ok(())
+    }
+}
 #[tauri::command]
-pub async fn search_github_repositories(app:tauri::AppHandle, query: String, page: u32, allow_anonymous: bool,
-    token_state: tauri::State<'_, ApiTokenState>, cache: tauri::State<'_, PageCache>) -> Result<Page,String> {
+pub fn cancel_github_repository_search(request_id:String,requests:tauri::State<'_,SearchRequests>)->Result<(),String>{
+    requests.cancel(request_id)
+}
+async fn stored_search_permission(directory:std::path::PathBuf,requested_anonymous:bool)->Result<bool,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let text=crate::external_store::read_settings(&directory)?.ok_or("Local settings are not initialized.")?;
+        let root:Value=serde_json::from_str(&text).map_err(|_|"Invalid local settings JSON.")?;
+        search_permission(&root,requested_anonymous)
+    }).await.map_err(|_|"Could not read repository search preferences.".to_owned())?
+}
+#[tauri::command]
+pub async fn search_github_repositories(app:tauri::AppHandle, query: String, page: u32, allow_anonymous: bool, request_id:String,
+    token_state: tauri::State<'_, ApiTokenState>, cache: tauri::State<'_, PageCache>,requests:tauri::State<'_,SearchRequests>) -> Result<Page,String> {
     let query = query.trim();
     if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control) || !(1..=50).contains(&page) {
         return Err("Enter a search query of up to 256 bytes and a valid page.".into());
@@ -358,19 +407,37 @@ pub async fn search_github_repositories(app:tauri::AppHandle, query: String, pag
     let mut url = Url::parse("https://api.github.com/search/repositories").map_err(|_| "Invalid search URL.")?;
     if query.split_whitespace().any(|term|{let term=term.to_ascii_lowercase();term=="is:private"||term=="visibility:private"}){return Err("Repository search is limited to public repositories.".into());}
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    let allow_anonymous=tauri::async_runtime::spawn_blocking(move || {
-        let text=crate::external_store::read_settings(&directory)?.ok_or("Local settings are not initialized.")?;
-        let root:Value=serde_json::from_str(&text).map_err(|_|"Invalid local settings JSON.")?;
-        search_permission(&root,allow_anonymous)
-    }).await.map_err(|_|"Could not read repository search preferences.")??;
-    let public_query=format!("{query} is:public");
-    url.query_pairs_mut().append_pair("q",&public_query).append_pair("per_page","20").append_pair("page",&page.to_string());
-    fetch_page(&cache,&token_state,vec![url.to_string()],Mode::Search{allow_anonymous},None).await
+    let (_lease,registration)=requests.start(request_id)?;
+    Abortable::new(async{
+        let permission=stored_search_permission(directory.clone(),allow_anonymous).await?;
+        let public_query=format!("{query} is:public");
+        url.query_pairs_mut().append_pair("q",&public_query).append_pair("per_page","20").append_pair("page",&page.to_string());
+        let result=fetch_page(&cache,&token_state,vec![url.to_string()],Mode::Search{allow_anonymous:permission},None).await?;
+        if stored_search_permission(directory,allow_anonymous).await?!=permission{return Err("Repository search preference changed.".into());}
+        Ok(result)
+    },registration).await.unwrap_or_else(|_|Err("Repository search cancelled.".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_registry_bounds_cancellation_and_early_cancel(){
+        let requests=SearchRequests::default();
+        requests.cancel("early".into()).unwrap();
+        assert!(requests.start("early".into()).is_err());
+        let (lease,registration)=requests.start("active".into()).unwrap();
+        assert!(requests.start("active".into()).is_err());
+        requests.cancel("active".into()).unwrap();
+        assert!(tauri::async_runtime::block_on(Abortable::new(async{42},registration)).is_err());
+        drop(lease);
+        assert!(requests.0.lock().unwrap().active.is_empty());
+        assert!(requests.start("active".into()).is_err());
+        let leases:Vec<_>=(0..4).map(|i|requests.start(format!("request-{i}")).unwrap()).collect();
+        assert!(requests.start("overflow".into()).is_err());
+        drop(leases);
+        assert!(requests.start("new".into()).is_ok());
+    }
     #[test]
     fn search_projection_never_exports_private_or_unconfirmed_rows(){
         let payload=serde_json::json!({"total_count":9,"items":[

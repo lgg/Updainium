@@ -238,6 +238,7 @@ pub fn run() {
         .manage(github::GistSyncRequest::default())
         .manage(github::ApiTokenState::default())
         .manage(provider_http::PageCache::default())
+        .manage(provider_http::SearchRequests::default())
         .manage(shared_catalog::CatalogFetch::default())
         .manage(deep_link::PendingDeepLinks::default())
         .manage(WindowLifecycle::default())
@@ -456,6 +457,7 @@ pub fn run() {
             shared_catalog::fetch_shared_catalog,
             shared_catalog::cancel_shared_catalog,
             provider_http::search_github_repositories,
+            provider_http::cancel_github_repository_search,
             fetch_repository_icon,
             open_cached_installer,
             review_historical_release,
