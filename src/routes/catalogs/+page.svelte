@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {onMount} from "svelte";
+  import {onMount,untrack} from "svelte";
   import {beforeNavigate} from "$app/navigation";
   import {page} from "$app/state";
   import {invoke} from "@tauri-apps/api/core";
@@ -24,7 +24,7 @@
   const rows=$derived(manifest?variantsFor(manifest,group).filter(({app,variant})=>(allPlatforms||variant.platform===os||variant.platform==="any")&&(!query.trim()||[app.name,app.description,...app.tags,variant.provider,variant.url??"",variant.packageIdentity?.id??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))):[]);
   const currentSubscription=$derived(previewLocation?subscriptions.find(s=>locationKey(s.location)===locationKey(previewLocation!)):undefined);
   $effect(()=>{group;query;allPlatforms;pageNumber=1;selected=new Set();});
-  $effect(()=>{const incoming=page.url.searchParams.get("url");const intent=page.url.searchParams.get("intent");if(incoming&&(intent==="catalog"||intent==="subscribe-catalog")){try{resetPreview();url=catalogLocation({kind:"public",url:incoming}).kind==="public"?incoming:"";mode="public";message="Review the linked catalog URL, then choose Preview. No automatic import or subscription.";}catch{error="Invalid catalog link.";}}});
+  $effect(()=>{const incoming=page.url.searchParams.get("url");const intent=page.url.searchParams.get("intent");if(incoming&&(intent==="catalog"||intent==="subscribe-catalog")){try{const old=untrack(()=>requestId);if(old){requestId=null;busy=false;void cancelCatalog(old).catch(e=>console.warn("Catalog cancellation failed",e));}resetPreview();url=catalogLocation({kind:"public",url:incoming}).kind==="public"?incoming:"";mode="public";message="Review the linked catalog URL, then choose Preview. No automatic import or subscription.";}catch{error="Invalid catalog link.";}}});
   onMount(()=>{
     void (async()=>{try{await loadSettings();if(!isSettingsFileValid())throw Error("Repair the local catalog before using subscriptions.");const device=await invoke<{os:string;arch:string}>("get_platform");if(!disposed){os=device.os;arch=device.arch;ready=true;}}catch(e){if(!disposed)error=String(e);}})();
     return()=>{disposed=true;if(requestId)void cancelCatalog(requestId).catch(()=>{});};
@@ -118,6 +118,7 @@
       const catalog=publicExport(sources,exportName.trim(),()=>crypto.randomUUID());exportText=JSON.stringify(catalog,null,2);message="Review every source URL before sharing. Explicit private sources, local paths and execution preferences are excluded.";}
     catch(e){error=String(e);}
   }
+  async function saveExport(){if(!exportText||writing||busy)return;writing=true;error="";try{parseCatalog(exportText);if(await invoke<boolean>("export_catalog_file",{content:exportText}))message="Catalog saved.";}catch(e){error=String(e);}finally{writing=false;}}
   async function copy(value:string){try{await navigator.clipboard.writeText(value);message="Copied.";}catch(e){error=String(e);}}
 </script>
 
@@ -170,7 +171,7 @@
     </section>
   {/if}
   <section><h2>Share a collection</h2><label>Name <input bind:value={exportName}/></label><label>Scope <select bind:value={exportScope}><option value="all">Portable library</option><option value="favorites">Favorites</option><option value="selected">Selected applications</option>{#each organization.categories as category}<option value={"category:"+category}>{category}</option>{/each}</select></label>{#if exportScope==="selected"}<label>Applications <select multiple size="6" bind:value={exportIds}>{#each getSettings().sources as source (source.id)}<option value={source.id}>{source.repo}</option>{/each}</select></label>{/if}<button disabled={!ready||busy||writing} onclick={buildExport}>Preview export</button>
-    {#if exportText}<label>Review JSON before sharing <textarea rows="8" readonly value={exportText}></textarea></label><button onclick={()=>copy(exportText)}>Copy JSON</button>{/if}
+    {#if exportText}<label>Review JSON before sharing <textarea rows="8" readonly value={exportText}></textarea></label><div class="actions"><button disabled={writing||busy} onclick={saveExport}>Save JSON</button><button onclick={()=>copy(exportText)}>Copy JSON</button></div>{/if}
   </section>
 </main>
 <style>
