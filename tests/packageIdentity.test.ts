@@ -142,3 +142,16 @@ test("RPM repository preference is exact and device-specific",()=>{
  for(const value of ["*","--repo","a,b","https://example.com","@System",""])assert.equal(validNativeOptions({rpmRepository:value},id),false);
  assert.equal(validNativeOptions({rpmRepository:"updates"},{manager:"apt",id:"curl:amd64",source:"apt",scope:"system"}),false);
 });
+
+test("incomplete same-ID observations block absence and import while exact separate scopes remain distinct",()=>{
+ const id=packageIdentity({manager:"winget",id:"Vendor.App",source:"winget",scope:"user"})!;
+ const row={...id,version:"2"};
+ const unknown={id:"vendor.app",source:"winget",version:"2"};
+ const result={manager:"winget",truncated:false,packages:[row,unknown]};
+ assert.throws(()=>installedPackageVersion(result,id),/ownership/);
+ assert.deepEqual(uniqueInventoryIdentities(result),[]);
+ assert.deepEqual(uniqueInventoryIdentities({...result,packages:[row],truncated:true}),[]);
+ assert.deepEqual(uniqueInventoryIdentities({...result,packages:[{...row,version:"bad\nversion"}]}),[]);
+ assert.equal(installedPackageVersion({...result,packages:[{...row,scope:"machine"}]},id),null);
+ assert.equal(validPackageSource({repo:"winget/Vendor.App",url:packageUrl(id),packageIdentity:id,installerDirectory:"C:/App"}),false);
+});

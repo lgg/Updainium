@@ -63,6 +63,12 @@ fn verify_ownership(result:&QueryResult,identity:&Identity)->Result<(),String>{
 fn matching_row<'a>(result:&'a QueryResult,identity:&Identity)->Result<Option<&'a query::Package>,String>{
     if result.manager!=identity.manager{return Err("Package result belongs to another manager.".into());}
     verify_ownership(result,identity)?;
+    if result.packages.len()>10000||!adapters::valid_identity(identity){return Err("Invalid native inventory or identity.".into());}
+    for row in result.packages.iter().filter(|row|identity_eq(&identity.manager,&row.id,&identity.id)){
+        let (Some(source),Some(scope))=(&row.source,&row.scope)else{return Err("Native package ownership is incomplete; review again.".into());};
+        let candidate=Identity{manager:identity.manager.clone(),id:row.id.clone(),source:source.clone(),scope:scope.clone(),variant:row.variant.clone()};
+        if !adapters::valid_identity(&candidate){return Err("Native package ownership is incomplete or invalid; review again.".into());}
+    }
     let mut matched=result.packages.iter().filter(|row|identity_eq(&identity.manager,&row.id,&identity.id)&&row.source.as_deref().is_some_and(|source|identity_eq(&identity.manager,source,&identity.source))&&row.scope.as_deref()==Some(identity.scope.as_str())&&row.variant==identity.variant);
     let row=matched.next();
     if matched.next().is_some(){return Err("Package identity is ambiguous.".into());}
@@ -368,6 +374,16 @@ mod tests{
         assert!(observed(&result,&identity).is_err());
         let result=QueryResult{packages:vec![],..result};
         assert_eq!(observed(&result,&identity).unwrap(),None);
+    }
+    #[test]fn incomplete_same_id_evidence_never_proves_absence(){
+        let identity=Identity{manager:"winget".into(),id:"Vendor.App".into(),source:"winget".into(),scope:"user".into(),variant:None};
+        let row=query::Package{id:"vendor.app".into(),version:Some("1".into()),source:Some("winget".into()),scope:None,variant:None,channel:None,repository:None};
+        let result=|packages|QueryResult{manager:"winget".into(),version:None,packages,truncated:false};
+        assert!(observed(&result(vec![row.clone()]),&identity).is_err());
+        let other=query::Package{scope:Some("machine".into()),..row.clone()};
+        assert_eq!(observed(&result(vec![other]),&identity).unwrap(),None);
+        let invalid=query::Package{scope:Some("user".into()),source:Some("unknown".into()),..row};
+        assert!(observed(&result(vec![invalid]),&identity).is_err());
     }
     #[test]fn native_display_evidence_is_not_interpolated_into_commands(){
         let mut r=request();r.identity=Identity{manager:"homebrew".into(),id:"homebrew/cask/example".into(),source:"cask".into(),scope:"prefix".into(),variant:None};

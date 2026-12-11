@@ -55,11 +55,21 @@ export function validPackageSource(value:Record<string,unknown>):boolean{
   const identity=packageIdentity(value.packageIdentity);
   if(!identity)return false;
   return (value.nativeOptions===undefined||validNativeOptions(value.nativeOptions,identity))&&value.url===packageUrl(identity)&&value.repo===identity.manager+"/"+identity.id&&
-    ["privateProvider","appIdentifier","portableDirectory","portableExecutable","launchArguments","launchEnvironment","downloadPath","sha256","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].every(key=>value[key]===undefined)&&
+    ["privateProvider","appIdentifier","portableDirectory","portableExecutable","installerDirectory","launchArguments","launchEnvironment","downloadPath","sha256","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].every(key=>value[key]===undefined)&&
     (value.assetUrl===undefined||value.assetUrl==="")&&(value.assetName===undefined||value.assetName==="");
 }
 export function identityFromRow(manager:string,row:NativePackage):PackageIdentity|undefined{
+  if(!row||typeof row.id!=="string")return;
   return packageIdentity({manager,id:row.id,source:row.source,scope:row.scope,variant:row.variant});
+}
+function observationName(manager:ManagerId,id:string):string{
+  return managerContract(manager).identity.caseInsensitive?id.toLowerCase():id;
+}
+function incompleteIdentity(row:NativePackage,identity:PackageIdentity):boolean{
+  return observationName(identity.manager,row.id)===observationName(identity.manager,identity.id)&&!identityFromRow(identity.manager,row);
+}
+function validInventoryEnvelope(result:NativeQueryResult):boolean{
+  return !!result&&managerIds.includes(result.manager as ManagerId)&&typeof result.truncated==="boolean"&&Array.isArray(result.packages)&&result.packages.length<=10000&&result.packages.every(row=>!!row&&typeof row.id==="string"&&row.id.length>0&&row.id.length<=256&&!/[\x00-\x1f\x7f-\x9f]/.test(row.id));
 }
 export function conflictingPackageOwnership(row:NativePackage, identity:PackageIdentity):boolean{
   switch(identity.manager){
@@ -71,8 +81,8 @@ export function conflictingPackageOwnership(row:NativePackage, identity:PackageI
   }
 }
 export function installedPackageVersion(result:NativeQueryResult,identity:PackageIdentity):string|null|undefined{
-  if(result.manager!==identity.manager)throw new Error("Package result belongs to a different manager.");
-  if(result.packages.some(row=>conflictingPackageOwnership(row,identity)))throw new Error("Native package ownership is ambiguous or has changed.");
+  if(!validInventoryEnvelope(result)||!packageIdentity(identity)||result.manager!==identity.manager)throw new Error("Invalid package result or manager identity.");
+  if(result.packages.some(row=>conflictingPackageOwnership(row,identity)||incompleteIdentity(row,identity)))throw new Error("Native package ownership is ambiguous or has changed.");
   const matched=result.packages.filter(row=>{const key=identityFromRow(result.manager,row);return key&&packageIdentityKey(key)===packageIdentityKey(identity);});
   if(matched.length>1)throw new Error("More than one installed package matches this identity.");
   if(matched.length===1)return matched[0].version||undefined;
@@ -195,17 +205,20 @@ function ownershipBucket(manager:string,row:NativePackage):string|undefined{
   if(manager==="homebrew")return JSON.stringify([row.id.split("/").at(-1),row.source]);
 }
 export function uniqueInventoryIdentities(result:NativeQueryResult):PackageIdentity[]{
+  if(!validInventoryEnvelope(result)||result.truncated)return [];
   const unique=new Map<string,PackageIdentity|null>();
   const ownership=new Map<string,NativePackage[]>();
+  const incomplete=new Set<string>();
   for(const row of result.packages){
     const bucket=ownershipBucket(result.manager,row);
     if(bucket!==undefined){const rows=ownership.get(bucket)??[];rows.push(row);ownership.set(bucket,rows);}
-    const id=identityFromRow(result.manager,row);if(!id)continue;
+    const id=identityFromRow(result.manager,row);
+    if(!id){incomplete.add(observationName(result.manager as ManagerId,row.id));continue;}
     const key=packageIdentityKey(id);
-    unique.set(key,unique.has(key)||!row.version?null:id);
+    unique.set(key,unique.has(key)||!nativeDisplayVersion(row.version)?null:id);
   }
   return [...unique.values()].filter((id):id is PackageIdentity=>{
-    if(!id)return false;
+    if(!id||incomplete.has(observationName(id.manager,id.id)))return false;
     const bucket=ownershipBucket(id.manager,id);
     return bucket===undefined||!(ownership.get(bucket)??[]).some(row=>conflictingPackageOwnership(row,id));
   });

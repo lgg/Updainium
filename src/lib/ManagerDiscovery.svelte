@@ -23,7 +23,7 @@
   let resultPage=$state(1);
   const pageSize=100;
   const visibleRows=$derived((result?.packages??[]).slice((resultPage-1)*pageSize,resultPage*pageSize));
-  const importable=$derived(result&&(!onObserve||!result.truncated)?uniqueInventoryIdentities(result):[]);
+  const importable=$derived(result&&kind==="installed"&&result.manager===selected&&managerEnabled(enabled,result.manager)?uniqueInventoryIdentities(result):[]);
   const importableKeys=$derived(new Set(importable.map(packageIdentityKey)));
   const existingKeys=$derived(new Set(existing.map(url=>{try{return packageUrlKey(url);}catch{return url;}})));
   async function importSelected(){
@@ -36,7 +36,11 @@
         if(rows.length!==selectedKeys.length)throw Error("Inventory selection changed; scan again.");
         await onObserve(rows,observedAt);
       }
-      else if(onImport)await onImport(importable.filter(row=>selectedKeys.includes(packageIdentityKey(row))&&!existingKeys.has(packageIdentityKey(row))));
+      else if(onImport){
+        const reviewed=importable.filter(row=>selectedKeys.includes(packageIdentityKey(row))&&!existingKeys.has(packageIdentityKey(row)));
+        if(reviewed.length!==selectedKeys.length||reviewed.length>100)throw Error("Inventory selection changed; scan again.");
+        await onImport(reviewed.map(row=>({...row})));
+      }
       selectedKeys=[];
     }
     catch(cause){error=String(cause);}finally{busy=false;}
@@ -107,7 +111,7 @@
       <div class="rows" role="region" aria-label={t("nativeManagers.results")}>
         {#each visibleRows as pkg}
           {@const identity=identityFromRow(result.manager,pkg)}
-          <div class="package">{#if (onImport||onObserve) && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))||!!onObserve&&selectedKeys.length>=100&&!selectedKeys.includes(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel,pkg.repository].filter(Boolean).join(" · ")}</span>{#if result.manager==="aur"&&["foreign","aur"].includes(pkg.source??"")}{#key pkg.id}<AurReview id={pkg.id} disabled={busy||!managerEnabled(enabled,"aur")}/>{/key}{/if}</div>
+          <div class="package">{#if (onImport||onObserve) && kind==="installed" && identity && importableKeys.has(packageIdentityKey(identity))}<label><input type="checkbox" checked={selectedKeys.includes(packageIdentityKey(identity))} onchange={event=>selectedKeys=toggleInventorySelection(selectedKeys,packageIdentityKey(identity),event.currentTarget.checked,single)} disabled={busy||existingKeys.has(packageIdentityKey(identity))||selectedKeys.length>=100&&!selectedKeys.includes(packageIdentityKey(identity))}/><strong>{pkg.id}</strong></label>{:else}<strong>{pkg.id}</strong>{/if}<span>{[pkg.version,pkg.source,pkg.scope,pkg.variant,pkg.channel,pkg.repository].filter(Boolean).join(" · ")}</span>{#if result.manager==="aur"&&["foreign","aur"].includes(pkg.source??"")}{#key pkg.id}<AurReview id={pkg.id} disabled={busy||!managerEnabled(enabled,"aur")}/>{/key}{/if}</div>
         {/each}
       </div>
       {#if (onImport||onObserve) && kind==="installed" && importable.length}<button type="button" disabled={busy||!selectedKeys.length} onclick={importSelected}>{onObserve?t("localInventory.importCount",{count:selectedKeys.length}):single?t("nativeManagers.migrationTitle"):t("nativeManagers.importSelected",{count:selectedKeys.length})}</button>{/if}
