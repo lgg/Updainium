@@ -54,7 +54,8 @@ export async function refreshSubscription(reviewed:Subscription,requestId:string
     if(!row||JSON.stringify(row)!==original)throw Error("Subscription changed during refresh.");
     const fresh=result&&!result.stale?result.catalog:undefined;
     const diff=fresh&&row.catalog?diffCatalog(row.catalog,fresh):undefined;
-    const updated:Subscription={...row,attemptAt:now,error:problem,
+    const authorizationLost=row.location.kind==="github"&&!!problem&&/credential changed|reauthorize|access denied|Configure an authorized GitHub API token/i.test(problem);
+    const updated:Subscription={...row,paused:authorizationLost||row.paused,attemptAt:now,error:problem,
       ...(fresh?{checkedAt:now,catalogId:fresh.id,catalog:row.location.kind==="public"?fresh:undefined,changes:diff?.metadata?{added:diff.added.length,removed:diff.removed.length,changed:diff.changed.length}:row.changes}:{}),
     };
     return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(rows.map(r=>locationKey(r.location)===key?updated:r))}};
