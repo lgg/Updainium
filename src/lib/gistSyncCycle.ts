@@ -44,6 +44,11 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     if(config.status==="writing"||config.pendingWrite)return {status:"review",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};
     if(decision!=="upload")return {status:decision,lastChecked:checked,failures:0,error:undefined};
     if(gistWritePaused(config.status)||!gistRevision(config.baselineRevision))return {status:"review",lastChecked:checked,failures:0,error:undefined};
+    // The portable projection intentionally ignores timestamps, unknown fields and local IDs.
+    // Equality of that projection is not permission to overwrite a newer Git revision.
+    if(remote.revision.toLowerCase()!==config.baselineRevision.toLowerCase()){
+      return {status:"review",lastChecked:checked,failures:0,error:"Gist revision changed since the synchronized baseline. Review before uploading."};
+    }
     const latest=await local();
     if(!active())return;
     const latestHash=await hash(latest);

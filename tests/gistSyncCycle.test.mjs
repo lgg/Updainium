@@ -128,3 +128,20 @@ test("local edits while durable write review is being saved do not upload stale 
  assert.equal(result.status,"idle");assert.equal(result.pendingWrite,undefined);
  assert.ok(!mock.events.includes("upload"));
 });
+
+
+test("a newer remote revision with the same portable projection cannot authorize an upload",async()=>{
+  const changed=cycleMock({local:"new",remote:"old",baseline:"old",revision:NEW_REV});
+  const result=await syncCycle(changed.config,changed.deps);
+  assert.equal(result.status,"review");
+  assert.match(result.error,/revision changed/);
+  assert.ok(!changed.events.includes("beginWrite"));
+  assert.ok(!changed.events.includes("upload"));
+  assert.equal(syncDue({...changed.config,...result},1e12),false);
+  // A no-write reconciliation can safely adopt a newer revision when both projections agree.
+  const equal=cycleMock({local:"old",remote:"old",baseline:"old",revision:NEW_REV});
+  const synced=await syncCycle(equal.config,equal.deps);
+  assert.equal(synced.status,"synced");
+  assert.equal(synced.baselineRevision,NEW_REV);
+  assert.ok(!equal.events.includes("upload"));
+});
