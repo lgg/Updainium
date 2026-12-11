@@ -556,7 +556,17 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     removeConfirmOpen = false;
   }
 
-  function finishConfirm(): void {
+  // Do not wait forever for a transition event on a hidden/minimized
+  // window. The resolver is bound to this exact closed dialog instance.
+  $effect(()=>{
+    const resolver=removeConfirmResolver;
+    if(!resolver||removeConfirmOpen)return;
+    const timer=setTimeout(()=>{if(removeConfirmResolver===resolver&&!removeConfirmOpen)finishConfirm();},1000);
+    return()=>clearTimeout(timer);
+  });
+
+  function finishConfirm(force=false): void {
+    if(!force&&removeConfirmOpen)return;
     const resolve = removeConfirmResolver;
     const decision = removeConfirmDecision;
     removeConfirmResolver = null;
@@ -1454,7 +1464,10 @@ const downloadStatusLabel = $derived(
   }
 
   beforeNavigate(navigation=>{
-    if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!scheduledCheckRunning&&!weeklyRunning)return;
+    // A read-only release/inventory sweep can be abandoned on navigation.
+    // Actual catalog mutations, transfers and weekly claims still protect
+    // their durable operation state until the current step settles.
+    if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)return;
     navigation.cancel();
     if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
   });
@@ -1463,13 +1476,15 @@ const downloadStatusLabel = $derived(
     return () => {
       unregister();
       activeUpdateAll?.cancel();
-      if (removeConfirmResolver) {removeConfirmDecision=false;finishConfirm();}
+      // Flush the currently observed rows before disposal, never the late
+      // results of a cancelled background observation.
       if (statusSaveTimer) {
         clearTimeout(statusSaveTimer);
         statusSaveTimer = undefined;
         void persistSources();
       }
       pageDisposed = true;
+      if (removeConfirmResolver) {removeConfirmDecision=false;finishConfirm(true);}
     };
   });
 
@@ -2285,11 +2300,13 @@ const downloadStatusLabel = $derived(
       if(targetIds.size!==targets.length)outcome="partial";
       // Persist the reviewed observation before any native background download.
       await persistSources(true);
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
         current.plugins.updateChecks,current.sources,"attempts",targets.flatMap(source=>{
           const at=attempted.get(source.id);return at===undefined?[]:[{source,value:at}];
         })
       )}}));
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
       setTrayUpdateStatus(updates.length);
       const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
@@ -2301,6 +2318,7 @@ const downloadStatusLabel = $derived(
           current.plugins.updateChecks,current.sources,"notified",delivered.map(source=>({source,value:source.releaseTag||source.version}))
         )}}));
       }
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
       for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&needsVerifiedPrefetch(source)&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
         if(pageDisposed || options.cancelled?.() || anyOperationInFlight()){outcome="partial";break;}
@@ -2319,7 +2337,9 @@ const downloadStatusLabel = $derived(
         }catch(error){outcome="partial";showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
         finally{prefetching=false;}
       }
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       await persistSources(true);
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       if(!options.notify&&options.allowAutomatic!==false){
         for(const id of targetIds){
           if(pageDisposed||options.cancelled?.())return "cancelled";
@@ -2337,6 +2357,7 @@ const downloadStatusLabel = $derived(
       if(options.jobId&&options.allowAutomatic===true&&targets.some(source=>automaticReviewRequired(getSettings().plugins.automaticUpdates,source.id)))outcome="review-required";
       return pageDisposed||options.cancelled?.()?"cancelled":outcome;
     } catch (error) {
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       showSnackbar(t("errors.couldNotCompleteUpdateCheck", { error: messageOf(error) }), 6000, "error");
       return "partial";
     } finally {
@@ -3481,7 +3502,7 @@ const downloadStatusLabel = $derived(
           {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#if platform&&["windows","linux","macos"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} withOperation={withCatalogMutation}/>{/key}
-          <Button type="button" variant="text" disabled={anyOperationInFlight()||scheduledCheckRunning} onclick={async()=>{try{const path=startupSourceUrl(detailSource.id);await persistSources(true);if(!anyOperationInFlight()&&!scheduledCheckRunning)await goto(path);}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("startup.viewForApp")}</Button>
+          <Button type="button" variant="text" disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={async()=>{try{const path=startupSourceUrl(detailSource.id);await persistSources(true);if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)await goto(path);}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("startup.viewForApp")}</Button>
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} observation={inventoryReview?.sourceId===detailSource.id?inventoryReview.observation:undefined} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version,review)=>linkExisting(detailSource,preview,version,review)}/>{/key}{/if}
@@ -3637,7 +3658,7 @@ const downloadStatusLabel = $derived(
           {#if !editingSourceId && ready}
             <RepositorySearch onSelect={(url) => { sourceUrl = url; sourcePrivateProvider=""; }} onTrack={importNativePackages} />
             <details><summary>{t("nativeManagers.importHeading")}</summary><ManagerDiscovery onImport={importNativePackages} existing={sources.map(source=>source.url)}/></details>
-            <p><a href="/inventory" onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("localInventory.title")}</a></p>
+            <p><a href="/inventory" onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("localInventory.title")}</a></p>
           {/if}
           <form class="add-form" onsubmit={saveSource}>
             <label class="add-field">
@@ -4256,10 +4277,10 @@ aria-label={t("dialogs.checkForUpdates")}
           >
             <svg class:spinning={checking.length > 0} xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
           </Button>
-          <a class="settings-button" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg></a>
-          <a class="settings-button" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span></a>
-          <a class="settings-button" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span></a>
-          <a class="settings-button" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||scheduledCheckRunning||updateAllInProgress)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
+          <a class="settings-button" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg></a>
+          <a class="settings-button" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span></a>
+          <a class="settings-button" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span></a>
+          <a class="settings-button" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
             <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
           </a>
           <Button class="primary-button add-button" variant="unelevated" type="button" onclick={() => {
@@ -4523,7 +4544,7 @@ aria-label={t("dialogs.checkForUpdates")}
       batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)} batchClassify={patch=>classifyTrackedSources([...selectedAppIds],patch)}/>
   {/if}
 
-  <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={finishConfirm} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
+  <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={()=>finishConfirm()} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
     <DialogTitle id="remove-confirm-title">{t("dialogs.removeConfirmTitle", { name: removeConfirmTitle })}</DialogTitle>
     <DialogContent id="remove-confirm-content">{t("dialogs.removeConfirmMessage", { name: removeConfirmMessage })}</DialogContent>
     <DialogActions>
