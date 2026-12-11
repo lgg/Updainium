@@ -41,7 +41,9 @@ export async function configureSync(login:string,gistId:string,interval:SyncInte
   if(!candidate)throw new Error("Select an account and Gist before enabling synchronization.");
   if(!await invoke<boolean>("github_atomic_backup_available"))throw new Error("Install Git separately before enabling automatic Gist backups.");
   await withManualSync(async()=>{
-    if(!syncTargetsMain(candidate,getSettings().mainBackups))throw new Error("Synchronization requires the selected main Gist.");
+    const account=await invoke<{login:string}|null>("github_status");
+    if(account?.login.toLowerCase()!==candidate.login)throw Error("Sign in to the selected GitHub account.");
+    if(!isSettingsFileValid()||!syncTargetsMain(candidate,getSettings().mainBackups))throw new Error("Synchronization requires the selected main Gist.");
     const old=getSyncConfig();
     const same=old?.login===candidate.login&&old?.gistId===candidate.gistId;
     await setSetting(key,same?{...old,interval,allowPrivateSources}:candidate);

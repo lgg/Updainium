@@ -20,9 +20,16 @@ pub struct Appearance {
     #[serde(skip_serializing_if="Option::is_none")]
     locale:Option<String>,
 }
+fn locale_valid(locale:&str)->bool{
+    let mut parts=locale.split(['-','_']);
+    let Some(language)=parts.next()else{return false;};
+    (2..=3).contains(&language.len())&&language.bytes().all(|b|b.is_ascii_lowercase())&&{
+        let rest:Vec<_>=parts.collect();rest.len()<=2&&rest.iter().all(|part|(2..=8).contains(&part.len())&&part.bytes().all(|b|b.is_ascii_alphanumeric()))
+    }
+}
 fn name_valid(name:&str)->bool{
     name.len()>=5&&name.len()<=124&&name.as_bytes()[0].is_ascii_alphanumeric()&&name.to_ascii_lowercase().ends_with(".css")&&!name.contains("..")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._ -".contains(&b))&&
-    !matches!(name.split(['.',' ']).next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
+    !matches!(name.split(['.',' ']).next().unwrap_or("").to_ascii_uppercase().as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM0"|"LPT0"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
 }
 fn css_valid(css:&str)->bool{
     if css.len()>CSS_LIMIT||css.chars().any(|c|c=='\\'||(c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))){return false;}
@@ -43,6 +50,7 @@ fn key_valid(command:&str,binding:&str)->bool{
 }
 impl Appearance{
     pub(crate) fn validate(&self)->Result<(),String>{
+        if self.locale.as_deref().is_some_and(|locale|!locale_valid(locale)){return Err("Invalid portable locale.".into());}
         if self.themes.len()>MAX_THEMES{return Err("Too many portable themes.".into());}
         let mut names=BTreeSet::new();let mut total=0;
         for (name,css) in &self.themes{
@@ -187,6 +195,11 @@ pub fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl Fn
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn portable_locale_and_reserved_device_names_are_validated(){
+        for value in ["en","pt-BR","zh_Hans_CN"]{assert!(locale_valid(value));}
+        for value in ["EN","en-x","en-123456789","en-US-extra-more","../en","en\n"]{assert!(!locale_valid(value));}
+        for name in ["COM0.css","LPT0.css","CON .css"]{assert!(!name_valid(name));}
+    }
     #[test]fn rejects_external_css_and_path_traversal(){
         for value in ["@import 'https://x';","body{background:u/**/rl(x)}","a{background:u\\72l(x)}","a{background:image-set('https://x' 1x)}"]{assert!(!css_valid(value));}
         assert!(css_valid("/* local */ :root{--accent:#abc;}"));

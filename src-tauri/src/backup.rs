@@ -18,7 +18,24 @@ fn fields(value:&Value,allowed:&[&str])->Result<(),String>{
     else{Err("Unexpected nonportable backup field.".into())}
 }
 fn strings(value:&Value)->bool{value.as_array().is_some_and(|items|items.iter().all(Value::is_string))}
-fn string_map(value:&Value)->bool{value.as_object().is_some_and(|items|items.values().all(strings))}
+fn string_map(value:&Value)->bool{value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|crate::external::valid_id(id)&&strings(labels)))}
+fn package_component(value:&str)->String{
+    // Match encodeURIComponent for the ASCII native identity grammar.
+    let mut result=String::new();
+    for b in value.bytes(){
+        if b.is_ascii_alphanumeric()||b"._-~".contains(&b){result.push(b as char);}
+        else{use std::fmt::Write;let _=write!(result,"%{b:02X}");}
+    }
+    result
+}
+fn native_backup_binding(row:&Value,identity:&Value,url:&str)->bool{
+    if !crate::package_managers::valid_package_identity(identity){return false;}
+    let (Some(manager),Some(id),Some(source),Some(scope))=(identity["manager"].as_str(),identity["id"].as_str(),identity["source"].as_str(),identity["scope"].as_str())else{return false;};
+    let mut expected=format!("pkg://{manager}/{}?source={}&scope={}",package_component(id),package_component(source),package_component(scope));
+    if let Some(variant)=identity["variant"].as_str(){expected.push_str("&variant=");expected.push_str(&package_component(variant));}
+    url==expected&&row["repo"].as_str()==Some(format!("{manager}/{id}").as_str())&&
+        ["privateProvider","assetExtension","assetPattern","assetArchitecture","assetPatternMode"].iter().all(|key|row.get(*key).is_none())&&row["trackingOnly"]!=true
+}
 fn check_preferences(value:&Value)->Result<(),String>{
     fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks"])?;
     for key in ["favorites","pinned"]{if value.get(key).is_some_and(|v|!strings(v)){return Err("Invalid portable library IDs.".into());}}
@@ -84,16 +101,17 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
         let url=row["url"].as_str().ok_or("Invalid backup source URL.")?;
         if let Some(identity)=row.get("packageIdentity"){
             fields(identity,&["manager","id","source","scope","variant"])?;
-            if !crate::package_managers::valid_package_identity(identity)||!url.starts_with("pkg://")||row.get("privateProvider").is_some()||row["trackingOnly"]==true{return Err("Invalid native backup identity.".into());}
-            let parsed=reqwest::Url::parse(url).map_err(|_|"Invalid native backup URL.")?;
-            if parsed.password().is_some()||!parsed.username().is_empty()||parsed.fragment().is_some()||parsed.port().is_some()||parsed.query_pairs().any(|(key,_)|!matches!(key.as_ref(),"source"|"scope"|"variant")){return Err("Invalid native backup URL.".into());}
+            if !native_backup_binding(row,identity,url){return Err("Invalid native backup identity.".into());}
         }else{crate::external::repository_url(url)?;}
         for key in ["privateProvider","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","pinnedVersion","ignoredUntil"]{
             if row.get(key).is_some_and(|v|!v.is_string()){return Err("Invalid portable source field.".into());}
         }
         for key in ["trackingOnly","ignoreIndefinitely"]{if row.get(key).is_some_and(|v|!v.is_boolean()){return Err("Invalid portable source flag.".into());}}
         if row.get("skippedVersions").is_some_and(|v|!strings(v)){return Err("Invalid portable skipped versions.".into());}
-        if row.get("privateProvider").is_some()&&!matches!(row["privateProvider"].as_str(),Some("github"|"gitlab"|"gitea")){return Err("Invalid private provider.".into());}
+        if let Some(provider)=row.get("privateProvider"){
+            let provider=serde_json::from_value::<crate::private_provider::Provider>(provider.clone()).map_err(|_|"Invalid private provider.")?;
+            crate::private_provider::Scope::from_access(&crate::private_provider::PrivateAccess{provider,repository_url:url.to_owned()})?;
+        }
     }
     let output=serde_json::to_string_pretty(&root).map_err(|_|"Could not encode portable backup.")?;
     validate_backup_size(&output)?;
@@ -271,6 +289,12 @@ mod tests{
         let mut bad=base.clone();bad["settings"]["plugins"]=json!({"sharedCatalogs":[{"location":{"kind":"github","repo":"private/app"},"intervalHours":24,"paused":true}]});assert!(outbound_backup(&bad.to_string()).is_err());
         let mut bad=base.clone();bad["settings"]["appearance"]=json!({"themes":{},"init":"script"});assert!(outbound_backup(&bad.to_string()).is_err());
         let mut bad=base.clone();bad["sources"][0]["url"]=json!("https://user:secret@github.com/owner/app");assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut native=base.clone();native["sources"][0]=json!({"id":"app","repo":"flatpak/org.example.App","url":"pkg://flatpak/org.example.App?source=flathub&scope=user&variant=x86_64%2Fstable","packageIdentity":{"manager":"flatpak","id":"org.example.App","source":"flathub","scope":"user","variant":"x86_64/stable"}});
+        assert!(outbound_backup(&native.to_string()).is_ok());
+        native["sources"][0]["url"]=json!("pkg://flatpak/org.example.App?source=private&scope=user&variant=x86_64%2Fstable");
+        assert!(outbound_backup(&native.to_string()).is_err());
+        let mut bad=base.clone();bad["sources"][0]["privateProvider"]=json!("github");bad["sources"][0]["url"]=json!("https://example.com/owner/app");
+        assert!(outbound_backup(&bad.to_string()).is_err());
         let duplicate=base.to_string().replace("\"repo\":\"owner/app\"","\"repo\":\"SHOULD-NOT-LEAK\",\"repo\":\"owner/app\"");
         let projected=outbound_backup(&duplicate).unwrap();assert!(!projected.contains("SHOULD-NOT-LEAK"));
     }
