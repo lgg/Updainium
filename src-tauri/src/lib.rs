@@ -222,7 +222,7 @@ mod translation_model_tests{
         let packed=zstd::stream::encode_all(&plain[..],1).unwrap();
         let plain_hash=format!("{:x}",Sha256::digest(plain));
         let packed_hash=format!("{:x}",Sha256::digest(&packed));
-        assert_eq!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64).unwrap(),plain);
+        assert_eq!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64).unwrap().as_slice(),&plain[..]);
         assert!(decode_translation_model(&packed,Some(&plain_hash),None,2).is_err());
         assert!(decode_translation_model(&packed,Some(&packed_hash),None,64).is_err());
         assert!(decode_translation_model(&packed,None,Some(&plain_hash),64).is_err());
