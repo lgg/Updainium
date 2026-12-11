@@ -323,7 +323,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
     #[cfg(windows)]
     {
         use tauri::Manager;
-        let info=crate::portable::portable_self_info()?.ok_or("The running application is not a recognized portable distribution.")?;
+        let info=crate::portable::portable_self_info().await?.ok_or("The running application is not a recognized portable distribution.")?;
         if !supported_repository(&source_url)||!info.source_url.eq_ignore_ascii_case(&source_url){return Err("Release source does not match the running distribution.".into());}
         let version=release_version(&tag).ok_or("Automatic replacement requires a stable release version.")?;
         if version<=release_version(env!("CARGO_PKG_VERSION")).ok_or("Invalid running version.")?{return Err("Self-update must be newer than the running package.".into());}
