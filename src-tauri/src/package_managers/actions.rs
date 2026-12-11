@@ -120,6 +120,23 @@ fn inventory(identity:&Identity,updates:bool)->Result<QueryResult,String>{
 fn install_policy_allows(row:&serde_json::Value,requested:Option<&str>)->bool{
     crate::version_semantics::policy_allows(row,requested,true)
 }
+fn update_policy_allows(row:&serde_json::Value,identity:&Identity,target:&str)->bool{
+    if !crate::version_semantics::policy_allows(row,Some(target),true){return false;}
+    let exact=adapters::contracts().get(&identity.manager).is_some_and(|entry|entry.version_arguments.iter().any(|arg|arg=="updateTarget"));
+    exact||(row["pinnedVersion"].is_null()&&
+        (row["skippedVersion"].is_null()||row["skippedVersion"].as_str()==Some(""))&&
+        (row["skippedVersions"].is_null()||row["skippedVersions"].as_array().is_some_and(|v|v.is_empty())))
+}
+fn conflicting_slot(left:&Identity,right:&Identity)->bool{
+    if same_identity(left,right){return true;}
+    if left.manager!=right.manager{return false;}
+    match left.manager.as_str(){
+        "scoop"=>left.id.eq_ignore_ascii_case(&right.id),
+        "flatpak"=>left.id==right.id&&left.scope==right.scope&&left.variant==right.variant,
+        "homebrew"=>left.source==right.source&&left.id.rsplit('/').next()==right.id.rsplit('/').next(),
+        _=>false,
+    }
+}
 fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),String>{
     require_enabled(directory,&request.identity.manager)?;
     if !crate::external::valid_id(&request.source_id){return Err("Invalid catalog ID.".into());}
@@ -133,14 +150,14 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest)->Result<(),Str
     crate::tracked_authority::native(row)?;
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
-    if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|same_identity(&identity,&other))){return Err("The same native installation is tracked more than once. Resolve the duplicate entries first.".into());}
+    if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|conflicting_slot(&identity,&other))){return Err("Conflicting native installation identities are tracked. Resolve the duplicate or competing source entries first.".into());}
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
     if request.kind==Kind::Install&&!install_policy_allows(row,request.options.as_ref().and_then(|options|options.install_version.as_deref())){
         return Err("The initial version cannot be reconciled with the saved pin or skipped versions. Review the catalog again.".into());
     }
     if request.kind==Kind::Update{
         let target=request.target.as_deref().ok_or("Missing update version.")?;
-        if !crate::version_semantics::policy_allows(row,Some(target),true){return Err("The approved version is pinned or skipped. Review the catalog again.".into());}
+        if !update_policy_allows(row,&identity,target){return Err("The approved version is pinned or skipped, or this manager cannot enforce the saved policy against a changing candidate. Review the catalog again.".into());}
     }
     Ok(())
 }
@@ -165,6 +182,10 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest)->Result<Nativ
     if identity.manager=="flatpak"&&request.kind==Kind::Install{
         let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
         query::verify_flatpak_reference(&executable,&identity.scope,&identity.source,&reference)?;
+    }
+    if identity.manager=="apt"&&request.kind==Kind::Install{
+        let version=request.options.as_ref().and_then(|v|v.install_version.as_deref()).ok_or("Select an exact APT version.")?;
+        query::verify_apt_reference(&dirs,&identity.id,version)?;
     }
     if identity.manager=="homebrew"&&request.kind==Kind::Install{
         let resolved=query::query(&identity.manager,ManagerQuery::Resolve{id:identity.id.clone(),source:identity.source.clone()})?;
@@ -220,7 +241,8 @@ mod tests{
                     let mut identity=identity.clone();identity.scope=scope.clone();
                     let expected=descriptor.operations.get(scope).is_some_and(|ops|ops.iter().any(|op|op==kind.name()));
                     let rpm=identity.manager=="dnf";
-                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else{"2.0"}.into())}else{None},options:None};
+                    let options=if identity.manager=="apt"&&kind==Kind::Install{Some(NativeOptions{install_version:Some("1:2.0-1".into()),..Default::default()})}else{None};
+                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else{"2.0"}.into())}else{None},options};
                     let result=args(&request);
                     assert_eq!(result.is_ok(),expected,"{}/{}/{}: {:?}",request.identity.manager,scope,kind.name(),result);
                     if let Ok(argv)=result{assert!(!argv.is_empty());assert!(!argv.iter().any(|arg|matches!(arg.as_str(),"--force"|"--nodeps"|"--allow-unauthenticated"|"--allow-downgrades")));}
@@ -317,6 +339,38 @@ mod tests{
         assert!(needs_exact_observation(&inventory(vec![row(None),row(None)],true),&identity).is_err());
         assert_eq!(observed(&inventory(vec![row(Some("1.2,345"))],false),&identity).unwrap().as_deref(),Some("1.2,345"));
         for invalid in ["","-2",".2","+2","2\n","2\n3"]{assert!(!version_safe(invalid));}
+    }
+    #[test]fn floating_update_cannot_bypass_pin_or_skip_policy(){
+        let mut r=request();let target="2.0";
+        for policy in [serde_json::json!({"pinnedVersion":target}),serde_json::json!({"skippedVersions":["1.5"]}),serde_json::json!({"skippedVersion":"1.5"})]{
+            assert!(!update_policy_allows(&policy,&r.identity,target));
+        }
+        assert!(update_policy_allows(&serde_json::json!({"skippedVersions":[]}),&r.identity,target));
+        r.identity.manager="winget".into();
+        assert!(update_policy_allows(&serde_json::json!({"skippedVersions":["1.5"]}),&r.identity,target));
+        assert!(!update_policy_allows(&serde_json::json!({"skippedVersions":[target]}),&r.identity,target));
+    }
+    #[test]fn apt_initial_install_requires_reviewed_exact_version_and_no_removal(){
+        let mut r=request();r.identity=Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None};
+        r.kind=Kind::Install;r.expected_installed=None;r.target=None;
+        assert!(args(&r).is_err());
+        r.options=Some(NativeOptions{install_version:Some("1:2.0-1".into()),..Default::default()});
+        assert_eq!(args(&r).unwrap(),vec!["--assume-yes","--no-remove","install","--no-upgrade","curl:amd64=1:2.0-1"]);
+        r.options.as_mut().unwrap().install_version=Some("--force".into());assert!(args(&r).is_err());
+    }
+    #[test]fn native_bulk_selectors_and_conflicting_slots_are_blocked(){
+        let mut r=request();
+        for (manager,source,scope,names) in [
+            ("macports","macports","prefix",vec!["all","CURRENT","installed","outdated","leaves","and","macports"]),
+            ("chocolatey","local","prefix",vec!["all","ALL","chocolatey"])]{
+            r.identity=Identity{manager:manager.into(),id:"example".into(),source:source.into(),scope:scope.into(),variant:None};
+            assert!(args(&r).is_ok());
+            for id in names{r.identity.id=id.into();assert!(args(&r).is_err());}
+        }
+        r=request();let mut other=r.identity.clone();other.source="different".into();
+        assert!(conflicting_slot(&r.identity,&other));other.scope="system".into();assert!(!conflicting_slot(&r.identity,&other));
+        r.identity=Identity{manager:"scoop".into(),id:"Git".into(),source:"main".into(),scope:"user".into(),variant:None};
+        other=r.identity.clone();other.id="git".into();other.scope="machine".into();assert!(conflicting_slot(&r.identity,&other));
     }
     #[test]fn denies_flags_and_partial_pacman_upgrade(){
         let mut r=request();r.identity.id="--help".into();assert!(args(&r).is_err());

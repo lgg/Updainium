@@ -26,9 +26,11 @@ pub(super) fn action_args(request:&NativeActionRequest)->Result<Vec<String>,Stri
     let mut out:Vec<String>=Vec::new();
     let mut push=|arg:&str|out.push(arg.into());
     match id.manager.as_str(){
-        "apt" if id.source=="apt" && id.scope=="system" && id.variant.is_none() && id.id.split(':').count()==2 && !id.id.contains('/') && request.kind==Kind::Update=>{
-            push("--assume-yes");push("--no-remove");push("install");push("--only-upgrade");
-            push(&format!("{}={}",id.id,request.target.as_deref().ok_or("Missing target version.")?));
+        "apt" if id.source=="apt" && id.scope=="system" && id.variant.is_none() && id.id.split(':').count()==2 && !id.id.contains('/') && matches!(request.kind,Kind::Install|Kind::Update)=>{
+            let target=if request.kind==Kind::Install{request.options.as_ref().and_then(|o|o.install_version.as_deref())}else{request.target.as_deref()}.ok_or("An exact APT version is required.")?;
+            push("--assume-yes");push("--no-remove");push("install");
+            push(if request.kind==Kind::Install{"--no-upgrade"}else{"--only-upgrade"});
+            push(&format!("{}={}",id.id,target));
         },
         _=>return Err("This package scope or operation is not supported by the adapter.".into()),
     }

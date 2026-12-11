@@ -47,3 +47,17 @@ test("observed native versions are only command-constrained when used as argv",(
   assert.equal(reviewNativeAction({...source,version:"2,3"},observed,"update"),undefined);
   assert.equal(reviewNativeAction(brew,{...observed,installed:"1\n2"},"update"),undefined);
 });
+
+test("floating native updates cannot bypass reviewed pin or skip restrictions",()=>{
+ const brew:TrackedSource={...source,packageIdentity:{manager:"homebrew",id:"homebrew/core/example",source:"formula",scope:"prefix"}};
+ assert.ok(reviewNativeAction(brew,state,"update"));
+ for(const patch of [{pinnedVersion:"2"},{skippedVersion:"0"},{skippedVersions:["0"]}])assert.equal(reviewNativeAction({...brew,...patch},state,"update"),undefined);
+ assert.ok(reviewNativeAction({...source,skippedVersions:["0"]},state,"update"));
+});
+test("APT initial installation requires an explicit exact version",()=>{
+ const apt:TrackedSource={...source,packageIdentity:{manager:"apt",id:"curl:amd64",source:"apt",scope:"system"}};
+ const absent={...state,installed:null};
+ assert.equal(reviewNativeAction(apt,absent,"install"),undefined);
+ assert.ok(reviewNativeAction({...apt,nativeOptions:{installVersion:"1:2.0-1"}},absent,"install"));
+ assert.equal(reviewNativeAction({...apt,nativeOptions:{installVersion:"--force"}},absent,"install"),undefined);
+});

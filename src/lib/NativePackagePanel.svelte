@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n.ts";
   import type { TrackedSource } from "./catalog.ts";
-  import {nativeOptionSupported,nativeArchitectures,nativeVersionBlocked,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
+  import {nativeOptionSupported,nativeArchitectures,nativeUpdateAllowed,nativeVersionState,nativeActionSupported,nativeInstallAllowed,type PackageIdentity,type NativeArchitecture,type NativeOptions,type NativeActionKind} from "./packageIdentity.ts";
   import {skippedReleaseIdentities} from "./versionComparison.ts";
   import {reviewNativeAction} from "./nativeActionReview.ts";
   import {lifecycleAllowed} from "./trackedAuthority.ts";
@@ -55,7 +55,7 @@
   {#if enabled&&source.version&&installed&&source.version!==installed}
     <p>{t("nativeManagers.availableVersion",{version:source.version})}</p>
     {#if !source.releaseCheckSucceeded}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
-    {#if nativeVersionBlocked(source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
+    {#if !nativeUpdateAllowed(identity,source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
   {:else if nativeVersionState(source,installed)==="up-to-date"}
     <p>{t("nativeManagers.noReportedUpdates")}</p>
   {/if}

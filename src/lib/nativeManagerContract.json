@@ -175,6 +175,7 @@
         "trackable": true,
         "caseInsensitive": true,
         "blockedIds": [
+          "all",
           "chocolatey"
         ],
         "maxIdLength": 256,
@@ -261,7 +262,24 @@
         "variantPattern": null,
         "trackable": true,
         "caseInsensitive": false,
-        "blockedIds": [],
+        "blockedIds": [
+          "all",
+          "current",
+          "active",
+          "inactive",
+          "installed",
+          "uninstalled",
+          "outdated",
+          "obsolete",
+          "requested",
+          "unrequested",
+          "leaves",
+          "rleaves",
+          "and",
+          "or",
+          "not",
+          "macports"
+        ],
         "maxIdLength": 256,
         "requiresLetter": false,
         "nameStrategy": "leaf",
@@ -367,10 +385,13 @@
       ],
       "operations": {
         "system": [
+          "install",
           "update"
         ]
       },
-      "options": [],
+      "options": [
+        "installVersion"
+      ],
       "queries": [
         "version",
         "installed",

@@ -101,6 +101,28 @@ pub(super) fn verify_winget_reference(executable:&Path,manager:&str,id:&str)->Re
     if partial||rows.len()!=1||rows[0].id!=id{return Err("The selected source did not confirm the exact package ID and casing.".into());}
     Ok(())
 }
+fn exact_apt_metadata(output:&str,id:&str,version:&str)->Result<(),String>{
+    let (name,_)=id.split_once(':').ok_or("APT identity requires architecture.")?;
+    let rows=parse_apt_resolve(output,name)?;
+    if rows.len()!=1||rows[0].id!=id||rows[0].version.as_deref()!=Some(version){return Err("APT did not confirm the exact requested architecture and version.".into());}
+    Ok(())
+}
+pub(super) fn verify_apt_reference(dirs:&[std::path::PathBuf],id:&str,version:&str)->Result<(),String>{
+    let executable=find_executable("apt-cache",dirs)?;
+    let spec=format!("{id}={version}");
+    let output=run(&executable,&["show".into(),"--no-all-versions".into(),spec],Instant::now()+TIMEOUT,false,None)?;
+    exact_apt_metadata(&output,id,version)
+}
+#[cfg(test)]
+#[test]
+fn apt_initial_reference_requires_exact_architecture_and_version(){
+    let metadata="Package: example\nVersion: 1:2.0-1\nArchitecture: amd64\n";
+    assert!(exact_apt_metadata(metadata,"example:amd64","1:2.0-1").is_ok());
+    assert!(exact_apt_metadata(metadata,"example:arm64","1:2.0-1").is_err());
+    assert!(exact_apt_metadata(metadata,"example:amd64","1:2.0-2").is_err());
+    assert!(exact_apt_metadata(metadata,"other:amd64","1:2.0-1").is_err());
+    assert!(exact_apt_metadata("", "example:amd64","1:2.0-1").is_err());
+}
 pub(super) fn verify_flatpak_reference(executable:&Path,scope:&str,remote:&str,reference:&str)->Result<(),String>{
     let scope=match scope{"user"=>"--user","system"=>"--system",_=>return Err("Unsupported Flatpak scope.".into())};
     let output=run(executable,&["remote-info".into(),scope.into(),"--show-ref".into(),remote.into(),reference.into()],Instant::now()+TIMEOUT,false,None)?;

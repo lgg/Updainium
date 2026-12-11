@@ -27,7 +27,7 @@ assert.equal(nativeUpdateVersion({manager:"apt",packages:[],truncated:false},id)
 
 test("native install options and actions stay manager-specific",()=>{
 const apt=identityFromRow("apt",{id:"curl:amd64",scope:"system",source:"apt"})!;
-assert.equal(nativeActionSupported(apt,"install"),false);assert.equal(nativeActionSupported(apt,"uninstall"),false);assert.equal(nativeActionSupported(apt,"update"),true);
+assert.equal(nativeActionSupported(apt,"install"),true);assert.equal(nativeActionSupported(apt,"uninstall"),false);assert.equal(nativeActionSupported(apt,"update"),true);
 const snap=identityFromRow("snap",{id:"hello-world",scope:"system",source:"snap"})!;
 assert.equal(nativeActionSupported(snap,"install"),true);assert.equal(validNativeOptions({channel:"latest/beta"},snap),true);assert.equal(validNativeOptions({channel:"latest/--devmode"},snap),false);assert.equal(validNativeOptions({interactive:true},snap),false);
 const winget=identityFromRow("winget",{id:"Vendor.App",scope:"user",source:"winget"})!;
@@ -111,4 +111,10 @@ test("native import previews exclude conflicting ownership and keep independent 
   assert.deepEqual(uniqueInventoryIdentities({manager:"scoop",packages:rows,truncated:false}).map(id=>id.id),["curl"]);
   const flatpak=[{id:"org.example.App",source:"flathub",scope:"user",variant:"x86_64/stable",version:"1"},{id:"org.example.App",source:"other",scope:"user",variant:"x86_64/stable",version:"1"},{id:"org.example.App",source:"flathub",scope:"system",variant:"x86_64/stable",version:"1"}];
   assert.deepEqual(uniqueInventoryIdentities({manager:"flatpak",packages:flatpak,truncated:false}).map(id=>id.scope),["system"]);
+});
+
+test("native bulk and pseudo selectors remain read-only",()=>{
+ for(const [manager,source,scope,ids] of [["macports","macports","prefix",["all","CURRENT","installed","outdated","leaves","and","macports"]],["chocolatey","local","prefix",["all","ALL","chocolatey"]]] as const){
+  for(const id of ids){const identity=packageIdentity({manager,id,source,scope})!;assert.ok(identity);assert.equal(nativeActionSupported(identity,"update"),false);assert.equal(nativeActionSupported(identity,"uninstall"),false);}
+ }
 });

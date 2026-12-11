@@ -121,8 +121,17 @@ export function nativeVersionState(source:NativeVersionPolicy&{version:string;re
   if(source.version===installed)return "up-to-date";
   return nativeVersionBlocked(source,source.version)?"blocked":"update-available";
 }
-export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]}):boolean{
+export function nativeUpdateAllowed(identity:PackageIdentity,source:NativeVersionPolicy,version:string):boolean{
+  if(nativeVersionBlocked(source,version))return false;
+  // Floating native upgrades cannot guarantee the reviewed target after a
+  // repository change. A pin or skip must not be bypassed by that race.
+  return managerContract(identity.manager).versionArguments.includes("updateTarget")||
+    (!source.pinnedVersion&&!source.skippedVersion&&!(source.skippedVersions?.length));
+}
+export function nativeInitialVersionRequired(identity:PackageIdentity):boolean{return identity.manager==="apt";}
+export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[];packageIdentity?:PackageIdentity}):boolean{
   const requested=source.nativeOptions?.installVersion;
+  if(source.packageIdentity&&nativeInitialVersionRequired(source.packageIdentity)&&!nativeVersionValid(requested))return false;
   const skipped=[...(source.skippedVersions??[]),...(source.skippedVersion?[source.skippedVersion]:[])];
   if(source.pinnedVersion&&requested!==source.pinnedVersion)return false;
   return skipped.length===0||!!requested&&!skipped.includes(requested);
