@@ -1302,7 +1302,11 @@ fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,di
         return Err(refuse());
     }
     let checks=&root["plugins"]["updateChecks"];
-    let local=&checks["apps"][id]["prefetch"];
+    let apps=&checks["apps"];
+    if !checks.is_object()||(!apps.is_null()&&!apps.is_object()){return Err(refuse());}
+    let app=&apps[id];
+    if !app.is_null()&&!app.is_object(){return Err(refuse());}
+    let local=&app["prefetch"];
     let enabled=if local.is_null(){checks["prefetch"].as_bool()==Some(true)}else{local.as_bool()==Some(true)};
     if !enabled{return Err(refuse());}
     let checked=row["checkedAt"].as_str().and_then(version_semantics::timestamp_ms).ok_or_else(refuse)?;
@@ -2146,6 +2150,12 @@ mod tests {
         }
         let mut denied=root.clone();denied["plugins"]["updateChecks"]["apps"]=serde_json::json!({"app":{"prefetch":false}});assert!(!allowed(&denied));
         let mut local=root.clone();local["plugins"]["updateChecks"]=serde_json::json!({"prefetch":false,"apps":{"app":{"prefetch":true}}});assert!(allowed(&local));
+        for malformed in [serde_json::json!([]),serde_json::json!("invalid"),serde_json::json!({"app":false}),serde_json::json!({"app":[]}),serde_json::json!({"app":{"prefetch":"true"}})]{
+            let mut denied=root.clone();denied["plugins"]["updateChecks"]["apps"]=malformed;assert!(!allowed(&denied));
+        }
+        for (key,value) in [("hashVerified",serde_json::json!(false)),("verificationStatus",serde_json::json!("failed"))]{
+            let mut denied=root.clone();denied["sources"][0][key]=value;assert!(!allowed(&denied),"{key}");
+        }
         assert!(authorize_prefetch(&root,"app","https://example.com/other.zip","app.zip",&digest,None,now).is_err());
         let access=private_provider::PrivateAccess{provider:private_provider::Provider::Github,repository_url:"https://github.com/a/b".into()};
         assert!(authorize_prefetch(&root,"app",url,"app.zip",&digest,Some(&access),now).is_err());

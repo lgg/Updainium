@@ -463,6 +463,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   function appPreference(id:string): AppUpdatePreference {
     const apps=getSetting("plugins.updateChecks.apps");
+    if(apps!=null&&(typeof apps!=="object"||Array.isArray(apps)))return appUpdatePreference("invalid");
     return apps&&typeof apps==="object"&&Object.hasOwn(apps,id)?appUpdatePreference((apps as Record<string,unknown>)[id]):{};
   }
   async function saveAppPreference(id:string,patch:AppUpdatePreference) {
