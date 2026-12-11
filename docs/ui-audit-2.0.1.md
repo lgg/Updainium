@@ -22,3 +22,10 @@ Scope: [#26](https://github.com/lgg/Updainium/issues/26), [#18](https://github.c
 - Release fixture source: tests/fixtures/builtin-release-selection.json, tests/fixtures/extraction-template-parity.json, tests/ghost-zip-integration.ps1. Ghost v4.6.6 SHA256 20e0793e19f972055b272183c895fd2cd034aea8583d8c147b49ed0086f7b568. Source archive decoder covers Store, Deflate, BZIP2, LZMA and Zstandard, including deprecated method 20. No actual Windows archive extraction or installer execution in this pass.
 
 The full checkout is unavailable locally (GitHub DNS), Cargo and full dependencies unavailable. Final exact-source Svelte/TS/Rust/integration CI and #26 native GUI checks remain open. No desktop MCP inquiry until the owner's explicit announcement. No claim that all owner-reported installation failures have been reproduced or eliminated. Continue source-only gap work where independent of the pending integration, respecting ordered roadmap gates.
+
+## Follow-up source regression checkpoint
+
+- fc9e76c: independent explicit confirmed uninstall action (install/update never falls through to removal), strict native version identity, native ID filter, correct translation enabled/language preferences and full filter reset.
+- 92256fc and ab69058: preserve library search/filter/scroll within the session; distinguish an unconfirmed candidate from a verified version; revalidate repair and self-update; platform-correct portable root overlap guard.
+- d357262: direct operation history and batch eligibility depend on current native observation, not manual display values; cached installer launch records the durable attempt before opening. Uncertain failure remains reconciliation-required.
+- Exact Git blob local tests 14/14: libraryStatus 9, libraryView 4, portablePaths 1. Strict isolated TS check passed. Native watcher, retention and self-update regression cases added but not run. Actual BrowserOS, ContextMenuManager and Ghost-Downloader acceptance remains pending final native execution. #26 remains open; no desktop MCP access or intermediate CI.
