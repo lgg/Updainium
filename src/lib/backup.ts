@@ -1,3 +1,4 @@
+import {ignoreTimestamp} from "./ignorePolicy.ts";
 import {portableSubscriptions,localSubscriptions} from "./sharedCatalog.ts";
 import {reviewOnlyEntry} from "./automaticConsent.ts";
 import {validSourceId} from "./sourceId.ts";
@@ -198,7 +199,7 @@ export function parseBackup(text: string): Backup {
       result.skippedVersion = source.skippedVersion;
     }
     if (source.ignoredUntil !== undefined && source.ignoredUntil !== "") {
-      if (typeof source.ignoredUntil !== "string" || source.ignoredUntil.length > 64 || !Number.isFinite(Date.parse(source.ignoredUntil))) {
+      if (typeof source.ignoredUntil !== "string" || ignoreTimestamp(source.ignoredUntil)===undefined) {
         throw new Error(t("backup.invalidField", { field: "ignoredUntil" }));
       }
       result.ignoredUntil = source.ignoredUntil;

@@ -1,4 +1,5 @@
-import {lifecycleAllowed} from "./trackedAuthority.ts";
+import {lifecycleAllowed} from "./lifecycleAuthority.ts";
+import {isIgnored} from "./ignorePolicy.ts";
 import type { TrackedSource } from "./catalog";
 
 export const updateCheckIntervals = ["disabled", "hourly", "daily", "weekly", "monthly"] as const;
@@ -22,16 +23,14 @@ export function isUpdateCheckDue(
   lastCheckedAt: number | undefined,
   now: number,
 ): boolean {
-  if (interval === "disabled") return false;
-  if (lastCheckedAt === undefined) return true;
-  return lastCheckedAt > now || now - lastCheckedAt >= intervalMs[interval];
+  const selected=normalizeUpdateCheckInterval(interval);
+  if (selected === "disabled"||!Number.isSafeInteger(now)||now<0) return false;
+  if (lastCheckedAt === undefined||!Number.isSafeInteger(lastCheckedAt)||lastCheckedAt<=0) return true;
+  return lastCheckedAt > now || now - lastCheckedAt >= intervalMs[selected];
 }
 
 export function availableUpdateSignature(updates: TrackedSource[]): string {
-  return updates
-    .map((source) => `${source.id}@${source.version}`)
-    .sort()
-    .join("|");
+  return updates.length?JSON.stringify(updates.map(source=>JSON.stringify([source.id,source.releaseTag||source.version])).sort()):"";
 }
 
 export type AppUpdatePreference = { interval?: UpdateCheckInterval; notify?: boolean; prefetch?: boolean };
@@ -49,14 +48,14 @@ export function patchAppUpdatePreference(input:unknown,id:string,patch:AppUpdate
 }
 export function scheduledSourceDue(source: TrackedSource, pref: AppUpdatePreference, global: UpdateCheckInterval, lastAttempt: unknown, now: number): boolean {
   const previous = typeof lastAttempt === "number" && Number.isFinite(lastAttempt) && lastAttempt>0 ? lastAttempt : undefined;
-  return isUpdateCheckDue(pref.interval ?? global,previous,now);
+  return !isIgnored(source,new Date(now))&&isUpdateCheckDue(pref.interval ?? global,previous,now);
 }
 export function newNotificationOffers(updates: TrackedSource[], previous: Record<string,string>): TrackedSource[] {
   return updates.filter(source=>!Object.hasOwn(previous,source.id) || previous[source.id] !== (source.releaseTag || source.version));
 }
 
 export function needsVerifiedPrefetch(source: TrackedSource): boolean {
-  if(source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))return false;
+  if(source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source)||isIgnored(source))return false;
   const digest=source.sha256?.toLowerCase();
   if(!digest || !/^[a-f0-9]{64}$/.test(digest) || !source.assetUrl || source.releaseCheckSucceeded!==true || source.verificationStatus==="failed" || source.hashVerified===false)return false;
   return !(source.downloadPath && source.hashVerified===true && source.downloadedSha256?.toLowerCase()===digest);

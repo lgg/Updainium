@@ -21,29 +21,8 @@ export function isStableVersion(value: string | null | undefined): boolean {
   return !isPrereleaseVersion(value);
 }
 
-export function isIgnored(
-  source: TrackedSource | null | undefined,
-  now: Date = new Date(),
-): boolean {
-  if (!source) return false;
-  if (source.ignoreIndefinitely === true) return true;
-  if (source.ignoredUntil) {
-    const until = new Date(source.ignoredUntil);
-    if (!Number.isNaN(until.getTime()) && now < until) return true;
-  }
-  return false;
-}
-
-export function isIgnoreExpired(
-  source: TrackedSource | null | undefined,
-  now: Date = new Date(),
-): boolean {
-  if (!source || source.ignoreIndefinitely) return false;
-  if (!source.ignoredUntil) return false;
-  const until = new Date(source.ignoredUntil);
-  if (Number.isNaN(until.getTime())) return true;
-  return now >= until;
-}
+import {isIgnored,ignoreTimestamp} from "./ignorePolicy.ts";
+export {isIgnored,isIgnoreExpired} from "./ignorePolicy.ts";
 
 export function shouldConsiderRelease(
   source: TrackedSource | null | undefined,
@@ -90,6 +69,7 @@ export function ignoreAppTemporarily(
   until: string | Date,
 ): TrackedSource {
   const untilString = until instanceof Date ? until.toISOString() : String(until);
+  if(ignoreTimestamp(untilString)===undefined)throw Error("Invalid ignore deadline.");
   return { ...source, ignoredUntil: untilString, ignoreIndefinitely: false };
 }
 
