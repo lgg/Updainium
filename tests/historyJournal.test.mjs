@@ -18,3 +18,11 @@ test("a malformed outcome cannot finalize a pending attempt",()=>{
  const pending={id:"attempt",sourceId:"app",operation:"update",outcome:"reconciliation-required",at:1,from:"1",to:"2"};
  assert.throws(()=>finishHistoryAttempt([pending],"attempt",{...pending,outcome:"success"}));
 });
+
+test("installer finalization cannot replace the original native binding",()=>{
+ const bound={...pending,installationBinding:"Vendor.App"};
+ assert.throws(()=>finishHistoryAttempt([bound],"attempt",{...final,installationBinding:"Other.App"}));
+ assert.throws(()=>finishHistoryAttempt([bound],"attempt",final));
+ assert.throws(()=>finishHistoryAttempt([pending],"attempt",{...final,installationBinding:"Vendor.App"}));
+ assert.equal(finishHistoryAttempt([bound],"attempt",{...final,installationBinding:"Vendor.App"})[0].installationBinding,"Vendor.App");
+});
