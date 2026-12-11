@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {directStatus,confirmedAbsent,cardActivation,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
+import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
 const base:DirectStatusInput={installed:"4.0.0.9",manual:false,bound:true,checking:false,failed:false,releaseKnown:true,blocked:false,repair:false,update:false,current:true};
 test("an unknown or failed native observation never advertises an up-to-date app",()=>{
  assert.equal(directStatus({...base,installed:undefined}),"sourceStatus.installationUnknown");
@@ -32,4 +32,13 @@ test("card keyboard activation ignores nested controls and key repeats",()=>{
  assert.equal(cardActivation("Enter",false,false),false);
  assert.equal(cardActivation(" ",true,true),false);
  assert.equal(cardActivation("Escape",true,false),false);
+});
+
+test("native detail presence labels require complete current inventory",()=>{
+ assert.equal(nativePresenceLabel(true,null,false,false),"nativeManagers.unknownInstalled");
+ assert.equal(nativePresenceLabel(true,"1.2",false,false),"nativeManagers.unknownInstalled");
+ assert.equal(nativePresenceLabel(false,"1.2",true,false),"nativeManagers.disabled");
+ assert.equal(nativePresenceLabel(true,"1.2",true,true),"sourceStatus.checking");
+ assert.equal(nativePresenceLabel(true,null,true,false),"sourceStatus.notInstalled");
+ assert.equal(nativePresenceLabel(true,"1.2",true,false),"nativeManagers.installedConfirmed");
 });

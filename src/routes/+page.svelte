@@ -3212,7 +3212,7 @@ const downloadStatusLabel = $derived(
       installed:installedVersions[source.id],
       manual:!source.portableDirectory&&source.installedVersionSource==="manual"&&!!source.lastKnownInstalledVersion,
       bound:!!(source.appIdentifier||source.portableDirectory),
-      checking:false,failed:installedCheckErrors.includes(source.id),
+      checking:false,failed:installedCheckErrors.includes(source.id)||!!source.portableDirectory&&installedVersions[source.id]===null&&!managedObservationComplete(portableStates[source.id]),
       releaseKnown:source.releaseCheckSucceeded===true,blocked:isReleaseBlocked(source),
       repair:!!source.portableDirectory&&isInstalled(source)&&!portableStates[source.id]?.executable,
       update:hasUpdate(source),current:installedVersionIsCurrent(source)
@@ -3524,6 +3524,9 @@ const downloadStatusLabel = $derived(
 </script>
 
 {#snippet sharedDetailCards(detailSource: TrackedSource)}
+          <details class="detail-card padded-detail detail-disclosure" open={inventoryReview?.sourceId===detailSource.id}>
+            <summary>{t("detail.localTools")}</summary>
+            <div class="detail-tool-grid">
           {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#if platform&&["windows","linux","macos"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} withOperation={withCatalogMutation}/>{/key}
@@ -3531,9 +3534,11 @@ const downloadStatusLabel = $derived(
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
           {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
           {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} observation={inventoryReview?.sourceId===detailSource.id?inventoryReview.observation:undefined} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version,review)=>linkExisting(detailSource,preview,version,review)}/>{/key}{/if}
+            </div>
+          </details>
           {#if isInstalled(detailSource)&&!detailSource.trackingOnly&&(detailSource.portableDirectory||detailSource.appIdentifier||detailSource.packageIdentity)}
-            <section class="detail-card padded-detail" aria-label={t("signature.installedTitle")}>
-              <strong>{t("signature.installedTitle")}</strong>
+            <details class="detail-card padded-detail detail-disclosure">
+              <summary>{t("signature.installedTitle")}</summary>
               {#if currentInstalledSignature(detailSource)}
                 {@const evidence=currentInstalledSignature(detailSource)!}
                 <div class="detail-extension">{t("signature.inspectedVersion",{version:evidence.version})} · {t("signature.scope."+evidence.scope)}</div>
@@ -3548,17 +3553,17 @@ const downloadStatusLabel = $derived(
               {:else}
                 <button class="mark-current-button" type="button" disabled={anyOperationInFlight()||scheduledCheckRunning||checkingInstalledIds.includes(detailSource.id)} onclick={()=>verifyInstalledSignature(detailSource)}>{checkingInstalledSignature===detailSource.id?t("actions.verifying"):t("signature.verifyInstalled")}</button>
               {/if}
-            </section>
+            </details>
           {/if}
-          <section class="detail-card padded-detail" aria-label={t("operations.title")}>
-            <strong>{t("operations.title")}</strong>
+          <details class="detail-card padded-detail detail-disclosure">
+            <summary>{t("operations.title")}</summary>
             <div class="detail-section-label">{t("operations.localOnly")}</div>
             {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===detailSource.id).reverse().slice(0,20) as entry}
               <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
             {:else}<p>{t("operations.empty")}</p>{/each}
-          </section>
-          <section class="detail-card padded-detail" aria-label={t("automation.title")}>
-            <strong>{t("automation.title")}</strong>
+          </details>
+          <details class="detail-card padded-detail detail-disclosure">
+            <summary>{t("automation.title")}</summary>
             {#if detailSource.portableDirectory&&!detailSource.trackingOnly&&!isSelfPortable(detailSource)}
               <label class="filter-field"><span>{t("automatic.perApp")}</span><input type="checkbox" checked={!!automaticPreference(detailSource)} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,e.currentTarget.checked)} /></label>
               {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("automatic.allowUnsigned")}</span><input type="checkbox" checked={automaticPreference(detailSource)?.allowUnsigned===true} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,true,e.currentTarget.checked)} /></label>{/if}
@@ -3594,9 +3599,9 @@ const downloadStatusLabel = $derived(
             {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
               <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
             {/each}
-          </section>
-          <section class="detail-card padded-detail" aria-label={t("organization.title")}>
-            <strong>{t("organization.title")}</strong>
+          </details>
+          <details class="detail-card padded-detail detail-disclosure">
+            <summary>{t("organization.title")}</summary>
             <div class="detail-hint">{t("localInventory.origin")}: {originName(detailSource.installationOrigin??"unknown")} · {t("localInventory.authority")}: {detailSource.updateAuthority?t("localInventory.authorities."+detailSource.updateAuthority):t("trackedAuthority.configured")}</div>
             {#if !lifecycleAllowed(detailSource)}<p class="detail-hint">{t("trackedAuthority.blocked")}</p>{/if}
             {#key detailSource.id}<TrackedClassification disabled={anyOperationInFlight()||scheduledCheckRunning} onApply={patch=>classifyTrackedSources([detailSource.id],patch)}/>{/key}
@@ -3608,7 +3613,7 @@ const downloadStatusLabel = $derived(
             {#if categoryEditing}<button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>editCategory(true)}>{t("organization.delete")}</button>{/if}
             <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1978" /></label>
             <button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>saveTags(detailSource.id)}>{t("organization.saveTags")}</button>
-          </section>
+          </details>
 {/snippet}
 
 
@@ -5578,6 +5583,11 @@ aria-label={t("dialogs.checkForUpdates")}
   .detail-sticky .detail-actions { margin-top:6px; padding:8px 12px; }
   .detail-sticky .detail-name h1 { white-space:normal; overflow-wrap:anywhere; }
   .app-detail .padded-detail { padding:18px 22px; }
+  .detail-disclosure > summary { cursor:pointer; font-weight:600; color:var(--text); overflow-wrap:anywhere; }
+  .detail-disclosure[open] > summary { margin-bottom:14px; }
+  .detail-disclosure > summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:4px; }
+  .detail-tool-grid { display:grid; gap:12px; min-width:0; }
+  .detail-tool-grid > :global(*) { min-width:0; max-width:100%; }
   .padded-detail .filter-field:has(input[type=checkbox]) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
   .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }

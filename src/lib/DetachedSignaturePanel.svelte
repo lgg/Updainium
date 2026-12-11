@@ -45,8 +45,9 @@
   .detached{display:block;margin-top:.75rem;min-width:0}
   summary{cursor:pointer;font-weight:600}
   label{display:grid;gap:.3rem;margin:.5rem 0}
-  input,button{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:.35rem;padding:.45rem;min-width:0}
+  input,button{font:inherit;color:inherit;background:var(--surface-raised);border:1px solid var(--border);border-radius:.5rem;padding:.45rem;min-width:0}
   button{display:block;margin:.4rem 0;cursor:pointer}
+  input,button{max-width:100%}input:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   button:disabled{opacity:.5;cursor:default}
   .path,.fingerprint{overflow-wrap:anywhere;font-size:.85em}
 </style>

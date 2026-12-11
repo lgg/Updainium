@@ -698,7 +698,8 @@
     "removeFavorite": "Remove favorite",
     "placeholderVersion": "Enter installed version",
     "downloadDetailProgress": "Downloaded {received} of {total}",
-    "downloadDetailProgressUnknown": "Downloaded {received}"
+    "downloadDetailProgressUnknown": "Downloaded {received}",
+    "localTools": "Installation, shortcuts and startup"
   },
   "sidebar": {
     "library": "Library",
@@ -1196,7 +1197,9 @@
     "rpmRepository": "RPM repository (optional local binding)",
     "rpmRepositoryHint": "A selected repository is checked against the installed package and exact update candidate. Unknown or different ownership blocks operations. Clear the binding only after review.",
     "aurReview": "Review AUR command",
-    "aurReviewWarning": "Review the PKGBUILD, changes and dependencies yourself before running this command in a terminal. Updainium does not run it or confirm its installation."
+    "aurReviewWarning": "Review the PKGBUILD, changes and dependencies yourself before running this command in a terminal. Updainium does not run it or confirm its installation.",
+    "reportedVersion": "Reported version (unconfirmed)",
+    "installedConfirmed": "Installed"
   },
   "gistSync": {
     "title": "Automatic Gist backup",

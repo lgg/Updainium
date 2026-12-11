@@ -33,3 +33,10 @@ export function confirmedAbsent(input: {installed:string|null|undefined; bound:b
 export function cardActivation(key: string, targetIsCard: boolean, repeat: boolean): boolean {
   return targetIsCard && !repeat && (key === "Enter" || key === " ");
 }
+
+export function nativePresenceLabel(enabled:boolean,installed:string|null|undefined,complete:boolean,checking:boolean):string {
+  if(!enabled)return "nativeManagers.disabled";
+  if(checking)return "sourceStatus.checking";
+  if(!complete||installed===undefined||typeof installed==="string"&&!installed.trim())return "nativeManagers.unknownInstalled";
+  return installed===null?"sourceStatus.notInstalled":"nativeManagers.installedConfirmed";
+}

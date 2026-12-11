@@ -6,6 +6,7 @@
   import {skippedReleaseIdentities} from "./versionComparison.ts";
   import {reviewNativeAction} from "./nativeActionReview.ts";
   import {lifecycleAllowed} from "./trackedAuthority.ts";
+  import {nativePresenceLabel} from "./libraryStatus.ts";
 
   let {source,identity,enabled,installed,installedComplete,updatesComplete,checking,checkingInstalled,busy,scheduled,actionRunning,hasUpdate,
     onOptions,onPin,onSkip,onUnskip,onCheck,onAction,onRemove}:{
@@ -22,13 +23,27 @@
 
 <div class="native-package-panel">
   <h2>{t("nativeManagers.installedVersion")}</h2>
-  <p class="version">{installed??t(installed===null?"sourceStatus.notInstalled":"nativeManagers.unknownInstalled")}</p>
+  <p class="version">{t(nativePresenceLabel(enabled,installed,installedComplete,checkingInstalled))}</p>
+  {#if typeof installed==="string"&&installed.trim()}<p>{t(installedComplete&&enabled&&!checkingInstalled?"nativeManagers.installedVersion":"nativeManagers.reportedVersion")}: <strong>{installed}</strong></p>{/if}
   {#if source.error}<p role="alert" class="error">{source.error}</p>{/if}
   <p class="hint">{t("nativeManagers.noReleaseAsset")}</p>
   {#if identity.manager==="aur"}{#key identity.id}<AurReview id={identity.id} disabled={actionDisabled}/>{/key}{/if}
   {#if !enabled}<p role="status">{t("nativeManagers.disabled")}</p>{/if}
   {#if !lifecycleAllowed(source)}<p class="hint">{t("trackedAuthority.blocked")}</p>{/if}
 
+  <div class="actions">
+    <button type="button" disabled={optionsDisabled||checkingInstalled} onclick={onCheck}>{t("cards.checkAgain")}</button>
+    {#if nativeActionSupported(identity,"install")&&installed===null}
+      <button class="primary" type="button" disabled={actionDisabled||!actionReady("install")} onclick={()=>onAction("install")}>{t("actions.install")}</button>
+    {/if}
+    {#if nativeActionSupported(identity,"update")&&hasUpdate}
+      <button class="primary" type="button" disabled={actionDisabled||!actionReady("update")} onclick={()=>onAction("update")}>{t("actions.update")}</button>
+    {/if}
+    {#if nativeActionSupported(identity,"uninstall")&&installed}
+      <button class="destructive" type="button" disabled={actionDisabled||!actionReady("uninstall")} onclick={()=>onAction("uninstall")}>{t("actions.uninstall")}</button>
+    {/if}
+    <button type="button" disabled={busy||scheduled} onclick={onRemove}>{t("nativeManagers.removeTracking")}</button>
+  </div>
   {#if nativeOptionSupported(identity,"architecture")||nativeOptionSupported(identity,"interactive")||nativeOptionSupported(identity,"rpmRepository")||
     installed===null&&(nativeOptionSupported(identity,"installVersion")||nativeOptionSupported(identity,"installLocation")||nativeOptionSupported(identity,"channel"))}
     <div class="options">
@@ -62,28 +77,17 @@
     <p>{t("nativeManagers.availableVersion",{version:source.version})}</p>
     {#if !source.releaseCheckSucceeded}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
     {#if !nativeUpdateAllowed(identity,source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
-  {:else if nativeVersionState(source,installed)==="up-to-date"}
+  {:else if enabled&&installedComplete&&updatesComplete&&!checkingInstalled&&nativeVersionState(source,installed)==="up-to-date"}
     <p>{t("nativeManagers.noReportedUpdates")}</p>
   {/if}
 
-  <div class="actions">
+  <details class="policy"><summary>{t("detail.versionPolicy")}</summary><div class="actions">
     {#if installed||source.pinnedVersion}
       <button type="button" disabled={busy||checking||checkingInstalled||scheduled||(!enabled&&!source.pinnedVersion)||(!source.pinnedVersion&&!installedComplete)} onclick={()=>onPin(!source.pinnedVersion)}>{t(source.pinnedVersion?"nativeManagers.unpin":"nativeManagers.pin")}</button>
     {/if}
     {#if hasUpdate}<button type="button" disabled={optionsDisabled} onclick={onSkip}>{t("nativeManagers.skip")}</button>{/if}
     {#each skippedReleaseIdentities(source) as version}<button type="button" disabled={optionsDisabled} onclick={()=>onUnskip(version)}>{t("nativeManagers.unskip",{version})}</button>{/each}
-    <button type="button" disabled={optionsDisabled||checkingInstalled} onclick={onCheck}>{t("cards.checkAgain")}</button>
-    {#if nativeActionSupported(identity,"install")&&installed===null}
-      <button class="primary" type="button" disabled={actionDisabled||!actionReady("install")} onclick={()=>onAction("install")}>{t("actions.install")}</button>
-    {/if}
-    {#if nativeActionSupported(identity,"update")&&hasUpdate}
-      <button class="primary" type="button" disabled={actionDisabled||!actionReady("update")} onclick={()=>onAction("update")}>{t("actions.update")}</button>
-    {/if}
-    {#if nativeActionSupported(identity,"uninstall")&&installed}
-      <button class="destructive" type="button" disabled={actionDisabled||!actionReady("uninstall")} onclick={()=>onAction("uninstall")}>{t("actions.uninstall")}</button>
-    {/if}
-    <button type="button" disabled={busy||scheduled} onclick={onRemove}>{t("nativeManagers.removeTracking")}</button>
-  </div>
+  </div></details>
   {#if nativeActionSupported(identity,"install")&&installed===null&&!nativeInstallAllowed(source)}<p class="hint">{t("detail.releaseBlockedHint")}</p>{/if}
   {#if enabled&&!checking&&installed!==undefined&&(!installedComplete||(!!source.version&&source.version!==installed&&!updatesComplete))}<p role="status">{t("nativeManagers.incompleteMutation")}</p>{/if}
   {#if actionRunning}<p role="status">{t("nativeManagers.actionRunning")}</p>{/if}
@@ -97,6 +101,7 @@
   .hint {color:var(--muted,#56515d);font-size:12px;}
   .error {color:#b84b48;}
   .options {display:grid;gap:10px;padding-block:12px;border-block:1px solid var(--border,#e9e0ec);}
+  .policy{border:1px solid var(--border);padding:10px 12px;border-radius:10px}.policy summary{cursor:pointer}.policy[open] summary{margin-bottom:10px}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   label {display:grid;gap:5px;font-size:12px;color:var(--muted,#56515d);}
   label.checkbox {display:flex;align-items:center;gap:8px;}
   input:not([type="checkbox"]),select {min-width:0;width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--border,#e9e0ec);border-radius:10px;background:var(--surface-raised,#fffaff);color:var(--text,#24212a);font:inherit;}
