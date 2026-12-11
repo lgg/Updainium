@@ -230,7 +230,10 @@
       await mkdir(dir, { recursive: true });
       await writeTextFile(filePath, name.endsWith(".json") ? "{}" : "");
     }
-    await invoke("open_in_editor", { path: filePath }).catch(() => openPath(filePath));
+    // Opening init.js via the system file association can execute it instead
+    // of editing it. The native editor command is the only allowed route.
+    try { await invoke("open_in_editor", { path: filePath }); }
+    catch (error) { showSnackbar(String(error), 6000, "error"); }
   }
 
   async function listPlugins(): Promise<void> {
