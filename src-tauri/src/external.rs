@@ -10,7 +10,7 @@ const MAX_ARGUMENT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview, InstallTracked, Uninstall, Repair, VersionPolicy, QueueReview, QueuePause, QueueResume, QueueCancel, QueueSkip, MigrationReview }
+pub enum Kind { Open, Add, Library, Search, Refresh, Review, Launch, Remove, Settings, App, Apps, NativeInstall, NativeUpdate, NativeUninstall, NativeTrack, Update, Rollback, OpenFolder, ReleaseHistory, ReleaseReview, InstallTracked, Uninstall, Repair, VersionPolicy, QueueReview, QueuePause, QueueResume, QueueCancel, QueueSkip, MigrationReview, Catalog, SubscribeCatalog }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +26,7 @@ fn kind(name: &str) -> Option<Kind> {
         "install-tracked"=>Kind::InstallTracked, "uninstall"=>Kind::Uninstall, "repair"=>Kind::Repair, "version-policy"=>Kind::VersionPolicy,
         "queue-review"=>Kind::QueueReview, "queue-pause"=>Kind::QueuePause, "queue-resume"=>Kind::QueueResume, "queue-cancel"=>Kind::QueueCancel, "queue-skip"=>Kind::QueueSkip,
         "migration-review"=>Kind::MigrationReview,
+        "catalog"=>Kind::Catalog, "subscribe-catalog"=>Kind::SubscribeCatalog,
         "settings" => Kind::Settings, "app" => Kind::App, "apps" => Kind::Apps,
         "native-install"=>Kind::NativeInstall,"native-update"=>Kind::NativeUpdate,"native-uninstall"=>Kind::NativeUninstall,"native-track"=>Kind::NativeTrack,
         _ => return None,
@@ -109,6 +110,7 @@ impl Action {
         }
         match kind {
             Kind::Add => { if let Some(value) = p { repository_url(value)?; } }
+            Kind::Catalog | Kind::SubscribeCatalog => { crate::shared_catalog::public_url(p.ok_or("Missing public catalog URL.")?)?; }
             Kind::Search => {}
             Kind::Refresh | Kind::Review => {
                 if p.is_some_and(|id| !valid_id(id)) { return Err("Invalid application ID.".into()); }
@@ -142,7 +144,7 @@ impl Action {
             Kind::Search => ("search", Some("q")), Kind::Refresh => ("refresh", Some("id")),
             Kind::Review => ("review", Some("id")), Kind::Launch => ("launch", Some("id")),
             Kind::Remove => ("remove", Some("id")), Kind::Update=>("update",Some("id")), Kind::Rollback=>("rollback",Some("id")), Kind::OpenFolder=>("open-folder",Some("id")), Kind::App => ("app", Some("json")),
-            Kind::Apps => ("apps", Some("json")), Kind::ReleaseHistory=>("release-history",Some("id")), Kind::ReleaseReview=>("release-review",Some("json")), Kind::VersionPolicy=>("version-policy",Some("json")),
+            Kind::Apps => ("apps", Some("json")), Kind::Catalog=>("catalog",Some("url")), Kind::SubscribeCatalog=>("subscribe-catalog",Some("url")), Kind::ReleaseHistory=>("release-history",Some("id")), Kind::ReleaseReview=>("release-review",Some("json")), Kind::VersionPolicy=>("version-policy",Some("json")),
             Kind::InstallTracked=>("install-tracked",Some("id")),Kind::Uninstall=>("uninstall",Some("id")),Kind::Repair=>("repair",Some("id")),
             Kind::NativeInstall=>("native-install",Some("id")),Kind::NativeUpdate=>("native-update",Some("id")),Kind::NativeUninstall=>("native-uninstall",Some("id")),Kind::NativeTrack=>("native-track",Some("json")),
         };
@@ -178,7 +180,7 @@ pub fn parse_uri(raw: &str) -> Result<Action, String> {
     };
     let kind = kind(name).ok_or("Unknown deep-link action.")?;
     let key = match kind {
-        Kind::Add => Some("url"), Kind::Search => Some("q"),
+        Kind::Add | Kind::Catalog | Kind::SubscribeCatalog => Some("url"), Kind::Search => Some("q"),
         Kind::Refresh | Kind::Review | Kind::Launch | Kind::Remove | Kind::Update | Kind::Rollback | Kind::OpenFolder | Kind::ReleaseHistory | Kind::InstallTracked | Kind::Uninstall | Kind::Repair | Kind::QueueSkip | Kind::MigrationReview | Kind::NativeInstall | Kind::NativeUpdate | Kind::NativeUninstall => Some("id"),
         Kind::NativeTrack|Kind::ReleaseReview|Kind::VersionPolicy=>Some("json"),
         Kind::App | Kind::Apps => Some("json"), _ => None,
@@ -252,7 +254,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli, String> {
         "register-protocol" if rest.is_empty() => Ok(Cli::RegisterProtocol),
         "open" | "library" | "settings" | "queue-review" | "queue-pause" | "queue-resume" | "queue-cancel" if rest.is_empty() =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), None)?)),
-        "add" | "install" | "search" =>
+        "add" | "install" | "search" | "catalog" | "subscribe-catalog" =>
             Ok(Cli::Interactive(Action::new(kind(verb).unwrap(), optional()?)?)),
         "release-review" => match rest {
             [id_flag,id,tag_flag,tag] if id_flag=="--id"&&tag_flag=="--tag"=>Ok(Cli::Interactive(Action::new(Kind::ReleaseReview,Some(serde_json::json!({"id":id,"tag":tag}).to_string()))?)),
