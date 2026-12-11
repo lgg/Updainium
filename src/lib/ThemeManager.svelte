@@ -1,8 +1,8 @@
 <script lang="ts">
  import {onMount} from "svelte";
- import {open,confirm} from "@tauri-apps/plugin-dialog";
+ import {confirm} from "@tauri-apps/plugin-dialog";
  import {t} from "./i18n";
- import {refreshThemes,subscribeThemes,installThemeCss,readThemeImport,setActiveTheme,uninstallTheme,type ThemeState,type InstalledTheme} from "./themes";
+ import {refreshThemes,subscribeThemes,installThemeCss,chooseThemeImport,setActiveTheme,uninstallTheme,type ThemeState,type InstalledTheme} from "./themes";
  import {bundledThemes,themePreview} from "./themePreview";
  let state=$state<ThemeState|null>(null),busy=$state(false),error=$state(""),review=$state<{name:string;css:string;revision?:string}|null>(null);
  let disposed=false;
@@ -10,7 +10,7 @@
  onMount(()=>{const stop=subscribeThemes(next=>{if(!disposed)state=next;});void refresh();return()=>{disposed=true;stop();};});
  async function run(work:()=>Promise<void>){if(busy)return;busy=true;error="";try{await work();}catch(e){if(!disposed)error=String(e);}finally{busy=false;}}
  async function refresh(){await run(async()=>{state=await refreshThemes();});}
- async function choose(){await run(async()=>{const file=await open({multiple:false,filters:[{name:t("themes.filters.css"),extensions:["css"]}]});if(typeof file==="string"&&!disposed)review=await readThemeImport(file);});}
+ async function choose(){await run(async()=>{const selected=await chooseThemeImport();if(selected&&!disposed)review=selected;});}
  async function apply(){const row=review;if(!row)return;await run(async()=>{
    if(!row.revision){if(!await confirm(t("themes.installConfirm",{name:row.name}),{title:t("themes.managerTitle")})||disposed)return;const next=await installThemeCss(row.name,row.css);const saved=next.themes.find(v=>v.name===row.name);if(!saved)throw Error("Installed theme could not be read back.");review=saved;await setActiveTheme(saved.name,saved.revision);}
    else await setActiveTheme(row.name,row.revision);

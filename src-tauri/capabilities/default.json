@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for the main window",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:app:allow-set-dock-visibility",
@@ -132,12 +134,6 @@
         },
         {
           "path": "$APPCONFIG/init.js"
-        },
-        {
-          "path": "$APPCONFIG/theme"
-        },
-        {
-          "path": "$APPCONFIG/themes/**"
         }
       ]
     },
@@ -229,12 +225,6 @@
         },
         {
           "path": "$APPCONFIG/plugins/**"
-        },
-        {
-          "path": "$APPCONFIG/themes/**"
-        },
-        {
-          "path": "$APPCONFIG/themes/*.css"
         }
       ]
     },

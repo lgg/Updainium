@@ -23,10 +23,10 @@
   import {
     getActiveThemeName,
     initThemeSystem,
-    installLocalTheme,
+    chooseThemeImport,
+    installThemeCss,
     listInstalledThemes,
     setActiveTheme,
-    uninstallTheme,
   } from "#lib/themes";
   import {
     eventToCombo,
@@ -278,14 +278,13 @@
   }
 
   async function installThemeHandler(): Promise<void> {
-    const selected = await openFileDialog({
-      multiple: false,
-      filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    if(!(await confirmDialog(t("themes.installConfirm",{name:selected.split(/[\\/]/).pop()??""}))))return;
-    const name = await installLocalTheme(selected);
-    showSnackbar(t("themes.installedAndApplied", { name }));
+    const selected=await chooseThemeImport();
+    if(!selected||!await confirmDialog(t("themes.installConfirm",{name:selected.name})))return;
+    const state=await installThemeCss(selected.name,selected.css);
+    const saved=state.themes.find(row=>row.name===selected.name);
+    if(!saved)throw Error("Theme installation could not be verified.");
+    await setActiveTheme(saved.name,saved.revision);
+    showSnackbar(t("themes.installedAndApplied",{name:saved.name}));
   }
 
   async function listThemesHandler(): Promise<void> {
@@ -301,57 +300,8 @@
     showSnackbar(message, 10000);
   }
 
-  async function selectThemeHandler(): Promise<void> {
-    const themes = await listInstalledThemes();
-    if (!themes.length) {
-      showSnackbar(t("themes.installFirst"));
-      return;
-    }
-    const configDirectory = await appConfigDir();
-    const themeDirectory = `${configDirectory.replace(/[\\/]+$/, "")}/themes`;
-    const selected = await openFileDialog({
-      defaultPath: themeDirectory,
-      multiple: false,
-      filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    const name = selected.split(/[\\/]/).pop();
-    if (!name || !themes.includes(name)) {
-      throw new Error(t("themes.chooseFromFolder"));
-    }
-    await setActiveTheme(name);
-    showSnackbar(t("themes.activeSet", { name }));
-  }
-
-  async function uninstallThemeHandler(): Promise<void> {
-    const themes = await listInstalledThemes();
-    if (!themes.length) {
-      showSnackbar(t("themes.noneInstalled"));
-      return;
-    }
-
-    const configDirectory = await appConfigDir();
-    const themeDirectory = `${configDirectory.replace(/[\\/]+$/, "")}/themes`;
-    const selected = await openFileDialog({
-      defaultPath: themeDirectory,
-      multiple: false,
-      filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-
-    const selectedPath = selected.replace(/\\/g, "/");
-    const themePathPrefix = `${themeDirectory.replace(/\\/g, "/")}/`;
-    const name = selectedPath.startsWith(themePathPrefix)
-      ? selectedPath.slice(themePathPrefix.length)
-      : "";
-    if (!name || name.includes("/") || !themes.includes(name)) {
-      throw new Error(t("themes.chooseFromFolder"));
-    }
-    if (!(await confirmDialog(t("themes.uninstallConfirm", { name })))) return;
-
-    await uninstallTheme(name);
-    showSnackbar(t("themes.uninstalled", { name }));
-  }
+  async function selectThemeHandler():Promise<void>{await goto("/settings#themes-heading");}
+  async function uninstallThemeHandler():Promise<void>{await goto("/settings#themes-heading");}
 
   type TooltipState = { text: string; x: number; y: number; flipped: boolean };
   let tooltip = $state<TooltipState | null>(null);

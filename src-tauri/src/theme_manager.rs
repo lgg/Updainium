@@ -3,6 +3,7 @@ use crate::appearance::{name_valid,css_valid,checked_dir,read_text,atomic};
 use serde::Serialize;
 use std::{fs,io::Write,path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 const LIMIT:usize=128*1024;
 const TOTAL:usize=1024*1024;
 const COUNT:usize=32;
@@ -108,7 +109,7 @@ fn uninstall(config:&Path,name:&str,expected:&str)->Result<ThemeState,String>{
     }
     snapshot(config)
 }
-async fn worker<T:Send+'static>(app:tauri::AppHandle,work:impl FnOnce(&Path)->Result<T,String>+Send+'static)->Result<T,String>{
+pub(crate) async fn worker<T:Send+'static>(app:tauri::AppHandle,work:impl FnOnce(&Path)->Result<T,String>+Send+'static)->Result<T,String>{
     let dir=app.path().app_config_dir().map_err(|_|"Theme configuration unavailable.")?;
     tauri::async_runtime::spawn_blocking(move||{
         let _guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Appearance transaction unavailable.")?;
@@ -116,12 +117,25 @@ async fn worker<T:Send+'static>(app:tauri::AppHandle,work:impl FnOnce(&Path)->Re
         work(&dir)
     }).await.map_err(|_|"Theme worker failed.".to_owned())?
 }
+#[derive(Serialize)]
+pub(crate) struct ImportReview{name:String,css:String}
+#[tauri::command]
+pub(crate) async fn theme_pick_import(app:tauri::AppHandle)->Result<Option<ImportReview>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let Some(selected)=app.dialog().file().add_filter("CSS theme",&["css"]).blocking_pick_file()else{return Ok(None);};
+        let path=selected.into_path().map_err(|e|e.to_string())?;
+        let name=path.file_name().and_then(|v|v.to_str()).filter(|v|name_valid(v)).ok_or("Invalid CSS theme filename.")?.to_owned();
+        let css=read_text(&path,LIMIT)?.ok_or("Selected theme no longer exists.")?;
+        if !css_valid(&css)||css.trim().is_empty()||css.starts_with("/* UPDAINIUM_THEME_V1 "){return Err("Unsafe or managed theme CSS; use GitHub themes or restore a reviewed backup.".into());}
+        Ok(Some(ImportReview{name,css}))
+    }).await.map_err(|_|"Theme import worker failed.".to_owned())?
+}
 #[tauri::command]
 pub(crate) async fn theme_state(app:tauri::AppHandle)->Result<ThemeState,String>{worker(app,snapshot).await}
 #[tauri::command]
 pub(crate) async fn theme_install_css(app:tauri::AppHandle,name:String,css:String,expected:Option<String>)->Result<ThemeState,String>{
     // Local import accepts CSS only. Managed remote replacements use their own verified path.
-    if expected.is_some(){return Err("Local import cannot overwrite an installed theme.".into());}
+    if expected.is_some()||css.starts_with("/* UPDAINIUM_THEME_V1 "){return Err("Local import cannot overwrite a theme or create a managed package binding.".into());}
     worker(app,move|dir|install(dir,&name,&css,None)).await
 }
 #[tauri::command]

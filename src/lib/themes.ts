@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { readTextFile, stat } from "@tauri-apps/plugin-fs";
 import { safeCss, themeName } from "./appearanceModel.ts";
 import { t } from "./i18n.ts";
 
@@ -139,21 +138,11 @@ export function setActiveTheme(name:string|null,expected?:string):Promise<void>{
 }
 export async function loadActiveTheme():Promise<void>{const state=await refreshThemes();if(state.warning)throw Error(state.warning);}
 export async function loadCustomStyles():Promise<void>{try{injectCustomCss(await invoke<string>("theme_custom_css"));}catch(error){injectCustomCss("");throw error;}}
-export async function readThemeImport(sourcePath:string):Promise<{name:string;css:string}>{
-  const name=sourcePath.split(/[\\/]/).pop();
-  if(!themeName(name))throw Error(t("themes.chooseCssFile"));
-  const info=await stat(sourcePath);
-  if(!info.isFile||info.size>128*1024)throw Error("Theme must be a CSS file of at most 128 KiB.");
-  const css=await readTextFile(sourcePath);
-  if(!css.trim()||!safeCss(css))throw Error("Unsafe or empty theme CSS.");
-  return {name,css};
+export async function chooseThemeImport():Promise<{name:string;css:string}|null>{
+  return invoke<{name:string;css:string}|null>("theme_pick_import");
 }
 export function installThemeCss(name:string,css:string):Promise<ThemeState>{
   return serial(async()=>{if(!themeName(name)||!safeCss(css))throw Error("Invalid theme CSS.");return publish(await invoke<ThemeState>("theme_install_css",{name,css}));});
-}
-export async function installLocalTheme(sourcePath:string):Promise<string>{
-  const {name,css}=await readThemeImport(sourcePath);
-  await installThemeCss(name,css);await setActiveTheme(name);return name;
 }
 export function uninstallTheme(name:string,expected?:string):Promise<void>{
   return serial(async()=>{
