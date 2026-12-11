@@ -1,4 +1,5 @@
 import type { Provider, Release, SourceReference } from "./types.ts";
+import { validReviewTag } from "../releaseReview.ts";
 
 function httpsUrl(value: string | undefined): URL | undefined {
   if (!value) return undefined;
@@ -26,7 +27,7 @@ export function repositoryChildUrl(repository: string, value: string | undefined
 
 export function taggedReleasePage(reference: SourceReference, tag: string, route: "github" | "gitlab"): string | undefined {
   const root = repositoryPageUrl(reference.url);
-  if (!root || !tag.trim() || tag === "." || tag === ".." || /[\u0000-\u001f\u007f]/.test(tag)) return undefined;
+  if (!root || !validReviewTag(tag)) return undefined;
   try {
     const suffix = route === "gitlab" ? "/-/releases/" : "/releases/tag/";
     return repositoryChildUrl(root, root + suffix + encodeURIComponent(tag));
@@ -36,6 +37,15 @@ export function taggedReleasePage(reference: SourceReference, tag: string, route
 }
 
 export function resolveReleasePageUrl(provider: Provider, reference: SourceReference, release: Release): string | undefined {
-  if (!release.tag_name || !provider.releasePageUrl) return undefined;
+  if (!validReviewTag(release.tag_name) || !provider.releasePageUrl) return undefined;
   return repositoryChildUrl(reference.url, provider.releasePageUrl(reference, release));
+}
+
+/** A persisted link must still identify the exact observed tag under the active provider. */
+export function storedReleasePageUrl(provider: Provider, reference: SourceReference, tag: string | undefined, stored: string | undefined): string | undefined {
+  if (!validReviewTag(tag)) return undefined;
+  const candidate = repositoryChildUrl(reference.url, stored);
+  if (!candidate) return undefined;
+  const expected = resolveReleasePageUrl(provider, reference, { tag_name: tag, webUrl: candidate, assets: [] });
+  return candidate === expected ? candidate : undefined;
 }

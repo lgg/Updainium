@@ -56,7 +56,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {type ExistingInstallation} from "#lib/installationLink";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
-  import { repositoryPageUrl, repositoryChildUrl } from "#lib/providers/releaseLinks";
+  import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
@@ -3150,6 +3150,16 @@ const downloadStatusLabel = $derived(
     }
   }
 
+  function detailReleaseLink(source: TrackedSource): string | undefined {
+    try {
+      const { provider, reference } = resolveProvider(source.url, source.privateProvider);
+      return storedReleasePageUrl(provider, reference, source.releaseTag, source.releasePageUrl);
+    } catch {
+      // An unavailable or malformed provider must not turn a stored URL into an exact-release link.
+      return undefined;
+    }
+  }
+
   async function openDetailLink(url: string): Promise<void> {
     try { await openUrl(url); }
     catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
@@ -3902,7 +3912,7 @@ const downloadStatusLabel = $derived(
         </section>
       {:else if selectedSource}
         {@const repoLink = repositoryPageUrl(selectedSource.url)}
-        {@const releaseLink = repositoryChildUrl(selectedSource.url, selectedSource.releasePageUrl)}
+        {@const releaseLink = detailReleaseLink(selectedSource)}
         <section class="app-detail" aria-labelledby="detail-title">
           <div class="detail-identity">
             <button class="back-button" type="button" aria-label={t("dialogs.backToApps")} data-tooltip={t("dialogs.backToApps")} onclick={() => (selectedSourceId = null)}>

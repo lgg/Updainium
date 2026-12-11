@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { repositoryPageUrl, repositoryChildUrl, resolveReleasePageUrl } from "../src/lib/providers/releaseLinks.ts";
+import { repositoryPageUrl, repositoryChildUrl, resolveReleasePageUrl, storedReleasePageUrl } from "../src/lib/providers/releaseLinks.ts";
 import { githubProvider } from "../src/lib/providers/github.ts";
 import { gitlabProvider } from "../src/lib/providers/gitlab.ts";
 import { giteaProvider } from "../src/lib/providers/gitea.ts";
@@ -40,4 +40,27 @@ test("persisted links cannot escape the HTTPS repository or contain credentials"
     "javascript:alert(1)",
   ]) assert.equal(repositoryChildUrl(repo, link), undefined);
   assert.equal(repositoryPageUrl("https://user:password@github.com/owner/app"), undefined);
+});
+
+
+test("stored release links require the exact tag and provider route", () => {
+  for (const [provider, repository, suffix] of [
+    [githubProvider, "https://github.com/owner/app", "/releases/tag/"],
+    [gitlabProvider, "https://gitlab.com/group/sub/app", "/-/releases/"],
+    [giteaProvider, "https://codeberg.org/owner/app", "/releases/tag/"],
+  ]) {
+    const ref = provider.reference(new URL(repository));
+    const tag = "v2/beta";
+    const exact = repository + suffix + "v2%2Fbeta";
+    assert.equal(storedReleasePageUrl(provider, ref, tag, exact), exact);
+    for (const wrong of [repository + "/releases/latest", repository + "/issues/1", repository + suffix + "v1", exact + "?token=secret"]) {
+      assert.equal(storedReleasePageUrl(provider, ref, tag, wrong), undefined);
+    }
+    assert.equal(storedReleasePageUrl(provider, ref, undefined, exact), undefined);
+    assert.equal(storedReleasePageUrl(provider, ref, "v2\u0085", exact), undefined);
+    assert.equal(storedReleasePageUrl(provider, ref, "a".repeat(1025), exact), undefined);
+  }
+  const repo = "https://forge.example/owner/app";
+  const ref = giteaProvider.reference(new URL(repo));
+  assert.equal(storedReleasePageUrl(giteaProvider, ref, "v1", repo + "/-/releases/v1"), repo + "/-/releases/v1");
 });
