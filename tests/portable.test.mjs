@@ -114,18 +114,49 @@ test("a failed published checksum cannot reach portable installation", async () 
 });
 
 test("cancelled download does not install a late-arriving ZIP", async () => {
-  let finish;
+  let finish, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const calls = [];
   const manager = createDownloadManager({
     invoke: async command => {
-      if (command === "download_release_asset_resilient") return new Promise(resolve => { finish = resolve; });
-      if (command === "cancel_download") return;
+      calls.push(command);
+      if (command === "download_release_asset_resilient") return new Promise(resolve => { finish = resolve; started(); });
+      if (command === "cancel_download") return true;
       assert.fail("unexpected " + command);
     },
     openPath: async () => assert.fail(),
   });
   const pending = manager.downloadAndOpen(source);
-  await manager.cancel(source.id);
-  finish({ path: "app.zip", sha256: "a".repeat(64), verified: false });
+  await ready;
+  try {
+    await manager.cancel(source.id);
+    assert.equal(manager.getState(source.id).status, "cancelling");
+  } finally {
+    finish({ path: "app.zip", sha256: "a".repeat(64), verified: false });
+    await pending;
+  }
+  assert.equal((await pending).ok, false);
+  assert.equal(manager.getState(source.id).status, "idle");
+  assert.deepEqual(calls, ["download_release_asset_resilient", "cancel_download"]);
+});
+
+test("cancel during portable preflight never starts a native transfer", async () => {
+  let finish, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const manager = createDownloadManager({
+    validateBeforeMutation: async () => new Promise(resolve => { finish = resolve; started(); }),
+    invoke: async command => assert.fail("unexpected " + command),
+    openPath: async () => assert.fail(),
+  });
+  const pending = manager.downloadAndOpen(source);
+  await ready;
+  try {
+    await manager.cancel(source.id);
+    assert.equal(manager.getState(source.id).status, "cancelling");
+  } finally {
+    finish();
+    await pending;
+  }
   assert.equal((await pending).ok, false);
   assert.equal(manager.getState(source.id).status, "idle");
 });
