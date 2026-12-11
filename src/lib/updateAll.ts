@@ -327,9 +327,13 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     });
 
     for (const source of toProcess) {
-      const decision=isCancelledNow()?"cancel":await gate.wait(source.id,deps.isCancelled||deps.signal||runSignal?isCancelledNow:undefined);
+      const decision=await gate.claim(source.id,
+        ()=>eligibleNow(source,resolveInstalledForSource(source,installedVersions)),
+        ()=>{statuses[source.id]="downloading";currentId=source.id;},
+        isCancelledNow);
       if (decision==="cancel"||isCancelledNow()) {
         cancelled = true;
+        currentId=null;
         statuses[source.id] = "cancelled";
         cancelledCount += 1;
         results.push({
@@ -343,15 +347,13 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
-      if(decision==="skip"||!eligibleNow(source,resolveInstalledForSource(source,installedVersions))){
+      if(decision==="skip"||decision==="ineligible"){
         statuses[source.id]="skipped";skipped++;
         results.push({source,ok:false,skipped:true,skipReason:t(decision==="skip"?"updateAll.queueSkipped":"operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
         emitProgress({total:allSources.length,eligible:eligible.length,completed,failed,skipped,cancelled:cancelledCount,currentId:null,statuses:{...statuses}});
         continue;
       }
 
-      statuses[source.id] = "downloading";
-      currentId = source.id;
       emitProgress({
         total: allSources.length,
         eligible: eligible.length,
@@ -464,6 +466,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       }
     }
 
+    // A skip may consume the last pending item while paused.
+    gate.resume();
     const finalResult: UpdateAllResult = {
       ok: failed === 0 && cancelledCount === 0,
       total: allSources.length,
@@ -497,7 +501,10 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
   }
 
   function publishControl(){if(lastProgress)emitProgress(lastProgress);}
-  function pause():boolean{if(!running||!lastProgress||gate.isPaused||!gate.pause())return false;publishControl();return true;}
+  function pause():boolean{
+    if(!running||!lastProgress||gate.isPaused||!Object.entries(lastProgress.statuses??{}).some(([id,status])=>id!==currentId&&status==="pending")||!gate.pause())return false;
+    publishControl();return true;
+  }
   function resume():boolean{if(!running||!gate.isPaused)return false;gate.resume();publishControl();return true;}
   function skipPending(id:string):boolean{if(!running||lastProgress?.statuses?.[id]!=="pending"||currentId===id||!gate.skip(id))return false;publishControl();return true;}
   function cancel(): void {
