@@ -415,7 +415,7 @@ pub(crate) fn automatic_cleanup_allowed(config:&Path,name:&str)->bool{
 #[serde(rename_all="camelCase")]
 pub struct CleanupResult{removed:usize,freed_bytes:u64,failed:usize}
 pub(crate) fn owned_cache_name(name:&str)->bool{
-    name.strip_prefix("asset-").and_then(|v|v.split_once('-')).is_some_and(|(key,tail)|key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit())&&!tail.is_empty()&&tail.len()<=160&&!tail.contains(['/', '\\'])&&!tail.chars().any(char::is_control)&&!crate::is_installer_sidecar(Path::new(name)))
+    name.strip_prefix("asset-").and_then(|v|v.split_once('-')).is_some_and(|(key,tail)|key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit())&&!tail.is_empty()&&tail.len()<=160&&!tail.starts_with('.')&&!tail.ends_with('.')&&tail.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'))&&!crate::is_installer_sidecar(Path::new(name)))
 }
 // Foreground partials carry resumable validators. A hidden background
 // temporary never does and may be explicitly reclaimed after an interrupted
@@ -521,7 +521,7 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
         let current:BTreeMap<_,_>=preview.entries.into_iter().map(|e|(e.file_name.clone(),e)).collect();
         let mut seen=HashSet::new();
         for e in &entries{
-            if !seen.insert(&e.file_name)||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision&&v.interrupted_prefetch==e.interrupted_prefetch){return Err("Cache changed or selection is protected; nothing deleted.".into());}
+            if !seen.insert(e.file_name.to_ascii_lowercase())||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision&&v.interrupted_prefetch==e.interrupted_prefetch){return Err("Cache changed or selection is protected; nothing deleted.".into());}
         }
         let mut result=CleanupResult{removed:0,freed_bytes:0,failed:0};
         let deadline=Instant::now()+TIMEOUT;
@@ -560,7 +560,7 @@ fn test_cache_parent()->PathBuf{
     {std::env::temp_dir()}
 }
 #[cfg(test)]mod tests{use super::*;
-#[test]fn paths_and_cache_names_are_narrow(){for p in ["../a","C:/a","a/../b","CON.txt","a\\NUL","a/.updainium-portable.json","a/b."]{assert!(relative(p).is_err(),"{p}");}assert!(relative("bin/app.exe").is_ok());assert!(owned_cache_name(&format!("asset-{}-app.exe","a".repeat(64))));assert!(!owned_cache_name("app.exe"));assert!(!owned_cache_name(&format!("asset-{}-app.meta","a".repeat(64))));}
+#[test]fn paths_and_cache_names_are_narrow(){for p in ["../a","C:/a","a/../b","CON.txt","a\\NUL","a/.updainium-portable.json","a/b."]{assert!(relative(p).is_err(),"{p}");}assert!(relative("bin/app.exe").is_ok());assert!(owned_cache_name(&format!("asset-{}-app.exe","a".repeat(64))));assert!(!owned_cache_name("app.exe"));assert!(!owned_cache_name(&format!("asset-{}-app.meta","a".repeat(64))));for tail in ["app.exe:stream","app.exe.","app exe","..app.exe","é.exe"]{assert!(!owned_cache_name(&format!("asset-{}-{tail}","a".repeat(64))));}}
 #[test]fn interrupted_prefetch_is_distinct_from_resumable_foreground_data(){
     let base=format!("asset-{}-app.zip","a".repeat(64));
     let hidden=format!(".{base}.download");

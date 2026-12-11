@@ -1622,9 +1622,11 @@ async fn download_release_asset_resilient(
             // History may be reviewed without replacing the current cached release.
             if !historical{
                 if let Ok(config)=app.path().app_config_dir(){
-                    let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
-                    if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
-                    if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                    if let Ok(_transaction)=SETTINGS_TRANSACTION.try_lock(){
+                        let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
+                        if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
+                        if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                    }
                 }
             }
             return Ok(asset);
@@ -1893,9 +1895,11 @@ async fn download_release_asset_resilient(
 
         if !historical{
             if let Ok(config)=app.path().app_config_dir(){
-                let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
-                if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
-                if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                if let Ok(_transaction)=SETTINGS_TRANSACTION.try_lock(){
+                    let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
+                    if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
+                    if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                }
             }
         }
 
@@ -1967,7 +1971,6 @@ struct RemovedInstaller {
 
 fn remove_cached_installer(directory: &Path, file_name: &str,source_id:&str,allowed:&impl Fn(&str)->bool) -> RemovedInstaller {
     if !storage::owned_cache_name(file_name){return RemovedInstaller{installer:false,bytes:0};}
-    let Ok(_transaction)=SETTINGS_TRANSACTION.try_lock()else{return RemovedInstaller{installer:false,bytes:0};};
     let installer_path = directory.join(file_name);
     if check_regular_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
     let installer_size = file_size(&installer_path);

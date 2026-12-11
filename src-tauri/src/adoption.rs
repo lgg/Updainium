@@ -475,6 +475,7 @@ mod unix_import{
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,url,text(&original)?,text(&dest)?,version,identity,field("assetUrl")?,asset,&checksum,launch,&evidence.fingerprint)).map_err(|e|e.to_string())?));
         if let Some(expected)=expected{
             if revision!=expected{return Err("Original installation or selected release changed; review again.".into());}
+            let _transaction=crate::SETTINGS_TRANSACTION.try_lock().map_err(|_|"Catalog write active; review import again.")?;
             if catalog(app,id,url,&original,&dest)?!=row{return Err("Catalog changed during import; review again.".into());}
             check()?;
             crate::signature::require_same_policy(&config,id,&signature_policy)?;
