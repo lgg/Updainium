@@ -27,7 +27,7 @@ pub(crate) fn public_url(raw:&str)->Result<Url,String>{
     if raw.len()>2048||raw.chars().any(|c|c.is_control()||c.is_whitespace()){return Err("Invalid catalog URL characters or length.".into());}
     let url=Url::parse(raw).map_err(|_|"Invalid catalog URL.")?;
     let host=url.host_str().ok_or("Missing catalog host.")?;
-    if url.scheme()!="https"||url.port().is_some()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||host.ends_with('.')||!host.contains('.')||host.starts_with('[')||host.parse::<IpAddr>().is_ok()||[".local",".localhost",".internal",".test",".invalid"].iter().any(|suffix|host.ends_with(suffix)){
+    if url.scheme()!="https"||url.port().is_some()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||host.ends_with('.')||!host.contains('.')||host.starts_with('[')||host.parse::<IpAddr>().is_ok()||[".local",".localhost",".internal",".test",".invalid"].iter().any(|suffix|host.ends_with(*suffix)){
         return Err("Catalogs require a public HTTPS hostname without credentials, query or fragment.".into());
     }
     Ok(url)
@@ -104,10 +104,15 @@ pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tau
     let (send,receive)=tokio::sync::oneshot::channel();
     {let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;if active.is_some(){return Err("Another catalog refresh is active.".into());}*active=Some((request_id.clone(),send));}
     let _guard=RequestGuard{state:state.inner(),id:request_id};
-    tokio::select!{
+    let response=tokio::select!{
         result=tokio::time::timeout(Duration::from_secs(35),fetch_inner(&state,&tokens,location,expected_scope))=>result.map_err(|_|"Catalog refresh timed out.".to_owned())?,
         _=receive=>Err("Catalog refresh cancelled.".into())
+    }?;
+    if let Some(scope)=response.credential_scope.as_deref(){
+        let current=tokio::time::timeout(Duration::from_secs(5),crate::github::api_token(tokens.inner().clone())).await.map_err(|_|"Credential check timed out.")??;
+        if current.as_deref().map(|t|format!("{:x}",Sha256::digest(t.as_bytes()))).as_deref()!=Some(scope){return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
     }
+    Ok(response)
 }
 #[tauri::command]
 pub fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:String)->Result<bool,String>{
