@@ -833,13 +833,23 @@ function Reclaim-Managed([string]$root,[string]$backup){
         $done=Join-Path $stage 'reclaim.done'
         if(Check-Item $done){Fail 'Original relocation copy already reclaimed.'}
         $recovering=[bool](Check-Item $pending)
-        if($recovering){$planned=@((Reclaim-Read $pending 32MB)|ConvertFrom-Json)}
-        else{
+        if($recovering){
+            # The receipt binds the exact persisted JSON, not a reserialization.
+            # Windows PowerShell can wrap a JSON array in another array when its
+            # output is captured directly in @(...), including a one-tree plan.
+            $raw=Reclaim-Read $pending 32MB
+        }else{
             if(!(Check-Item $root)){Fail 'Original relocation copy is missing.'}
             $planned=@(Move-Plan $root $backup $dest $destKey)
+            $raw=Move-Json $planned
         }
-        $raw=Move-Json $planned
         if((Move-TextHash $raw) -cne $record.revision -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 32MB){Fail 'Original relocation plan changed.'}
+        if($recovering){
+            if(!$raw.TrimStart().StartsWith('[')){Fail 'Invalid recovery journal array.'}
+            $decoded=ConvertFrom-Json -InputObject $raw
+            $planned=@($decoded)
+            if($planned.Count -lt 1 -or $planned.Count -gt 32 -or @($planned|Where-Object {$_ -isnot [PSCustomObject]}).Count){Fail 'Invalid recovery journal trees.'}
+        }
         Initialize-ReclaimMetadata
         Reclaim-ValidatePlan $planned $root $backup $dest $destKey
         $bytes=0L;$files=0
