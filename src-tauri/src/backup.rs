@@ -130,6 +130,22 @@ pub async fn export_settings_file(app: tauri::AppHandle, content: String) -> Res
 }
 
 #[tauri::command]
+pub async fn export_catalog_file(app:tauri::AppHandle,content:String)->Result<bool,String>{
+    if content.len()>512*1024{return Err("Catalog exceeds 512 KiB.".into());}
+    let parsed:serde_json::Value=serde_json::from_str(&content).map_err(|_|"Invalid catalog JSON".to_owned())?;
+    if parsed.get("format").and_then(|v|v.as_str())!=Some("updainium-catalog")||parsed.get("version").and_then(|v|v.as_u64())!=Some(1){return Err("Unsupported catalog format".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        let selected=app.dialog().file().add_filter("JSON catalog",&["json"]).set_file_name("updainium-catalog.json").blocking_save_file();
+        let Some(selected)=selected else{return Ok(false);};
+        let path=selected.into_path().map_err(|e|e.to_string())?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let cache=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        write_export(&path,&content,&[&config,&cache])?;
+        Ok(true)
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
 pub async fn import_settings_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let selected = app
