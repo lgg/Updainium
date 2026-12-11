@@ -851,7 +851,9 @@
     "cancelled": "Download cancelled",
     "paused": "Download paused",
     "cancelling": "Cancelling download…",
-    "controlUnknown": "Download control unconfirmed — retry pause, resume or cancel"
+    "controlUnknown": "Download control unconfirmed — retry pause, resume or cancel",
+    "installReviewTitle": "Installer opened — completion not confirmed",
+    "installReviewHint": "Target: {version}. This is a local history record, not proof of installation. Complete setup, check the installed version or review the application identifier. An unbound or changed identifier cannot verify an old installer attempt."
   },
   "batch": {
     "app": "app",

@@ -88,7 +88,7 @@
  </div>
 </main>
 <style>
- .startup{box-sizing:border-box;max-width:980px;height:100dvh;margin:auto;padding:0 20px;display:flex;flex-direction:column;min-width:0}
+ .startup{box-sizing:border-box;max-width:980px;height:var(--workspace-height,100dvh);margin:auto;padding:0 20px;display:flex;flex-direction:column;min-width:0}
  header{flex:none;padding:16px 0 12px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
  .heading{min-width:0}h1{font-size:clamp(20px,3vw,26px);margin:6px 0 0;overflow-wrap:anywhere}
  .back{display:inline-flex;align-items:center;gap:6px;color:var(--text);text-decoration:none;font-size:13px}

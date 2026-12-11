@@ -59,7 +59,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
-  import { directStatus, confirmedAbsent, cardActivation } from "#lib/libraryStatus";
+  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
@@ -73,7 +73,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { createDownloadManager, type DownloadResult, type DownloadStatus } from "#lib/downloadFlow";
   import {mergeDownloadCache,downloadedCache,recheckedCache,uncheckedCache,downloadVerificationFailure,cacheFields,type CacheFields} from "#lib/downloadCache";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
-  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
+  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, directInstallationBinding, pendingInstaller, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
   import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
@@ -293,11 +293,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     const reference=historySource(source);
     if(!reference||!installedSourceIsCurrent(source))return;
     const before=normalizeHistory(getSettings().operationHistory);
-    if(reconcileHistory(before,source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory))===before)return;
+    if(reconcileHistory(before,source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory),directInstallationBinding(source))===before)return;
     try{await updateSettings(current=>{
       const row=current.sources.find(item=>item.id===source.id);
       if(!row||executionBinding(row)!==executionBinding(source)||!installedSourceIsCurrent(source))return current;
-      return {...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory))};
+      return {...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory),directInstallationBinding(source))};
     });}
     catch{showSnackbar(t("operations.historyError"),6000,"error");}
   }
@@ -3087,7 +3087,11 @@ const downloadStatusLabel = $derived(
         return;
       }
       if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier){
-        if(!result.cancelled)showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
+        if(!result.cancelled){
+          const current=sources.find(item=>item.id===source.id);
+          if(current?.appIdentifier&&isCurrent()){await checkInstalled(current,true);if(!isCurrent())return;await persistSources();}
+          showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
+        }
         return;
       }
       // Serialize the final observation with normal refreshes: the watcher
@@ -3226,6 +3230,9 @@ const downloadStatusLabel = $derived(
   }
   function sourceStatusLabel(source: TrackedSource): string {
     return t(sourceStatusKey(source));
+  }
+  function installedEvidenceLabel(source:TrackedSource):string{
+    return t(versionEvidenceLabel({manual:!source.packageIdentity&&!source.portableDirectory&&source.installedVersionSource==="manual",observed:installedVersions[source.id],checking:checkingInstalledIds.includes(source.id),failed:installedCheckErrors.includes(source.id),complete:source.packageIdentity?nativeInstalledComplete[source.id]===true:source.portableDirectory?managedObservationComplete(portableStates[source.id]):true}));
   }
 
   function toggleSelection(sourceId: string): void {
@@ -3970,7 +3977,7 @@ const downloadStatusLabel = $derived(
               {:else}
                 <span>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })}</span>
               {/if}
-              <p class="card-state">{sourceStatusLabel(selectedSource)}{#if installedVersionForComparison(selectedSource)} · {t("detail.installedVersion")}: {installedVersionForComparison(selectedSource)}{/if}{#if selectedSource.version} · {t("detail.latestRelease")}: {selectedSource.version}{/if}</p>
+              <p class="card-state">{sourceStatusLabel(selectedSource)}{#if installedVersionForComparison(selectedSource)} · {installedEvidenceLabel(selectedSource)}: {installedVersionForComparison(selectedSource)}{/if}{#if selectedSource.version} · {t("detail.latestRelease")}: {selectedSource.version}{/if}</p>
             </div>
           </div>
 
@@ -4006,6 +4013,10 @@ const downloadStatusLabel = $derived(
           </div>
 
           </div>
+          {#if pendingInstaller(normalizeHistory(getSettings().operationHistory),selectedSource)}
+            {@const pending=pendingInstaller(normalizeHistory(getSettings().operationHistory),selectedSource)!}
+            <section class="detail-card padded-detail" aria-label={t("download.installReviewTitle")}><strong>{t("download.installReviewTitle")}</strong><p class="detail-hint">{t("download.installReviewHint",{version:pending.to??"—"})}</p><div class="detail-tool-grid"><button class="mark-current-button" type="button" disabled={anyOperationInFlight()||checkingInstalledIds.includes(selectedSource.id)||!selectedSource.appIdentifier} onclick={()=>checkInstalled(selectedSource,true)}>{t("cards.checkAgain")}</button><button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={()=>editSource(selectedSource)}>{t("dialogs.editApp")}</button></div></section>
+          {/if}
           {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card padded-detail" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
@@ -4040,9 +4051,8 @@ const downloadStatusLabel = $derived(
                 </div>
               {/if}
             </div>
-            {#if isInstalled(selectedSource)}
             <div class="installed-version">
-              <span class="detail-section-label">{t("detail.installedVersion")}</span>
+              <span class="detail-section-label">{installedEvidenceLabel(selectedSource)}</span>
               {#if selectedSource.installedVersionSource === "manual" && selectedSource.lastKnownInstalledVersion}
                 <strong>{selectedSource.lastKnownInstalledVersion}</strong><span class="version-source">{t("cards.manuallySet")}</span>
               {:else if typeof installedVersions[selectedSource.id] === "string" && installedVersions[selectedSource.id]?.trim()}
@@ -4079,7 +4089,6 @@ const downloadStatusLabel = $derived(
                 </div>
                 <div class="installed-version-hint">{t("detail.setOlderVersionHint")}</div>
               </div>
-            {/if}
             {/if}
             {/if}
             {#if selectedSource.portableDirectory}
@@ -4548,7 +4557,7 @@ aria-label={t("dialogs.checkForUpdates")}
                       {/if}
                     </span>
                     <span class="repo-link">{t("library.byAuthor", { author: source.repo.split("/").slice(0, -1).join("/") })}</span>
-                    <span class="card-state">{sourceStatusLabel(source)}{#if installedVersionForComparison(source)} · {t("detail.installedVersion")}: {installedVersionForComparison(source)}{/if}</span>
+                    <span class="card-state">{sourceStatusLabel(source)}{#if installedVersionForComparison(source)} · {installedEvidenceLabel(source)}: {installedVersionForComparison(source)}{/if}</span>
                   </span>
                   <span class="release-summary">
                     {#if source.version}<span class="release-version">{source.version}</span>{/if}
@@ -5598,7 +5607,8 @@ aria-label={t("dialogs.checkForUpdates")}
   .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
   .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }
   @media(max-width:740px){.app-detail .padded-detail{padding:14px 16px}}
-  .main-content{min-height:0;height:var(--workspace-height,100dvh);display:flex;flex-direction:column;overflow:hidden}
+  .app-shell{height:var(--workspace-height,100dvh);min-height:0}
+  .main-content{min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
   .topbar{position:relative;flex:none;height:auto;min-height:49px;max-height:30dvh;overflow:auto;z-index:5;gap:8px;flex-wrap:wrap;padding:8px 18px;background:var(--page);border-color:var(--border)}
   .header-nav{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
   .header-link{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:6px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-raised);color:var(--text);text-decoration:none;font:inherit;font-size:12px;white-space:normal;overflow-wrap:anywhere;cursor:pointer}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
+import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,versionEvidenceLabel,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
 const base:DirectStatusInput={installed:"4.0.0.9",manual:false,bound:true,checking:false,failed:false,releaseKnown:true,blocked:false,repair:false,update:false,current:true};
 test("an unknown or failed native observation never advertises an up-to-date app",()=>{
  assert.equal(directStatus({...base,installed:undefined}),"sourceStatus.installationUnknown");
@@ -41,4 +41,11 @@ test("native detail presence labels require complete current inventory",()=>{
  assert.equal(nativePresenceLabel(true,"1.2",true,true),"sourceStatus.checking");
  assert.equal(nativePresenceLabel(true,null,true,false),"sourceStatus.notInstalled");
  assert.equal(nativePresenceLabel(true,"1.2",true,false),"nativeManagers.installedConfirmed");
+});
+
+test("cached or incomplete versions are never labelled as verified installed versions",()=>{
+ const input={manual:false,observed:"4.0.0.9",checking:false,failed:false,complete:true};
+ assert.equal(versionEvidenceLabel(input),"detail.installedVersion");
+ for(const patch of [{checking:true},{failed:true},{complete:false},{observed:undefined}])assert.equal(versionEvidenceLabel({...input,...patch}),"cards.lastKnown");
+ assert.equal(versionEvidenceLabel({...input,manual:true}),"cards.manuallySet");
 });

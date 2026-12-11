@@ -1,4 +1,4 @@
-import {test} from "node:test";import assert from "node:assert/strict";import {historyEntry,normalizeHistory,reconcileHistory} from "./operationHistory.ts";import type {TrackedSource} from "./catalog.ts";
+import {test} from "node:test";import assert from "node:assert/strict";import {historyEntry,normalizeHistory,reconcileHistory,pendingInstaller,directInstallationBinding} from "./operationHistory.ts";import type {TrackedSource} from "./catalog.ts";
 test("operation history stores categorical errors and verifies only changed exact target",()=>{const source={id:"app",repo:"github.com/owner/app"} as TrackedSource;const opened=historyEntry(source,"update","installer-opened","1.0","2.0");assert.equal(reconcileHistory([opened],"app","1.0",opened.sourceRef).length,1);const verified=reconcileHistory([opened],"app","2.0",opened.sourceRef);assert.equal(verified.at(-1)?.outcome,"verified");assert.equal(reconcileHistory(verified,"app","2.0",opened.sourceRef).length,2);const error=historyEntry(source,"install","failed",undefined,"2.0","https://example.com?token=secret network failure");assert.equal(error.errorCode,"network");assert.ok(!JSON.stringify(error).includes("secret"));assert.equal(normalizeHistory(Array(300).fill(error)).length,200);});
 
 test("a later uninstall or rollback prevents stale installer reconciliation",()=>{const source={id:"app",repo:"github.com/owner/app"} as TrackedSource;const opened=historyEntry(source,"update","installer-opened","1.0","2.0");for(const operation of ["uninstall","rollback"] as const){const later=historyEntry(source,operation,"completed","2.0","1.0");const entries=[opened,later];assert.equal(reconcileHistory(entries,"app","2.0",opened.sourceRef),entries);}});
@@ -44,4 +44,19 @@ test("history retains supported long identities and rejects invalid timestamps",
  assert.equal(normalizeHistory([entry])[0].to,to);
  assert.equal(normalizeHistory([entry])[0].from,from);
  assert.equal(normalizeHistory([{...entry,at:8640000000000001},{...entry,at:1.5}]).length,0);
+});
+
+test("direct installer verification requires the originally reviewed native identifier",()=>{
+ const source={id:"app",repo:"github.com/owner/app",appIdentifier:"Vendor.Product"} as TrackedSource;
+ const entry=historyEntry(source,"update","installer-opened","1","2");
+ const history=normalizeHistory([entry]);
+ assert.equal(history[0].installationBinding,"Vendor.Product");
+ assert.equal(reconcileHistory(history,"app","2",entry.sourceRef,false,"Other.Product"),history);
+ assert.equal(reconcileHistory(history,"app","2",entry.sourceRef,false,null),history);
+ assert.equal(reconcileHistory(history,"app","2",entry.sourceRef,false,directInstallationBinding(source)).at(-1)?.outcome,"verified");
+ const legacy=normalizeHistory([{...entry,installationBinding:undefined}]);
+ assert.equal(reconcileHistory(legacy,"app","2",entry.sourceRef,false,"Vendor.Product"),legacy);
+ assert.equal(pendingInstaller(legacy,source)?.outcome,"installer-opened");
+ assert.equal(pendingInstaller(history,{...source,repo:"another/repo"}),undefined);
+ assert.equal(pendingInstaller([...history,{...entry,id:"next",outcome:"verified"}],source),undefined);
 });

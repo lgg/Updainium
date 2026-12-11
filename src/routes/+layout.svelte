@@ -435,7 +435,7 @@
 {/if}
 
 <style>
-  .workspace-shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.workspace-content{flex:1;min-height:0;min-width:0;overflow:auto;container-type:size;--workspace-height:100cqh}
+  .workspace-shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.workspace-content{flex:1;min-height:0;min-width:0;overflow:auto;--workspace-height:100%}
   .catalog-blocked { flex:none;max-height:30dvh;overflow:auto;padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
   :global(:root) { color-scheme:light; --page:#fff8ff; --surface:#f7f0f8; --surface-raised:#fffaff; --surface-muted:#eee7f0; --text:#24212a; --muted:#56515d; --subtle:#817b87; --border:#e9e0ec; --accent:#705394; --accent-strong:#60427f; }
   :global(body) { margin:0; background:var(--page); color:var(--text); font:14px/1.45 "Roboto","Segoe UI",sans-serif; }

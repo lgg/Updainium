@@ -40,3 +40,9 @@ export function nativePresenceLabel(enabled:boolean,installed:string|null|undefi
   if(!complete||installed===undefined||typeof installed==="string"&&!installed.trim())return "nativeManagers.unknownInstalled";
   return installed===null?"sourceStatus.notInstalled":"nativeManagers.installedConfirmed";
 }
+
+export function versionEvidenceLabel(input:{manual:boolean;observed:string|null|undefined;checking:boolean;failed:boolean;complete:boolean}):string{
+  if(input.manual)return "cards.manuallySet";
+  if(input.checking||input.failed||!input.complete||input.observed===undefined)return "cards.lastKnown";
+  return "detail.installedVersion";
+}
