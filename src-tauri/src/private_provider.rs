@@ -83,12 +83,17 @@ impl Scope{
         path.strip_prefix(base).filter(|suffix|suffix.is_empty()||suffix.starts_with('/'))
     }
     pub fn validate_metadata(&self,url:&Url)->Result<(),String>{
-        if url.query_pairs().any(|(key,value)|!matches!(key.as_ref(),"per_page"|"page"|"limit")||value.parse::<u32>().is_err()){
+        let mut keys=std::collections::HashSet::new();
+        if url.query_pairs().any(|(key,value)|{
+            let max=match key.as_ref(){"page"=>1000,"per_page"|"limit"=>100,_=>return true};
+            !keys.insert(key.into_owned())||!value.parse::<u32>().is_ok_and(|n|n>0&&n<=max)
+        }){
             return Err("Unsupported private provider query parameter.".into());
         }
         let suffix=self.api_suffix(url).ok_or("Private provider API does not match the tracked repository.")?;
-        if suffix.is_empty()||suffix=="/releases"||suffix.strip_prefix("/releases/tags/").is_some_and(|tag|!tag.is_empty()&&!tag.contains('/'))||
-            (self.provider==Provider::Gitlab&&suffix.strip_prefix("/releases/").is_some_and(|tag|!tag.is_empty()&&!tag.contains('/'))){Ok(())}
+        let valid_tag=|tag:&str|!tag.is_empty()&&tag.len()<=3072&&!tag.contains('/')&&!tag.contains("%25")&&!tag.to_ascii_lowercase().contains("%5c");
+        if suffix.is_empty()||suffix=="/releases"||suffix.strip_prefix("/releases/tags/").is_some_and(valid_tag)||
+            (self.provider==Provider::Gitlab&&suffix.strip_prefix("/releases/").is_some_and(valid_tag)){Ok(())}
         else{Err("Unsupported private repository metadata endpoint.".into())}
     }
     pub(crate) fn is_gitea(&self)->bool{self.provider==Provider::Gitea}
@@ -122,7 +127,9 @@ impl Scope{
         if let Some(releases)=payload.as_array_mut(){for release in releases{normalize(release);}}else{normalize(payload);}
     }
     pub fn validate_asset(&self,url:&Url)->Result<(),String>{
-        if url.query().is_some()||url.fragment().is_some()||!url.username().is_empty()||url.password().is_some(){
+        let lower=url.path().to_ascii_lowercase();
+        if url.query().is_some()||url.fragment().is_some()||!url.username().is_empty()||url.password().is_some()||
+            lower.contains("%25")||lower.contains("%5c")||lower.contains("%00")||lower.contains("%2e%2e"){
             return Err("Private asset endpoints must not contain credentials or query parameters.".into());
         }
         let allowed=match self.provider{
@@ -290,7 +297,7 @@ mod tests{
     #[test]fn private_metadata_is_scoped(){
         let scope=scope(Provider::Github,"https://github.com/Owner/Repo");
         assert!(scope.validate_metadata(&Url::parse("https://api.github.com/repos/owner/repo/releases?page=2").unwrap()).is_ok());
-        for url in ["https://api.github.com/repos/owner/other/releases","https://api.github.com/repos/owner/repo2/releases","https://evil.example/repos/owner/repo/releases","https://api.github.com/repos/owner/repo/releases?token=abc"]{assert!(scope.validate_metadata(&Url::parse(url).unwrap()).is_err());}
+        for url in ["https://api.github.com/repos/owner/other/releases","https://api.github.com/repos/owner/repo2/releases","https://evil.example/repos/owner/repo/releases","https://api.github.com/repos/owner/repo/releases?token=abc","https://api.github.com/repos/owner/repo/releases?page=0","https://api.github.com/repos/owner/repo/releases?page=1&page=2","https://api.github.com/repos/owner/repo/releases?per_page=101","https://api.github.com/repos/owner/repo/releases?page=1001"]{assert!(scope.validate_metadata(&Url::parse(url).unwrap()).is_err());}
         assert!(scope.validate_asset(&Url::parse("https://api.github.com/repos/owner/repo/releases/assets/123").unwrap()).is_ok());
         assert!(scope.validate_asset(&Url::parse("https://github.com/owner/repo/releases/download/v1/app.zip").unwrap()).is_err());
     }

@@ -204,7 +204,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
     let key = format!("{}|{}|{}|{:?}",url.as_str(),auth_scope(token),private,credential.map(|value|value.provider));
     let budget = rate_key(&url,token,search);
     if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
-        if entry.time.elapsed() < TTL {
+        if !private && entry.time.elapsed() < TTL {
             let mut page = entry.page.clone(); page.cached = true; return Ok(page);
         }
     }
@@ -235,6 +235,12 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
             return Ok(page);
         }
         return Err(Failure::Other("Provider returned an unexpected not-modified response.".into()));
+    }
+    if private&&matches!(status.as_u16(),401|403|404){
+        // Authorization may have changed across pages or repositories.
+        // Remove all private pages for this credential, not just this URL.
+        let suffix=format!("|{}|true|{:?}",auth_scope(token),credential.map(|value|value.provider));
+        state.pages.retain(|(old,_)|!old.ends_with(&suffix));
     }
     if status.as_u16() == 404 { return Err(Failure::NotFound); }
     if status.as_u16() == 401 { return Err(Failure::Unauthorized); }
@@ -287,7 +293,7 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         for url in &urls {scope.validate_metadata(url)?;}
     }
     let private_credential=if let Some(scope)=&private_scope{Some(scope.credential(tokens).await?)}else{None};
-    let token = if private_scope.is_none() && urls.iter().any(github_credential_endpoint) {
+    let token = if private_scope.is_none() && search {
         match github::api_token(tokens.clone()).await {
             Ok(token) => token,
             Err(_) if matches!(mode,Mode::PublicTracking) => None,
@@ -301,13 +307,13 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     let client = client(private_scope.is_some()||public_credential.is_some())?;
     // One bounded request at a time: duplicate callers use the cached page, and concurrent
     // refreshes cannot race past the provider's recorded rate-limit state.
-    let mut state = cache.0.lock().await;
+    let mut state = tokio::time::timeout(Duration::from_secs(30),cache.0.lock()).await.map_err(|_|"Provider request queue is busy; retry later.")?;
     for url in urls {
-        let credential = private_credential.as_ref().or_else(|| if github_credential_endpoint(&url) {public_credential.as_ref()} else {None});
-        let result = fetch_one(&mut state,&client,url.clone(),credential,search,private_scope.is_some()).await;
-        let result = if matches!(result,Err(Failure::Unauthorized)) && credential.is_some() && private_scope.is_none() && matches!(mode,Mode::PublicTracking) {
-            fetch_one(&mut state,&client,url,None,false,false).await
-        } else {result};
+        // A public release endpoint can return private repository metadata
+        // when called with a broad GitHub token. Only explicitly private
+        // tracking or public-only projected search may carry credentials.
+        let credential = private_credential.as_ref().or_else(|| if search && github_credential_endpoint(&url) {public_credential.as_ref()} else {None});
+        let result = fetch_one(&mut state,&client,url,credential,search,private_scope.is_some()).await;
         match result {
             Ok(mut page) => {
                 if let Some(scope)=&private_scope{scope.prepare_release_payload(&mut page.payload);}

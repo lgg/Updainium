@@ -12,7 +12,7 @@ The built-in providers cover the most common Git forges:
 
 | Provider | Supported hosts | Notes |
 | --- | --- | --- |
-| GitHub | `github.com` | Uses the GitHub REST API (`api.github.com`). Supports public releases and bearer token authentication for higher rate limits. |
+| GitHub | `github.com` | Uses the GitHub REST API (`api.github.com`). Public release tracking is anonymous; explicitly private tracking and projected public search support bearer token authentication. |
 | GitLab | `gitlab.com`, self-hosted GitLab | Uses the GitLab Releases API (`/api/v4/projects/:id/releases`). Supports public projects. |
 | Gitea / Forgejo | `codeberg.org`, self-hosted Gitea and Forgejo | Uses the Gitea Releases API (`/api/v1/repos/:owner/:repo/releases`). Supports public instances. |
 
@@ -387,3 +387,5 @@ Private release notes are rendered as local plain text (including translations);
 
 
 If a manifest activation or contribution import throws, the loader disposes its registered provider, command and keybinding contributions; another plugin with the same ID can still be considered. User keybindings take precedence over plugin defaults, and removing an overriding registration restores the previous one. This is not a sandbox or rollback of arbitrary side effects of trusted JavaScript. Only install plugins you trust.
+
+Public GitHub release requests deliberately do not carry the account token: a broad credential could otherwise return private releases for a source configured as public. Public tracking therefore uses GitHub's anonymous core rate budget; token-backed public search and explicit private tracking retain their separate authenticated budgets. Private history pages are conditionally revalidated on every request, never served by the local TTL alone; 401/403/404 invalidate cached private pages for that credential. A failed authorization or offline request does not return cached private content. Private endpoint pagination is bounded to 100 items and 1,000 pages, with duplicate query keys rejected.

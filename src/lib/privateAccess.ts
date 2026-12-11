@@ -17,9 +17,13 @@ export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url
       if([...target.searchParams.keys()].some(key=>/^(token|access_token|private_token|api_key|apikey|password|auth|authorization)$/i.test(key)))return undefined;
       return target.href;
     }
+    if(!isPrivateProvider(source.privateProvider))return undefined;
     const repo=new URL(source.url);
+    const parts=repo.pathname.replace(/^\//,"").replace(/\/$/,"").split("/");
+    if(repo.protocol!=="https:"||repo.username||repo.password||repo.search||repo.hash||parts.length<2||parts.length>16||
+      source.privateProvider!=="gitlab"&&parts.length!==2||parts.some(part=>! /^[A-Za-z0-9._-]{1,256}$/.test(part)||part==="."||part===".."))return undefined;
     const target=new URL(source.privateProvider==="github"?asset.apiUrl??"":source.privateProvider==="gitea"?asset.apiUrl??asset.browser_download_url:asset.browser_download_url);
-    if(target.protocol!=="https:"||target.username||target.password||target.search||target.hash)return undefined;
+    if(target.protocol!=="https:"||target.username||target.password||target.search||target.hash||/%25|%5c|%00|%2e%2e/i.test(target.pathname))return undefined;
     const path=repo.pathname.replace(/\/$/,"");
     if(source.privateProvider==="github"){
       if(repo.origin!=="https://github.com"||target.origin!=="https://api.github.com")return undefined;
