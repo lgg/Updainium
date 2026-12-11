@@ -6,14 +6,15 @@ export type ConfiguredRoute = {
   installationOrigin?: Origin;
   updateAuthority?: Authority;
 };
-export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number};
+export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number;observationCount?:number};
 import managerContract from "./nativeManagerContract.json" with {type:"json"};
-import {originChoices,authorityChoices,originName,type Origin,type Authority} from "./localInventory.ts";
+import {originChoices,authorityChoices,originName,originOf,authorityOf,type LocalEntry,type Origin,type Authority} from "./localInventory.ts";
 import {originGroups,originGroupLabel,originInGroup} from "./inventoryReconciliation.ts";
 import {validConfiguredRoute} from "./lifecycleAuthority.ts";
 const MANAGERS = Object.keys(managerContract.managers);
 const BASE = [
   ["unclassified","systemCategories.unclassified"],
+  ["local-observations","localInventory.title"],
   ["tracking-only","systemCategories.trackingOnly"],
   ["managed-portable","systemCategories.managedPortable"],
   ["package-managers","systemCategories.packageManagers"],
@@ -42,16 +43,25 @@ export function configuredGroups(source:ConfiguredRoute):string[]{
   else groups.push("authority:unknown");
   return groups;
 }
-export function systemCategories(sources:readonly ConfiguredRoute[]):SystemCategory[]{
+/** Observation provenance is not a configured install/update route. */
+export function localObservationGroups(row:LocalEntry):string[]{
+  const origin=originOf(row),authority=authorityOf(row);
+  return ["local-observations",...(origin==="unknown"?["unclassified"]:[]),"origin:"+origin,
+    ...originGroups.filter(group=>originInGroup(origin,group)).map(group=>"origin-group:"+group),"authority:"+authority];
+}
+export function systemCategories(sources:readonly ConfiguredRoute[],observations:readonly LocalEntry[]=[]):SystemCategory[]{
   const counts=new Map<string,number>();
   for(const source of sources)for(const id of configuredGroups(source))counts.set(id,(counts.get(id)??0)+1);
-  return [
+  const observationCounts=new Map<string,number>();
+  for(const row of observations)for(const id of localObservationGroups(row))observationCounts.set(id,(observationCounts.get(id)??0)+1);
+  const categories:SystemCategory[]=[
     ...BASE.map(([id,labelKey])=>({id,labelKey,count:counts.get(id)??0})),
     ...MANAGERS.map(manager=>({id:"manager:"+manager,labelKey:"systemCategories.manager",manager,count:counts.get("manager:"+manager)??0})),
     ...originGroups.map(group=>({id:"origin-group:"+group,labelKey:"systemCategories.manager",manager:originGroupLabel(group),count:counts.get("origin-group:"+group)??0})),
     ...originChoices.map(origin=>({id:"origin:"+origin,labelKey:"systemCategories.origin",manager:originName(origin),count:counts.get("origin:"+origin)??0})),
     ...authorityChoices.map(authority=>({id:"authority:"+authority,labelKey:"localInventory.authorities."+authority,count:counts.get("authority:"+authority)??0})),
   ];
+  return categories.map(category=>({...category,observationCount:observationCounts.get(category.id)??0}));
 }
 export function validSystemCategory(value:unknown):value is string {
   return typeof value==="string"&&(value===""||BASE.some(([id])=>id===value)||MANAGERS.some(manager=>value==="manager:"+manager)||originGroups.some(group=>value==="origin-group:"+group)||originChoices.some(origin=>value==="origin:"+origin)||authorityChoices.some(authority=>value==="authority:"+authority));

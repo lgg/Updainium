@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {configuredGroups,systemCategories,validSystemCategory} from "./systemCategories.ts";
+import {configuredGroups,systemCategories,validSystemCategory,localObservationGroups} from "./systemCategories.ts";
 test("catalog routes do not infer installation ownership from a name or repository",()=>{
   assert.deepEqual(configuredGroups({}),["unclassified","origin:unknown","authority:unknown"]);
   assert.deepEqual(configuredGroups({trackingOnly:true}),["tracking-only","origin:unknown","authority:unknown"]);
@@ -32,4 +32,15 @@ test("unset, invalid and explicitly unknown update authority share the review fi
 test("malformed route evidence is unclassified rather than presented as managed",()=>{
   const rows:unknown[]=[{portableDirectory:" "},{portableDirectory:false},{trackingOnly:"true"},{packageIdentity:[]},{packageIdentity:{manager:"winget",source:"winget"},portableDirectory:"/apps"},{trackingOnly:true,packageIdentity:{manager:"winget",source:"winget"}}];
   for(const row of rows)assert.deepEqual(configuredGroups(row as Parameters<typeof configuredGroups>[0]),["unclassified","origin:unknown","authority:unknown"]);
+});
+
+test("local observations use provenance groups without being counted as tracked managed applications",()=>{
+  const local={id:"local-00000000-0000-4000-8000-000000000001",adapter:"heroic-epic",nativeId:"game",scope:"library",name:"Game",observedAt:100,authorityOverride:"vendor"} as const;
+  assert.deepEqual(localObservationGroups(local),["local-observations","origin:heroic","origin-group:games-launchers","authority:vendor"]);
+  const counts=Object.fromEntries(systemCategories([{installationOrigin:"heroic",updateAuthority:"vendor"}],[local]).map(row=>[row.id,row]));
+  assert.equal(counts["origin:heroic"].count,1);assert.equal(counts["origin:heroic"].observationCount,1);
+  assert.equal(counts["managed-portable"].observationCount,0);assert.equal(counts["manager:winget"].observationCount,0);
+  assert.equal(counts["local-observations"].count,0);assert.equal(counts["local-observations"].observationCount,1);
+  assert.equal(validSystemCategory("local-observations"),true);
+  assert.equal(configuredGroups({}).includes("local-observations"),false);
 });

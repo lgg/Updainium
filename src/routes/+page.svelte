@@ -78,7 +78,9 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {finishHistoryAttempt} from "#lib/historyJournal";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
   import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
-  import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
+  import { configuredGroups, systemCategories, validSystemCategory, localObservationGroups } from "#lib/systemCategories";
+  import { filterLocalLibrary } from "#lib/localLibraryView";
+  import LocalLibraryObservations from "#lib/LocalLibraryObservations.svelte";
   import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
 import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
@@ -512,7 +514,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filterSource = $state(cachedLibraryView?.filterSource??"");
   let filterCategory = $state(cachedLibraryView?.filterCategory??"");
   let filterSystemCategory = $state(cachedLibraryView?.filterSystemCategory??"");
-  const systemCategoryOptions = $derived(systemCategories(sources));
+  const localLibrary=$derived.by(()=>{try{return {entries:parseLocalInventory(getSetting("plugins.localInventory")).entries,error:""};}catch(error){return {entries:[] as LocalEntry[],error:messageOf(error)};}});
+  const systemCategoryOptions = $derived(systemCategories(sources,localLibrary.entries));
   let primaryView = $state<"all" | "ignored">(cachedLibraryView?.primaryView??"all");
   let showViewsMenu = $state(false);
   let showSortMenu = $state(false);
@@ -652,6 +655,15 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   let appPinned = $state<Set<string>>(new Set());
 
+  const visibleLocalObservations=$derived(filterLocalLibrary(localLibrary.entries,{
+    search:filter,name:filterName,appId:filterAppId,systemCategory:filterSystemCategory,
+    trackedOnly:primaryView!=="all"||!!(filterAuthor||filterSource||filterCategory||filterTag||filterUpdatedOnly||filterNotInstalledOnly||filterIntelOnly||filterDiscontinued||filterCheckFailures||filterFavorites||filterRecent),
+    descending:sortBy==="name"&&sortDirection==="desc"
+  },localObservationGroups));
+  async function openLocalInventory(){
+    if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;
+    try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
   const visibleSources = $derived(
     sources
       .filter((source) => {
@@ -4486,11 +4498,12 @@ aria-label={t("dialogs.checkForUpdates")}
         </div>
       </div>
 
-      {#if !sources.length}
+      {#if ready&&localLibrary.error}<p role="alert">{t("localInventory.title")}: {localLibrary.error}</p>{/if}
+      {#if !sources.length&&!visibleLocalObservations.length}
         <div class="empty-state">
           <p>{t("library.emptyState")}</p>
         </div>
-      {:else if !visibleSources.length}
+      {:else if !visibleSources.length&&!visibleLocalObservations.length}
         <div class="empty-filter">{t("library.emptyFilter", { filter })}</div>
       {:else}
         <div class="app-list">
@@ -4572,6 +4585,9 @@ aria-label={t("dialogs.checkForUpdates")}
             </Card>
           {/each}
         </div>
+      {/if}
+      {#if ready&&visibleLocalObservations.length}
+        <LocalLibraryObservations rows={visibleLocalObservations} disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onOpen={openLocalInventory}/>
       {/if}
       {/if}
     </section>

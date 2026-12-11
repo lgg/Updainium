@@ -1026,7 +1026,10 @@
       "launcher": "Launcher",
       "updainium": "Updainium"
     },
-    "scanHint": "Start a scan to see installed apps on this device. Nothing is imported unless you select it and keep the observations."
+    "scanHint": "Start a scan to see installed apps on this device. Nothing is imported unless you select it and keep the observations.",
+    "observationCount": "{count} observations",
+    "libraryReadOnly": "Saved device observations · read-only · excluded from update and selection counts",
+    "openInventory": "Open inventory"
   },
   "storeInventory": {
     "title": "Inspect launcher installations",
