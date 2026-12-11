@@ -55,3 +55,14 @@ test("route edits preserve interrupted review without resurrecting consent",()=>
  const removed=revokeChangedBindings(reverted,{...reverted,sources:[other]});
  assert.deepEqual(removed.plugins.automaticUpdates.apps,{other:{binding:"other"}});
 });
+
+test("malformed tracking flags cannot preserve consent across recovery",()=>{
+ const previous={sources:[source,other],plugins};
+ const malformed={...source,trackingOnly:"false" as unknown as boolean};
+ assert.notEqual(executionBinding(source),executionBinding(malformed));
+ assert.equal(executionBinding(source),executionBinding({...source,trackingOnly:false}));
+ const changed=revokeChangedBindings(previous,{...previous,sources:[malformed,other]});
+ assert.deepEqual(changed.plugins.automaticUpdates.apps,{other:{binding:"other"}});
+ const restored=revokeChangedBindings(changed,{...changed,sources:previous.sources});
+ assert.deepEqual(restored.plugins.resumeSessions,{other:{targetVersion:"2"}});
+});

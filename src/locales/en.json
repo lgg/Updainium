@@ -1325,7 +1325,10 @@
     "historyRefresh": "Refresh history",
     "historyEmpty": "No recorded startup actions.",
     "historyCompleted": "Verified change",
-    "historyUncertain": "Reconciliation required"
+    "historyUncertain": "Reconciliation required",
+    "historyReviewed": "Reviewed; outcome not confirmed",
+    "historyAcknowledge": "Mark reviewed",
+    "historyAcknowledgeConfirm": "Have you inspected the actual native state? This only acknowledges the uncertain record; it does not confirm success, change any startup entry or authorize another operation."
   },
   "storage": {
     "title": "Application storage",

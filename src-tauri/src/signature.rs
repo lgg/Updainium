@@ -265,25 +265,23 @@ pub(crate) fn inspect_installed_target(path:&Path)->Result<Report,String>{
     }
 }
 pub(crate) fn inspect_catalog_installation(dir:&Path,id:&str)->Result<InstalledReport,String>{
-    if id.is_empty()||id.len()>256||id.chars().any(char::is_control){return Err("Invalid application ID.".into());}
-    let raw=crate::external_store::read_settings(dir)?.ok_or("Catalog unavailable.")?;
-    let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-    let rows=value["sources"].as_array().filter(|v|v.len()<=1000).ok_or("Invalid catalog.")?;
-    let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(id));
-    let row=matched.next().ok_or("Application is not tracked.")?;
-    if matched.next().is_some(){return Err("Application ID is ambiguous.".into());}
+    let row=crate::tracked_authority::catalog_source(dir,id)?;
+    if !crate::tracked_authority::valid_route_shape(&row){return Err("Invalid installed signature binding.".into());}
     if row["trackingOnly"].as_bool()==Some(true){return Err("Tracking-only source has no reviewed installation identity.".into());}
     if !row["packageIdentity"].is_null(){
         return Err("Installed package-manager signature evidence is not available; package database metadata is not publisher-signature proof.".into());
     }
     if let Some(directory)=row["portableDirectory"].as_str(){
         let url=row["url"].as_str().ok_or("Managed source URL unavailable.")?;
+        crate::tracked_authority::managed_binding(&row,url,directory)?;
         return crate::portable::installed_signature(directory,id,url);
     }
     #[cfg(any(windows,target_os="macos"))] {
         let identity=row["appIdentifier"].as_str().ok_or("No exact native installation identity.")?;
         let (path,version)=crate::installed_inventory::exact_signature_target(identity)?;
         let report=inspect_installed_target(&path)?;
+        let latest=crate::tracked_authority::catalog_source(dir,id)?;
+        if !["url","appIdentifier","packageIdentity","portableDirectory","portableExecutable","trackingOnly"].iter().all(|key|row[*key]==latest[*key]){return Err("Installation binding changed during signature review.".into());}
         let (after_path,after_version)=crate::installed_inventory::exact_signature_target(identity)?;
         if path!=after_path||version!=after_version{return Err("Native installation changed during signature review.".into());}
         return Ok(InstalledReport{version,scope:if cfg!(target_os="macos"){"bundle"}else{"registered-executable"},report});

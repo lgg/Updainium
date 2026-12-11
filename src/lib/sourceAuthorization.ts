@@ -7,7 +7,7 @@ const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&
 export function executionBinding(source:TrackedSource):string{
   const p=source.packageIdentity,o=source.nativeOptions;
   return JSON.stringify([
-    source.url,source.privateProvider,source.appIdentifier,source.installerDirectory,source.trackingOnly===true,source.updateAuthority,
+    source.url,source.privateProvider,source.appIdentifier,source.installerDirectory,source.trackingOnly??false,source.updateAuthority,
     source.portableDirectory,source.portableExecutable,source.launchArguments,source.launchEnvironment,
     p?[p.manager,p.id,p.source,p.scope,p.variant]:null,
     o?[o.architecture,o.interactive,o.installVersion,o.channel,o.installLocation,o.rpmRepository]:null,

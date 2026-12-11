@@ -486,6 +486,7 @@ pub fn run() {
             startup::startup_runtime_action,
             startup::startup_open_native_settings,
             startup::startup_history,
+            startup::startup_acknowledge_history,
             portable::portable_default_root,
             portable::portable_validate_root,
             portable::portable_self_info,

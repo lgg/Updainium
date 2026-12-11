@@ -1,4 +1,4 @@
-import { compileSafePattern, validSafePattern } from "./safePatterns.ts";
+import { compileSafePattern, validSafePattern, boundedPatternText } from "./safePatterns.ts";
 
 export type Platform = { os: string; arch: string };
 export type Architecture = "auto" | "x86_64" | "aarch64" | "x86" | "arm";
@@ -61,17 +61,17 @@ export function normalizeAssetPatternMode(input: unknown): AssetPatternMode {
 }
 
 export function isValidAssetPattern(pattern: string, mode: AssetPatternMode): boolean {
-  if(typeof pattern!=="string"||!["exact","regex"].includes(mode)||/[\x00-\x1f\x7f-\x9f]/.test(pattern))return false;
-  return mode==="exact"?pattern.length<=1024:validSafePattern(pattern);
+  if(!["exact","regex"].includes(mode)||!boundedPatternText(pattern,mode==="exact"?1024:256))return false;
+  return mode==="exact"||validSafePattern(pattern);
 }
 
 export function buildAssetPattern(pattern: string, mode: AssetPatternMode): { test(value: string): boolean } | undefined {
   if (!isValidAssetPattern(pattern,mode)) throw new Error("Invalid or unsupported filename pattern.");
   const value = pattern.trim();
   if (!value) return undefined;
-  if (mode === "exact") return {test: candidate => candidate.length <= 1024 && candidate.toLowerCase() === value.toLowerCase()};
+  if (mode === "exact") return {test: candidate => boundedPatternText(candidate,1024) && candidate.toLowerCase() === value.toLowerCase()};
   const expression = compileSafePattern(value);
-  return {test: candidate => candidate.length <= 1024 && expression.test(candidate)};
+  return {test: candidate => boundedPatternText(candidate,1024) && expression.test(candidate)};
 }
 
 export function assetMatchesPattern(

@@ -242,6 +242,17 @@ pub(crate) async fn startup_history(app:tauri::AppHandle)->Result<Vec<history::R
     tauri::async_runtime::spawn_blocking(move||history::read(&config)).await.map_err(|_|"Startup history worker failed.".to_owned())?
 }
 #[tauri::command]
+pub(crate) async fn startup_acknowledge_history(app:tauri::AppHandle,attempt:String)->Result<(),String>{
+    use tauri::Manager;
+    if !crate::external::valid_id(&attempt){return Err("Invalid startup history attempt.".into());}
+    let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
+    let lease=Lease::acquire("history-review".into())?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lease=lease;
+        history::acknowledge(&config,&attempt)
+    }).await.map_err(|_|"Startup history worker failed.".to_owned())?
+}
+#[tauri::command]
 pub async fn startup_open_native_settings()->Result<(),String>{
     // Fixed platform-native settings destination; no arbitrary commands or mutation.
     tauri::async_runtime::spawn_blocking(||{

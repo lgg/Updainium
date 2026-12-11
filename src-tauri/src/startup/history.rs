@@ -17,7 +17,7 @@ struct Journal{version:u32,rows:Vec<Record>}
 fn valid(row:&Record)->bool{
     crate::external::valid_id(&row.attempt)&&super::clean(&row.entry_id)&&super::ADAPTERS.iter().any(|a|a.id==row.adapter)&&
     matches!(row.action.as_str(),"enable"|"disable"|"start"|"stop"|"restart")&&
-    super::clean(&row.before)&&super::clean(&row.after)&&row.at>0&&matches!(row.outcome.as_str(),"reconciliation-required"|"completed")
+    super::clean(&row.before)&&super::clean(&row.after)&&row.at>0&&matches!(row.outcome.as_str(),"reconciliation-required"|"completed"|"reviewed")
 }
 fn read_raw(dir:&Path)->Result<Option<String>,String>{
     let path=dir.join(FILE);
@@ -79,22 +79,24 @@ fn begin(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str)->Res
     if !valid(&record)||journal.rows.iter().any(|row|row.attempt==attempt){return Err("Invalid startup attempt.".into());}
     if journal.rows.len()==LIMIT{
         // Keep unresolved evidence instead of evicting it for a new attempt.
-        let index=journal.rows.iter().position(|row|row.outcome=="completed").ok_or("Startup history is full of unresolved attempts; review its local evidence before continuing.")?;
+        let index=journal.rows.iter().position(|row|row.outcome!="reconciliation-required").ok_or("Startup history is full of unresolved attempts; review its local evidence before continuing.")?;
         journal.rows.remove(index);
     }
     journal.rows.push(record);write(dir,&journal,raw.as_deref())?;Ok(attempt)
 }
-fn complete(dir:&Path,attempt:&str)->Result<(),String>{
+fn settle(dir:&Path,attempt:&str,outcome:&str)->Result<(),String>{
+    if !matches!(outcome,"completed"|"reviewed"){return Err("Invalid startup history outcome.".into());}
     let raw=read_raw(dir)?;let mut journal=parse(raw.as_deref())?;
     let row=journal.rows.iter_mut().find(|row|row.attempt==attempt&&row.outcome=="reconciliation-required").ok_or("Startup attempt no longer matches its journal.")?;
-    row.outcome="completed".into();write(dir,&journal,raw.as_deref())
+    row.outcome=outcome.into();write(dir,&journal,raw.as_deref())
 }
 pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str,work:impl FnOnce()->Result<T,String>)->Result<T,String>{
     let attempt=begin(dir,adapter,id,action,before,after)?;
     let value=work()?;
-    complete(dir,&attempt).map_err(|_|"Native change requires reconciliation; startup history completion could not be persisted.")?;
+    settle(dir,&attempt,"completed").map_err(|_|"Native change requires reconciliation; startup history completion could not be persisted.")?;
     Ok(value)
 }
+pub(super) fn acknowledge(dir:&Path,attempt:&str)->Result<(),String>{settle(dir,attempt,"reviewed")}
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn uncertain_attempt_survives_restart_and_corrupt_history_prevents_mutation(){
@@ -104,6 +106,8 @@ pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,
         assert!(failed.is_err());assert_eq!(read(&dir).unwrap()[0].outcome,"reconciliation-required");
         assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",||Ok(42)).unwrap(),42);
         let rows=read(&dir).unwrap();assert_eq!(rows.len(),2);assert_eq!(rows[1].outcome,"completed");
+        acknowledge(&dir,&rows[0].attempt).unwrap();assert_eq!(read(&dir).unwrap()[0].outcome,"reviewed");
+        assert!(acknowledge(&dir,&rows[0].attempt).is_err());
         fs::write(dir.join(FILE),b"{broken").unwrap();
         assert!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",||->Result<(),String>{panic!("corrupt history must prevent native mutation")}).is_err());
         assert_eq!(fs::read(dir.join(FILE)).unwrap(),b"{broken");
