@@ -2604,12 +2604,15 @@ const downloadStatusLabel = $derived(
 
   async function relocatePortable(source:TrackedSource,destination:string):Promise<void>{
     if(!lifecycleAllowed(source)||!source.portableDirectory||!platform||!["windows","linux","macos"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
-    const directory=source.portableDirectory;
+    const directory=source.portableDirectory, binding=executionBinding(source),os=platform.os;
+    if(sameOrNestedPortablePath(destination,directory,os)||sameOrNestedPortablePath(directory,destination,os))throw Error(t("relocation.changed"));
     await withCatalogMutation(async()=>{
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||executionBinding(current)!==binding||!lifecycleAllowed(current)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
       const result=await invoke<PortableState>("portable_relocate",{sourceId:source.id,sourceUrl:source.url,directory,destination});
       if(!result.version||!result.executable)throw Error(t("relocation.changed"));
       try{await updateSettings(current=>{
-        if(!current.sources.some(item=>item.id===source.id&&item.url===source.url&&item.portableDirectory===directory))throw Error(t("relocation.changed"));
+        if(!current.sources.some(item=>item.id===source.id&&executionBinding(item)===binding))throw Error(t("relocation.changed"));
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item)};
       });}catch(e){throw Error(t("relocation.reconcile",{destination,error:messageOf(e)}));}
       sources=sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item);

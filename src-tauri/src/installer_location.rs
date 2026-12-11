@@ -22,6 +22,28 @@ fn unsupported(kind:&str,reason:&str)->LocationCapability{LocationCapability{kin
 fn candidates(directory:&[String],controls:&[String])->Vec<String>{
     ["INSTALLDIR","INSTALLFOLDER"].iter().filter(|p|directory.iter().any(|v|v==**p)&&controls.iter().any(|v|v==**p)).map(|p|p.to_string()).collect()
 }
+#[cfg(any(windows,test))]
+fn initial_location_identifier<'a>(catalog:&'a serde_json::Value,source_id:&str,source_url:&str,location:&str)->Result<&'a str,String>{
+    if catalog["version"]!=1||!crate::external::valid_id(source_id){return Err("Invalid catalog or tracked source identity.".into());}
+    let rows=catalog["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Catalog unavailable.")?;
+    let mut matched=rows.iter().filter(|row|row["id"].as_str()==Some(source_id));
+    let source=matched.next().ok_or("Tracked source unavailable.")?;
+    if matched.next().is_some()||source["url"].as_str()!=Some(source_url){return Err("Tracked source identity changed or is ambiguous.".into());}
+    crate::tracked_authority::direct(source)?;
+    if source["installerDirectory"].as_str()!=Some(location)||location.trim().is_empty(){return Err("The requested installation location is not the saved direct-installer preference.".into());}
+    let id=source["appIdentifier"].as_str().ok_or("An exact installed application identifier is required for initial install location requests.")?;
+    crate::validate_identifier(id)?;
+    crate::tracked_authority::direct_identifier(catalog,id)?;
+    Ok(id)
+}
+#[cfg(windows)]
+fn require_initial_location(config:&Path,source_id:&str,source_url:&str,location:&str)->Result<String,String>{
+    let raw=crate::external_store::read_settings(config)?.ok_or("Catalog unavailable.")?;
+    let catalog:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    let id=initial_location_identifier(&catalog,source_id,source_url,location)?;
+    if crate::installed_windows_version(id,None)?.is_some(){return Err("An installation already exists. Use ordinary interactive update, not relocation.".into());}
+    Ok(id.to_owned())
+}
 #[cfg(windows)]
 mod windows{
     use super::*;
@@ -140,8 +162,8 @@ mod windows{
         assert!(!same_or_ancestor(system,Path::new(r"C:\WindowsApps")));
         assert!(!same_or_ancestor(system,Path::new(r"D:\Windows")));
     }
-    pub(super) fn open(path:&Path,property:&str,location:&str)->Result<(),String>{
-        let path=dos_path(path)?;let location=validate_location(location)?;
+    pub(super) fn open(path:&Path,property:&str,raw_location:&str,verify:impl FnOnce()->Result<(),String>)->Result<(),String>{
+        let path=dos_path(path)?;let location=validate_location(raw_location)?;
         let capability=inspect(&path)?;
         if !capability.properties.iter().any(|p|p==property){return Err("Installer location capability changed; review again.".into());}
         use std::os::windows::process::CommandExt;
@@ -157,6 +179,8 @@ mod windows{
             ("nsis","/D")=>{let mut c=Command::new(&path);c.raw_arg(&assignment);c},
             _=>return Err("Unsupported installer location request.".into()),
         };
+        verify()?;
+        if validate_location(raw_location)?!=location{return Err("Installation location changed after review.".into());}
         let mut child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|format!("Could not open installer with preferred location: {e}"))?;
         std::thread::spawn(move||{let _=child.wait();});Ok(())
     }
@@ -180,24 +204,18 @@ pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha25
             let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
             let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-            let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
-            let catalog:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
-            let rows=catalog["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Catalog unavailable.")?;
-            let mut matches=rows.iter().filter(|row|row["id"].as_str()==Some(source_id.as_str()));
-            let source=matches.next().ok_or("Tracked source unavailable.")?;
-            if matches.next().is_some()||source["trackingOnly"].as_bool()==Some(true){return Err("Tracked source identity is ambiguous or tracking-only.".into());}
-            crate::tracked_authority::require(source)?;
-            if !source["packageIdentity"].is_null()||!source["portableDirectory"].is_null()||source["installerDirectory"].as_str()!=Some(location.as_str()){return Err("The requested installation location is not the saved direct-installer preference.".into());}
-            let id=source["appIdentifier"].as_str().ok_or("An exact installed application identifier is required for initial install location requests.")?;
-            crate::validate_identifier(id)?;
-            if crate::installed_windows_version(id,None)?.is_some(){return Err("An installation already exists. Use ordinary interactive update, not relocation.".into());}
+            let reviewed_id=require_initial_location(&config,&source_id,&source_url,&location)?;
             let (installer,_verified)=crate::verify_cached_installer(&directory,Path::new(&path),&sha256)?;
             let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid installer filename.")?;
             let proof=crate::historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical.unwrap_or(false))?;
             crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
-            crate::signature::require_not_invalid(&installer)?;
-            crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
-            windows::open(&installer,&property,&location)
+            let published=crate::normalize_expected_sha256(expected_sha256.clone())?;
+            let (_,signature_policy)=crate::signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,published.as_deref(),&installer)?;
+            windows::open(&installer,&property,&location,||{
+                if require_initial_location(&config,&source_id,&source_url,&location)?!=reviewed_id{return Err("Reviewed installation identity changed.".into());}
+                crate::require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
+                crate::signature::require_same_policy(&config,&source_id,&signature_policy)
+            })
         }).await.map_err(|_|"Installer launch worker failed.".to_owned())?
     }
     #[cfg(not(windows))]{let _=(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical,property,location);Err("Installer location requests are unavailable on this platform.".into())}
@@ -206,4 +224,20 @@ pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha25
 mod tests{use super::*;#[test]fn directory_property_requires_authored_ui_evidence(){
     assert_eq!(candidates(&["INSTALLDIR".into(),"INSTALLFOLDER".into()],&["INSTALLDIR".into()]),vec!["INSTALLDIR"]);
     assert!(candidates(&["TARGETDIR".into(),"INSTALLDIR".into()],&["TARGETDIR".into()]).is_empty());
-}}
+}
+#[test]fn initial_location_requires_exact_unique_current_direct_binding(){
+    use serde_json::json;
+    let url="https://github.com/a/b";let location="C:/Apps/Test";
+    let row=json!({"id":"app","url":url,"appIdentifier":"Example.App","installerDirectory":location});
+    let catalog=|rows:Vec<serde_json::Value>|json!({"version":1,"sources":rows});
+    assert_eq!(initial_location_identifier(&catalog(vec![row.clone()]),"app",url,location).unwrap(),"Example.App");
+    for (field,value) in [("installerDirectory",json!("C:/Other")),("url",json!("https://github.com/a/other")),("appIdentifier",json!("../invalid")),("trackingOnly",json!(true)),("portableDirectory",json!("C:/Other")),("updateAuthority",json!("vendor")),("packageIdentity",json!({}))]{
+        let mut changed=row.clone();changed[field]=value;
+        assert!(initial_location_identifier(&catalog(vec![changed]),"app",url,location).is_err(),"{field}");
+    }
+    let mut other=row.clone();other["id"]=json!("another");
+    assert!(initial_location_identifier(&catalog(vec![row.clone(),other]),"app",url,location).is_err());
+    assert!(initial_location_identifier(&catalog(vec![row.clone(),row.clone()]),"app",url,location).is_err());
+    assert!(initial_location_identifier(&json!({"version":2,"sources":[row]}),"app",url,location).is_err());
+}
+}

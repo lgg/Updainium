@@ -1,7 +1,7 @@
-export type ManagedSourceBinding={id:string;url:string;portableDirectory?:string;trackingOnly?:boolean;updateAuthority?:unknown;packageIdentity?:unknown;appIdentifier?:string;launchArguments?:string;launchEnvironment?:string};
+export type ManagedSourceBinding={id:string;url:string;portableDirectory?:string;portableExecutable?:string;installerDirectory?:string;privateProvider?:unknown;trackingOnly?:boolean;updateAuthority?:unknown;packageIdentity?:unknown;appIdentifier?:string;launchArguments?:string;launchEnvironment?:string};
 export type ManagedOperation=<T>(operation:()=>Promise<T>)=>Promise<T>;
 export function managedReviewKey(source:ManagedSourceBinding,operationTarget:string):string{
- return JSON.stringify([source.id,source.url,source.portableDirectory??null,source.trackingOnly===true,source.updateAuthority??null,source.packageIdentity??null,source.appIdentifier??null,source.launchArguments??null,source.launchEnvironment??null,operationTarget]);
+ return JSON.stringify([source.id,source.url,source.portableDirectory??null,source.portableExecutable??null,source.installerDirectory??null,source.privateProvider??null,source.trackingOnly??false,source.updateAuthority??null,source.packageIdentity??null,source.appIdentifier??null,source.launchArguments??null,source.launchEnvironment??null,operationTarget]);
 }
 export type LeftoverReviewRow={path:string;kind:string;location?:string|null;revision?:string|null;reason?:string|null};
 export const cleanupSelectionLimit=8;

@@ -23,3 +23,11 @@ test("leftover confirmation freezes the exact reviewed row and rejects ambiguity
  assert.deepEqual(reviewedLeftovers([row],["old"],false),[]);
  assert.deepEqual(reviewedLeftovers([{...row,reason:"Protected"}],["old"],true),[]);
 });
+
+test("a change of executable, installer location or provider invalidates reviewed managed bindings",()=>{
+ const base={id:"app",url:"https://github.com/a/b",portableDirectory:"C:/Apps/Test"};
+ for(const patch of [{portableExecutable:"new.exe"},{installerDirectory:"C:/Other"},{privateProvider:"github"},{trackingOnly:true},{trackingOnly:"false" as unknown as boolean}]){
+  assert.notEqual(managedReviewKey(base,"target"),managedReviewKey({...base,...patch},"target"));
+ }
+ assert.equal(managedReviewKey(base,"target"),managedReviewKey({...base,trackingOnly:false},"target"));
+});
