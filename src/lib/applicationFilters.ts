@@ -474,9 +474,4 @@ export function filterPreferenceKey(): string {
 }
 
 export {isIgnored} from "./ignorePolicy.ts";
-export function getIgnoredApps(sources:TrackedSource[],now?:Date):TrackedSource[]{
-  return (sources??[]).filter(source=>isIgnored(source,now??new Date()));
-}
-export function getActiveApps(sources:TrackedSource[],now?:Date):TrackedSource[]{
-  return (sources??[]).filter(source=>!isIgnored(source,now??new Date()));
-}
+export {getIgnoredApps,getActiveApps} from "./ignorePolicy.ts";

@@ -47,3 +47,10 @@ export function isIgnoreExpired(source:IgnorePolicy|null|undefined,now:Date=new 
   const until=ignoreTimestamp(source.ignoredUntil);
   return until!==undefined&&Number.isFinite(now.getTime())&&now.getTime()>=until;
 }
+
+export function getIgnoredApps<T extends IgnorePolicy>(sources:T[],now:Date=new Date()):T[]{
+  return (sources??[]).filter(source=>isIgnored(source,now));
+}
+export function getActiveApps<T extends IgnorePolicy>(sources:T[],now:Date=new Date()):T[]{
+  return (sources??[]).filter(source=>!isIgnored(source,now));
+}
