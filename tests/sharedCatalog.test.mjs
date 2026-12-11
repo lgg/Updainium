@@ -1,0 +1,63 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {parseCatalog,catalogLocation,collectionApps,variantsFor,compatible,selectedSources,mergeCatalogSelection,diffCatalog,portableSubscriptions,localSubscriptions,nextRefresh,publicExport,MAX_CATALOG_BYTES} from "../src/lib/sharedCatalog.ts";
+const text=readFileSync(new URL("../site/example-catalog.json",import.meta.url),"utf8");
+const fixture=()=>JSON.parse(text);
+const catalog=()=>parseCatalog(text);
+test("published fixture supports collections and platform-specific variants",()=>{
+  const c=catalog();
+  assert.equal(c.collections.length,2);
+  assert.deepEqual([...collectionApps(c,"vpn")],["network"]);
+  assert.equal(variantsFor(c,"").length,6);
+  assert.equal(variantsFor(c,"").filter(r=>compatible(r.variant,"windows","x86_64",[])).length,2);
+  assert.equal(variantsFor(c,"").filter(r=>compatible(r.variant,"ios","any",[])).length,0);
+});
+test("reject unknown fields, cyclic and dangling groups, unsafe URLs and size limits",()=>{
+  for(const mutate of [
+    c=>c.apps[0].variants[0].launchArguments="--unsafe",
+    c=>c.collections[0].groups=["recommended"],
+    c=>c.collections[0].apps=["unknown"],
+    c=>c.apps[0].variants[0].url="https://github.com/user/repo?token=secret",
+    c=>c.apps[0].variants[0].url="https://127.0.0.1/user/repo",
+    c=>c.apps.push(c.apps[0]),
+  ]){const c=fixture();mutate(c);assert.throws(()=>parseCatalog(JSON.stringify(c)));}
+  assert.throws(()=>parseCatalog(" ".repeat(MAX_CATALOG_BYTES+1)));
+});
+test("nested DAG validation is bounded and references are deduplicated",()=>{
+  const c=fixture();c.collections=[{id:"g0",name:"G",apps:["editor"],groups:[]}];
+  for(let n=1;n<8;n++)c.collections.push({id:"g"+n,name:"G",apps:["network"],groups:c.collections.map(g=>g.id)});
+  assert.equal(collectionApps(parseCatalog(JSON.stringify(c)),"g7").size,2);
+  c.collections.push({id:"g8",name:"G",apps:[],groups:["g7"]});assert.throws(()=>parseCatalog(JSON.stringify(c)),/deeply/);
+});
+test("reviewed batch selection is idempotent and preserves local overrides",()=>{
+  let n=0;const c=catalog();
+  const sources=selectedSources(c,new Set(["editor/win","network/win"]),"windows","x86_64",[],()=>String(++n));
+  assert.equal(sources.length,2);assert.equal(sources[0].version,"");assert.equal(sources[0].assetUrl,"");assert.equal(sources[0].portableDirectory,undefined);
+  const local={...sources[0],id:"local",assetPattern:"local-only",launchArguments:"local-only"};
+  const result=mergeCatalogSelection([local],sources);
+  assert.equal(result.added,1);assert.equal(result.skipped,1);assert.equal(result.sources[0],local);
+  assert.equal(mergeCatalogSelection(result.sources,sources).added,0);
+  assert.throws(()=>selectedSources(c,new Set(["network/ios"]),"windows","x86_64",[],()=>String(++n)));
+});
+test("diff records additions/removals/changed variants without mutating tracked library",()=>{
+  const old=catalog(),raw=fixture();
+  raw.apps[0].variants[0].asset="new.zip";raw.apps[1].variants.pop();
+  raw.apps[0].variants.push({id:"other",platform:"windows",arch:"aarch64",provider:"github",url:"https://github.com/a/b"});
+  const diff=diffCatalog(old,parseCatalog(JSON.stringify(raw)));
+  assert.deepEqual(diff.added,["editor/other"]);assert.deepEqual(diff.removed,["network/ios"]);assert.deepEqual(diff.changed,["editor/win"]);
+  assert.equal(old.apps[0].variants[0].asset,undefined);
+});
+test("private subscription references, cache and consent are excluded from backups",()=>{
+  const publicLocation=catalogLocation({kind:"public",url:"https://example.com/feed.json"}),privateLocation=catalogLocation({kind:"github",repo:"Owner/Repo",ref:"feature/catalog",path:"nested/feed.json"});
+  const rows=[{location:publicLocation,paused:false,intervalHours:33,catalog:catalog(),checkedAt:100},{location:privateLocation,credentialScope:"a".repeat(64),paused:false,intervalHours:12,catalog:catalog()}];
+  assert.deepEqual(portableSubscriptions(rows),[{location:publicLocation,paused:true,intervalHours:33}]);
+  const privateRow=localSubscriptions(rows)[1];assert.equal(privateRow.catalog,undefined);assert.equal(privateRow.credentialScope,"a".repeat(64));
+  assert.equal(nextRefresh({...privateRow,paused:true}),Infinity);assert.equal(nextRefresh({...rows[0],attemptAt:100}),100+33*3600000);
+  assert.throws(()=>catalogLocation({kind:"github",repo:"a/b",ref:"main",path:"../secret.json"}));
+});
+test("public export excludes private and local execution details",()=>{
+  const [base]=selectedSources(catalog(),new Set(["editor/win"]),"windows","x86_64",[],()=>"source");
+  let n=0;const exp=publicExport([{...base,portableDirectory:"C:\\secret",launchArguments:"--secret"},{...base,id:"private",privateProvider:"github",url:"https://github.com/a/private"}],"Public",()=>String(++n));
+  assert.equal(exp.apps.length,1);assert.ok(!JSON.stringify(exp).includes("secret"));assert.ok(!JSON.stringify(exp).includes("private"));
+});
