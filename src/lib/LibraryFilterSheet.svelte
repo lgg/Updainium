@@ -63,7 +63,7 @@
             <select bind:value={filterSystemCategory}>
               <option value="">{t("systemCategories.all")}</option>
               {#each systemCategoryOptions as group (group.id)}
-                <option value={group.id}>{t(group.labelKey,{manager:group.manager??""})} ({group.count}{#if group.observationCount} · {t("localInventory.observationCount",{count:group.observationCount})}{/if})</option>
+                <option value={group.id}>{t(group.labelKey,{manager:group.manager??""})} ({group.count}{#if group.observationCount} · {t("localInventory.observationCount",{count:group.observationCount})}{#if group.distinctObservationCount!==undefined&&group.distinctObservationCount!==group.observationCount} · {t("localInventory.distinctGroupCount",{count:group.distinctObservationCount})}{/if}{/if})</option>
               {/each}
             </select>
           </label>

@@ -6,15 +6,17 @@ export type ConfiguredRoute = {
   installationOrigin?: Origin;
   updateAuthority?: Authority;
 };
-export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number;observationCount?:number};
+export type SystemCategory = {id:string;labelKey:string;manager?:string;count:number;observationCount?:number;distinctObservationCount?:number};
 import managerContract from "./nativeManagerContract.json" with {type:"json"};
 import {originChoices,authorityChoices,originName,originOf,authorityOf,type LocalEntry,type Origin,type Authority} from "./localInventory.ts";
-import {originGroups,originGroupLabel,originInGroup} from "./inventoryReconciliation.ts";
+import {originGroups,originGroupLabel,originInGroup,observationCountKey,reconcileInventory,type Reconciliation} from "./inventoryReconciliation.ts";
 import {validConfiguredRoute} from "./lifecycleAuthority.ts";
 const MANAGERS = Object.keys(managerContract.managers);
 const BASE = [
   ["unclassified","systemCategories.unclassified"],
   ["local-observations","localInventory.title"],
+  ["local-review","localInventory.reviewOnly"],
+  ["local-stale","localInventory.staleFilter"],
   ["tracking-only","systemCategories.trackingOnly"],
   ["managed-portable","systemCategories.managedPortable"],
   ["package-managers","systemCategories.packageManagers"],
@@ -44,16 +46,19 @@ export function configuredGroups(source:ConfiguredRoute):string[]{
   return groups;
 }
 /** Observation provenance is not a configured install/update route. */
-export function localObservationGroups(row:LocalEntry):string[]{
+export function localObservationGroups(row:LocalEntry,review?:Reconciliation):string[]{
   const origin=originOf(row),authority=authorityOf(row);
-  return ["local-observations",...(origin==="unknown"?["unclassified"]:[]),"origin:"+origin,
+  return ["local-observations",...(review?.needsReview?["local-review"]:[]),...(review?.stale?["local-stale"]:[]),...(origin==="unknown"?["unclassified"]:[]),"origin:"+origin,
     ...originGroups.filter(group=>originInGroup(origin,group)).map(group=>"origin-group:"+group),"authority:"+authority];
 }
-export function systemCategories(sources:readonly ConfiguredRoute[],observations:readonly LocalEntry[]=[]):SystemCategory[]{
+export function systemCategories(sources:readonly ConfiguredRoute[],observations:readonly LocalEntry[]=[],reviews:ReadonlyMap<string,Reconciliation>=reconcileInventory(observations,Date.now()).byId):SystemCategory[]{
   const counts=new Map<string,number>();
   for(const source of sources)for(const id of configuredGroups(source))counts.set(id,(counts.get(id)??0)+1);
-  const observationCounts=new Map<string,number>();
-  for(const row of observations)for(const id of localObservationGroups(row))observationCounts.set(id,(observationCounts.get(id)??0)+1);
+  const observationCounts=new Map<string,number>(),distinct=new Map<string,Set<string>>();
+  for(const row of observations)for(const id of localObservationGroups(row,reviews.get(row.id))){
+    observationCounts.set(id,(observationCounts.get(id)??0)+1);
+    const keys=distinct.get(id)??new Set<string>();keys.add(observationCountKey(row));distinct.set(id,keys);
+  }
   const categories:SystemCategory[]=[
     ...BASE.map(([id,labelKey])=>({id,labelKey,count:counts.get(id)??0})),
     ...MANAGERS.map(manager=>({id:"manager:"+manager,labelKey:"systemCategories.manager",manager,count:counts.get("manager:"+manager)??0})),
@@ -61,7 +66,7 @@ export function systemCategories(sources:readonly ConfiguredRoute[],observations
     ...originChoices.map(origin=>({id:"origin:"+origin,labelKey:"systemCategories.origin",manager:originName(origin),count:counts.get("origin:"+origin)??0})),
     ...authorityChoices.map(authority=>({id:"authority:"+authority,labelKey:"localInventory.authorities."+authority,count:counts.get("authority:"+authority)??0})),
   ];
-  return categories.map(category=>({...category,observationCount:observationCounts.get(category.id)??0}));
+  return categories.map(category=>({...category,observationCount:observationCounts.get(category.id)??0,distinctObservationCount:distinct.get(category.id)?.size??0}));
 }
 export function validSystemCategory(value:unknown):value is string {
   return typeof value==="string"&&(value===""||BASE.some(([id])=>id===value)||MANAGERS.some(manager=>value==="manager:"+manager)||originGroups.some(group=>value==="origin-group:"+group)||originChoices.some(origin=>value==="origin:"+origin)||authorityChoices.some(authority=>value==="authority:"+authority));

@@ -79,6 +79,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
   import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory, localObservationGroups } from "#lib/systemCategories";
+  import {reconcileInventory} from "#lib/inventoryReconciliation";
   import { filterLocalLibrary } from "#lib/localLibraryView";
   import LocalLibraryObservations from "#lib/LocalLibraryObservations.svelte";
   import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
@@ -519,7 +520,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filterCategory = $state(cachedLibraryView?.filterCategory??"");
   let filterSystemCategory = $state(cachedLibraryView?.filterSystemCategory??"");
   const localLibrary=$derived.by(()=>{try{return {entries:parseLocalInventory(getSetting("plugins.localInventory")).entries,error:""};}catch(error){return {entries:[] as LocalEntry[],error:messageOf(error)};}});
-  const systemCategoryOptions = $derived(systemCategories(sources,localLibrary.entries));
+  let observationReviewTime=$state(Date.now());
+  onMount(()=>{const refresh=()=>{observationReviewTime=Date.now();};window.addEventListener("focus",refresh);return()=>window.removeEventListener("focus",refresh);});
+  const localReviews=$derived(reconcileInventory(localLibrary.entries,observationReviewTime).byId);
+  const systemCategoryOptions = $derived(systemCategories(sources,localLibrary.entries,localReviews));
   let primaryView = $state<"all" | "ignored">(cachedLibraryView?.primaryView??"all");
   let showViewsMenu = $state(false);
   let showSortMenu = $state(false);
@@ -663,7 +667,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     search:filter,name:filterName,appId:filterAppId,systemCategory:filterSystemCategory,
     trackedOnly:primaryView!=="all"||!!(filterAuthor||filterSource||filterCategory||filterTag||filterUpdatedOnly||filterNotInstalledOnly||filterIntelOnly||filterDiscontinued||filterCheckFailures||filterFavorites||filterRecent),
     descending:sortBy==="name"&&sortDirection==="desc"
-  },localObservationGroups));
+  },row=>localObservationGroups(row,localReviews.get(row.id))));
   async function openLocalInventory(){
     if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;
     try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}
@@ -4609,7 +4613,7 @@ aria-label={t("dialogs.checkForUpdates")}
         </div>
       {/if}
       {#if ready&&visibleLocalObservations.length}
-        <LocalLibraryObservations rows={visibleLocalObservations} disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onOpen={openLocalInventory}/>
+        <LocalLibraryObservations rows={visibleLocalObservations} reviews={localReviews} disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onOpen={openLocalInventory}/>
       {/if}
       {/if}
     </section>

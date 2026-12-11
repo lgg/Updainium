@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {configuredGroups,systemCategories,validSystemCategory,localObservationGroups} from "./systemCategories.ts";
+import {reconcileInventory} from "./inventoryReconciliation.ts";
 test("catalog routes do not infer installation ownership from a name or repository",()=>{
   assert.deepEqual(configuredGroups({}),["unclassified","origin:unknown","authority:unknown"]);
   assert.deepEqual(configuredGroups({trackingOnly:true}),["tracking-only","origin:unknown","authority:unknown"]);
@@ -43,4 +44,19 @@ test("local observations use provenance groups without being counted as tracked 
   assert.equal(counts["local-observations"].count,0);assert.equal(counts["local-observations"].observationCount,1);
   assert.equal(validSystemCategory("local-observations"),true);
   assert.equal(configuredGroups({}).includes("local-observations"),false);
+});
+
+test("exact observation groups count once in aggregates while stale and conflicting evidence remains visible",()=>{
+ const now=1000000000;
+ const base={id:"a",adapter:"epic",nativeId:"GameA",scope:"library",name:"Game",path:"D:/Games/Game",observedAt:now,authorityOverride:"vendor"} as const;
+ const other={...base,id:"b",adapter:"heroic-epic" as const,observedAt:now-7*86400000};
+ const third={...base,id:"c",scope:"system"};
+ const groups=Object.fromEntries(systemCategories([], [base,other,third],reconcileInventory([base,other,third],now).byId).map(row=>[row.id,row]));
+ assert.equal(groups["origin-group:games-launchers"].observationCount,3);
+ assert.equal(groups["origin-group:games-launchers"].distinctObservationCount,2);
+ assert.equal(groups["local-review"].distinctObservationCount,2);
+ assert.equal(groups["local-stale"].observationCount,1);
+ assert.equal(groups["local-observations"].count,0);
+ assert.equal(validSystemCategory("local-review"),true);
+ assert.equal(validSystemCategory("local-stale"),true);
 });

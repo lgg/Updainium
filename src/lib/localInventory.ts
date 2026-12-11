@@ -40,7 +40,7 @@ export function parseLocalInventory(value:unknown):LocalInventory{
   if(!record(value)||value.version!==1||!Array.isArray(value.entries)||value.entries.length>MAX_ENTRIES)throw Error("Invalid local inventory");
   const keys=new Set<string>(),ids=new Set<string>();
   const entries=value.entries.map(raw=>{
-    if(!record(raw)||!validId(raw.id)||typeof raw.observedAt!=="number"||!Number.isSafeInteger(raw.observedAt)||raw.observedAt<=0||raw.observedAt>Date.now()+86400000||(raw.originOverride!==undefined&&!validOrigin(raw.originOverride))||(raw.authorityOverride!==undefined&&!validAuthority(raw.authorityOverride)))throw Error("Invalid local inventory entry");
+    if(!record(raw)||!validId(raw.id)||typeof raw.observedAt!=="number"||!Number.isSafeInteger(raw.observedAt)||raw.observedAt<=0||raw.observedAt>8640000000000000||(raw.originOverride!==undefined&&!validOrigin(raw.originOverride))||(raw.authorityOverride!==undefined&&!validAuthority(raw.authorityOverride)))throw Error("Invalid local inventory entry");
     const row:LocalEntry={...candidate(raw),id:raw.id,observedAt:raw.observedAt,...(validOrigin(raw.originOverride)?{originOverride:raw.originOverride}:{}),...(validAuthority(raw.authorityOverride)?{authorityOverride:raw.authorityOverride}:{})};
     const key=candidateKey(row);
     if(keys.has(key)||ids.has(row.id))throw Error("Ambiguous local inventory identity");

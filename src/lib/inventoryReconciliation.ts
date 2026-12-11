@@ -34,6 +34,14 @@ export function exactObservationGroup(row:InventoryCandidate):string|undefined{
   const path=observedDirectory(row);
   return path?JSON.stringify([productFamilies[row.adapter],row.nativeId,row.scope,path]):undefined;
 }
+/** Exact matching is for counts and review only, never automatic ownership. */
+export function observationCountKey(row:LocalEntry):string{
+  const exact=exactObservationGroup(row);
+  return exact===undefined?"row:"+row.id:"exact:"+exact;
+}
+export function distinctObservationCount(rows:readonly LocalEntry[]):number{
+  return new Set(rows.map(observationCountKey)).size;
+}
 export type Reconciliation={sameInstallation:number;sharedPath:number;conflictingBuild:boolean;stale:boolean;needsReview:boolean};
 export const OBSERVATION_REVIEW_AGE_MS=7*24*60*60*1000;
 export function reconcileInventory(entries:readonly LocalEntry[],now:number):{byId:Map<string,Reconciliation>;exactGroups:number}{

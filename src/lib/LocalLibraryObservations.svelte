@@ -1,7 +1,8 @@
 <script lang="ts">
   import {t} from "./i18n.ts";
   import {originOf,authorityOf,originName,type LocalEntry} from "./localInventory.ts";
-  let {rows,disabled,onOpen}:{rows:LocalEntry[];disabled:boolean;onOpen:()=>Promise<void>}=$props();
+  import {distinctObservationCount,type Reconciliation} from "./inventoryReconciliation.ts";
+  let {rows,reviews,disabled,onOpen}:{rows:LocalEntry[];reviews:ReadonlyMap<string,Reconciliation>;disabled:boolean;onOpen:()=>Promise<void>}=$props();
   const pageSize=25;
   let page=$state(1);
   $effect(()=>{rows;page=1;});
@@ -10,11 +11,16 @@
 </script>
 <section class="local-observations" aria-labelledby="library-local-title">
   <header><h2 id="library-local-title">{t("localInventory.saved",{count:rows.length})}</h2><button type="button" {disabled} onclick={onOpen}>{t("localInventory.openInventory")}</button></header>
-  <p>{t("localInventory.libraryReadOnly")}</p>
+  <p>{t("localInventory.libraryReadOnly")} · {t("localInventory.distinctGroupCount",{count:distinctObservationCount(rows)})}</p>
   {#each rows.slice((currentPage-1)*pageSize,currentPage*pageSize) as row (row.id)}
+    {@const review=reviews.get(row.id)}
     <article><strong>{row.name}</strong><small>{row.adapter} · {originName(originOf(row))} · {t("localInventory.authorities."+authorityOf(row))}</small>
       {#if row.build}<small>{t("localInventory.reportedBuild",{build:row.build})}</small>{/if}
       <small>{t("localInventory.observed",{date:new Date(row.observedAt).toLocaleString()})} · {t("sourceStatus.installationUnknown")}</small>
+      {#if review?.stale}<small>{t("localInventory.stale")}</small>{/if}
+      {#if review?.sameInstallation}<small>{t("localInventory.overlap",{count:review.sameInstallation})}</small>{/if}
+      {#if review?.sharedPath}<small>{t("localInventory.sharedPath",{count:review.sharedPath})}</small>{/if}
+      {#if review?.conflictingBuild}<small>{t("localInventory.buildConflict")}</small>{/if}
     </article>
   {/each}
   {#if pages>1}<div class="pages"><button type="button" disabled={currentPage<=1} onclick={()=>page=currentPage-1}>{t("storeInventory.previous")}</button><span>{currentPage} / {pages}</span><button type="button" disabled={currentPage>=pages} onclick={()=>page=currentPage+1}>{t("storeInventory.next")}</button></div>{/if}

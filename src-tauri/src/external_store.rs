@@ -367,7 +367,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
 pub fn query(directory: &Path, verb: &str, now: u64) -> Result<Value, String> {
     let Some(bytes) = read_settings_bytes(directory)? else {
         let mut result=json!({"apiVersion":API_VERSION,"state":"missing","total":0,"unknown":0,"updateCount":0,"apps":[]});
-        if matches!(verb,"list"|"status"){result["localInventory"]=inventory_section(Ok(json!({"state":"missing","entries":[]})),verb=="list");}
+        if matches!(verb,"list"|"status"){result["localInventory"]=inventory_section(Ok(json!({"state":"missing","distinctGroupCount":0,"entries":[]})),verb=="list");}
         return Ok(result);
     };
     let root: Value = serde_json::from_slice(&bytes).map_err(|_| "Library data is corrupt.")?;
@@ -417,7 +417,7 @@ fn inventory_public_name(name:&str)->Option<&str>{
      !["token=","password=","secret=","token:","password:","secret:"].iter().any(|marker|lower.contains(marker))).then_some(name)
 }
 pub fn local_inventory(directory:&Path)->Result<Value,String>{
-    let Some(bytes)=read_settings_bytes(directory)? else{return Ok(json!({"apiVersion":API_VERSION,"state":"missing","entries":[]}));};
+    let Some(bytes)=read_settings_bytes(directory)? else{return Ok(json!({"apiVersion":API_VERSION,"state":"missing","distinctGroupCount":0,"entries":[]}));};
     let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Library data is corrupt.")?;
     if root["version"]!=1||!root["sources"].is_array(){return Err("Unsupported library schema.".into());}
     project_local_inventory(&root,now_ms())
@@ -425,23 +425,36 @@ pub fn local_inventory(directory:&Path)->Result<Value,String>{
 
 const INVENTORY_STALE_MS:u64=7*86_400_000;
 
+// Mirror the frontend's conservative, platform-independent observation grouping.
+fn inventory_directory(raw:&str)->Option<String>{
+    let bytes=raw.as_bytes();
+    let windows=bytes.len()>=3&&bytes[0].is_ascii_alphabetic()&&bytes[1]==b':'&&matches!(bytes[2],b'/'|b'\\');
+    let mut path=raw.to_owned();
+    if windows{
+        path=path.replace('\\',"/");path.replace_range(..1,&raw[..1].to_ascii_uppercase());
+        if path[2..].contains(':')||path.split('/').skip(1).any(|p|p.ends_with(['.',' '])){return None;}
+    }else if !path.starts_with('/')||path.starts_with("//"){return None;}
+    if path.contains('\\')||path.chars().any(char::is_control)||path.split('/').skip(1).any(|p|matches!(p,"."|"..")){return None;}
+    let path=path.trim_end_matches('/');
+    if path.is_empty()||windows&&path.len()==2||path.contains("//"){None}else{Some(path.to_owned())}
+}
 fn inventory_section(projected:Result<Value,String>,include_entries:bool)->Value{
-    let (state,count,stale,entries)=match projected{
+    let (state,count,stale,groups,entries)=match projected{
         Ok(result)=>{
             let entries=result["entries"].as_array().cloned().unwrap_or_default();
             let stale=entries.iter().filter(|row|row["stale"]==true).count();
-            (result["state"].as_str().unwrap_or("error").to_owned(),json!(entries.len()),json!(stale),entries)
+            (result["state"].as_str().unwrap_or("error").to_owned(),json!(entries.len()),json!(stale),result["distinctGroupCount"].clone(),entries)
         },
-        Err(_)=>("error".into(),Value::Null,Value::Null,Vec::new()),
+        Err(_)=>("error".into(),Value::Null,Value::Null,Value::Null,Vec::new()),
     };
-    let mut section=json!({"state":state,"observationCount":count,"staleCount":stale});
+    let mut section=json!({"state":state,"observationCount":count,"staleCount":stale,"distinctGroupCount":groups});
     if include_entries{section["entries"]=json!(entries);}
     section
 }
 
 fn project_local_inventory(root:&Value,now:u64)->Result<Value,String>{
     let data=&root["plugins"]["localInventory"];
-    if data.is_null(){return Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":[]}));}
+    if data.is_null(){return Ok(json!({"apiVersion":API_VERSION,"state":"ready","distinctGroupCount":0,"entries":[]}));}
     if root["version"]!=1{return Err("Unsupported library schema.".into());}
     let rows=data["entries"].as_array().filter(|a|a.len()<=1000).ok_or("Invalid local inventory schema.")?;
     if data["version"]!=1||serde_json::to_vec(data).map_err(|_|"Invalid local inventory schema.")?.len()>1024*1024{return Err("Invalid local inventory schema.".into());}
@@ -450,7 +463,7 @@ fn project_local_inventory(root:&Value,now:u64)->Result<Value,String>{
     let origins=contract["origins"].as_object().ok_or("Invalid inventory contract.")?;
     let authorities=contract["authorities"].as_object().ok_or("Invalid inventory contract.")?;
     let adapters=contract["adapters"].as_object().ok_or("Invalid inventory contract.")?;
-    let mut ids=std::collections::HashSet::new();let mut keys=std::collections::HashSet::new();let mut entries=Vec::new();
+    let mut ids=std::collections::HashSet::new();let mut keys=std::collections::HashSet::new();let mut exact=std::collections::HashSet::new();let mut separate=0usize;let mut entries=Vec::new();
     for row in rows{
         let id=safe_text(&row["id"],42).filter(|v|v.starts_with("local-")&&v.len()==42&&v[6..].bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i){b==b'-'}else{b.is_ascii_digit()||matches!(b,b'a'..=b'f')})).ok_or("Invalid local inventory ID.")?;
         if !ids.insert(id.clone()){return Err("Ambiguous local inventory ID.".into());}
@@ -461,14 +474,15 @@ fn project_local_inventory(root:&Value,now:u64)->Result<Value,String>{
         let path=match row.get("path"){Some(v)=>Some(inventory_text(v,4096).ok_or("Invalid local inventory path.")?),None=>None};
         if let Some(v)=row.get("build"){inventory_text(v,256).ok_or("Invalid local inventory build.")?;}
         if !keys.insert((adapter,native_id,scope,path)){return Err("Ambiguous local inventory identity.".into());}
+        if let Some((family,directory))=contract["productFamilies"][adapter].as_str().zip(path.and_then(inventory_directory)){exact.insert((family,native_id,scope,directory));}else{separate+=1;}
         let detected=adapters.get(adapter).and_then(Value::as_str).filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory contract.")?;
         let origin=if row.get("originOverride").is_none(){detected}else{row["originOverride"].as_str().filter(|v|origins.contains_key(*v)).ok_or("Invalid inventory origin.")?};
         let authority=if row.get("authorityOverride").is_none(){"unknown"}else{row["authorityOverride"].as_str().filter(|v|authorities.contains_key(*v)).ok_or("Invalid inventory authority.")?};
-        let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=now.saturating_add(86_400_000)).ok_or("Invalid inventory observation time.")?;
+        let observed_at=row["observedAt"].as_u64().filter(|v|*v>0&&*v<=8_640_000_000_000_000).ok_or("Invalid inventory observation time.")?;
         let evidence=match row.get("evidence"){Some(v)=>Some(v.as_str().filter(|v|contract["evidence"].get(*v).is_some()).ok_or("Invalid local inventory evidence.")?),None=>None};
         entries.push(json!({"evidence":evidence,"id":id,"name":inventory_public_name(name),"adapter":adapter,"origin":origin,"detectedOrigin":detected,"originUserAssigned":!row["originOverride"].is_null(),"authority":authority,"authorityUserAssigned":!row["authorityOverride"].is_null(),"observedAt":observed_at,"stale":observed_at>now||now.saturating_sub(observed_at)>=INVENTORY_STALE_MS,"installedState":"unknown","readOnly":true}));
     }
-    Ok(json!({"apiVersion":API_VERSION,"state":"ready","entries":entries}))
+    Ok(json!({"apiVersion":API_VERSION,"state":"ready","distinctGroupCount":exact.len()+separate,"entries":entries}))
 }
 
 /// Bounded, read-only projection of the existing GUI operation history.
@@ -568,6 +582,20 @@ mod tests {
         assert_eq!(project(&source,11).unwrap().update_state,"unknown");
     }
     #[test]
+    fn inventory_exact_groups_keep_scope_and_reject_unsafe_paths(){
+        let now=1_000_000_000u64;
+        let row=|id:&str,adapter:&str,scope:&str,path:&str|json!({"id":id,"name":"Fixture","adapter":adapter,"nativeId":"GameA","scope":scope,"path":path,"observedAt":now});
+        let data=json!({"version":1,"sources":[],"plugins":{"localInventory":{"version":1,"entries":[
+            row("local-00000000-0000-4000-8000-000000000001","epic","library","D:/Games/Game"),
+            row("local-00000000-0000-4000-8000-000000000002","heroic-epic","library","d:\\Games\\Game"),
+            row("local-00000000-0000-4000-8000-000000000003","epic","system","D:/Games/Game")
+        ]}}});
+        let result=project_local_inventory(&data,now).unwrap();
+        assert_eq!(result["distinctGroupCount"],2);assert_eq!(result["entries"].as_array().unwrap().len(),3);
+        assert!(!result.to_string().contains("Games/Game"));
+        for path in ["D:/","/","//remote/share","D:/Games//Game","D:/../other","D:/Games./Game","D:/Games/Game:stream"]{assert!(inventory_directory(path).is_none(),"{path}");}
+    }
+    #[test]
     fn local_inventory_projection_has_no_device_paths_or_execution_bindings(){
         for name in ["https://host/private","C:private","C:\\private","ghp_secret","TOKEN=secret","Bearer private"]{assert!(inventory_public_name(name).is_none());}
         assert_eq!(inventory_public_name("Example Application"),Some("Example Application"));
@@ -583,13 +611,14 @@ mod tests {
         let now=data["plugins"]["localInventory"]["entries"][0]["observedAt"].as_u64().unwrap();
         let list=query(&dir,"list",now).unwrap();
         assert_eq!(list["total"],0);assert_eq!(list["updateCount"],0);assert_eq!(list["apps"],json!([]));
+        assert_eq!(list["localInventory"]["distinctGroupCount"],1);
         assert_eq!(list["localInventory"]["observationCount"],1);assert_eq!(list["localInventory"]["staleCount"],0);
         assert_eq!(list["localInventory"]["entries"][0]["readOnly"],true);
         assert!(!list.to_string().contains("private"));
         let status=query(&dir,"status",now+INVENTORY_STALE_MS).unwrap();
         assert_eq!(status["localInventory"]["staleCount"],1);
         assert!(status["localInventory"].get("entries").is_none());
-        let future=query(&dir,"list",now-1).unwrap();
+        let future=query(&dir,"list",now.saturating_sub(7*86_400_000)).unwrap();
         assert_eq!(future["localInventory"]["entries"][0]["stale"],true);
         assert!(query(&dir,"updates",now).unwrap().get("localInventory").is_none());
         let mut duplicate=data.clone();

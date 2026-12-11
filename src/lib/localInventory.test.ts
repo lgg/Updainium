@@ -71,3 +71,12 @@ test("direct classification and forgetting reject ambiguous durable state and du
  assert.throws(()=>forgetEntries(ambiguous,[ids[0]]));
  assert.throws(()=>reviewedInventoryIds(ambiguous,state.entries));
 });
+
+test("clock rollback retains persisted observations for review instead of invalidating the inventory",()=>{
+ const state=importObservations(parseLocalInventory(undefined),[a],now,()=>ids[0]);
+ const future={...state,entries:[{...state.entries[0],observedAt:now+7*86400000}]};
+ assert.deepEqual(parseLocalInventory(future),future);
+ assert.throws(()=>importObservations(state,[a],now+7*86400000,()=>ids[1]));
+ assert.throws(()=>importObservations(future,[a],now,()=>ids[1]),/older/);
+ assert.throws(()=>parseLocalInventory({...state,entries:[{...state.entries[0],observedAt:8640000000000001}]}));
+});
