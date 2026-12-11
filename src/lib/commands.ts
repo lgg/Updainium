@@ -7,42 +7,37 @@ export type Command = {
   run: () => void | Promise<void>;
 };
 
-const commands = new Map<string, Command>();
-
+const commands = new Map<string, Command[]>();
+const reported=new WeakSet<Command>();
 export function registerCommand(command: Command): () => void {
-  if(commands.has(command.id))throw Error("Command ID already registered: "+command.id);
-  commands.set(command.id, command);
-  return () => {
-    if (commands.get(command.id) === command) commands.delete(command.id);
+  const stack=commands.get(command.id)??[];
+  stack.push(command);commands.set(command.id,stack);
+  let disposed=false;
+  return ()=>{
+    if(disposed)return;disposed=true;
+    const current=commands.get(command.id);
+    if(!current)return;
+    const index=current.lastIndexOf(command);
+    if(index>=0)current.splice(index,1);
+    if(!current.length)commands.delete(command.id);
   };
 }
-
-export function unregisterCommand(id: string): void {
-  commands.delete(id);
+export function unregisterCommand(id:string):void{commands.delete(id);}
+function available(command:Command):boolean{
+  try{return !command.when||command.when();}
+  catch(error){if(!reported.has(command)){reported.add(command);console.error("Command availability failed",command.id,error);}return false;}
 }
-
-export function listCommands(): Command[] {
-  return [...commands.values()]
-    .filter((command) => {try{return !command.when||command.when();}catch(error){console.error("Command availability failed",command.id,error);return false;}})
-    .sort((left, right) => left.title.localeCompare(right.title));
+export function listCommands():Command[]{
+  return [...commands.values()].flatMap(stack=>stack.length?[stack[stack.length-1]]:[]).filter(available).sort((a,b)=>a.title.localeCompare(b.title));
 }
-
-export function findCommands(query: string): Command[] {
-  const normalized = query.trim().toLowerCase();
-  const matches = listCommands();
-  if (!normalized) return matches;
-  return matches.filter((command) =>
-    [command.title, command.category, ...(command.keywords ?? [])]
-      .filter((value): value is string => Boolean(value))
-      .join(" ")
-      .toLowerCase()
-      .includes(normalized),
-  );
+export function findCommands(query:string):Command[]{
+  const normalized=query.trim().toLowerCase(),matches=listCommands();
+  if(!normalized)return matches;
+  return matches.filter(command=>[command.title,command.category,...(command.keywords??[])].filter((value):value is string=>Boolean(value)).join(" ").toLowerCase().includes(normalized));
 }
-
-export async function executeCommand(id: string): Promise<void> {
-  const command = commands.get(id);
-  if (!command) throw new Error(`Unknown command: ${id}`);
-  if (command.when && !command.when()) return;
+export async function executeCommand(id:string):Promise<void>{
+  const command=commands.get(id)?.at(-1);
+  if(!command)throw Error("Unknown command: "+id);
+  if(!available(command))return;
   await command.run();
 }
