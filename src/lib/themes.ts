@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { safeCss, themeName } from "./appearanceModel.ts";
-import { t } from "./i18n.ts";
 
 const THEME_STYLE_ID = "updainium-active-theme";
 const CUSTOM_STYLE_ID = "updainium-custom-styles";
@@ -134,8 +133,9 @@ export async function listInstalledThemes():Promise<string[]>{return (await refr
 export async function getActiveThemeName():Promise<string|null>{return (await refreshThemes()).active;}
 export function setActiveTheme(name:string|null,expected?:string):Promise<void>{
   return serial(async()=>{
+    if(name===null){publish(await invoke<ThemeState>("theme_apply",{name:null,expected:null}));return;}
     const state=await invoke<ThemeState>("theme_state");
-    const row=name?state.themes.find(r=>r.name===name&&r.valid):undefined;
+    const row=state.themes.find(r=>r.name===name&&r.valid);
     if(name&&(!row||expected!==undefined&&row.revision!==expected))throw Error("Theme changed or is unavailable; preview again.");
     publish(await invoke<ThemeState>("theme_apply",{name,expected:row?.revision??null}));
   });

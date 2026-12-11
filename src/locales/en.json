@@ -842,7 +842,11 @@
     "remoteNone": "No stable theme releases found.",
     "remoteReplace": "Install selected version",
     "remoteInstall": "Install theme",
-    "changelog": "Release changelog"
+    "changelog": "Release changelog",
+    "remoteUpdate": "Update theme",
+    "remoteDowngrade": "Install older version",
+    "remoteDowngradeConfirm": "Replace the installed theme with older {name} v{version}? Active selection will be preserved.",
+    "newerCandidate": "Newer release candidate — check compatibility"
   },
   "commandPalette": {
     "toggle": "Toggle command palette",

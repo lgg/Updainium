@@ -10,3 +10,11 @@ export function themePreview(css:string):Record<string,string>{
   }
   return values;
 }
+
+export function compareThemeVersions(a:string,b:string):number|undefined{
+  const parse=(v:string)=>/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.test(v)?v.split(".").map(Number):undefined;
+  const left=parse(a),right=parse(b);
+  if(!left||!right)return;
+  for(let i=0;i<3;i++){if(left[i]!==right[i])return left[i]>right[i]?1:-1;}
+  return 0;
+}

@@ -49,7 +49,7 @@ fn source_url(raw:&str)->Result<(String,Option<String>),String>{
     let tag=match &parts[2..]{[]|["releases"]|["releases","latest"]=>None,["releases","tag",tag] if tag_version(tag).is_some()=>Some((*tag).to_owned()),_=>return Err("Use a repository or a stable numeric release tag URL.".into())};
     Ok((format!("https://github.com/{}/{}",parts[0].to_ascii_lowercase(),parts[1].to_ascii_lowercase()),tag))
 }
-fn compatible(d:&Descriptor,app:&str)->bool{
+pub(crate) fn compatible(d:&Descriptor,app:&str)->bool{
     match (version(&d.min_app_version),version(&d.max_app_version_exclusive),version(app)){
         (Some(min),Some(max),Some(current))=>min<max&&min<=current&&current<max,_=>false
     }
@@ -77,7 +77,7 @@ fn palette(css:&str)->Result<String,String>{
     if colors.len()!=KEYS.len(){return Err("Theme must define all nine palette colors.".into());}
     Ok(format!(":root{{{}}}\n",KEYS.iter().map(|k|format!("--up-{k}:{};",colors[k])).collect::<String>()))
 }
-fn filename(d:&Descriptor)->String{format!("github-{}-{}.css",d.id.to_ascii_lowercase(),&hash(format!("{}|{}",d.source,d.id))[..16])}
+pub(crate) fn filename(d:&Descriptor)->String{format!("github-{}-{}.css",d.id.to_ascii_lowercase(),&hash(format!("{}|{}",d.source,d.id))[..16])}
 pub(crate) fn stored_descriptor(css:&str)->Result<Option<Descriptor>,String>{
     let Some(rest)=css.strip_prefix(PREFIX)else{return Ok(None);};
     let (header,body)=rest.split_once(" */\n").ok_or("Invalid managed theme header.")?;
@@ -112,7 +112,8 @@ fn release(source:&str,value:&Value)->Result<Option<Release>,String>{
     if !asset["size"].as_u64().is_some_and(|v|v>0&&v<=PACKAGE_LIMIT as u64){return Err("Theme release asset exceeds its size limit.".into());}
     let expected=format!("{source}/releases/download/{tag}/updainium-theme.json");
     let actual=Url::parse(asset["browser_download_url"].as_str().ok_or("Theme release download is missing.")?).map_err(|_|"Invalid theme release download.")?;
-    if !actual.as_str().eq_ignore_ascii_case(&expected){return Err("Theme release download identity changed.".into());}
+    let target=Url::parse(&expected).map_err(|_|"Invalid theme release identity.")?;
+    if actual.origin()!=target.origin()||actual.query().is_some()||actual.fragment().is_some()||!actual.username().is_empty()||actual.password().is_some()||!actual.path().eq_ignore_ascii_case(target.path()){return Err("Theme release download identity changed.".into());}
     let digest=match asset.get("digest"){
         None|Some(Value::Null)=>None,
         Some(v)=>Some(v.as_str().and_then(|s|s.strip_prefix("sha256:")).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Invalid publisher checksum.")?.to_ascii_lowercase()),
@@ -153,7 +154,7 @@ async fn download(client:Client,url:Url,expected:Option<&str>)->Result<Vec<u8>,S
         if chunk.len()>PACKAGE_LIMIT.saturating_sub(bytes.len()){return Err("Theme download exceeds its limit.".into());}
         bytes.extend_from_slice(&chunk);
     }
-    if expected.is_some_and(|v|v!=hash(&bytes)){return Err("Theme publisher checksum mismatch.".into());}
+    if expected.is_some_and(|v|v!=hash(&bytes).as_str()){return Err("Theme publisher checksum mismatch.".into());}
     Ok(bytes)
 }
 async fn preview(cache:&PageCache,tokens:&ApiTokenState,source:&str,tag:&str)->Result<Preview,String>{
@@ -183,6 +184,7 @@ fn commit(config:&std::path::Path,review:&Preview,expected:Option<&str>)->Result
         let descriptor=stored_descriptor(&old.css)?.ok_or("A local theme occupies this name.")?;
         if descriptor.source!=review.descriptor.source||descriptor.id!=review.descriptor.id||old.revision.as_str()!=expected.unwrap_or(""){return Err("Installed theme changed or belongs to another source.".into());}
     }else if expected.is_some(){return Err("Installed theme disappeared; review again.".into());}
+    if !compatible(&review.descriptor,env!("CARGO_PKG_VERSION"))||filename(&review.descriptor)!=review.filename{return Err("Theme package is incompatible or its local identity changed.".into());}
     let css=stored_css(&review.descriptor,&review.css)?;
     theme_manager::install(config,&review.filename,&css,expected)
 }
@@ -208,6 +210,58 @@ pub(crate) async fn theme_install_remote(app:tauri::AppHandle,source:String,tag:
         let mut bad:Value=serde_json::from_slice(&bytes).unwrap();bad["files"]["../escape.js"]=Value::String("alert(1)".into());
         assert!(parse_package(&serde_json::to_vec(&bad).unwrap(),source,"v1.0.0","2.0.1").is_err());
         let mut corrupt=stored_css(&d,&css).unwrap();corrupt.push_str("body{display:none}");assert!(stored_descriptor(&corrupt).is_err());
+    }
+    #[test]fn installed_package_replacement_preserves_active_selection_and_rejects_stale_revision(){
+        let dir=std::env::temp_dir().join(format!("updainium-theme-package-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let source="https://github.com/example/updainium-theme";
+        let bytes=example();let (descriptor,css)=parse_package(&bytes,source,"v1.0.0",env!("CARGO_PKG_VERSION")).unwrap();
+        let name=filename(&descriptor);
+        let first=Preview{descriptor,filename:name.clone(),css,package_sha256:hash(&bytes),publisher_verified:false,changelog:String::new()};
+        let state=commit(&dir,&first,None).unwrap();
+        let revision=state.themes[0].revision.clone();
+        theme_manager::apply(&dir,Some(&name),Some(&revision)).unwrap();
+        let mut next:Value=serde_json::from_slice(&bytes).unwrap();next["version"]="1.1.0".into();
+        next["files"]["palette.css"]=next["files"]["palette.css"].as_str().unwrap().replace("#1e1e2e","#123456").into();
+        let next=serde_json::to_vec(&next).unwrap();
+        let (descriptor,css)=parse_package(&next,source,"v1.1.0",env!("CARGO_PKG_VERSION")).unwrap();
+        let update=Preview{descriptor,filename:name.clone(),css,package_sha256:hash(&next),publisher_verified:false,changelog:String::new()};
+        assert!(commit(&dir,&update,Some("stale")).is_err());
+        assert_eq!(theme_manager::snapshot(&dir).unwrap().themes[0].revision,revision);
+        let updated=commit(&dir,&update,Some(&revision)).unwrap();
+        assert_eq!(updated.active.as_deref(),Some(name.as_str()));
+        assert_eq!(updated.themes[0].descriptor.as_ref().unwrap().version,"1.1.0");
+        assert_ne!(updated.themes[0].revision,revision);
+        assert!(commit(&dir,&first,Some(&revision)).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    fn http_fixture(status:&str,body:&[u8])->(Url,std::thread::JoinHandle<String>){
+        use std::io::{Read,Write};
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let address=listener.local_addr().unwrap();
+        let mut response=format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",body.len()).into_bytes();response.extend_from_slice(body);
+        let task=std::thread::spawn(move||{
+            let (mut stream,_)=listener.accept().unwrap();stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request=Vec::new();let mut buf=[0;1024];
+            while !request.ends_with(b"\r\n\r\n"){let n=stream.read(&mut buf).unwrap();if n==0{break;}request.extend_from_slice(&buf[..n]);assert!(request.len()<16384);}
+            let _=stream.write_all(&response);
+            String::from_utf8(request).unwrap()
+        });
+        (Url::parse(&format!("http://{address}/theme")).unwrap(),task)
+    }
+    #[test]fn mocked_package_transport_verifies_bytes_and_limits(){
+        tauri::async_runtime::block_on(async{
+            let client=Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(4)).build().unwrap();
+            let data=example();let digest=hash(&data);
+            let (url,task)=http_fixture("200 OK",&data);
+            assert_eq!(download(client.clone(),url,Some(&digest)).await.unwrap(),data);
+            assert!(!task.join().unwrap().to_ascii_lowercase().contains("authorization:"));
+            let (url,task)=http_fixture("200 OK",&data);
+            assert!(download(client.clone(),url,Some(&"0".repeat(64))).await.unwrap_err().contains("checksum"));task.join().unwrap();
+            let (url,task)=http_fixture("200 OK",&vec![b'x';PACKAGE_LIMIT+1]);
+            assert!(download(client.clone(),url,None).await.is_err());task.join().unwrap();
+            let (url,task)=http_fixture("404 Not Found",b"");
+            assert!(download(client,url,None).await.is_err());task.join().unwrap();
+        });
     }
     #[test]fn release_and_source_bindings_are_exact(){
         assert_eq!(source_url("https://github.com/Owner/Theme/releases/tag/v1.0.0").unwrap(),("https://github.com/owner/theme".into(),Some("v1.0.0".into())));

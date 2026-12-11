@@ -42,7 +42,9 @@ pub(crate) fn snapshot(config:&Path)->Result<ThemeState,String>{
             let css=read_text(&entry.path(),LIMIT)?.ok_or("Theme disappeared during review.")?;
             total+=css.len();if total>TOTAL{return Err("Theme collection exceeds 1 MiB.".into());}
             let parsed=crate::theme_package::stored_descriptor(&css);
-            let valid=css_valid(&css)&&parsed.is_ok();let descriptor=parsed.ok().flatten();
+            let descriptor=parsed.as_ref().ok().and_then(|d|d.as_ref());
+            let valid=css_valid(&css)&&parsed.is_ok()&&descriptor.is_none_or(|d|crate::theme_package::filename(d)==name&&crate::theme_package::compatible(d,env!("CARGO_PKG_VERSION")));
+            let descriptor=parsed.ok().flatten();
             themes.push(Theme{name,revision:revision(&css),valid,css,descriptor});
         }
     }
@@ -64,7 +66,8 @@ fn write_new(path:&Path,css:&str)->Result<(),String>{
     result.map_err(|e|format!("Cannot publish new theme: {e}"))?;
     cleanup.map_err(|e|format!("Theme saved, but temporary cleanup failed: {e}"))
 }
-pub(crate) fn install(config:&Path,name:&str,css:&str,expected:Option<&str>)->Result<ThemeState,String>{
+pub(crate) fn install(config:&Path,name:&str,css:&str,expected:Option<&str>)->Result<ThemeState,String>{install_with_readback(config,name,css,expected,snapshot)}
+fn install_with_readback(config:&Path,name:&str,css:&str,expected:Option<&str>,readback:impl FnOnce(&Path)->Result<ThemeState,String>)->Result<ThemeState,String>{
     if !name_valid(name)||!css_valid(css)||css.trim().is_empty(){return Err("Invalid or unsafe theme CSS.".into());}
     let dir=directory(config,true)?;
     let old=snapshot(config)?;
@@ -81,7 +84,7 @@ pub(crate) fn install(config:&Path,name:&str,css:&str,expected:Option<&str>)->Re
         if read_text(&target,LIMIT)?.as_deref().map(revision).as_deref()!=Some(expected){return Err("Theme changed during review.".into());}
         atomic(&target,css.as_bytes())?;
     }else{write_new(&target,css)?;}
-    match snapshot(config){Ok(state)=>Ok(state),Err(error)=>{
+    match readback(config).and_then(|state|if state.themes.iter().any(|row|row.name==name&&row.css==css&&row.valid){Ok(state)}else{Err("Theme readback did not match the reviewed CSS.".into())}){Ok(state)=>Ok(state),Err(error)=>{
         if read_text(&target,LIMIT).is_ok_and(|v|v.as_deref()==Some(css)){
             let restored=match found{Some(row)=>atomic(&target,row.css.as_bytes()),None=>fs::remove_file(&target).map_err(|e|e.to_string())};
             if restored.is_err(){return Err(format!("{error}; theme rollback failed. Review local files."));}
@@ -89,8 +92,8 @@ pub(crate) fn install(config:&Path,name:&str,css:&str,expected:Option<&str>)->Re
         Err(error)
     }}
 }
-fn apply(config:&Path,name:Option<&str>,expected:Option<&str>)->Result<ThemeState,String>{
-    directory(config,true)?;
+pub(crate) fn apply(config:&Path,name:Option<&str>,expected:Option<&str>)->Result<ThemeState,String>{
+    fs::create_dir_all(config).map_err(|e|e.to_string())?;checked_dir(config)?;
     if let Some(name)=name{
         if !name_valid(name){return Err("Invalid theme name.".into());}
         let state=snapshot(config)?;
@@ -99,8 +102,13 @@ fn apply(config:&Path,name:Option<&str>,expected:Option<&str>)->Result<ThemeStat
     }
     // Empty marker is the portable backup representation of the default theme.
     read_text(&config.join("theme"),1024)?;
-    atomic(&config.join("theme"),name.unwrap_or("").as_bytes())?;
-    snapshot(config)
+    let marker=config.join("theme");let old=read_text(&marker,1024)?;
+    atomic(&marker,name.unwrap_or("").as_bytes())?;
+    match snapshot(config){
+        Ok(state) if state.active.as_deref()==name&&name.is_none_or(|value|state.themes.iter().any(|row|row.name==value&&row.valid&&Some(row.revision.as_str())==expected))=>Ok(state),
+        Err(error) if name.is_none()=>Ok(ThemeState{active:None,themes:vec![],warning:Some(error)}),
+        _=>{if read_text(&marker,1024)?.as_deref()==Some(name.unwrap_or("")){match old{Some(data)=>atomic(&marker,data.as_bytes())?,None=>fs::remove_file(&marker).map_err(|e|e.to_string())?,}}return Err("Active theme changed during verification; refresh before retrying.".into());}
+    }
 }
 fn uninstall(config:&Path,name:&str,expected:&str)->Result<ThemeState,String>{
     if !name_valid(name){return Err("Invalid theme name.".into());}
@@ -160,6 +168,20 @@ pub(crate) async fn theme_custom_css(app:tauri::AppHandle)->Result<String,String
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn failed_install_readback_rolls_back_without_resetting_active_theme(){
+        let dir=std::env::temp_dir().join(format!("updainium-theme-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();
+        let original=":root{--up-bg:#112233;}";
+        let state=install(&dir,"Example.css",original,None).unwrap();let rev=state.themes[0].revision.clone();
+        apply(&dir,Some("Example.css"),Some(&rev)).unwrap();
+        let updated=":root{--up-bg:#223344;}";
+        assert!(install_with_readback(&dir,"Example.css",updated,Some(&rev),|path|{
+            assert_eq!(fs::read_to_string(path.join("themes/Example.css")).unwrap(),updated);
+            Err("simulated readback failure".into())
+        }).is_err());
+        let state=snapshot(&dir).unwrap();assert_eq!(state.themes[0].css,original);assert_eq!(state.active.as_deref(),Some("Example.css"));
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]fn local_theme_lifecycle_conflict_and_active_removal(){
         let dir=std::env::temp_dir().join(format!("updainium-theme-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
         fs::create_dir(&dir).unwrap();

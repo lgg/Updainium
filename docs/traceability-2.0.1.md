@@ -277,3 +277,5 @@ Matrix source classification: 92 implemented, 8 missing, 13 owner-dependent nati
 ## Stage 3 — #13 GitHub theme source checkpoint
 
 - Implemented versioned single JSON release package, exact public GitHub source/tag/asset identity, stable numeric app compatibility bounds, publisher SHA-256 validation where available, reviewed package digest recheck, bounded HTTPS transport and fixed redirect hosts. Remote CSS restricted to a complete literal color palette; source/version metadata is embedded in the installed CSS for backup compatibility. Local manager validates managed descriptors and preserves active selection on replacement. Added UI for discovery, preview, changelog, update/reinstall and explicit install; native package/identity fixtures. Full compile/transport/GUI regression execution remains pending. No CI.
+
+- Theme follow-up: native managed filename/digest/current compatibility binding, readback rollback, reset recovery even when the collection is unreadable, exact release endpoint validation, explicit newer/update/reinstall/downgrade UI; added mocked package HTTP and transaction tests. Final native and integrated execution still pending.
