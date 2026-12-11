@@ -1,7 +1,6 @@
 name: Unit tests
 
 on:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -9,7 +8,8 @@ permissions:
 
 jobs:
   frontend:
-    runs-on: ubuntu-latest
+    if: ${{ false }} # Paused until owner approves self-hosted execution
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,7 +20,8 @@ jobs:
       - run: npm test
 
   backend:
-    runs-on: ubuntu-latest
+    if: ${{ false }} # Paused until owner approves self-hosted execution
+    runs-on: [self-hosted, Linux, X64, updainium-runner-linux-ci]
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri system dependencies (Linux)
