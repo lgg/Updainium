@@ -296,7 +296,6 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     let token = if private_scope.is_none() && search {
         match github::api_token(tokens.clone()).await {
             Ok(token) => token,
-            Err(_) if matches!(mode,Mode::PublicTracking) => None,
             Err(error) => return Err(error),
         }
     } else { None };
@@ -313,7 +312,13 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         // when called with a broad GitHub token. Only explicitly private
         // tracking or public-only projected search may carry credentials.
         let credential = private_credential.as_ref().or_else(|| if search && github_credential_endpoint(&url) {public_credential.as_ref()} else {None});
+        if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+            if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+        }
         let result = fetch_one(&mut state,&client,url,credential,search,private_scope.is_some()).await;
+        if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+            if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+        }
         match result {
             Ok(mut page) => {
                 if let Some(scope)=&private_scope{scope.prepare_release_payload(&mut page.payload);}

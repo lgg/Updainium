@@ -36,6 +36,7 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     const remote=await snapshot();
     if(!active())return;
     if(!gistRevision(remote.revision))throw new Error("Invalid Gist revision.");
+    if(!config.allowPrivateSources&&privateSources(remote.content))throw new Error("Private repository identities require separate Gist synchronization consent.");
     const [localHash,remoteHash]=await Promise.all([hash(content),hash(remote.content)]);
     if(!active())return;
     const decision=syncDecision(localHash,remoteHash,config.baselineHash);
@@ -68,6 +69,7 @@ export async function syncCycle(config:SyncConfig,deps:SyncCycleDependencies):Pr
     if(!active())return;
     const confirmed=await snapshot();
     if(!active())return;
+    if(!config.allowPrivateSources&&privateSources(confirmed.content))throw Error("Private repository identities require separate Gist synchronization consent.");
     const confirmedHash=await hash(confirmed.content);
     if(!active())return;
     if(!gistRevision(confirmed.revision)||confirmedHash!==localHash)return {status:"conflict",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};

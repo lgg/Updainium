@@ -2,8 +2,8 @@
  * It survives cancellation or restart and never grants another automatic write.
  */
 export type PendingGistWrite={revision:string;contentHash:string;startedAt:number};
-export const gistRevision=(value:unknown):value is string=>typeof value==="string"&&/^[a-f0-9]{40}$/i.test(value);
-export const gistDigest=(value:unknown):value is string=>typeof value==="string"&&/^[a-f0-9]{64}$/.test(value);
+export const gistRevision=(value:unknown):value is string=>typeof value==="string"&&value.length===40&&/^[a-f0-9]{40}$/i.test(value);
+export const gistDigest=(value:unknown):value is string=>typeof value==="string"&&value.length===64&&/^[a-f0-9]{64}$/.test(value);
 export function parsePendingGistWrite(value:unknown):PendingGistWrite|undefined{
   if(!value||typeof value!=="object"||Array.isArray(value))return;
   const row=value as Record<string,unknown>;

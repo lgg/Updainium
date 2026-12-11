@@ -581,20 +581,16 @@ fn load_api_token(state: &ApiTokenState) -> Result<Option<String>, String> {
 }
 
 fn store_api_token(state: &ApiTokenState, token: String) -> Result<(), String> {
+    let mut cache=state.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
     state.1.write(&token)?;
-    *state
-        .0
-        .lock()
-        .map_err(|_| "GitHub token state is unavailable.")? = Some(Some(token));
+    *cache=Some(Some(token));
     Ok(())
 }
 
 fn remove_api_token(state: &ApiTokenState) -> Result<(), String> {
+    let mut cache=state.0.lock().map_err(|_|"GitHub token state is unavailable.")?;
     state.1.delete()?;
-    *state
-        .0
-        .lock()
-        .map_err(|_| "GitHub token state is unavailable.")? = Some(None);
+    *cache=Some(None);
     Ok(())
 }
 
@@ -630,7 +626,7 @@ pub async fn github_api_token_save(
     access_token: String,
 ) -> Result<(), String> {
     let token = access_token.trim().to_owned();
-    if token.is_empty() || token.len() > 512 {
+    if token.is_empty() || token.len() > 512 || !token.bytes().all(|b|(33..=126).contains(&b)) {
         return Err("Enter a valid GitHub token.".into());
     }
     verify_api_token(&token).await?;
@@ -718,26 +714,30 @@ pub async fn github_read_backup(
         };
         let credential = if authenticated == Some(true) { token(&state)? } else { String::new() };
         let value = api(&credential, Method::GET, &path, None).await?;
-        read_backup_value(&value).await
+        read_backup_value(&value,&id).await
     })
     .await
 }
 
-async fn read_backup_value(value: &Value) -> Result<String,String> {
+fn raw_backup_url(value:&Value,id:&str)->Result<reqwest::Url,String>{
+    let raw=value["files"][FILE_NAME]["raw_url"].as_str().ok_or("GitHub did not provide the full backup URL.")?;
+    let url=reqwest::Url::parse(raw).map_err(|_|"Invalid GitHub backup URL.")?;
+    let parts:Vec<_>=url.path().split('/').collect();
+    let owner=value["owner"]["login"].as_str();
+    if url.origin().ascii_serialization()!="https://gist.githubusercontent.com"||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||
+        !matches!(parts.as_slice(),["",login,gist,"raw",revision,file] if
+            !login.is_empty()&&login.len()<=39&&login.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')&&
+            owner.is_none_or(|v|v.eq_ignore_ascii_case(login))&&gist.eq_ignore_ascii_case(id)&&revision_id(revision).is_ok()&&*file==FILE_NAME){
+        return Err("GitHub returned an unexpected or mutable backup URL.".into());
+    }
+    Ok(url)
+}
+async fn read_backup_value(value: &Value,id:&str) -> Result<String,String> {
+    gist_id(id)?;
+    if !value["id"].as_str().is_some_and(|v|v.eq_ignore_ascii_case(id)){return Err("GitHub returned a different Gist.".into());}
     let file = &value["files"][FILE_NAME];
     if file["truncated"].as_bool() == Some(true) {
-        let raw_url = file["raw_url"]
-            .as_str()
-            .ok_or("GitHub did not provide the full backup URL.")?;
-        let url = reqwest::Url::parse(raw_url).map_err(|_| "Invalid GitHub backup URL.")?;
-        if url.scheme() != "https"
-            || url.host_str() != Some("gist.githubusercontent.com")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-        {
-            return Err("GitHub returned an unexpected backup URL.".into());
-        }
+        let url=raw_backup_url(value,id)?;
         let mut response = client()?
             .get(url)
             .send()
@@ -857,8 +857,9 @@ pub async fn github_sync_snapshot(app:tauri::AppHandle,state:State<'_,GithubStat
         }
         let revision=value["history"][0]["version"].as_str().ok_or("GitHub did not return a backup revision.")?.to_owned();
         revision_id(&revision)?;
-        let content=read_backup_value(&value).await?;
-        stored_sync_permission(&directory,&account_login,&id,None).await?;
+        let content=read_backup_value(&value,&id).await?;
+        let allowed=stored_sync_permission(&directory,&account_login,&id,None).await?;
+        ensure_gist_private_consent(&content,allowed)?;
         if !login(&state)?.eq_ignore_ascii_case(&account_login){return Err("Gist synchronization account changed.".into());}
         Ok(SyncSnapshot{revision,content})
     }).await
@@ -999,6 +1000,20 @@ mod tests {
             assert!(sync_permission(&root,"alice","abc").is_ok());
             assert!(check(&root).is_err());
         }
+    }
+    #[test]
+    fn raw_backup_fallback_requires_the_same_immutable_gist_and_file(){
+        let revision="a".repeat(40);
+        let valid=format!("https://gist.githubusercontent.com/alice/abc/raw/{revision}/{FILE_NAME}");
+        let mut value=json!({"id":"abc","owner":{"login":"Alice"},"files":{(FILE_NAME):{"raw_url":valid}}});
+        assert!(raw_backup_url(&value,"abc").is_ok());
+        assert!(raw_backup_url(&value,"def").is_err());
+        for url in [
+            format!("https://gist.githubusercontent.com/alice/abc/raw/{FILE_NAME}"),
+            format!("https://gist.githubusercontent.com/alice/abc/raw/{revision}/other.json"),
+            format!("https://gist.githubusercontent.com/bob/abc/raw/{revision}/{FILE_NAME}"),
+            format!("https://gist.githubusercontent.com/alice/abc/raw/{revision}/{FILE_NAME}?x=1"),
+        ]{value["files"][FILE_NAME]["raw_url"]=json!(url);assert!(raw_backup_url(&value,"abc").is_err());}
     }
     #[test]
     fn revision_checks_reject_invalid_paths_and_stale_updates() {

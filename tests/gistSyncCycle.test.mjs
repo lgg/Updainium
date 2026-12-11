@@ -145,3 +145,20 @@ test("a newer remote revision with the same portable projection cannot authorize
   assert.equal(synced.baselineRevision,NEW_REV);
   assert.ok(!equal.events.includes("upload"));
 });
+
+test("scheduled Gist reads require explicit consent for private identities in the remote snapshot",async()=>{
+ const mock=cycleMock({local:"new",remote:"private",baseline:"private"});
+ mock.deps.privateSources=content=>content==="private";
+ const denied=await syncCycle(mock.config,mock.deps);
+ assert.equal(denied.status,"error");
+ assert.ok(!mock.events.includes("beginWrite"));
+ assert.ok(!mock.events.includes("upload"));
+});
+test("invalid scheduling clocks and newline-terminated account identifiers cannot authorize work",()=>{
+ const raw={login:"alice",gistId:"abc",interval:"daily"};
+ const config=normalizeSyncConfig(raw);
+ for(const clock of [NaN,Infinity,-1,1.5,8640000000000001])assert.equal(syncDue(config,clock),false);
+ assert.equal(normalizeSyncConfig({...raw,login:"alice\n"}),null);
+ assert.equal(normalizeSyncConfig({...raw,gistId:"abc\n"}),null);
+ assert.equal(normalizeSyncConfig({...raw,lastChecked:1.5}).lastChecked,undefined);
+});

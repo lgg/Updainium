@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {prepareGistWrite,normalizeGistJournal,parsePendingGistWrite,gistWritePaused} from "../src/lib/gistSyncJournal.ts";
+import {prepareGistWrite,normalizeGistJournal,parsePendingGistWrite,gistWritePaused,gistRevision,gistDigest} from "../src/lib/gistSyncJournal.ts";
 const revision="a".repeat(40);
 test("write review binds the exact UTF-8 bytes and remote revision",async()=>{
  const pending=await prepareGistWrite('{"name":"Приложение"}',revision,123);
@@ -21,4 +21,10 @@ test("interrupted or invalid durable write journals never re-enable scheduled wr
  assert.deepEqual(normalizeGistJournal("synced",undefined),{status:"synced"});
  for(const status of ["writing","review","incoming","conflict"])assert.equal(gistWritePaused(status),true);
  assert.equal(gistWritePaused("synced"),false);
+});
+
+test("exact revision and digest validators reject trailing line terminators",()=>{
+ assert.equal(gistRevision(revision+"\n"),false);
+ assert.equal(gistDigest("b".repeat(64)+"\n"),false);
+ assert.equal(parsePendingGistWrite({revision:revision+"\n",contentHash:"b".repeat(64),startedAt:123}),undefined);
 });

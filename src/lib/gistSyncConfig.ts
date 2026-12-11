@@ -9,10 +9,10 @@ export type SyncConfig={login:string;gistId:string;interval:SyncInterval;allowPr
 export function normalizeSyncConfig(value:unknown):SyncConfig|null{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const raw=value as Record<string,unknown>;
-  if(typeof raw.login!=="string"||!/^[a-z0-9-]{1,39}$/i.test(raw.login)||typeof raw.gistId!=="string"||!/^[a-f0-9]{1,64}$/i.test(raw.gistId)||!syncIntervals.includes(raw.interval as SyncInterval))return null;
+  if(typeof raw.login!=="string"||raw.login.trim()!==raw.login||!/^[a-z0-9-]{1,39}$/i.test(raw.login)||typeof raw.gistId!=="string"||raw.gistId.trim()!==raw.gistId||!/^[a-f0-9]{1,64}$/i.test(raw.gistId)||!syncIntervals.includes(raw.interval as SyncInterval))return null;
   const hash=(value:unknown)=>gistDigest(value)?value:undefined;
   const rev=(value:unknown)=>gistRevision(value)?value:undefined;
-  const time=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)&&value>=0?value:undefined;
+  const time=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0&&value<=8640000000000000?value:undefined;
   const journal=normalizeGistJournal(raw.status,raw.pendingWrite);
   const knownStatus=typeof journal.status==="string"&&["idle","synced","review","incoming","conflict","error","writing"].includes(journal.status)?journal.status as SyncStatus:undefined;
   const baselineHash=hash(raw.baselineHash),baselineRevision=rev(raw.baselineRevision);
@@ -29,7 +29,7 @@ export function syncTargetsMain(config:SyncConfig,mainBackups:Record<string,stri
 }
 export function syncIdentity(config:SyncConfig):string{return [config.login,config.gistId,config.interval,config.allowPrivateSources===true].join("|");}
 export function syncDue(config:SyncConfig,now:number):boolean{
-  if(gistWritePaused(config.status)||config.pendingWrite)return false;
+  if(!Number.isSafeInteger(now)||now<0||now>8640000000000000||!syncIntervals.includes(config.interval)||gistWritePaused(config.status)||config.pendingWrite)return false;
   const delay=config.failures?Math.max(intervals[config.interval],Math.min(24*3600000,60000*2**config.failures)):intervals[config.interval];
   return config.lastChecked===undefined||config.lastChecked>now||now-config.lastChecked>=delay;
 }
