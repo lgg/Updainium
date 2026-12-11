@@ -52,6 +52,7 @@ jobs:
           test "$tag" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n1)"
           gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" | jq -e --arg sha "$GITHUB_SHA" --arg base "$base" --arg repo "$GITHUB_REPOSITORY" '.state == "open" and .head.sha == $sha and .head.repo.full_name == $repo and .base.ref == "master" and .base.sha == $base'
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$base"
+          gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" | jq -e '.status == "ahead" and .behind_by == 0'
           printf 'tag=%s\nbase=%s\npr=%s\n' "$tag" "$base" "$pr" >> "$GITHUB_OUTPUT"
 
   frontend:
@@ -353,8 +354,10 @@ jobs:
           [[ "$BASE" =~ ^[a-f0-9]{40}$ ]]
           # Check both tags and releases before merging. Network/API failures
           # must not be interpreted as a missing release.
-          test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
-          test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")"
+          existing_releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
+          existing_tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")"
+          test -z "$existing_releases"
+          test -z "$existing_tags"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$BASE"
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -e --arg sha "$GITHUB_SHA" --arg base "$BASE" --arg repo "$GITHUB_REPOSITORY" '.state == "open" and .head.sha == $sha and .head.repo.full_name == $repo and .base.ref == "master" and .base.sha == $base'
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .draft)" == true ]]; then
@@ -368,7 +371,8 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$merged" --jq .tree.sha)" = "$tested_tree"
           # Create a draft first; it is not publicly visible until all assets
           # have been uploaded and their GitHub-reported hashes checked.
-          gh release create "$TAG" release/* -R "$GITHUB_REPOSITORY" --target "$merged" --title "Updainium 2.0.0" --generate-notes --draft
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged" >/dev/null
+          gh release create "$TAG" release/* -R "$GITHUB_REPOSITORY" --verify-tag --title "Updainium 2.0.0" --generate-notes --draft
           id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id")"
           [[ "$id" =~ ^[0-9]+$ ]]
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" | jq -s 'add' > assets.json
@@ -384,8 +388,8 @@ jobs:
               with p.open("rb") as f: digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
               assert asset.get("digest") == digest, f"Remote asset hash mismatch: {p.name}"
           PY
-          # Explicit tag creation binds the release to the tested merge commit.
-          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged" >/dev/null
+          # Recheck the tag before making the fully uploaded draft public.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$merged"
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e '.draft == false and .prerelease == false'
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$merged"
