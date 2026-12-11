@@ -1,0 +1,35 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {automaticConsent,setAutomaticConsent,automaticReviewRequired,beginAutomaticAttempt,finishAutomaticAttempt} from "../src/lib/automaticConsent.ts";
+const app={id:"app",url:"https://github.com/a/b",portableDirectory:"/apps/a",version:"1.3.0",sha256:"a".repeat(64)};
+const configured=()=>setAutomaticConsent({enabled:true},app,true,true);
+test("automatic journal survives JSON persistence and rejects a second claim",()=>{
+  const first=configured(),pending=JSON.parse(JSON.stringify(beginAutomaticAttempt(first,app,"attempt","1.2.3")));
+  assert.ok(automaticConsent(first,app));
+  assert.equal(automaticConsent(pending,app),undefined);
+  assert.equal(automaticReviewRequired(pending,app.id),true);
+  assert.throws(()=>beginAutomaticAttempt(pending,app,"other","1.2.3"));
+  assert.equal(finishAutomaticAttempt(pending,app,"attempt","1.2.3",false),pending);
+  assert.ok(automaticConsent(setAutomaticConsent(pending,app,true),app));
+});
+test("only the exact verified result clears its claim, not changed bindings or malformed data",()=>{
+  const pending=beginAutomaticAttempt(configured(),app,"attempt","1.2.3");
+  for(const [source,id,from] of [[app,"other","1.2.3"],[app,"attempt","1.2.2"],[{...app,version:"1.4.0"},"attempt","1.2.3"],[{...app,portableDirectory:"/other"},"attempt","1.2.3"],[{...app,sha256:"b".repeat(64)},"attempt","1.2.3"]]){
+    assert.equal(finishAutomaticAttempt(pending,source,id,from,true),pending);
+  }
+  const done=finishAutomaticAttempt(pending,app,"attempt","1.2.3",true);
+  assert.equal(automaticReviewRequired(done,app.id),false);
+  assert.equal(automaticConsent(done,app)?.allowUnsigned,true);
+  const invalid=structuredClone(pending);invalid.apps.app.pendingAttempt=null;
+  assert.equal(automaticConsent(invalid,app),undefined);
+  assert.equal(finishAutomaticAttempt(invalid,app,"attempt","1.2.3",true),invalid);
+});
+test("disabled or malformed consent and ambiguous routes cannot create automatic claims",()=>{
+  const consent=configured();
+  assert.throws(()=>beginAutomaticAttempt({...consent,enabled:false},app,"attempt","1.2.3"));
+  for(const source of [{...app,trackingOnly:true},{...app,appIdentifier:"other"},{...app,updateAuthority:"vendor"},{...app,sha256:"bad"}]){
+    assert.throws(()=>beginAutomaticAttempt(consent,source,"attempt","1.2.3"));
+  }
+  assert.throws(()=>beginAutomaticAttempt(consent,app,"constructor","1.2.3"));
+  assert.throws(()=>beginAutomaticAttempt(consent,app,"attempt","0.1.0"));
+});

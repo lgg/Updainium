@@ -37,10 +37,10 @@ test("durable automatic attempt prevents repeat even after history is evicted",(
  assert.equal(automaticConsent(pending,app),undefined);
  assert.equal(automaticCandidate(pending,app,"1.2.3","windows"),false);
  assert.throws(()=>beginAutomaticAttempt(pending,app,"retry","1.2.3"));
- assert.equal(finishAutomaticAttempt(pending,app,"attempt",false),pending);
- assert.equal(finishAutomaticAttempt(pending,app,"wrong",true),pending);
- assert.equal(finishAutomaticAttempt(pending,{...app,version:"1.4.0"},"attempt",true),pending);
- assert.ok(automaticConsent(finishAutomaticAttempt(pending,app,"attempt",true),app));
+ assert.equal(finishAutomaticAttempt(pending,app,"attempt","1.2.3",false),pending);
+ assert.equal(finishAutomaticAttempt(pending,app,"wrong","1.2.3",true),pending);
+ assert.equal(finishAutomaticAttempt(pending,{...app,version:"1.4.0"},"attempt","1.2.3",true),pending);
+ assert.ok(automaticConsent(finishAutomaticAttempt(pending,app,"attempt","1.2.3",true),app));
  assert.ok(automaticConsent(setAutomaticConsent(pending,app,true),app));
  const malformed=structuredClone(raw);malformed.apps.app.pendingAttempt=null;
  assert.equal(automaticConsent(malformed,app),undefined);

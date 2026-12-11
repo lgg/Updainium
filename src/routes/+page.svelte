@@ -264,7 +264,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       const entry=historyEntry(source,kind,outcome,from,to,error);
       await updateSettings(current=>{
         const history=finishHistoryAttempt(normalizeHistory(current.operationHistory),attemptId,entry);
-        const automaticUpdates=finishAutomaticAttempt(current.plugins.automaticUpdates,source,attemptId,outcome==="completed");
+        const automaticUpdates=finishAutomaticAttempt(current.plugins.automaticUpdates,source,attemptId,from,outcome==="completed");
         return {...current,operationHistory:history,plugins:{...current.plugins,automaticUpdates}};
       });
     }catch{showSnackbar(t("operations.historyError"),6000,"error");}
@@ -425,12 +425,25 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
     if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
     const binding=executionBinding(source);
-    if(enabled&&!await requestConfirm(t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm"),{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
+    const interrupted=enabled&&automaticReviewRequired(getSettings().plugins.automaticUpdates,source.id);
+    let reviewedInstalled:string|undefined;
+    if(interrupted){
+      const began=Date.now();
+      await checkInstalled(source,true);
+      const detected=installedVersions[source.id];
+      if(typeof detected!=="string"||!installedSourceIsCurrent(source)||installedCheckErrors.includes(source.id)||(installedObservedAt[source.id]??0)<began||!managedReadbackMatches(portableStates[source.id],detected,detected)){
+        showSnackbar(t("automatic.reviewUnavailable"),6000,"error");return;
+      }
+      reviewedInstalled=detected;
+    }
+    const confirmation=interrupted?t("automatic.reviewConfirm",{version:reviewedInstalled??""}):t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm");
+    if(enabled&&!await requestConfirm(confirmation,{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
     if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
     try{
       await updateSettings(current=>{
         const item=current.sources.find(item=>item.id===source.id);
         if(!item||executionBinding(item)!==binding||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
+        if(enabled&&automaticReviewRequired(current.plugins.automaticUpdates,item.id)&&(!reviewedInstalled||installedVersions[item.id]!==reviewedInstalled||!managedReadbackMatches(portableStates[item.id],reviewedInstalled,reviewedInstalled)))throw Error(t("automatic.reviewUnavailable"));
         return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,allowUnsigned)}};
       });
     }catch(error){showSnackbar(messageOf(error),6000,"error");}

@@ -1476,6 +1476,8 @@
     "unsignedConfirm": "Allow unattended updates without a supported publisher signature only if the published SHA-256 is verified? This does not establish publisher trust.",
     "scope": "Requires a scheduled check, an intact stopped managed installation and a published SHA-256. Major, interactive and unknown-trust updates remain manual.",
     "interruptedReview": "An automatic installation was interrupted or could not be verified. Review the installed application before explicitly authorizing automatic updates again.",
+    "reviewUnavailable": "Could not confirm an intact installed version. Repair or reconcile this managed installation before authorizing automatic updates again.",
+    "reviewConfirm": "The managed installation was freshly observed at {version}. Resume automatic updates after reviewing this installation? Unsigned-package permission must be authorized separately.",
     "policy": {
       "title": "Installation constraints",
       "mode": "Installation timing",
