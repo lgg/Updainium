@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n.ts";
 import type {PortableAppearance} from "./appearanceModel.ts";
 import {revokeChangedBindings} from "./sourceAuthorization.ts";
+import {accessAfterFailedWrite,recoveryAllowed,validSettingsSnapshot,type CatalogAccess,type SettingsSnapshot} from "./catalogRevision.ts";
 
 import { createDefaultSettings, parseSettings, record, type Settings } from "./settingsModel.ts";
 export { createDefaultSettings, type Settings } from "./settingsModel.ts";
@@ -72,11 +73,11 @@ function setByPath(settings: Settings, path: string, value: unknown): Settings {
 
 let settings = $state<Settings>(createDefaultSettings());
 let loaded = false;
-let settingsFileValid = true;
+let catalogAccess = $state<CatalogAccess>("unloaded");
 let loadPromise: Promise<void> | undefined;
 let saveQueue: Promise<void> = Promise.resolve();
 let diskRevision:string|undefined;
-type SettingsSnapshot={content:string|null;revision:string;invalidUtf8:boolean};
+
 
 export function isSettingsLoaded(): boolean {
   return loaded;
@@ -87,7 +88,33 @@ export function getSettings(): Settings {
 }
 
 export function isSettingsFileValid(): boolean {
-  return settingsFileValid;
+  return catalogAccess==="ready";
+}
+export function isSettingsRecoveryAllowed():boolean{
+  return recoveryAllowed(catalogAccess,diskRevision);
+}
+export function isSettingsRestartRequired():boolean{
+  return catalogAccess==="blocked";
+}
+async function readSnapshot():Promise<SettingsSnapshot>{
+  const snapshot=await invoke<unknown>("read_settings_snapshot");
+  if(!validSettingsSnapshot(snapshot))throw Error("Invalid native settings snapshot.");
+  return snapshot;
+}
+async function afterFailedWrite(previous:CatalogAccess,expected:string|undefined):Promise<void>{
+  let observed:unknown;
+  try{observed=await readSnapshot();}catch{/* Unknown disk state is not recoverable in this session. */}
+  catalogAccess=accessAfterFailedWrite(previous,expected,observed);
+}
+async function writeRevision(content:string,appearance?:PortableAppearance):Promise<string>{
+  const expected=diskRevision;
+  if(expected===undefined)throw Error(t("settings.restartRequired"));
+  const previous=catalogAccess;
+  try{
+    const revision=await invoke<string>("write_settings_atomic",{content,expectedRevision:expected,appearance});
+    if(typeof revision!=="string"||!/^[a-f0-9]{64}$/.test(revision))throw Error("Invalid native write revision.");
+    return revision;
+  }catch(error){await afterFailedWrite(previous,expected);throw error;}
 }
 
 export function loadSettings(): Promise<void> {
@@ -95,20 +122,25 @@ export function loadSettings(): Promise<void> {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     try {
-      const snapshot=await invoke<SettingsSnapshot>("read_settings_snapshot");
+      const snapshot=await readSnapshot();
       diskRevision=snapshot.revision;
+      // Only a successfully read, exact revision may be explicitly recovered.
+      catalogAccess="invalid";
       if(snapshot.invalidUtf8)throw Error(t("settings.invalid"));
-      if (snapshot.content !== null) {
-        settings = parseSettings(JSON.parse(snapshot.content));
-      } else {
-        const migrated = migrateSettings();
-        diskRevision=await invoke<string>("write_settings_atomic", { content: JSON.stringify(migrated, null, 2),expectedRevision:diskRevision });
-        settings = migrated;
-        removeLegacyKeys();
+      if(snapshot.content!==null){
+        settings=parseSettings(JSON.parse(snapshot.content));
+        catalogAccess="ready";
+      }else{
+        const migrated=migrateSettings();
+        diskRevision=await writeRevision(JSON.stringify(migrated,null,2));
+        settings=migrated;
+        catalogAccess="ready";
+        // Legacy cleanup failure must not misclassify the committed catalog.
+        try{removeLegacyKeys();}catch{/* Legacy keys are ignored on later starts. */}
       }
     } catch {
-      settingsFileValid = false;
-      settings = createDefaultSettings();
+      if(catalogAccess==="unloaded")catalogAccess="blocked";
+      settings=createDefaultSettings();
     } finally {
       loaded = true;
     }
@@ -129,11 +161,11 @@ export function saveSettings(): Promise<void> {
 export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance): Promise<void> {
   await loadSettings();
   return enqueueSettingsWrite(async () => {
-    if (!settingsFileValid||diskRevision===undefined) throw new Error(t("external.invalidCatalog"));
+    if (!isSettingsFileValid()||diskRevision===undefined) throw new Error(t(isSettingsRestartRequired()?"settings.restartRequired":"external.invalidCatalog"));
     const previous = JSON.parse(JSON.stringify(settings)) as Settings;
     const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
     const next = revokeChangedBindings(previous,proposed);
-    diskRevision=await invoke<string>("write_settings_atomic", { content: JSON.stringify(next, null, 2),expectedRevision:diskRevision,appearance });
+    diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance);
     settings = next;
   });
 }
@@ -142,15 +174,21 @@ export async function restoreInvalidSettings(next: Settings,appearance?:Portable
   await loadSettings();
   let recovery: string | null = null;
   await enqueueSettingsWrite(async () => {
-    if (settingsFileValid||diskRevision===undefined) throw new Error(t("settings.invalid"));
-    const validated = parseSettings(JSON.parse(JSON.stringify(next)));
+    const expected=diskRevision;
+    if(!isSettingsRecoveryAllowed()||expected===undefined)throw Error(t(isSettingsRestartRequired()?"settings.restartRequired":"settings.invalid"));
+    const validated=parseSettings(JSON.parse(JSON.stringify(next)));
     const content=JSON.stringify(validated,null,2);
-    recovery = await invoke<string | null>("recover_settings", { content,expectedRevision:diskRevision,appearance });
-    const snapshot=await invoke<SettingsSnapshot>("read_settings_snapshot");
-    if(snapshot.invalidUtf8||snapshot.content!==content)throw Error("Recovered settings changed on disk. Restart Updainium and review the catalog.");
+    try{
+      recovery=await invoke<string|null>("recover_settings",{content,expectedRevision:expected,appearance});
+    }catch(error){await afterFailedWrite("invalid",expected);throw error;}
+    // A recovery command may have committed even if read-back fails.
+    // Never allow another destructive recovery until its result is known.
+    catalogAccess="blocked";
+    const snapshot=await readSnapshot();
+    if(snapshot.invalidUtf8||snapshot.content!==content||snapshot.revision==="missing")throw Error(t("settings.restartRequired"));
     diskRevision=snapshot.revision;
-    settings = validated;
-    settingsFileValid = true;
+    settings=validated;
+    catalogAccess="ready";
   });
   return recovery;
 }

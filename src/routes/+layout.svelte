@@ -34,7 +34,7 @@
     initKeymap,
     isEditableTarget,
   } from "#lib/keymap";
-  import { getSettings, loadSettings } from "#lib/settings.svelte";
+  import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired } from "#lib/settings.svelte";
   import { t } from "#lib/i18n";
 
   let { children }: { children: Snippet } = $props();
@@ -42,7 +42,7 @@
   let syncReady=$state(false);
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
   onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
-  $effect(()=>{if(syncReady&&syncKey)return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
+  $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
 
   async function copyErrorMessage(): Promise<void> {
     try {
@@ -108,7 +108,7 @@
 
     void window
       .onCloseRequested((event) => {
-        if (getSettings().backgroundEnabled) {
+        if (isSettingsFileValid()&&getSettings().backgroundEnabled) {
           event.preventDefault();
           void setDockVisibility(false);
           void window.hide();
@@ -406,6 +406,7 @@
   }
 </script>
 
+{#if isSettingsRestartRequired()}<div class="catalog-blocked" role="alert">{t("settings.restartRequired")}</div>{/if}
 {@render children()}
 <svelte:window
   onmouseover={onTooltipEnter}
@@ -446,6 +447,7 @@
 {/if}
 
 <style>
+  .catalog-blocked { padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
   :global(:root) { color-scheme: light; }
   @media (prefers-color-scheme: dark) {
     :global(:root) { color-scheme: dark; }

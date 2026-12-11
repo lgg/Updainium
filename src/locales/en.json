@@ -618,6 +618,7 @@
     "updateChecks": "Update checks",
     "backups": "Backups",
     "invalid": "Invalid settings.",
+    "restartRequired": "The catalog changed on disk or its current state cannot be confirmed. Changes and backup recovery are paused. Close Updainium completely and reopen it to review the current catalog.",
     "unsupportedVersion": "Unsupported settings version.",
     "pluginsOnly": "Plugins can only write settings under 'plugins'.",
     "recoveryRequiresReplace": "The catalog is unreadable. Select Replace to restore a backup while preserving the original file.",

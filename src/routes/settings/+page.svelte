@@ -17,7 +17,7 @@
   import { initKeymap } from "#lib/keymap";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
-  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
+  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, isSettingsRestartRequired, isSettingsRecoveryAllowed, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
   import { normalizeUpdateCheckInterval, updateCheckIntervals, type UpdateCheckInterval } from "#lib/updateSchedule";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { clearReleaseNotesTranslationCache, preloadTranslationModel } from "#lib/releaseNotes";
@@ -345,6 +345,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   function previewImport(content: string, preferences = true): void {
+    if(isSettingsRestartRequired())throw Error(t("settings.restartRequired"));
     pendingBackup = parseBackup(content);
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
@@ -363,6 +364,7 @@ import { locale, locales, t } from "#lib/i18n";
     if (!pendingBackup) return;
     const backup = pendingBackup;
     const recovering = !isSettingsFileValid();
+    if(recovering&&!isSettingsRecoveryAllowed())throw Error(t("settings.restartRequired"));
     if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const apply = (current: Settings): Settings => {
@@ -954,7 +956,7 @@ import { locale, locales, t } from "#lib/i18n";
           {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy}/>{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearanceWarning")}</p>{/if}
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">
-            <button disabled={busy} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
+            <button disabled={busy||isSettingsRestartRequired()} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
             <button class="secondary" disabled={busy} onclick={() => pendingBackup = null}>{t("settingsPage.cancel")}</button>
           </div>
         </div>
