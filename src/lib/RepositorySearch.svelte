@@ -6,7 +6,7 @@
   import {t} from "./i18n";
   import {searchMode,searchEnabled,parseRepositorySearch,type ProviderPage,type RepositorySearchMode} from "./releaseHistory";
   import {managerEnabled,type NativeQueryResult,type NativePackage,type PackageIdentity,type NativeOptions,rpmRepositoryValid,identityFromRow,nativeActionSupported} from "./packageIdentity";
-  import {searchSelected,nativeSearchRows,SearchCache,type SearchOutcome} from "./unifiedSearch";
+  import {searchSelected,nativeSearchPage,resolvedNativeRows,SearchCache,type SearchOutcome} from "./unifiedSearch";
   let {onSelect,onTrack}:{onSelect:(url:string)=>void;onTrack?:(items:PackageIdentity[],options?:NativeOptions)=>Promise<void>}=$props();
   type Manager={id:string;platformSupported:boolean;executableFound:boolean;capabilities:string[]};
   type GithubResult=ReturnType<typeof parseRepositorySearch>;
@@ -52,7 +52,7 @@
     const requestId=crypto.randomUUID();requests.add(requestId);const requestGeneration=generation;
     try{
       const data=await invoke<NativeQueryResult>("query_package_manager",{manager:source,request:{kind:"search",query:value},requestId});
-      const result:Result={kind:"native",rows:nativeSearchRows(data,source),partial:data.truncated||data.packages.length>1000};
+      const result:Result={kind:"native",...nativeSearchPage(data,source)};
       if(!disposed&&generation===requestGeneration&&managerEnabled(getSettings().plugins.nativeManagers,source)&&!result.partial)cache.put(source,value,result);
       return result;
     }finally{requests.delete(requestId);}
@@ -95,13 +95,13 @@
     try{
       const data=await invoke<NativeQueryResult>("query_package_manager",{manager:source,request:{kind:"resolve",id:row.id,source:row.source},requestId});
       if(disposed||generation!==requestGeneration||!available.includes(source))return;
-      const verified=nativeSearchRows(data,source).filter(item=>item.source===row.source&&candidates(source,item).length>0);
-      if(data.truncated||!verified.length)throw new Error(t("unifiedSearch.identityUnavailable"));
-      const same=(item:NativePackage)=>item.id===row.id&&item.source===row.source&&item.scope===row.scope;
+      const verified=resolvedNativeRows(data,source,row);
+      if(verified.some(item=>candidates(source,item).length!==1))throw new Error(t("unifiedSearch.identityUnavailable"));
+      const same=(item:NativePackage)=>item.id===row.id&&item.source===row.source&&item.scope===row.scope&&item.variant===row.variant;
       results=results.map(outcome=>{
         if(outcome.source!==source||outcome.error!==undefined||outcome.value.kind!=="native")return outcome;
         const rows=outcome.value.rows.flatMap(item=>same(item)?verified:[item]);
-        const unique=new Map(rows.map(item=>[JSON.stringify([item.id,item.source,item.scope,item.variant]),item]));
+        const unique=new Map(rows.map(item=>[JSON.stringify([item.id,item.source,item.scope,item.variant,item.version,item.repository,item.channel]),item]));
         return {...outcome,value:{...outcome.value,rows:[...unique.values()]}};
       });
     }catch(cause){if(!disposed&&generation===requestGeneration)error=String(cause);}

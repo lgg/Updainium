@@ -4,3 +4,33 @@ test("cancel suppresses stale results and stops queued searches",async()=>{let a
 
 import {SearchCache} from "../src/lib/unifiedSearch.ts";
 test("native search cache has bounded LRU entries and deterministic expiry",()=>{let now=0;const cache=new SearchCache<string>(2,100,()=>now);cache.put("apt","curl","a");cache.put("winget","curl","b");assert.equal(cache.get("apt","curl"),"a");cache.put("snap","curl","c");assert.equal(cache.get("winget","curl"),undefined);assert.equal(cache.get("snap","curl"),"c");now=100;assert.equal(cache.get("apt","curl"),undefined);cache.clear();assert.equal(cache.get("snap","curl"),undefined);});
+
+import {nativeSearchPage,resolvedNativeRows} from "../src/lib/unifiedSearch.ts";
+import type {NativeQueryResult} from "../src/lib/packageIdentity.ts";
+test("native search reports malformed and bounded rows as incomplete",()=>{
+ const valid={id:"curl",source:"apt"};
+ const result={manager:"apt",truncated:false,packages:[valid,{id:"bad\nname"},{id:"bad",scope:12},null]} as unknown as NativeQueryResult;
+ assert.deepEqual(nativeSearchPage(result,"apt"),{rows:[valid],partial:true});
+ assert.throws(()=>nativeSearchPage(result,"winget"));
+ assert.throws(()=>nativeSearchPage({...result,truncated:undefined} as unknown as NativeQueryResult,"apt"));
+ assert.deepEqual(nativeSearchPage({manager:"apt",packages:[{id:"curl",source:"apt",scope:null,version:null}] as unknown as NativeQueryResult["packages"],truncated:false},"apt"),{rows:[valid],partial:false});
+ const large={manager:"apt",packages:Array.from({length:1001},(_,i)=>({id:"pkg"+i})),truncated:false};
+ assert.equal(nativeSearchPage(large,"apt").rows.length,1000);
+ assert.equal(nativeSearchPage(large,"apt").partial,true);
+});
+test("APT resolution only adds exact architectures and rejects mixed or duplicate evidence",()=>{
+ const requested={id:"curl",source:"apt"};
+ const row={id:"curl:amd64",source:"apt",scope:"system",version:"1"};
+ const result={manager:"apt",packages:[row,{...row,id:"curl:arm64"}],truncated:false};
+ assert.equal(resolvedNativeRows(result,"apt",requested).length,2);
+ for(const packages of [[row,{...row,id:"other:amd64"}],[row,row],[{...row,scope:"user"}],[{...row,version:undefined}],[{...row,source:"other"}]])assert.throws(()=>resolvedNativeRows({...result,packages},"apt",requested));
+ assert.throws(()=>resolvedNativeRows({...result,truncated:true},"apt",requested));
+});
+test("Homebrew resolution verifies a single exact name or qualified tap and source",()=>{
+ const row={id:"homebrew/core/curl",source:"formula",scope:"prefix"};
+ const result={manager:"homebrew",packages:[row],truncated:false};
+ assert.deepEqual(resolvedNativeRows(result,"homebrew",{id:"curl",source:"formula"}),[row]);
+ assert.deepEqual(resolvedNativeRows(result,"homebrew",{id:row.id,source:"formula"}),[row]);
+ for(const requested of [{id:"other/tools/curl",source:"formula"},{id:"curl",source:"cask"},{id:"git",source:"formula"}])assert.throws(()=>resolvedNativeRows(result,"homebrew",requested));
+ assert.throws(()=>resolvedNativeRows({...result,packages:[row,{...row,id:"other/tools/curl"}]},"homebrew",{id:"curl",source:"formula"}));
+});
