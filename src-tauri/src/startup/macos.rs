@@ -75,7 +75,12 @@ fn simple_agent(value:&Value)->Option<&str>{
         (Some(p),Some(a)) if a.len()==1&&a[0].as_str()==p.as_str()=>p.as_str()?,
         _=>return None,
     };
-    (clean(program)&&Path::new(program).is_absolute()).then_some(program)
+    // Launchd definitions contain POSIX paths even when their policy tests
+    // are executed on Windows. The native review separately verifies actual
+    // canonical filesystem ownership on macOS.
+    (clean(program)&&program.strip_prefix('/').is_some_and(|tail|
+        !tail.is_empty()&&tail.split('/').all(|part|!part.is_empty()&&part!="."&&part!="..")
+    )).then_some(program)
 }
 #[cfg(target_os="macos")]
 fn owned_agent_file(path:&Path,executable:bool)->bool{
@@ -154,6 +159,11 @@ pub fn toggle_agent(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result
 #[test]fn only_simple_non_system_user_agent_is_eligible(){
     let valid=serde_json::json!({"Label":"com.example.app","RunAtLoad":true,"ProgramArguments":["/Users/me/bin/app"]});
     assert_eq!(simple_agent(&valid),Some("/Users/me/bin/app"));
+    for program in ["relative/app","C:\\Users\\me\\app","/","//Users/me/app","/Users/me/../app","/Users/./app","/Users/me/app/"]{
+        let mut candidate=valid.clone();
+        candidate["ProgramArguments"]=serde_json::json!([program]);
+        assert!(simple_agent(&candidate).is_none(),"{program}");
+    }
     for (key,value) in [("KeepAlive",serde_json::json!(true)),("WatchPaths",serde_json::json!(["/tmp"])),("ProgramArguments",serde_json::json!(["/bin/sh","-c","anything"])),("ProgramArguments",serde_json::json!("not an array")),("Label",serde_json::json!("com.apple.test")),("Label",serde_json::json!("../test")),("RunAtLoad",serde_json::json!(false))]{
         let mut candidate=valid.clone();candidate[key]=value;assert!(simple_agent(&candidate).is_none());
     }
