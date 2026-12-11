@@ -45,9 +45,10 @@ fn check_preferences(value:&Value)->Result<(),String>{
     if let Some(catalogs)=value.get("sharedCatalogs"){
         let rows=catalogs.as_array().filter(|rows|rows.len()<=16).ok_or("Invalid portable subscriptions.")?;
         for row in rows{
-            fields(row,&["location","intervalHours","paused"])?;
+            fields(row,&["location","intervalHours","paused","catalogId"])?;
+            if row.get("catalogId").is_some_and(|v|!v.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=80&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))&&!matches!(s,"__proto__"|"constructor"|"prototype"))){return Err("Invalid portable catalog ID.".into());}
             let location=&row["location"];fields(location,&["kind","url"])?;
-            let url=reqwest::Url::parse(location["url"].as_str().ok_or("Invalid public subscription URL.")?).map_err(|_|"Invalid public subscription URL.")?;
+            let url=crate::shared_catalog::public_url(location["url"].as_str().ok_or("Invalid public subscription URL.")?)?;
             if location["kind"]!="public"||row["paused"]!=true||!row["intervalHours"].as_u64().is_some_and(|v|(1..=720).contains(&v))||
                 url.scheme()!="https"||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||url.port().is_some(){
                 return Err("Only paused public subscriptions may be exported.".into());

@@ -51,7 +51,7 @@ test("diff records additions/removals/changed variants without mutating tracked 
 test("private subscription references, cache and consent are excluded from backups",()=>{
   const publicLocation=catalogLocation({kind:"public",url:"https://example.com/feed.json"}),privateLocation=catalogLocation({kind:"github",repo:"Owner/Repo",ref:"feature/catalog",path:"nested/feed.json"});
   const rows=[{location:publicLocation,paused:false,intervalHours:33,catalog:catalog(),checkedAt:100},{location:privateLocation,credentialScope:"a".repeat(64),paused:false,intervalHours:12,catalog:catalog()}];
-  assert.deepEqual(portableSubscriptions(rows),[{location:publicLocation,paused:true,intervalHours:33}]);
+  assert.deepEqual(portableSubscriptions(rows),[{location:publicLocation,paused:true,intervalHours:33,catalogId:"demo"}]);
   const privateRow=localSubscriptions(rows)[1];assert.equal(privateRow.catalog,undefined);assert.equal(privateRow.credentialScope,"a".repeat(64));
   assert.equal(nextRefresh({...privateRow,paused:true}),Infinity);assert.equal(nextRefresh({...rows[0],attemptAt:100}),100+33*3600000);
   assert.throws(()=>catalogLocation({kind:"github",repo:"a/b",ref:"main",path:"../secret.json"}));
@@ -74,4 +74,11 @@ test("publisher website and icon are optional inert HTTPS metadata",()=>{
  const raw=fixture();raw.website="https://example.com/publisher";raw.icon="https://example.com/icon.png";
  const c=parseCatalog(JSON.stringify(raw));assert.equal(c.website,raw.website);assert.equal(c.icon,raw.icon);
  for(const field of ["website","icon"])for(const value of ["javascript:alert(1)","https://127.0.0.1/x","https://example.com/x?token=secret"]){assert.throws(()=>parseCatalog(JSON.stringify({...raw,[field]:value})));}
+});
+
+test("catalog update cannot choose multiple variants for one logical app; public restore retains identity but no consent",()=>{
+ const raw=fixture();raw.apps[0].variants.push({...raw.apps[0].variants[0],id:"alternate",url:"https://github.com/example/alternate"});
+ const c=parseCatalog(JSON.stringify(raw));assert.throws(()=>selectedSources(c,new Set(["editor/win","editor/alternate"]),"windows","x86_64",[],()=>"x"),/one variant/);
+ const location=catalogLocation({kind:"public",url:"https://example.com/feed.json"});
+ assert.deepEqual(portableSubscriptions([{location,catalogId:"demo",paused:false,notifyNew:true,notifiedRevision:"a".repeat(64),intervalHours:24}]),[{location,catalogId:"demo",paused:true,intervalHours:24}]);
 });

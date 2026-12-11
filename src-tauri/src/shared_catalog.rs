@@ -108,7 +108,7 @@ async fn fetch_inner(state:&CatalogFetch,tokens:&crate::github::ApiTokenState,lo
     let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active.")?;
     cache.pending=None;
     let location_id=match &location{Location::Github{..}=>credential_location(&location)?,Location::Public{url}=>public_url(url)?.to_string()};
-    let selected_token=match &location{Location::Github{..}=>Some(catalog_token(tokens,&location,mode).await?),Location::Public{..}=>None};
+    let selected_token=match &location{Location::Github{..}=>match catalog_token(tokens,&location,mode).await{Ok(token)=>Some(token),Err(error)=>{cache.entries.retain(|entry|entry.location!=location_id);return Err(error);}},Location::Public{..}=>None};
     let (url,token,client)=match location{
         Location::Public{url}=>{let url=public_url(&url)?;let client=public_client(&url).await?;(url,None,client)}
         Location::Github{repo,reference,path}=>{
@@ -166,7 +166,7 @@ pub async fn fetch_shared_catalog(state:tauri::State<'_,CatalogFetch>,tokens:tau
     }?;
     if let Some(scope)=response.credential_scope.as_deref(){
         let current=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),&reviewed_location,mode)).await.map_err(|_|"Credential check timed out.")??;
-        if scope_for(&current,mode)!=scope{return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
+        if scope_for(&current,mode)!=scope{let mut cache=state.0.lock().await;cache.pending=None;cache.entries.retain(|entry|entry.scope.as_deref()!=Some(scope));return Err("Catalog credential changed; preview and reauthorize the subscription.".into());}
     }
     Ok(response)
 }

@@ -105,7 +105,7 @@
     writing=true;error="";
     try{
       let entries=selectedSources(reviewed,keys,os,arch,available,()=>crypto.randomUUID());
-      if(location?.kind==="github")entries=entries.map(s=>s.url.startsWith("https://github.com/")?{...s,privateProvider:"github" as const}:s);
+      if(location?.kind==="github")entries=entries.map(s=>{if(s.packageIdentity)return s;const host=new URL(s.url).hostname;return {...s,privateProvider:host==="github.com"?"github" as const:host==="gitlab.com"?"gitlab" as const:"gitea" as const};});
       if(!await confirm("Add "+entries.length+" reviewed sources to the library? No applications will be installed. Existing sources and their settings will remain unchanged. Review source visibility before sharing.",{title:"Add catalog applications",kind:"warning"}))return;
       if(disposed||manifest!==reviewed)throw Error("Catalog preview changed.");
       if(location?.kind==="github"){
@@ -134,7 +134,7 @@
   }
   async function unsubscribe(row:Subscription){
     if(writing||busy)return;writing=true;error="";
-    try{if(await confirm("Unsubscribe? Tracked applications will not be removed.",{title:"Remove subscription",kind:"warning"})){await changeSubscription(row.location,null);forgetCatalogDiff(row.location);if(row.location.kind==="github")await invoke("clear_catalog_credential",{location:row.location,deleteDedicated:row.credentialRef==="dedicated"});if(previewLocation&&locationKey(previewLocation)===locationKey(row.location))resetPreview();}}
+    try{if(await confirm("Unsubscribe? Tracked applications will not be removed.",{title:"Remove subscription",kind:"warning"})){if(previewLocation&&locationKey(previewLocation)===locationKey(row.location))resetPreview();if(row.location.kind==="github"){await changeSubscription(row.location,{paused:true,intervalHours:row.intervalHours});await invoke("clear_catalog_credential",{location:row.location,deleteDedicated:row.credentialRef==="dedicated"});}await changeSubscription(row.location,null);forgetCatalogDiff(row.location);}}
     catch(e){error=String(e);}finally{writing=false;}
   }
   function buildExport(){
