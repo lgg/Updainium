@@ -722,54 +722,60 @@ fn strip_appdir_environment(command: &mut Command) {
 }
 
 #[tauri::command]
-fn open_in_editor(path: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let status = Command::new("open")
-            .arg("-t")
-            .arg(&path)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
+async fn open_in_editor(app:tauri::AppHandle,path:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let requested=Path::new(&path);
+        let name=requested.file_name().and_then(|v|v.to_str()).ok_or("Invalid editor file.")?;
+        if !matches!(name,"settings.json"|"keymap.json"|"styles.css"|"init.js"|"theme"){return Err("Only Updainium configuration files can be opened in the editor.".into());}
+        let directory=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let expected=directory.join(name);
+        check_regular_file(&expected)?;
+        let canonical=fs::canonicalize(&expected).map_err(|e|e.to_string())?;
+        if fs::canonicalize(requested).map_err(|e|e.to_string())?!=canonical{return Err("The requested file is outside the application configuration.".into());}
+        #[cfg(windows)]{
+            let system=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows system directory unavailable.")?;
+            let editor=system.join("System32").join("notepad.exe");
+            check_regular_file(&editor)?;
+            // Pass the path as one native argument. Never use cmd/start, file
+            // associations or a shell: configuration names include init.js.
+            Command::new(editor).arg(&expected).spawn().map_err(|e|e.to_string())?;
             return Ok(());
         }
-        Command::new("open")
-            .arg("-e")
-            .arg(&path)
-            .status()
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/c", "start", "notepad", &path])
-            .status()
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(editor) = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")) {
-            if Command::new(editor).arg(&path).spawn().is_ok() {
-                return Ok(());
-            }
+        #[cfg(unix)]{
+            use std::sync::atomic::AtomicUsize;
+            static EDITORS:AtomicUsize=AtomicUsize::new(0);
+            struct EditorLease;
+            impl Drop for EditorLease{fn drop(&mut self){EDITORS.fetch_sub(1,Ordering::AcqRel);}}
+            EDITORS.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<8).then_some(n+1)).map_err(|_|"Too many editor launches are active.")?;
+            let lease=EditorLease;
+            #[cfg(target_os="macos")]
+            let mut command={let mut c=Command::new("/usr/bin/open");c.arg("-t").arg(&expected);c};
+            #[cfg(target_os="linux")]
+            let mut command={
+                let editor=std::env::var_os("VISUAL").or_else(||std::env::var_os("EDITOR"))
+                    .filter(|p|Path::new(p).is_absolute()&&Path::new(p).is_file())
+                    .or_else(||["/usr/bin/gnome-text-editor","/usr/bin/gedit","/usr/bin/kate","/usr/bin/kwrite","/usr/bin/xed","/usr/bin/mousepad","/usr/bin/leafpad"].iter().find(|p|Path::new(p).is_file()).map(|p|std::ffi::OsString::from(*p)))
+                    .ok_or("No supported text editor found. Configure an absolute VISUAL or EDITOR executable.")?;
+                let mut c=Command::new(editor);c.arg(&expected);strip_appdir_environment(&mut c);c
+            };
+            #[cfg(not(any(target_os="linux",target_os="macos")))]
+            let mut command:Command=return Err("Opening the configuration editor is unavailable on this platform.".into());
+            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            // Start the process on a bounded reaper thread; do not keep an IPC
+            // request or the main event loop waiting for the editor to exit.
+            let (send,receive)=std::sync::mpsc::sync_channel(1);
+            std::thread::Builder::new().name("config-editor".into()).spawn(move||{
+                let _lease=lease;
+                match command.spawn(){
+                    Ok(mut child)=>{let _=send.send(Ok(()));let _=child.wait();}
+                    Err(error)=>{let _=send.send(Err(error.to_string()));}
+                }
+            }).map_err(|e|e.to_string())?;
+            return receive.recv_timeout(Duration::from_secs(5)).map_err(|_|"Editor launch acknowledgement unavailable.".to_owned())?;
         }
-        for editor in [
-            "xdg-open",
-            "gnome-text-editor",
-            "gedit",
-            "kate",
-            "xed",
-            "mousepad",
-            "nano",
-        ] {
-            if Command::new(editor).arg(&path).spawn().is_ok() {
-                return Ok(());
-            }
-        }
-        Ok(())
-    }
+        #[allow(unreachable_code)]
+        Err("Opening the configuration editor is unavailable on this platform.".into())
+    }).await.map_err(|_|"Configuration editor worker failed.".to_owned())?
 }
 
 fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -1987,18 +1993,14 @@ async fn get_installer_cache_info(app:tauri::AppHandle)->Result<InstallerCacheIn
 }
 
 #[tauri::command]
-fn hash_file(path: String) -> Result<String, String> {
-    let mut file = fs::File::open(&path).map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+async fn hash_file(path:String)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let deadline=std::time::Instant::now()+Duration::from_secs(120);
+        reviewed_digest(Path::new(&path),None,Some(16*1024*1024*1024),||{
+            if std::time::Instant::now()>=deadline{return Err("File verification timed out.".into());}
+            Ok(())
+        }).map(|review|review.digest)
+    }).await.map_err(|_|"File verification worker failed.".to_owned())?
 }
 
 #[cfg(test)]
