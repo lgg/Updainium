@@ -192,8 +192,8 @@ fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
 fn scan(_: &Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{Err("Use the existing native package manager inventory on Linux.".into())}
 #[cfg(windows)]
 pub(crate) fn resolve_windows_path(path:&Path)->Result<(String,String),String>{
-    let flag=AtomicBool::new(false);
-    let ctx=Context{cancel:&flag,deadline:Instant::now()+Duration::from_secs(30)};
+    let lease=Lease::acquire("installation-link".into())?;
+    let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
     let (mut rows,complete)=scan(&ctx)?;
     mark_ambiguity(&mut rows,complete);
     let normalized=|p:&Path|->Result<String,String>{
@@ -210,6 +210,11 @@ pub(crate) fn resolve_windows_path(path:&Path)->Result<(String,String),String>{
     let row=matches.next().ok_or("The selected file has no exact native registry executable identity.")?;
     if matches.next().is_some()||!row.can_link{return Err("Native executable or identifier is ambiguous or inventory is incomplete.".into());}
     let version=row.version.ok_or("Native version unavailable.")?;
+    ctx.check()?;
+    if crate::direct_windows::version(&row.id,Some(&row.scope))?.as_ref()!=Some(&version){return Err("Native installation changed during review.".into());}
+    ctx.check()?;
+    if normalized(path)?!=selected{return Err("Native executable changed during review.".into());}
+    crate::check_regular_file(path)?;
     Ok((row.id,version))
 }
 #[cfg(target_os="macos")]

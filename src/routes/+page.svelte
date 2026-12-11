@@ -53,7 +53,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import ShortcutManager from "#lib/ShortcutManager.svelte";
   import {startupSourceUrl} from "#lib/startupContract";
   import LeftoverManager from "#lib/LeftoverManager.svelte";
-  import {type ExistingInstallation} from "#lib/installationLink";
+  import {sameInstallationReview,reviewedInstalledVersion,type ExistingInstallation} from "#lib/installationLink";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
@@ -2550,19 +2550,20 @@ const downloadStatusLabel = $derived(
 
   async function linkExisting(source:TrackedSource,preview:ExistingInstallation,manualVersion:string,review?:LocalEntry):Promise<void>{
     if(source.portableDirectory||source.packageIdentity||!installedSourceIsCurrent(source))throw new Error(t("installationLink.changed"));
-    const version=preview.version??manualVersion.trim();
+    const version=reviewedInstalledVersion(preview,manualVersion);
+    const reviewKey=releaseReviewKey(source,"existing-link");
     if(!validVersionIdentity(version))throw new Error(t("installationLink.invalidVersion"));
     await withCatalogMutation(async()=>{
       const latest=sources.find(item=>item.id===source.id);
-      if(!latest||installedSignature(latest)!==installedSignature(source)||releaseSignature(latest)!==releaseSignature(source)||latest.assetUrl!==source.assetUrl||latest.version!==source.version)throw new Error(t("installationLink.changed"));
+      if(!latest||installedSignature(latest)!==installedSignature(source)||releaseSignature(latest)!==releaseSignature(source)||releaseReviewKey(latest,"existing-link")!==reviewKey)throw new Error(t("installationLink.changed"));
       const actual=await invoke<ExistingInstallation>("inspect_existing_installation",{path:preview.path});
-      if(actual.path!==preview.path||actual.identifier!==preview.identifier||actual.version!==preview.version)throw new Error(t("installationLink.changed"));
+      if(!sameInstallationReview(preview,actual))throw new Error(t("installationLink.changed"));
       if(review&&(!eligibleInventoryTarget(review,latest,platform?.os)||!verifyObservationPreview(review,actual,platform?.os)))throw new Error(t("installationLink.changed"));
       if(nativeBindingConflict(sources,source.id,actual.identifier,platform?.os))throw new Error(t("installationLink.duplicate"));
       const patch={appIdentifier:actual.identifier??undefined,trackingOnly:true,installerDirectory:undefined,lastKnownInstalledVersion:version,installedVersionSource:(actual.identifier?"detected":"manual") as "detected"|"manual",launchArguments:undefined,launchEnvironment:undefined};
       await updateSettings(current=>{
         const persisted=current.sources.find(item=>item.id===source.id);
-        if(!persisted||installedSignature(persisted)!==installedSignature(source)||releaseSignature(persisted)!==releaseSignature(source)||persisted.assetUrl!==source.assetUrl||persisted.version!==source.version)throw new Error(t("installationLink.changed"));
+        if(!persisted||installedSignature(persisted)!==installedSignature(source)||releaseSignature(persisted)!==releaseSignature(source)||releaseReviewKey(persisted,"existing-link")!==reviewKey)throw new Error(t("installationLink.changed"));
         if(nativeBindingConflict(current.sources,source.id,actual.identifier,platform?.os))throw new Error(t("installationLink.duplicate"));
         if(review&&!sameObservationReview(review,parseLocalInventory(current.plugins.localInventory).entries.find(item=>item.id===review.id)))throw new Error(t("installationLink.changed"));
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};

@@ -42,3 +42,12 @@ test("native binding uniqueness is checked independently of source and release i
  assert.equal(nativeBindingConflict([source,bound],bound.id,"Example.App","windows"),false);
  assert.equal(nativeBindingConflict([source,bound],source.id,undefined,"windows"),false);
 });
+
+import {sameInstallationReview,reviewedInstalledVersion} from "./installationLink.ts";
+test("tracking-only confirmation preserves the reviewed path kind and observed version",()=>{
+ const preview={path:"/Applications/App.app",kind:"directory",identifier:null,version:"2.0",reason:"Native identity is not unique"};
+ assert.equal(reviewedInstalledVersion(preview,"ignored"),"2.0");
+ assert.equal(reviewedInstalledVersion({...preview,version:null}," 1.0 "),"1.0");
+ assert.equal(sameInstallationReview(preview,{...preview}),true);
+ for(const changed of [{...preview,kind:"file"},{...preview,reason:null},{...preview,identifier:"other"},{...preview,version:"2.1"}])assert.equal(sameInstallationReview(preview,changed),false);
+});

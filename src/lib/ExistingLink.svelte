@@ -5,7 +5,7 @@
  import {releaseReviewKey,type PortableDiscovery} from "./portableAdoption";
  import {invoke} from "@tauri-apps/api/core";
  import type {TrackedSource} from "./catalog";
- import type {ExistingInstallation} from "./installationLink";
+ import {reviewedInstalledVersion,type ExistingInstallation} from "./installationLink";
  import {validVersionIdentity} from "./versionComparison";
  import {t} from "./i18n";
  import type {LocalEntry} from "./localInventory.ts";
@@ -65,8 +65,8 @@
  }
  async function link(){
   if(!preview||!current||disabled||busy||request||discoveryRequest||!validVersionIdentity(preview.version??manual.trim()))return;
-  const selected=preview,key=binding(),version=manual,review=reviewedObservation;busy=true;error="";
-  try{if(!await confirm(t("installationLink.confirm",{repo:source.repo,version:selected.version??manual.trim()}),{title:t("installationLink.title")}))return;if(disposed||disabled||key!==binding()||(review&&!sameObservationReview(review,observation)))return;await onLink(selected,version,review);preview=null;reviewedObservation=undefined;manual="";}
+  const selected={...preview},key=binding(),version=manual,review=reviewedObservation?{...reviewedObservation}:undefined;busy=true;error="";
+  try{if(!await confirm(t("installationLink.confirm",{repo:source.url,version:reviewedInstalledVersion(selected,version),path:selected.path,identifier:selected.identifier??"—",asset:source.assetName||"—"}),{title:t("installationLink.title")}))return;if(disposed||disabled||key!==binding()||(!selected.version&&version!==manual)||(review&&!sameObservationReview(review,observation)))return;await onLink(selected,version,review);preview=null;reviewedObservation=undefined;manual="";}
   catch(e){error=String(e);}finally{busy=false;}
  }
 </script>
@@ -82,7 +82,7 @@
  {#if discoveryRequest}<button type="button" onclick={cancelDiscovery}>{t("actions.cancel")}</button><p role="status">{t("installationLink.scanning")} · {progress.visited}/{progress.limit} · {progress.candidates}</p>{/if}
  {#if discovered}<p role="status">{t(discovered.complete?"startup.complete":"startup.partial")} · {t("adoption.discoveryResult",{count:discovered.candidates.length,visited:discovered.visited})}</p>{#if discovered.reason}<p>{discovered.reason}</p>{/if}{#each discovered.candidates as candidate (candidate.executable)}<div class="preview"><p>{candidate.executable}</p><button type="button" disabled={disabled||busy||!!request||!!discoveryRequest} onclick={()=>inspectCandidate(candidate.executable)}>{t("installationLink.reviewNative")}</button></div>{/each}{/if}</details>
  {/if}
- {#if preview&&current}<div class="preview"><p>{preview.path}</p><p>{t("installationLink.repository")}: {source.url}</p><p>{t("installationLink.asset")}: {source.assetName||"—"}</p>{#if preview.identifier}<p>{t("installationLink.identifier")}: {preview.identifier} · {preview.version}</p>{:else}<p>{preview.reason}</p><label>{t("installationLink.manual")}<input bind:value={manual} maxlength="256" /></label>{/if}<button type="button" disabled={busy||disabled||!validVersionIdentity(preview.version??manual.trim())} onclick={link}>{t("installationLink.link")}</button></div>{/if}
+ {#if preview&&current}<div class="preview"><p>{preview.path}</p><p>{t("installationLink.repository")}: {source.url}</p><p>{t("installationLink.asset")}: {source.assetName||"—"}</p><p>{t("installationLink.compatibilityNotice")}</p>{#if preview.identifier}<p>{t("installationLink.identifier")}: {preview.identifier}</p>{/if}{#if preview.reason}<p>{preview.reason}</p>{/if}{#if preview.version!=null}<p>{t("installationLink.observedVersion")}: {preview.version}</p>{:else}<label>{t("installationLink.manual")}<input bind:value={manual} maxlength="256" disabled={busy||disabled} /></label>{/if}<button type="button" disabled={busy||disabled||!validVersionIdentity(preview.version??manual.trim())} onclick={link}>{t("installationLink.link")}</button></div>{/if}
  {#if error}<p role="alert">{error}</p>{/if}
 </section>
 <style>.link-card{padding:12px;border:1px solid var(--border);border-radius:10px;display:grid;gap:8px;overflow-wrap:anywhere}p{margin:0}.actions{display:flex;flex-wrap:wrap;gap:6px}.preview{display:grid;gap:6px}label{display:grid;gap:4px}button,input,select{font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}button:disabled{opacity:.5}</style>
