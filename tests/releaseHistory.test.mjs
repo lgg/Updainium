@@ -122,6 +122,9 @@ test("oversized and invalid history pages explicitly report partial evidence",as
  assert.equal(result.entries.length,20);
  assert.equal(result.incomplete,true);
  assert.equal(result.hasNext,true);
+ const ambiguous=await fetchHistoryPage(source,platform,1,async()=>({payload:[...rows,rows[0]],hasNext:null,fetchedAt:1,cached:false}));
+ assert.equal(ambiguous.entries.some(entry=>entry.release.tag_name==="v0"),false);
+ assert.equal(ambiguous.incomplete,true);
  const invalid=await fetchHistoryPage(source,platform,1,async()=>({payload:[null,{...release,tag_name:""}],hasNext:false,fetchedAt:1,cached:false}));
  assert.deepEqual(invalid.entries,[]);
  assert.equal(invalid.incomplete,true);

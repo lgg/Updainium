@@ -2,9 +2,20 @@ export type PrivateProvider="github"|"gitlab"|"gitea";
 export type PrivateAccess={provider:PrivateProvider;repositoryUrl:string};
 export type PrivateSource={url:string;privateProvider?:PrivateProvider};
 export function isPrivateProvider(value:unknown):value is PrivateProvider{return value==="github"||value==="gitlab"||value==="gitea";}
+export function privateRepositoryUrl(value:string,provider:unknown):URL|undefined{
+  if(!isPrivateProvider(provider))return undefined;
+  try{
+    const repo=new URL(value);
+    const parts=repo.pathname.replace(/^\//,"").replace(/\/$/,"").split("/");
+    if(repo.protocol!=="https:"||repo.username||repo.password||repo.search||repo.hash||parts.length<2||parts.length>16||
+      provider!=="gitlab"&&parts.length!==2||parts.some(part=>!/^[A-Za-z0-9._-]{1,256}$/.test(part)||part==="."||part==="..")||
+      provider==="github"&&repo.origin!=="https://github.com")return undefined;
+    return repo;
+  }catch{return undefined;}
+}
 export function privateAccess(source:PrivateSource):PrivateAccess|undefined{
   if(source.privateProvider===undefined)return undefined;
-  if(!isPrivateProvider(source.privateProvider))throw Error("Invalid private provider.");
+  if(!isPrivateProvider(source.privateProvider)||!privateRepositoryUrl(source.url,source.privateProvider))throw Error("Invalid private provider or repository identity.");
   return {provider:source.privateProvider,repositoryUrl:source.url};
 }
 export function privateArgs(source:PrivateSource):{privateAccess?:PrivateAccess}{
@@ -20,17 +31,16 @@ export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url
       return target.href;
     }
     if(!isPrivateProvider(source.privateProvider))return undefined;
-    const repo=new URL(source.url);
-    const parts=repo.pathname.replace(/^\//,"").replace(/\/$/,"").split("/");
-    if(repo.protocol!=="https:"||repo.username||repo.password||repo.search||repo.hash||parts.length<2||parts.length>16||
-      source.privateProvider!=="gitlab"&&parts.length!==2||parts.some(part=>! /^[A-Za-z0-9._-]{1,256}$/.test(part)||part==="."||part===".."))return undefined;
+    const repo=privateRepositoryUrl(source.url,source.privateProvider);
+    if(!repo)return undefined;
     const target=new URL(source.privateProvider==="github"?asset.apiUrl??"":source.privateProvider==="gitea"?asset.apiUrl??asset.browser_download_url:asset.browser_download_url);
     if(target.protocol!=="https:"||target.username||target.password||target.search||target.hash||/%25|%5c|%00|%2e%2e/i.test(target.pathname))return undefined;
     const path=repo.pathname.replace(/\/$/,"");
     if(source.privateProvider==="github"){
       if(repo.origin!=="https://github.com"||target.origin!=="https://api.github.com")return undefined;
       const base="/repos"+path+"/releases/assets/";
-      if(!target.pathname.toLowerCase().startsWith(base.toLowerCase())||!/^\d+$/.test(target.pathname.slice(base.length)))return undefined;
+      const id=target.pathname.slice(base.length);
+      if(!target.pathname.toLowerCase().startsWith(base.toLowerCase())||!/^[1-9][0-9]{0,18}$/.test(id)||BigInt(id)>9223372036854775807n)return undefined;
     }else{
       if(target.origin!==repo.origin)return undefined;
       if(source.privateProvider==="gitlab"){

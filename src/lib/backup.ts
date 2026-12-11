@@ -8,7 +8,7 @@ import { t } from "./i18n.ts";
 import {normalizeAppearance,type PortableAppearance} from "./appearanceModel.ts";
 import { normalizeOrganization } from "./libraryOrganization.ts";
 import { packageIdentity, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
-import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
+import { isPrivateProvider,privateRepositoryUrl, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
 import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 import { isValidAssetPattern, normalizeAssetPatternMode } from "./assets.ts";
@@ -145,7 +145,7 @@ export function parseBackup(text: string): Backup {
     if(source.updateAuthority!==undefined){if(!validAuthority(source.updateAuthority))throw Error(t("backup.invalidApp"));result.updateAuthority=source.updateAuthority;}
     if(source.trackingOnly!==undefined){if(typeof source.trackingOnly!=="boolean"||native&&source.trackingOnly)throw new Error(t("backup.invalidApp"));if(source.trackingOnly)result.trackingOnly=true;}
     if (source.privateProvider !== undefined) {
-      if (native||!isPrivateProvider(source.privateProvider)||source.privateProvider==="github"&&url.origin!=="https://github.com") throw new Error(t("backup.invalidField", {field:"privateProvider"}));
+      if (native||!isPrivateProvider(source.privateProvider)||!privateRepositoryUrl(source.url,source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
     }
     // Older backups may contain a device-local native identifier. Accept
@@ -290,6 +290,8 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
     const matches=byUrl.get(sourceKey(source.url))??[];
     if(matches.length>1)throw new Error("Multiple local entries match this backup source. Resolve duplicates before restoring.");
     const local=matches[0];
+    if(local&&source.packageIdentity&&!validPackageSource(local))throw Error("Existing local native package binding is invalid; repair the catalog before restoring.");
+    if(local&&local.privateProvider!==undefined&&!privateRepositoryUrl(String(local.url),local.privateProvider))throw Error("Existing local private provider binding is invalid; repair the catalog before restoring.");
     if (mode === "merge" && local) continue;
     let id = local ? String(local.id) : source.id;
     if (!local && used.has(id)) {

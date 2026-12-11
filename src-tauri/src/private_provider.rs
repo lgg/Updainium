@@ -134,7 +134,7 @@ impl Scope{
         }
         let allowed=match self.provider{
             Provider::Github=>self.api_suffix(url).and_then(|suffix|suffix.strip_prefix("/releases/assets/"))
-                .is_some_and(|id|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_digit())),
+                .is_some_and(|id|!id.starts_with('0')&&id.len()<=19&&id.bytes().all(|b|b.is_ascii_digit())&&id.parse::<u64>().is_ok_and(|v|v>0&&v<=i64::MAX as u64)),
             Provider::Gitlab=>{
                 let api=self.api_suffix(url).and_then(|suffix|suffix.strip_prefix("/releases/")).is_some_and(|suffix|suffix.split_once("/downloads/").is_some_and(|(tag,path)|!tag.is_empty()&&!path.is_empty()));
                 let web=url.origin()==self.origin.origin()&&url.path().strip_prefix(self.repository.path().trim_end_matches('/')).and_then(|suffix|suffix.strip_prefix("/-/releases/")).is_some_and(|suffix|suffix.split_once("/downloads/").is_some_and(|(tag,path)|!tag.is_empty()&&!path.is_empty()));
@@ -299,6 +299,7 @@ mod tests{
         assert!(scope.validate_metadata(&Url::parse("https://api.github.com/repos/owner/repo/releases?page=2").unwrap()).is_ok());
         for url in ["https://api.github.com/repos/owner/other/releases","https://api.github.com/repos/owner/repo2/releases","https://evil.example/repos/owner/repo/releases","https://api.github.com/repos/owner/repo/releases?token=abc","https://api.github.com/repos/owner/repo/releases?page=0","https://api.github.com/repos/owner/repo/releases?page=1&page=2","https://api.github.com/repos/owner/repo/releases?per_page=101","https://api.github.com/repos/owner/repo/releases?page=1001"]{assert!(scope.validate_metadata(&Url::parse(url).unwrap()).is_err());}
         assert!(scope.validate_asset(&Url::parse("https://api.github.com/repos/owner/repo/releases/assets/123").unwrap()).is_ok());
+        for id in ["0","001","9223372036854775808"]{assert!(scope.validate_asset(&Url::parse(&format!("https://api.github.com/repos/owner/repo/releases/assets/{id}")).unwrap()).is_err());}
         assert!(scope.validate_asset(&Url::parse("https://github.com/owner/repo/releases/download/v1/app.zip").unwrap()).is_err());
     }
     #[test]fn gitea_attachment_identity_is_bound_to_scoped_release_and_exact_name(){

@@ -83,9 +83,11 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
   const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));
   if (!Array.isArray(response.payload)) throw new Error("Provider returned an invalid release page.");
   const rows=response.payload.slice(0,pageSize);
+  if(response.payload.length>1000)throw Error("Provider returned an oversized release-history response.");
   const records=rows.filter(record);
-  const releases=publishedReleaseRows(records,raw=>provider.normalize(raw));
-  const entries:HistoryEntry[]=releases.filter(item=>item.raw.draft!==true).map(({release})=>({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}));
+  const displayed=new Set(records);
+  const releases=publishedReleaseRows(response.payload.filter(record),raw=>provider.normalize(raw));
+  const entries:HistoryEntry[]=releases.filter(item=>displayed.has(item.raw)&&item.raw.draft!==true).map(({release})=>({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}));
   const validDrafts=records.filter(raw=>raw.draft===true&&validReleaseFlags(raw)&&validReviewTag(raw.tag_name)).length;
   const incomplete=response.payload.length>pageSize||entries.length+validDrafts!==rows.length;
   return {entries,incomplete,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),

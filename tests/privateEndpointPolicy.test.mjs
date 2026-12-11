@@ -23,3 +23,11 @@ test("private forge paths reject double encoding and path escape sequences",()=>
   assert.equal(privateAssetUrl(source,{browser_download_url:root+tail}),undefined);
  }
 });
+
+test("private GitHub asset identifiers must be positive bounded integers",()=>{
+ const source={url:"https://github.com/owner/repo",privateProvider:"github"};
+ const browser_download_url=source.url+"/releases/download/v1/app.zip";
+ for(const id of ["0","001","9223372036854775808","9".repeat(200)])assert.equal(privateAssetUrl(source,{browser_download_url,apiUrl:"https://api.github.com/repos/owner/repo/releases/assets/"+id}),undefined);
+ assert.equal(privateAssetUrl(source,{browser_download_url,apiUrl:"https://api.github.com/repos/owner/repo/releases/assets/9223372036854775807"}),"https://api.github.com/repos/owner/repo/releases/assets/9223372036854775807");
+ assert.throws(()=>privateArgs({...source,url:source.url+"/releases"}));
+});

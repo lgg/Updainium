@@ -330,3 +330,14 @@ test("malformed restored release policies cannot silently disable filtering or i
   assert.equal(valid.sources[0].ignoredUntil,"2027-01-01");
   assert.equal(valid.sources[0].privateProvider,"github");
 });
+
+test("backup rejects private repository routes the native credential scope cannot represent",()=>{
+ const raw=fixture();
+ for(const patch of [{privateProvider:"github",url:"https://github.com/owner/app/releases"},{privateProvider:"gitea",url:"https://forge.example/group/sub/app"},{privateProvider:"gitlab",url:"https://forge.example/group//app"},{privateProvider:"gitlab",url:"https://forge.example/group/app%2Fother"}]){
+  assert.throws(()=>parseBackup(JSON.stringify({...raw,sources:[{...raw.sources[0],...patch}]})));
+ }
+ const valid=parseBackup(JSON.stringify({...raw,sources:[{...raw.sources[0],privateProvider:"gitlab",url:"https://forge.example/group/sub/app"}]}));
+ assert.equal(valid.sources[0].privateProvider,"gitlab");
+ const bad={...raw.sources[0],privateProvider:"other"};
+ assert.throws(()=>restoreSources(raw,[bad],"replace"));
+});
