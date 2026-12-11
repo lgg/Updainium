@@ -59,3 +59,15 @@ test("conflicting equal-clock observations cannot replace exact saved evidence",
  assert.throws(()=>importObservations({...state,entries:[state.entries[0],state.entries[0]]},[a],now+1,()=>ids[1]));
  for(const name of ["bad\u0085name","bad\ud800name"])assert.throws(()=>importObservations(state,[{...a,name}],now+1,()=>ids[1]));
 });
+
+test("direct classification and forgetting reject ambiguous durable state and duplicate selections",()=>{
+ const state=importObservations(parseLocalInventory(undefined),[a],now,()=>ids[0]);
+ for(const selection of [[],[ids[0],ids[0]],[ids[1]]]){
+   assert.throws(()=>classifyEntries(state,selection,"manual","vendor"));
+   assert.throws(()=>forgetEntries(state,selection));
+ }
+ const ambiguous={...state,entries:[state.entries[0],state.entries[0]]};
+ assert.throws(()=>classifyEntries(ambiguous,[ids[0]],"manual","vendor"));
+ assert.throws(()=>forgetEntries(ambiguous,[ids[0]]));
+ assert.throws(()=>reviewedInventoryIds(ambiguous,state.entries));
+});

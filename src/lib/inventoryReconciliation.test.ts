@@ -51,3 +51,12 @@ test("Riot and Battle.net observations stay distinct and read-only by default",(
  assert.equal(matchesOriginFilter("riot","group:games-launchers"),true);
  assert.equal(matchesOriginFilter("battle-net","group:games-launchers"),true);
 });
+
+test("a missing or invalid reconciliation clock never marks evidence fresh",()=>{
+ const assigned:LocalEntry={...a,authorityOverride:"vendor"};
+ for(const clock of [NaN,Infinity,-1,now-1]){
+   const result=reconcileInventory([assigned],clock).byId.get(assigned.id);
+   assert.equal(result?.stale,true);
+   assert.equal(result?.needsReview,true);
+ }
+});

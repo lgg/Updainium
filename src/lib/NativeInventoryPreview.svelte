@@ -25,6 +25,7 @@
         try{
           const adapter=nativeInventoryAdapter(platform,row.source);
           if(!adapter)continue;
+          if(row.evidence!=null&&!validEvidence(row.evidence))continue;
           const path=row.source==="msix"?row.installLocation:row.path;
           const entry=candidate({adapter,nativeId:row.id,scope:row.scope+":"+row.source,name:row.name,...(path?{path}:{}),...(row.version?{build:row.version}:{}),...(validEvidence(row.evidence)?{evidence:row.evidence}:{})});
           const key=candidateKey(entry);
@@ -39,7 +40,11 @@
   function toggle(row:InventoryCandidate){const key=candidateKey(row),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
   async function save(){
     if(saving||request||!selected.size||!observedAt||result?.cancelled)return;saving=true;error="";
-    try{await onImport(rows.filter(row=>selected.has(candidateKey(row))),observedAt);if(!disposed)selected=new Set();}catch(e){if(!disposed)error=String(e);}finally{saving=false;}
+    try{
+      const reviewed=rows.filter(row=>selected.has(candidateKey(row))).map(row=>({...row}));
+      if(reviewed.length!==selected.size)throw Error(t("operations.notCompleted"));
+      await onImport(reviewed,observedAt);if(!disposed)selected=new Set();
+    }catch(e){if(!disposed)error=String(e);}finally{saving=false;}
   }
 </script>
 <section class="preview">

@@ -52,7 +52,7 @@ export function reconcileInventory(entries:readonly LocalEntry[],now:number):{by
     const shared=path===undefined?[]:paths.get(path)??[];
     const conflictingBuild=new Set(same.flatMap(item=>item.build?[item.build]:[])).size>1;
     const sharedPath=shared.length-same.length;
-    const stale=now<row.observedAt||now-row.observedAt>=OBSERVATION_REVIEW_AGE_MS;
+    const stale=!Number.isSafeInteger(now)||now<row.observedAt||now-row.observedAt>=OBSERVATION_REVIEW_AGE_MS;
     byId.set(row.id,{sameInstallation:Math.max(0,same.length-1),sharedPath,conflictingBuild,stale,needsReview:originOf(row)==="unknown"||authorityOf(row)==="unknown"||same.length>1||sharedPath>0||conflictingBuild||stale});
   }
   return {byId,exactGroups:separate+groups.size};

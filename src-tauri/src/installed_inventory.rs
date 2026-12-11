@@ -37,12 +37,18 @@ impl Context<'_>{
 fn text(s:&str)->bool{!s.is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)}
 fn mark_ambiguity(rows:&mut [InstalledRow],complete:bool){
     let mut ids=BTreeMap::<String,usize>::new();
+    let mut paths=BTreeMap::<String,usize>::new();
     let direct=|row:&InstalledRow|!matches!(row.source.as_str(),"msix"|"ubisoft"|"gog-distribution"|"rockstar"|"desktop-entry"|"system-bundle");
-    for row in rows.iter().filter(|row|direct(row)){*ids.entry(row.id.to_lowercase()).or_default()+=1;}
+    let path_key=|path:&str|if cfg!(windows){path.replace('/',"\\").to_lowercase()}else{path.to_owned()};
+    for row in rows.iter().filter(|row|direct(row)){
+        *ids.entry(row.id.to_lowercase()).or_default()+=1;
+        if let Some(path)=row.path.as_deref(){*paths.entry(path_key(path)).or_default()+=1;}
+    }
     for row in rows{
         if !direct(row)||!row.can_link{continue;}
-        if !complete||ids.get(&row.id.to_lowercase())!=Some(&1)||crate::validate_identifier(&row.id).is_err()||row.version.is_none()||row.path.is_none(){
-            row.can_link=false;row.reason=Some(if !complete{"Inventory incomplete; exact binding is unavailable."}else if ids.get(&row.id.to_lowercase())!=Some(&1){"Native identifier is ambiguous across scopes or views."}else{"Exact version or executable evidence is unavailable."}.into());
+        let ambiguous_path=row.path.as_deref().is_some_and(|path|paths.get(&path_key(path))!=Some(&1));
+        if !complete||ids.get(&row.id.to_lowercase())!=Some(&1)||ambiguous_path||crate::validate_identifier(&row.id).is_err()||row.version.is_none()||row.path.is_none(){
+            row.can_link=false;row.reason=Some(if !complete{"Inventory incomplete; exact binding is unavailable."}else if ids.get(&row.id.to_lowercase())!=Some(&1){"Native identifier is ambiguous across scopes or views."}else if ambiguous_path{"Native executable or bundle is shared by multiple registered identities."}else{"Exact version or executable evidence is unavailable."}.into());
         }
     }
 }
@@ -56,8 +62,8 @@ fn unique_named_row<'a>(rows:&'a [InstalledRow],name:&str)->Option<&'a Installed
 }
 #[cfg(any(windows,target_os="macos"))]
 pub(crate) fn suggest_by_name(name:&str)->Result<Option<String>,String>{
-    let flag=AtomicBool::new(false);
-    let ctx=Context{cancel:&flag,deadline:Instant::now()+Duration::from_secs(30)};
+    let lease=Lease::acquire("name-identification".into())?;
+    let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
     let (mut rows,complete)=scan(&ctx)?;
     if !complete{return Err("Native inventory incomplete; select the exact installation instead.".into());}
     mark_ambiguity(&mut rows,complete);
@@ -66,6 +72,7 @@ pub(crate) fn suggest_by_name(name:&str)->Result<Option<String>,String>{
     let observed=crate::direct_windows::version(&row.id,Some(&row.scope))?;
     #[cfg(target_os="macos")]
     let observed=crate::direct_macos::version(&row.id)?;
+    ctx.check()?;
     if observed.as_ref()!=row.version.as_ref(){return Err("Native installation changed during identification.".into());}
     Ok(Some(row.id.clone()))
 }
@@ -333,6 +340,13 @@ pub fn cancel_installed_inventory(request_id:String)->Result<bool,String>{
  let mut rows=vec![direct.clone(),InstalledRow{source:"msix".into(),can_link:false,reason:Some("association only".into()),..direct}];
  mark_ambiguity(&mut rows,true);
  assert!(rows[0].can_link);assert!(!rows[1].can_link);assert_eq!(rows[1].reason.as_deref(),Some("association only"));
+}
+#[test]fn distinct_native_ids_sharing_one_executable_are_not_linkable(){
+ let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None,evidence:None};
+ let mut rows=vec![row.clone(),InstalledRow{id:"Other.App".into(),..row.clone()}];
+ mark_ambiguity(&mut rows,true);assert!(rows.iter().all(|r|!r.can_link));
+ let mut rows=vec![row.clone(),InstalledRow{id:"Other.App".into(),path:Some("other".into()),..row}];
+ mark_ambiguity(&mut rows,true);assert!(rows.iter().all(|r|r.can_link));
 }
 #[test]fn ambiguous_and_partial_rows_are_not_linkable(){let row=InstalledRow{id:"Example.App".into(),name:"Example".into(),scope:"user".into(),source:"view".into(),version:Some("1".into()),path:Some("path".into()),can_link:true,reason:None,estimated_bytes:None,install_location:None,evidence:None};let mut duplicate=vec![row.clone(),InstalledRow{scope:"system".into(),..row.clone()}];mark_ambiguity(&mut duplicate,true);assert!(duplicate.iter().all(|r|!r.can_link));let mut single=vec![row];mark_ambiguity(&mut single,false);assert!(!single[0].can_link);}
 }

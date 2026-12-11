@@ -81,15 +81,16 @@ export function sameObservationReview(review:LocalEntry,current:LocalEntry|undef
   return Boolean(current&&current.id===review.id&&current.adapter===review.adapter&&current.nativeId===review.nativeId&&current.scope===review.scope&&current.name===review.name&&current.path===review.path&&current.build===review.build&&current.evidence===review.evidence&&current.observedAt===review.observedAt&&current.originOverride===review.originOverride&&current.authorityOverride===review.authorityOverride);
 }
 export function reviewedInventoryIds(current:LocalInventory,reviewed:readonly LocalEntry[]):string[]{
+  current=parseLocalInventory(current);
   const ids=reviewed.map(row=>row.id);
   if(!ids.length||ids.length>100||new Set(ids).size!==ids.length||
     reviewed.some(row=>!sameObservationReview(row,current.entries.find(entry=>entry.id===row.id))))throw Error("Inventory selection changed; review it again.");
   return ids;
 }
 export function classifyEntries(current:LocalInventory,ids:readonly string[],origin:Origin|"keep"|undefined,authority:Authority|"keep"|undefined):LocalInventory{
-  if((origin!==undefined&&origin!=="keep"&&!validOrigin(origin))||(authority!==undefined&&authority!=="keep"&&!validAuthority(authority))||ids.length>100)throw Error("Invalid classification");
-  const selected=new Set(ids);
-  if([...selected].some(id=>!current.entries.some(row=>row.id===id)))throw Error("Inventory selection changed");
+  if((origin!==undefined&&origin!=="keep"&&!validOrigin(origin))||(authority!==undefined&&authority!=="keep"&&!validAuthority(authority)))throw Error("Invalid classification");
+  current=parseLocalInventory(current);
+  const selected=selectedInventoryIds(current,ids);
   return bounded(current.entries.map(row=>{
     if(!selected.has(row.id))return row;
     const {originOverride:_o,authorityOverride:_a,...base}=row;
@@ -97,8 +98,14 @@ export function classifyEntries(current:LocalInventory,ids:readonly string[],ori
     return {...base,...(nextOrigin!==undefined?{originOverride:nextOrigin}:{}),...(nextAuthority!==undefined?{authorityOverride:nextAuthority}:{})};
   }));
 }
-export function forgetEntries(current:LocalInventory,ids:readonly string[]):LocalInventory{
+function selectedInventoryIds(current:LocalInventory,ids:readonly string[]):Set<string>{
   const selected=new Set(ids);
-  if(ids.length>100||[...selected].some(id=>!current.entries.some(row=>row.id===id)))throw Error("Inventory selection changed");
+  const known=new Set(current.entries.map(row=>row.id));
+  if(!ids.length||ids.length>100||selected.size!==ids.length||[...selected].some(id=>!known.has(id)))throw Error("Inventory selection changed");
+  return selected;
+}
+export function forgetEntries(current:LocalInventory,ids:readonly string[]):LocalInventory{
+  current=parseLocalInventory(current);
+  const selected=selectedInventoryIds(current,ids);
   return bounded(current.entries.filter(row=>!selected.has(row.id)));
 }
