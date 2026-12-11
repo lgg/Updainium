@@ -19,3 +19,13 @@ test("reject malformed requests, changed IDs and unbounded skip lists",()=>{
   assert.throws(()=>applyExactVersionPolicy({id:"other"},request("pin","v1")));
   assert.throws(()=>applyExactVersionPolicy({id:"app",skippedVersions:Array.from({length:1000},(_,i)=>"v"+i)},request("skip","new")));
 });
+
+
+test("malformed native policy fails closed before floating installs or updates",async()=>{
+  const {nativeVersionBlocked,nativeInstallAllowed}=await import("../src/lib/packageIdentity.ts");
+  for(const policy of [{pinnedVersion:""},{skippedVersion:false},{skippedVersions:"v1"},{skippedVersions:["v1","v1"]},{skippedVersions:[null]}]){
+    assert.equal(nativeVersionBlocked(policy,"v2"),true);
+    assert.equal(nativeInstallAllowed(policy),false);
+  }
+  assert.equal(nativeVersionBlocked({skippedVersion:"v1"},"1"),false);
+});

@@ -62,3 +62,27 @@ test("opaque installed tags compare through the same extraction rule or a matchi
   assert.equal(hasTrackedVersionUpdate({...source,versionExtractionSource:"asset"},"build-1.0.0"),false);
   assert.equal(hasTrackedVersionUpdate({...source,versionExtractionSource:"asset",installedNormalization:{tag:"build-1.0.0",version:"1.0.0",pattern:source.versionExtractionPattern,source:"asset"}},"build-1.0.0"),true);
 });
+
+
+test("editing exact skips does not narrow a legacy display-version skip",()=>{
+  const legacy={...fixture,skippedVersion:"2.0.0"};
+  const changed=skipVersion(legacy,"v3.0.0+build.1");
+  assert.equal(changed.skippedVersion,"2.0.0");
+  assert.equal(isVersionSkipped(changed,"v2.0.0+build.2"),true);
+  const removed=unskipVersion(changed,"v3.0.0+build.1");
+  assert.equal(removed.skippedVersion,"2.0.0");
+  assert.equal(isVersionSkipped(removed,"v2.0.0"),true);
+  assert.equal(isVersionSkipped(unskipVersion(removed,"2.0.0"),"v2.0.0"),false);
+  assert.equal(isReleaseBlocked({...fixture,skippedVersions:"v3"}),true);
+  assert.equal(isReleaseBlocked({...fixture,pinnedVersion:""}),true);
+});
+test("alternate release candidates cannot reuse another release's metadata",async()=>{
+  const {isUpdateEligible,shouldConsiderRelease}=await import("../src/lib/updateChannels.ts");
+  const source={...fixture,version:"build-2.0.0",releaseTag:"build-2.0.0",normalizedVersion:"2.0.0",versionExtractionPattern:"(\\d+\\.\\d+\\.\\d+)",versionExtractionSource:"tag"};
+  const installed={app:"1.0.0"};
+  assert.equal(isUpdateEligible(source,"build-3.0.0",installed),true);
+  assert.equal(isUpdateEligible(source,"build-0.9.0",installed),false);
+  assert.equal(isUpdateEligible({...source,versionExtractionSource:"asset"},"build-3.0.0",installed),false);
+  assert.equal(isUpdateEligible({...fixture,releasePrerelease:true},"v3.0.0",installed),true);
+  assert.equal(shouldConsiderRelease({...fixture,pinnedVersion:"v1.0.0"},"v2.0.0"),false);
+});

@@ -1,7 +1,7 @@
 import type { TrackedSource } from "./catalog.ts";
-import { hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion, isVersionSkipped, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, maxSkippedVersions } from "./versionComparison.ts";
+import { hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion, isVersionSkipped, releaseIdentity, isReleaseBlocked, validVersionIdentity, validSkippedVersions, maxSkippedVersions } from "./versionComparison.ts";
 
-import { normalizeUpdateChannel, releaseMatchesPreferences, type UpdateChannel } from "./releasePolicy.ts";
+import { normalizeUpdateChannel, releaseMatchesPreferences, normalizedReleaseVersion, type UpdateChannel } from "./releasePolicy.ts";
 export type { UpdateChannel } from "./releasePolicy.ts";
 
 export function normalizeChannel(value: unknown): UpdateChannel {
@@ -52,9 +52,10 @@ export function shouldConsiderRelease(
 ): boolean {
   if (!source || !releaseVersion) return false;
   if (isIgnored(source, now)) return false;
-  try { if (!releaseMatchesPreferences(source,releaseVersion)) return false; } catch { return false; }
-  if (isSkippedVersion(source, releaseVersion)) return false;
-  return true;
+  const current=releaseVersion===source.version;
+  const tag=current?releaseIdentity(source):releaseVersion;
+  try { if (!releaseMatchesPreferences(source,tag,current?source.releasePrerelease:undefined)) return false; } catch { return false; }
+  return !isReleaseBlocked({...source,version:tag,releaseTag:tag});
 }
 
 export function isSkippedVersion(
@@ -66,14 +67,19 @@ export function isSkippedVersion(
 
 export function skipVersion(source: TrackedSource, version: string): TrackedSource {
   if (!validVersionIdentity(version)) throw new Error("Invalid release identity.");
-  const versions = [...new Set([...skippedReleaseIdentities(source), version])];
+  if(source.skippedVersions!==undefined&&!validSkippedVersions(source.skippedVersions))throw Error("Invalid skipped-release policy.");
+  const versions = [...new Set([...(source.skippedVersions??[]), version])];
   if (versions.length > maxSkippedVersions) throw new Error("Skipped-release limit reached; restore a release first.");
-  return { ...source, skippedVersion: undefined, skippedVersions: versions };
+  // A legacy display-version skip is broader than an exact release tag.
+  // An unrelated edit must preserve its original semantics.
+  return { ...source, skippedVersions: versions };
 }
 
 export function unskipVersion(source: TrackedSource, version?: string): TrackedSource {
-  const versions = version === undefined ? [] : skippedReleaseIdentities(source).filter((item) => item !== version);
-  return { ...source, skippedVersion: undefined, skippedVersions: versions.length ? versions : undefined };
+  if(version===undefined)return {...source,skippedVersion:undefined,skippedVersions:undefined};
+  if(!validVersionIdentity(version)||source.skippedVersions!==undefined&&!validSkippedVersions(source.skippedVersions))throw Error("Invalid skipped-release policy.");
+  const versions=(source.skippedVersions??[]).filter(item=>item!==version);
+  return {...source,skippedVersion:source.skippedVersion===version?undefined:source.skippedVersion,skippedVersions:versions.length?versions:undefined};
 }
 
 export const reconsiderSkippedVersion = unskipVersion;
@@ -128,12 +134,17 @@ export function isUpdateEligible(
   now: Date = new Date(),
 ): boolean {
   if (isIgnored(source, now)) return false;
-  if (isSkippedVersion(source, latestVersion)) return false;
-  try { if (!releaseMatchesPreferences(source,latestVersion,latestVersion === source.version ? source.releasePrerelease : undefined)) return false; } catch { return false; }
+  if(!shouldConsiderRelease(source,latestVersion,now))return false;
   const detected = installedVersions?.[source.id];
   const installed = source.portableDirectory ? detected : resolveInstalledVersion(source, detected);
   if (!installed) return false;
-  return hasTrackedVersionUpdate({ ...source, version: latestVersion, releaseTag: latestVersion === source.version ? source.releaseTag : undefined }, installed);
+  if(latestVersion===source.version)return hasTrackedVersionUpdate(source,installed);
+  // A tag-only candidate has no verified asset or prerelease metadata.
+  // Never reuse normalization or metadata from a different release.
+  try{
+    const normalizedVersion=source.versionExtractionSource==="asset"?undefined:normalizedReleaseVersion(source,latestVersion,"");
+    return hasTrackedVersionUpdate({...source,version:latestVersion,releaseTag:latestVersion,releasePrerelease:undefined,normalizedVersion},installed);
+  }catch{return false;}
 }
 
 export const isEligibleForUpdates = isUpdateEligible;

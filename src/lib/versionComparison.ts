@@ -208,6 +208,8 @@ export function skippedReleaseIdentities(source: Pick<VersionPolicy, "skippedVer
 
 export function isVersionSkipped(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">, identity: string): boolean {
   if (!identity) return false;
+  if(source.skippedVersions!==undefined&&!validSkippedVersions(source.skippedVersions))return true;
+  if(source.skippedVersion!==undefined&&source.skippedVersion!==""&&!validVersionIdentity(source.skippedVersion))return true;
   if (source.skippedVersions?.includes(identity)) return true;
   // Old catalogs stored a single display version rather than an exact provider tag.
   return Boolean(source.skippedVersion && versionsEqual(source.skippedVersion, identity));
@@ -215,7 +217,9 @@ export function isVersionSkipped(source: Pick<VersionPolicy, "skippedVersions" |
 
 export function isReleaseBlocked(source: VersionPolicy): boolean {
   const identity = releaseIdentity(source);
-  return Boolean(source.pinnedVersion && source.pinnedVersion !== identity) || isVersionSkipped(source, identity);
+  return !validVersionIdentity(identity)||
+    (source.pinnedVersion!==undefined&&(!validVersionIdentity(source.pinnedVersion)||source.pinnedVersion!==identity))||
+    isVersionSkipped(source, identity);
 }
 
 export type InstalledNormalization = { tag: string; version: string; pattern: string; source: "tag" | "asset" };

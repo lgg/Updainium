@@ -1,5 +1,5 @@
 import contract from "./nativeManagerContract.json" with {type:"json"};
-import {nativeVersionValid,nativeOperationVersionValid} from "./nativeVersionEvidence.ts";
+import {nativeVersionValid,nativeOperationVersionValid,nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 import {rpmRepositoryValid} from "./nativeRepositoryEvidence.ts";
 export {rpmRepositoryValid,rpmRepositoryObservation} from "./nativeRepositoryEvidence.ts";
 export {nativeVersionValid} from "./nativeVersionEvidence.ts";
@@ -118,8 +118,14 @@ export function nativeMutationReady(kind:NativeActionKind,installedComplete:bool
   return installedComplete&&(kind!=="update"||updatesComplete);
 }
 export type NativeVersionPolicy={pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[]};
+function validNativePolicy(source:NativeVersionPolicy):boolean{
+  const valid=(value:unknown):value is string=>typeof value==="string"&&value.trim().length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
+  return (source.pinnedVersion===undefined||valid(source.pinnedVersion))&&
+    (source.skippedVersion===undefined||source.skippedVersion===""||valid(source.skippedVersion))&&
+    (source.skippedVersions===undefined||Array.isArray(source.skippedVersions)&&source.skippedVersions.length<=1000&&source.skippedVersions.every(valid)&&new Set(source.skippedVersions).size===source.skippedVersions.length);
+}
 export function nativeVersionBlocked(source:NativeVersionPolicy,version:string):boolean{
-  return Boolean(source.pinnedVersion&&source.pinnedVersion!==version)||source.skippedVersion===version||(source.skippedVersions??[]).includes(version);
+  return !validNativePolicy(source)||!nativeDisplayVersion(version)||Boolean(source.pinnedVersion&&source.pinnedVersion!==version)||source.skippedVersion===version||(source.skippedVersions??[]).includes(version);
 }
 export type NativeVersionState="unknown"|"not-installed"|"installed"|"up-to-date"|"update-available"|"blocked";
 export function nativeVersionState(source:NativeVersionPolicy&{version:string;releaseCheckSucceeded?:boolean},installed:string|null|undefined):NativeVersionState{
@@ -138,6 +144,7 @@ export function nativeUpdateAllowed(identity:PackageIdentity,source:NativeVersio
 }
 export function nativeInitialVersionRequired(identity:PackageIdentity):boolean{return ["apt","chocolatey","dnf"].includes(identity.manager);}
 export function nativeInstallAllowed(source:{nativeOptions?:NativeOptions;pinnedVersion?:string;skippedVersion?:string;skippedVersions?:string[];packageIdentity?:PackageIdentity}):boolean{
+  if(!validNativePolicy(source))return false;
   const requested=source.nativeOptions?.installVersion;
   if(source.packageIdentity&&nativeInitialVersionRequired(source.packageIdentity)&&!nativeVersionValid(requested))return false;
   const skipped=[...(source.skippedVersions??[]),...(source.skippedVersion?[source.skippedVersion]:[])];
