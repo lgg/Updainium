@@ -1,4 +1,6 @@
 import { t } from "./i18n.ts";
+import { MAX_RECORD_BYTES, parseRecords, resolveRoute, type ModelRecord } from "./translationMetadata.ts";
+export { parseRecords, resolveRoute } from "./translationMetadata.ts";
 
 const PROD_ENDPOINT = "https://firefox.settings.services.mozilla.com";
 const COLLECTION = "translations-models-v2";
@@ -9,7 +11,6 @@ const DB_NAME = "updainium-translation-models";
 const DB_VERSION = 2;
 const STORE_NAME = "files";
 
-const MAX_RECORD_BYTES=4*1024*1024;
 const MAX_MODEL_BYTES=256*1024*1024;
 const CACHE_TIMEOUT=5000;
 function openDB():Promise<IDBDatabase>{
@@ -70,45 +71,6 @@ export async function fetchRecords():Promise<string>{
     }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
   }finally{clearTimeout(timer);}
 }
-type ModelRecord={name:string;fileType:string;sourceLanguage:string;targetLanguage:string;version:string;architecture:string|null;decompressedHash:string|null;compressedHash:string|null;location:string};
-function sha256(value:unknown):string|null{return typeof value==="string"&&/^[a-f0-9]{64}$/i.test(value)?value.toLowerCase():null;}
-export function parseRecords(body:string):ModelRecord[]{
-  if(body.length>MAX_RECORD_BYTES)throw Error("Translation metadata exceeds size budget.");
-  const data=JSON.parse(body);
-  const records=data?.data??data;
-  if(!Array.isArray(records)||records.length>10000)throw Error("Invalid translation model inventory.");
-  const result:ModelRecord[]=[];
-  for(const r of records){
-    if(!r||typeof r!=="object")continue;
-    const location=r.attachment?.location??r.location;
-    const plain=sha256(r.decompressedHash),compressed=sha256(r.attachment?.hash);
-    if(typeof r.name!=="string"||!r.name||r.name.length>512||typeof r.fileType!=="string"||
-       !["model","vocab","srcvocab","trgvocab","lex"].includes(r.fileType)||
-       typeof r.sourceLanguage!=="string"||typeof r.targetLanguage!=="string"||
-       !/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(r.sourceLanguage)||! /^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(r.targetLanguage)||
-       typeof r.version!=="string"||!/^\d+(?:\.\d+){1,5}$/.test(r.version)||
-       typeof location!=="string"||location.length>2048||! /^[A-Za-z0-9_.\/-]+$/.test(location)||location.split("/").some(part=>!part||part==="."||part==="..")||(!plain&&!compressed))continue;
-    if(Number(r.version.split(".")[0])!==SUPPORTED_MAJOR)continue;
-    result.push({name:r.name,fileType:r.fileType,sourceLanguage:r.sourceLanguage,targetLanguage:r.targetLanguage,version:r.version,
-      architecture:typeof r.architecture==="string"?r.architecture:null,decompressedHash:plain,compressedHash:compressed,location});
-  }
-  return result;
-}
-
-export function resolveRoute(body: string, src: string, trg: string): { kind: string; src?: string; trg?: string; pivot?: string } {
-  const records = parseRecords(body);
-  const hasDirect = records.some(r => r.fileType === "model" && r.sourceLanguage === src && r.targetLanguage === trg);
-  if (hasDirect) {
-    return { kind: "direct", src, trg };
-  }
-  const hasLeg1 = records.some(r => r.fileType === "model" && r.sourceLanguage === src && r.targetLanguage === "en");
-  const hasLeg2 = records.some(r => r.fileType === "model" && r.sourceLanguage === "en" && r.targetLanguage === trg);
-  if (hasLeg1 && hasLeg2 && src !== "en" && trg !== "en") {
-    return { kind: "pivot", src, trg, pivot: "en" };
-  }
-  throw new Error(`No route found for ${src} -> ${trg}`);
-}
-
 function cdnUrl(location: string): string {
   return `${CDN_ROOT}/${location}`;
 }
@@ -217,6 +179,14 @@ const pendingRequests=new Map<number,Pending>();
 let loadedKey:string|null=null;
 let loadedPivot:string|undefined;
 let loadQueue:Promise<unknown>=Promise.resolve();
+let queued=0;
+function enqueue<T>(operation:()=>Promise<T>):Promise<T>{
+  if(queued>=8)return Promise.reject(Error("Translation request queue is full."));
+  queued++;
+  const action=loadQueue.then(operation).finally(()=>{queued--;});
+  loadQueue=action.catch(()=>{});
+  return action;
+}
 function resetWorker(expected:Worker,error:Error){
   if(worker!==expected)return;
   worker=null;loadedKey=null;loadedPivot=undefined;generation++;
@@ -240,7 +210,7 @@ function getWorker():Worker{
   current.onmessageerror=()=>resetWorker(current,Error("Translation worker response could not be decoded."));
   return current;
 }
-function callWorker(message:Record<string,unknown>,timeout=120000):Promise<any>{
+function callWorker(message:Record<string,unknown>,timeout=120000,transfer:Transferable[]=[]):Promise<any>{
   if(pendingRequests.size>=8)return Promise.reject(Error("Translation worker queue is full."));
   return new Promise((resolve,reject)=>{
     let current:Worker;
@@ -248,7 +218,7 @@ function callWorker(message:Record<string,unknown>,timeout=120000):Promise<any>{
     const id=nextRequestId++;
     const timer=setTimeout(()=>resetWorker(current,Error("Translation worker timed out.")),timeout);
     pendingRequests.set(id,{resolve,reject,timer});
-    try{current.postMessage({...message,id});}
+    try{current.postMessage({...message,id},transfer);}
     catch(error){resetWorker(current,Error(String(error)));}
   });
 }
@@ -261,9 +231,7 @@ export class TranslationEngine {
   async load(src:string,trg:string,onProgress?:(name:string,done:number,total?:number)=>void):Promise<void>{
     // Serialize model loads and inference together. Only one language-pair
     // pipeline resides in the worker; a different pair replaces it.
-    const action=loadQueue.then(()=>this.loadInner(src,trg,onProgress));
-    loadQueue=action.catch(()=>{});
-    await action;
+    await enqueue(()=>this.loadInner(src,trg,onProgress));
   }
   private async loadInner(src:string,trg:string,onProgress?:(name:string,done:number,total?:number)=>void):Promise<void>{
     const key=`${src}-${trg}`;
@@ -276,7 +244,11 @@ export class TranslationEngine {
     // Replace the old worker to reclaim its WASM linear memory, which cannot
     // shrink even when Translator.free() releases individual allocations.
     if(worker)resetWorker(worker,Error("Translation model replaced."));
-    await callWorker({type:"load",key,legs:models},180000);
+    const buffers=new Set<ArrayBuffer>();
+    for(const leg of models)for(const bytes of [leg.model,leg.srcVocab,leg.trgVocab,leg.lex]){
+      if(bytes?.buffer instanceof ArrayBuffer)buffers.add(bytes.buffer);
+    }
+    await callWorker({type:"load",key,legs:models},180000,[...buffers]);
     loadedKey=key;this.key=key;this.source=src;this.target=trg;
     loadedPivot=route.kind==="pivot"?route.pivot:undefined;
     this.pivot=loadedPivot;
@@ -285,15 +257,13 @@ export class TranslationEngine {
     if(!this.source||!this.target)throw Error(t("translation.notLoaded"));
     if(text.length>200000)throw Error("Release notes exceed translation size budget.");
     const src=this.source,trg=this.target;
-    const action=loadQueue.then(async()=>{
-      if(!this.isLoaded())await this.loadInner(src,trg);
+    return enqueue(async()=>{
+      if(!this.isLoaded()||this.source!==src||this.target!==trg)await this.loadInner(src,trg);
       const currentGeneration=generation;
       const {text:translated}=await callWorker({type:"translate",key:this.key,text});
       if(generation!==currentGeneration||typeof translated!=="string")throw Error("Translation worker state changed.");
       return translated;
     });
-    loadQueue=action.catch(()=>{});
-    return action;
   }
 
   getPivot(): string | undefined {
