@@ -53,7 +53,11 @@ fn config_records_at(config:&Path,create:bool)->Result<PathBuf,String>{
 }
 // Compare only execution identity, not transient release/status observations.
 fn same_startup_route(a:&Value,b:&Value)->bool{
-    a["trackingOnly"].as_bool().unwrap_or(false)==b["trackingOnly"].as_bool().unwrap_or(false)&&
+    // Missing/null/false are equivalent legacy settings; a malformed value
+    // must revoke consent even if a later recovery restores the original route.
+    let tracking=|row:&Value|match row.get("trackingOnly"){None|Some(Value::Null)=>Some(false),Some(Value::Bool(value))=>Some(*value),_=>None};
+    let (Some(a_tracking),Some(b_tracking))=(tracking(a),tracking(b))else{return false;};
+    a_tracking==b_tracking&&
     ["url","portableDirectory","portableExecutable","appIdentifier","packageIdentity","launchArguments","launchEnvironment","privateProvider","updateAuthority"].iter().all(|key|a[*key]==b[*key])
 }
 fn startup_catalog_rows(root:&Value)->Option<std::collections::BTreeMap<&str,&Value>>{
@@ -623,6 +627,20 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     crate::external_store::write_settings_atomic(&root,&root_value(&source).to_string()).unwrap();
     let saved=get_record(&record_path,"app","startup").unwrap().unwrap();
     assert!(saved.startup_revoked);assert_eq!(saved.digest,record.digest);assert!(check_startup_binding(&saved,&source).is_err());
+}
+#[test]fn malformed_tracking_flags_never_preserve_startup_consent(){
+    let source=serde_json::json!({"url":"https://github.com/a/b","portableDirectory":"/home/me/app"});
+    let mut row=source.clone();
+    row["trackingOnly"]=serde_json::json!(false);
+    assert!(same_startup_route(&source,&row));
+    row["trackingOnly"]=serde_json::Value::Null;
+    assert!(same_startup_route(&source,&row));
+    for malformed in [serde_json::json!("false"),serde_json::json!(0),serde_json::json!([])]{
+        row["trackingOnly"]=malformed;
+        assert!(!same_startup_route(&source,&row));
+        assert!(!same_startup_route(&row,&source));
+        assert!(!same_startup_route(&row,&row));
+    }
 }
 #[test]fn startup_binding_never_accepts_tracking_native_or_custom_commands(){
     let valid=serde_json::json!({"portableDirectory":"/home/me/app"});assert_eq!(startup_binding(&valid).unwrap(),"/home/me/app");

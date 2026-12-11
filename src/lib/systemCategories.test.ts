@@ -28,3 +28,8 @@ test("unset, invalid and explicitly unknown update authority share the review fi
   assert.equal(validSystemCategory("authority:unknown"),true);
   assert.equal(configuredGroups({updateAuthority:"vendor"}).includes("authority:unknown"),false);
 });
+
+test("malformed route evidence is unclassified rather than presented as managed",()=>{
+  const rows:unknown[]=[{portableDirectory:" "},{portableDirectory:false},{trackingOnly:"true"},{packageIdentity:[]},{packageIdentity:{manager:"winget",source:"winget"},portableDirectory:"/apps"},{trackingOnly:true,packageIdentity:{manager:"winget",source:"winget"}}];
+  for(const row of rows)assert.deepEqual(configuredGroups(row as Parameters<typeof configuredGroups>[0]),["unclassified","origin:unknown","authority:unknown"]);
+});

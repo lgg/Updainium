@@ -10,6 +10,7 @@ export type SystemCategory = {id:string;labelKey:string;manager?:string;count:nu
 import managerContract from "./nativeManagerContract.json" with {type:"json"};
 import {originChoices,authorityChoices,originName,type Origin,type Authority} from "./localInventory.ts";
 import {originGroups,originGroupLabel,originInGroup} from "./inventoryReconciliation.ts";
+import {validConfiguredRoute} from "./lifecycleAuthority.ts";
 const MANAGERS = Object.keys(managerContract.managers);
 const BASE = [
   ["unclassified","systemCategories.unclassified"],
@@ -21,6 +22,7 @@ const BASE = [
 
 function routeGroups(source:ConfiguredRoute):string[]{
   // An inconsistent configuration is never treated as proof of a managed route.
+  if(!validConfiguredRoute(source))return ["unclassified"];
   const routes=Number(Boolean(source.packageIdentity))+Number(Boolean(source.portableDirectory))+Number(source.trackingOnly===true);
   if(routes!==1)return ["unclassified"];
   if(source.trackingOnly)return ["tracking-only"];
