@@ -9,74 +9,88 @@ const DB_NAME = "updainium-translation-models";
 const DB_VERSION = 2;
 const STORE_NAME = "files";
 
-function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
-      }
+const MAX_RECORD_BYTES=4*1024*1024;
+const MAX_MODEL_BYTES=256*1024*1024;
+const CACHE_TIMEOUT=5000;
+function openDB():Promise<IDBDatabase>{
+  return new Promise((resolve,reject)=>{
+    const request=indexedDB.open(DB_NAME,DB_VERSION);
+    let settled=false;
+    const finish=(error?:unknown)=>{
+      if(settled)return;
+      settled=true;clearTimeout(timer);
+      if(error)reject(error);else resolve(request.result);
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    const timer=setTimeout(()=>finish(new Error("Translation cache open timed out.")),CACHE_TIMEOUT);
+    request.onupgradeneeded=()=>{
+      if(settled){request.transaction?.abort();return;}
+      if(!request.result.objectStoreNames.contains(STORE_NAME))request.result.createObjectStore(STORE_NAME);
+    };
+    request.onsuccess=()=>{if(settled)request.result.close();else finish();};
+    request.onerror=()=>finish(request.error??new Error("Translation cache unavailable."));
+    request.onblocked=()=>finish(new Error("Translation cache is blocked by another window."));
   });
 }
-
-async function getCachedFile(key: string): Promise<Uint8Array | null> {
-  try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.get(key);
-      req.onsuccess = () => resolve(req.result ?? null);
-      req.onerror = () => reject(req.error);
+async function cacheTransaction<T>(mode:IDBTransactionMode,run:(store:IDBObjectStore)=>IDBRequest<T>):Promise<T>{
+  const db=await openDB();
+  try{
+    return await new Promise<T>((resolve,reject)=>{
+      const tx=db.transaction(STORE_NAME,mode);
+      let value:T;
+      let settled=false;
+      const finish=(error?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
+      const timer=setTimeout(()=>{finish(new Error("Translation cache transaction timed out."));try{tx.abort();}catch{}},CACHE_TIMEOUT);
+      tx.oncomplete=()=>finish();
+      tx.onerror=()=>finish(tx.error??new Error("Translation cache transaction failed."));
+      tx.onabort=()=>finish(tx.error??new Error("Translation cache transaction aborted."));
+      try{const req=run(tx.objectStore(STORE_NAME));req.onsuccess=()=>{value=req.result;};req.onerror=()=>finish(req.error??new Error("Translation cache request failed."));}
+      catch(error){finish(error);try{tx.abort();}catch{}}
     });
-  } catch {
-    return null;
-  }
+  }finally{db.close();}
 }
-
-async function setCachedFile(key: string, data: Uint8Array): Promise<void> {
-  try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.put(data, key);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch {}
+async function getCachedFile(key:string):Promise<Uint8Array|null>{
+  try{const bytes:unknown=await cacheTransaction("readonly",store=>store.get(key));return bytes instanceof Uint8Array&&bytes.byteLength<=MAX_MODEL_BYTES?bytes:null;}
+  catch{return null;}
 }
-
-export async function fetchRecords(): Promise<string> {
-  const url = `${PROD_ENDPOINT}/v1/buckets/main/collections/${COLLECTION}/records`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to fetch records: ${res.status}`);
-  return await res.text();
+async function setCachedFile(key:string,data:Uint8Array):Promise<void>{
+  try{await cacheTransaction("readwrite",store=>store.put(data,key));}catch{/* Cache failure must not block translation. */}
 }
-
-export function parseRecords(body: string): any[] {
-  const data = JSON.parse(body);
-  const records = data.data || data;
-  const result: any[] = [];
-  for (const r of records) {
-    const location = r.attachment?.location ?? r.location;
-    if (!r.name || !r.fileType || !r.sourceLanguage || !r.targetLanguage || !r.version || !location) continue;
-    const versionKey = r.version.split(".").map((p: string) => parseInt(p, 10) || 0);
-    if (versionKey[0] !== SUPPORTED_MAJOR) continue;
-    result.push({
-      name: r.name,
-      fileType: r.fileType,
-      sourceLanguage: r.sourceLanguage,
-      targetLanguage: r.targetLanguage,
-      version: r.version,
-      architecture: r.architecture ?? null,
-      decompressedHash: r.decompressedHash ?? r.attachment?.hash ?? null,
-      location: location,
-    });
+export async function fetchRecords():Promise<string>{
+  const url=`${PROD_ENDPOINT}/v1/buckets/main/collections/${COLLECTION}/records`;
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),30000);
+  try{
+    const res=await fetch(url,{signal:controller.signal});
+    if(!res.ok||!res.body)throw Error(`Failed to fetch records: ${res.status}`);
+    const reader=res.body.getReader(),decoder=new TextDecoder();
+    let result="",bytes=0;
+    try{
+      while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>MAX_RECORD_BYTES)throw Error("Translation metadata exceeds size budget.");result+=decoder.decode(value,{stream:true});}
+      return result+decoder.decode();
+    }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
+  }finally{clearTimeout(timer);}
+}
+type ModelRecord={name:string;fileType:string;sourceLanguage:string;targetLanguage:string;version:string;architecture:string|null;decompressedHash:string|null;compressedHash:string|null;location:string};
+function sha256(value:unknown):string|null{return typeof value==="string"&&/^[a-f0-9]{64}$/i.test(value)?value.toLowerCase():null;}
+export function parseRecords(body:string):ModelRecord[]{
+  if(body.length>MAX_RECORD_BYTES)throw Error("Translation metadata exceeds size budget.");
+  const data=JSON.parse(body);
+  const records=data?.data??data;
+  if(!Array.isArray(records)||records.length>10000)throw Error("Invalid translation model inventory.");
+  const result:ModelRecord[]=[];
+  for(const r of records){
+    if(!r||typeof r!=="object")continue;
+    const location=r.attachment?.location??r.location;
+    const plain=sha256(r.decompressedHash),compressed=sha256(r.attachment?.hash);
+    if(typeof r.name!=="string"||!r.name||r.name.length>512||typeof r.fileType!=="string"||
+       !["model","vocab","srcvocab","trgvocab","lex"].includes(r.fileType)||
+       typeof r.sourceLanguage!=="string"||typeof r.targetLanguage!=="string"||
+       !/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(r.sourceLanguage)||! /^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(r.targetLanguage)||
+       typeof r.version!=="string"||!/^\d+(?:\.\d+){1,5}$/.test(r.version)||
+       typeof location!=="string"||location.length>2048||! /^[A-Za-z0-9_.\/-]+$/.test(location)||location.split("/").some(part=>!part||part==="."||part==="..")||(!plain&&!compressed))continue;
+    if(Number(r.version.split(".")[0])!==SUPPORTED_MAJOR)continue;
+    result.push({name:r.name,fileType:r.fileType,sourceLanguage:r.sourceLanguage,targetLanguage:r.targetLanguage,version:r.version,
+      architecture:typeof r.architecture==="string"?r.architecture:null,decompressedHash:plain,compressedHash:compressed,location});
   }
   return result;
 }
@@ -118,8 +132,8 @@ function versionSupported(version: string): boolean {
   return versionKey(version)[0] === SUPPORTED_MAJOR;
 }
 
-function pick(records: any[], fileType: string, src: string, trg: string): any | undefined {
-  let best: any;
+function pick(records: ModelRecord[], fileType: string, src: string, trg: string): ModelRecord | undefined {
+  let best: ModelRecord | undefined;
   let bestKey: number[] | undefined;
   for (const r of records) {
     if (r.fileType !== fileType || r.sourceLanguage !== src || r.targetLanguage !== trg || !versionSupported(r.version)) continue;
@@ -132,19 +146,13 @@ function pick(records: any[], fileType: string, src: string, trg: string): any |
   return best;
 }
 
-async function downloadAndDecompressModel(
-  url: string,
-  expectedHash: string | null,
-): Promise<Uint8Array> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  const bytes = await invoke<ArrayBuffer>("download_and_decompress_model", { url, expected_hash: expectedHash });
-  return new Uint8Array(bytes);
-}
-
-async function downloadFile(url: string): Promise<Uint8Array> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  const bytes = await invoke<ArrayBuffer>("download_and_decompress_model", { url, expected_hash: null });
-  return new Uint8Array(bytes);
+async function downloadAndDecompressModel(url:string,expectedHash:string|null,expectedCompressedHash:string|null):Promise<Uint8Array>{
+  const {invoke}=await import("@tauri-apps/api/core");
+  // Tauri command argument names are camelCase.
+  const bytes=await invoke<ArrayBuffer>("download_and_decompress_model",{url,expectedHash,expectedCompressedHash});
+  const result=new Uint8Array(bytes);
+  if(!result.length||result.byteLength>MAX_MODEL_BYTES)throw Error("Invalid translation model size.");
+  return result;
 }
 
 async function sha256Hex(data: Uint8Array): Promise<string> {
@@ -152,30 +160,24 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function ensureFile(record: any, onProgress?: (done: number, total?: number) => void): Promise<Uint8Array> {
-  const cacheKey = `${record.sourceLanguage}-${record.targetLanguage}/${record.name}`;
-  const cached = await getCachedFile(cacheKey);
-  if (cached) {
-    if (record.decompressedHash) {
-      const got = await sha256Hex(cached);
-      if (got === record.decompressedHash) return cached;
-    } else {
-      return cached;
-    }
+async function ensureFile(record:ModelRecord,onProgress?:(done:number,total?:number)=>void):Promise<Uint8Array>{
+  const cacheKey=`${record.sourceLanguage}-${record.targetLanguage}/${record.version}/${record.name}/${record.decompressedHash??record.compressedHash}`;
+  if(record.decompressedHash){
+    const cached=await getCachedFile(cacheKey);
+    if(cached&&await sha256Hex(cached)===record.decompressedHash)return cached;
   }
-
-  const url = cdnUrl(record.location);
-  const expected = record.decompressedHash ?? null;
-  console.log(`Downloading+decompressing ${record.name}: expected hash ${expected}`);
-  const bytes = await downloadAndDecompressModel(url, expected);
-  console.log(`Downloaded+decompressed ${record.name}: ${bytes.length} bytes`);
-
-  await setCachedFile(cacheKey, bytes);
+  onProgress?.(0);
+  const bytes=await downloadAndDecompressModel(cdnUrl(record.location),record.decompressedHash,record.compressedHash);
+  if(record.decompressedHash){
+    if(await sha256Hex(bytes)!==record.decompressedHash)throw Error("Translation model checksum mismatch.");
+    await setCachedFile(cacheKey,bytes);
+  }
+  onProgress?.(bytes.byteLength,bytes.byteLength);
   return bytes;
 }
 
 async function ensureModel(
-  records: any[],
+  records: ModelRecord[],
   src: string,
   trg: string,
   onProgress?: (name: string, done: number, total?: number) => void,
@@ -207,64 +209,89 @@ async function ensureModel(
   return { model: modelBytes, srcVocab, trgVocab, lex };
 }
 
-let worker: Worker | null = null;
-let nextRequestId = 1;
-const pendingRequests = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-
-function getWorker(): Worker {
-  if (!worker) {
-    worker = new Worker(new URL("./translationWorker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (event: MessageEvent) => {
-      const { id, ok, error, ...rest } = event.data;
-      const pending = pendingRequests.get(id);
-      if (!pending) return;
-      pendingRequests.delete(id);
-      if (ok) pending.resolve(rest);
-      else pending.reject(new Error(error));
-    };
-    worker.onerror = (event: ErrorEvent) => {
-      const error = new Error(event.message || t("translation.workerCrashed"));
-      for (const pending of pendingRequests.values()) pending.reject(error);
-      pendingRequests.clear();
-      worker?.terminate();
-      worker = null;
-    };
-  }
-  return worker;
+let worker:Worker|null=null;
+let generation=0;
+let nextRequestId=1;
+type Pending={resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
+const pendingRequests=new Map<number,Pending>();
+let loadedKey:string|null=null;
+let loadQueue:Promise<unknown>=Promise.resolve();
+function resetWorker(expected:Worker,error:Error){
+  if(worker!==expected)return;
+  worker=null;loadedKey=null;generation++;
+  expected.terminate();
+  for(const item of pendingRequests.values()){clearTimeout(item.timer);item.reject(error);}
+  pendingRequests.clear();
 }
-
-function callWorker(message: Record<string, unknown>): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const id = nextRequestId++;
-    pendingRequests.set(id, { resolve, reject });
-    getWorker().postMessage({ ...message, id });
+function getWorker():Worker{
+  if(worker)return worker;
+  const current=new Worker(new URL("./translationWorker.ts",import.meta.url),{type:"module"});
+  worker=current;generation++;
+  current.onmessage=(event:MessageEvent)=>{
+    if(worker!==current)return;
+    const {id,ok,error,...rest}=event.data??{};
+    const pending=pendingRequests.get(id);
+    if(!pending)return;
+    pendingRequests.delete(id);clearTimeout(pending.timer);
+    if(ok===true)pending.resolve(rest);else pending.reject(Error(typeof error==="string"?error:"Translation worker returned an invalid response."));
+  };
+  current.onerror=(event:ErrorEvent)=>resetWorker(current,Error(event.message||t("translation.workerCrashed")));
+  current.onmessageerror=()=>resetWorker(current,Error("Translation worker response could not be decoded."));
+  return current;
+}
+function callWorker(message:Record<string,unknown>,timeout=120000):Promise<any>{
+  if(pendingRequests.size>=8)return Promise.reject(Error("Translation worker queue is full."));
+  return new Promise((resolve,reject)=>{
+    let current:Worker;
+    try{current=getWorker();}catch(error){reject(error);return;}
+    const id=nextRequestId++;
+    const timer=setTimeout(()=>resetWorker(current,Error("Translation worker timed out.")),timeout);
+    pendingRequests.set(id,{resolve,reject,timer});
+    try{current.postMessage({...message,id});}
+    catch(error){resetWorker(current,Error(String(error)));}
   });
 }
-
 export class TranslationEngine {
-  private key: string | null = null;
-  private pivot: string | undefined;
-
-  async load(src: string, trg: string, onProgress?: (name: string, done: number, total?: number) => void): Promise<void> {
-    const body = await fetchRecords();
-    const route = resolveRoute(body, src, trg);
-    const records = parseRecords(body);
-    const legs: [string, string][] =
-      route.kind === "pivot" ? [[route.src!, route.pivot!], [route.pivot!, route.trg!]] : [[route.src!, route.trg!]];
-    const models: { model: Uint8Array; srcVocab: Uint8Array; trgVocab: Uint8Array }[] = [];
-    for (const [legSrc, legTrg] of legs) {
-      models.push(await ensureModel(records, legSrc, legTrg, onProgress));
-    }
-    const key = `${src}-${trg}`;
-    await callWorker({ type: "load", key, legs: models });
-    this.key = key;
-    this.pivot = route.kind === "pivot" ? route.pivot : undefined;
+  private key:string|null=null;
+  private source:string|null=null;
+  private target:string|null=null;
+  private pivot:string|undefined;
+  isLoaded():boolean{return !!this.key&&worker!==null&&loadedKey===this.key;}
+  async load(src:string,trg:string,onProgress?:(name:string,done:number,total?:number)=>void):Promise<void>{
+    // Serialize model loads and inference together. Only one language-pair
+    // pipeline resides in the worker; a different pair replaces it.
+    const action=loadQueue.then(()=>this.loadInner(src,trg,onProgress));
+    loadQueue=action.catch(()=>{});
+    await action;
   }
-
-  async translate(text: string): Promise<string> {
-    if (!this.key) throw new Error(t("translation.notLoaded"));
-    const { text: translated } = await callWorker({ type: "translate", key: this.key, text });
-    return translated;
+  private async loadInner(src:string,trg:string,onProgress?:(name:string,done:number,total?:number)=>void):Promise<void>{
+    const key=`${src}-${trg}`;
+    if(worker&&loadedKey===key){this.key=key;this.source=src;this.target=trg;return;}
+    const body=await fetchRecords();
+    const route=resolveRoute(body,src,trg),records=parseRecords(body);
+    const legs:[string,string][]=route.kind==="pivot"?[[route.src!,route.pivot!],[route.pivot!,route.trg!]]:[[route.src!,route.trg!]];
+    const models:Array<{model:Uint8Array;srcVocab:Uint8Array;trgVocab:Uint8Array;lex?:Uint8Array}>=[];
+    for(const [legSrc,legTrg] of legs)models.push(await ensureModel(records,legSrc,legTrg,onProgress));
+    // Replace the old worker to reclaim its WASM linear memory, which cannot
+    // shrink even when Translator.free() releases individual allocations.
+    if(worker)resetWorker(worker,Error("Translation model replaced."));
+    await callWorker({type:"load",key,legs:models},180000);
+    loadedKey=key;this.key=key;this.source=src;this.target=trg;
+    this.pivot=route.kind==="pivot"?route.pivot:undefined;
+  }
+  async translate(text:string):Promise<string>{
+    if(!this.source||!this.target)throw Error(t("translation.notLoaded"));
+    if(text.length>200000)throw Error("Release notes exceed translation size budget.");
+    const src=this.source,trg=this.target;
+    const action=loadQueue.then(async()=>{
+      if(!this.isLoaded())await this.loadInner(src,trg);
+      const currentGeneration=generation;
+      const {text:translated}=await callWorker({type:"translate",key:this.key,text});
+      if(generation!==currentGeneration||typeof translated!=="string")throw Error("Translation worker state changed.");
+      return translated;
+    });
+    loadQueue=action.catch(()=>{});
+    return action;
   }
 
   getPivot(): string | undefined {
