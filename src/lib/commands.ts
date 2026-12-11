@@ -10,6 +10,7 @@ export type Command = {
 const commands = new Map<string, Command>();
 
 export function registerCommand(command: Command): () => void {
+  if(commands.has(command.id))throw Error("Command ID already registered: "+command.id);
   commands.set(command.id, command);
   return () => {
     if (commands.get(command.id) === command) commands.delete(command.id);
@@ -22,7 +23,7 @@ export function unregisterCommand(id: string): void {
 
 export function listCommands(): Command[] {
   return [...commands.values()]
-    .filter((command) => !command.when || command.when())
+    .filter((command) => {try{return !command.when||command.when();}catch(error){console.error("Command availability failed",command.id,error);return false;}})
     .sort((left, right) => left.title.localeCompare(right.title));
 }
 
