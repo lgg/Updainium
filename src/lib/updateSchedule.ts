@@ -1,3 +1,5 @@
+import {validVersionIdentity} from "./versionIdentity.ts";
+import {automaticDigest} from "./automaticConsent.ts";
 import {lifecycleAllowed} from "./lifecycleAuthority.ts";
 import {isIgnored} from "./ignorePolicy.ts";
 import {validSourceId} from "./sourceId.ts";
@@ -25,7 +27,7 @@ export function isUpdateCheckDue(
   now: number,
 ): boolean {
   const selected=normalizeUpdateCheckInterval(interval);
-  if (selected === "disabled"||!Number.isSafeInteger(now)||now<0) return false;
+  if (selected === "disabled"||!Number.isSafeInteger(now)||now<0||now>8640000000000000) return false;
   if (lastCheckedAt === undefined||!Number.isSafeInteger(lastCheckedAt)||lastCheckedAt<=0) return true;
   return lastCheckedAt > now || now - lastCheckedAt >= intervalMs[selected];
 }
@@ -57,14 +59,21 @@ export function scheduledSourceDue(source: TrackedSource, pref: AppUpdatePrefere
   return !isIgnored(source,new Date(now))&&isUpdateCheckDue(pref.interval ?? global,previous,now);
 }
 export function newNotificationOffers(updates: TrackedSource[], previous: Record<string,string>): TrackedSource[] {
-  return updates.filter(source=>!Object.hasOwn(previous,source.id) || previous[source.id] !== (source.releaseTag || source.version));
+  const prior=previous&&typeof previous==="object"&&!Array.isArray(previous)?previous:{};
+  const counts=new Map<string,number>();
+  for(const source of updates)counts.set(source.id,(counts.get(source.id)??0)+1);
+  return updates.filter(source=>{
+    const tag=source.releaseTag===undefined?source.version:source.releaseTag;
+    return validSourceId(source.id)&&counts.get(source.id)===1&&validVersionIdentity(tag)&&
+      (!Object.hasOwn(prior,source.id)||prior[source.id]!==tag);
+  });
 }
 
 export function needsVerifiedPrefetch(source: TrackedSource): boolean {
-  if(source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source)||isIgnored(source))return false;
-  const digest=source.sha256?.toLowerCase();
-  if(!digest || !/^[a-f0-9]{64}$/.test(digest) || !source.assetUrl || source.releaseCheckSucceeded!==true || source.verificationStatus==="failed" || source.hashVerified===false)return false;
-  return !(source.downloadPath && source.hashVerified===true && source.downloadedSha256?.toLowerCase()===digest);
+  if(!validSourceId(source.id)||source.packageIdentity!==undefined||source.trackingOnly!==undefined&&source.trackingOnly!==false||!lifecycleAllowed(source)||isIgnored(source))return false;
+  if(!automaticDigest(source.sha256)||typeof source.assetUrl!=="string"||!source.assetUrl||source.releaseCheckSucceeded!==true||source.verificationStatus==="failed"||source.hashVerified!==undefined&&typeof source.hashVerified!=="boolean"||source.hashVerified===false)return false;
+  const digest=source.sha256.toLowerCase();
+  return !(source.downloadPath&&source.hashVerified===true&&automaticDigest(source.downloadedSha256)&&source.downloadedSha256.toLowerCase()===digest);
 }
 
 

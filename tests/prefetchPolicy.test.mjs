@@ -17,3 +17,9 @@ test("background prefetch never downloads tracking-only or delegated application
   assert.equal(needsVerifiedPrefetch({...source,updateAuthority:"vendor"}),false);
   assert.equal(needsVerifiedPrefetch({...source,packageIdentity:{manager:"winget"}}),false);
 });
+
+test("malformed checksum or source binding cannot start background transfer",()=>{
+ const source={id:"app",assetUrl:"https://example.com/app.zip",sha256:"a".repeat(64),releaseCheckSucceeded:true};
+ for(const patch of [{id:"bad\n"},{sha256:42},{sha256:source.sha256+"\n"},{assetUrl:42},{trackingOnly:"false"},{hashVerified:"true"},{packageIdentity:null}])assert.equal(needsVerifiedPrefetch({...source,...patch}),false);
+ assert.equal(needsVerifiedPrefetch({...source,downloadPath:"/cache/app.zip",hashVerified:true,downloadedSha256:42}),true);
+});

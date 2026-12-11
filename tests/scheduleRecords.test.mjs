@@ -51,3 +51,16 @@ test("normalization or prerelease evidence changing during a notification invali
    assert.deepEqual(mergeScheduleRecords({notified:{app:"v1"}},[changed],"notified",[{source:offer,value:"v2"}]).notified,{app:"v1"});
  }
 });
+
+test("invalid clock, comparison state and notification identity cannot persist scheduled evidence",()=>{
+ for(const now of [NaN,Infinity,-1,1.5,8640000000000001]){
+  assert.equal(freshScheduledObservation(offer,offer,1000,now),false);
+  assert.deepEqual(mergeScheduleRecords({},[offer],"attempts",[{source:offer,value:1000}],now).attempts,{});
+ }
+ assert.deepEqual(mergeScheduleRecords({},[offer],"attempts",[{source:offer,value:2000}],1000).attempts,{});
+ assert.equal(freshScheduledComparison(offer,offer,1000,1500,"invented",3000),false);
+ for(const tag of ["","v2\u0085","v2\ud800","é".repeat(513)]){
+  const row={...offer,releaseTag:tag};
+  assert.deepEqual(mergeScheduleRecords({},[row],"notified",[{source:row,value:tag}],3000).notified,{});
+ }
+});

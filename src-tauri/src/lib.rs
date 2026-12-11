@@ -1312,6 +1312,7 @@ fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,di
     let checked=row["checkedAt"].as_str().and_then(version_semantics::timestamp_ms).ok_or_else(refuse)?;
     if now.checked_sub(checked).is_none_or(|age|age>30*60*1000){return Err(refuse());}
     let version=row["version"].as_str().ok_or_else(refuse)?;
+    if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err(refuse());}
     let expected=normalize_expected_sha256(Some(digest.to_owned()))?.ok_or_else(refuse)?;
     require_reviewed_release(row,version,url,file_name,Some(&expected),None)?;
     let expected_access=release_native::access(row)?;

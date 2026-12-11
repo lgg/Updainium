@@ -1,3 +1,4 @@
+import {validVersionIdentity} from "./versionIdentity.ts";
 import {executionBinding} from "./sourceAuthorization.ts";
 import {validSourceId} from "./sourceId.ts";
 import type {TrackedSource,ExternalStatus} from "./catalog.ts";
@@ -13,7 +14,7 @@ export function mergeScheduleRecords(
   const previous=record(checks[key])?checks[key]:{};
   const valid=(value:unknown):value is number|string=>key==="attempts"
     ?typeof value==="number"&&Number.isSafeInteger(value)&&value>0&&value<=8640000000000000
-    :typeof value==="string"&&value.length>0&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value);
+    :validVersionIdentity(value);
   const rows=new Map<string,TrackedSource>();
   const ambiguous=new Set<string>();
   for(const row of current){
@@ -29,9 +30,10 @@ export function mergeScheduleRecords(
   for(const {source,value} of observations){
     const row=rows.get(source.id);
     if(!row||!valid(value)||executionBinding(row)!==executionBinding(source))continue;
+    if(key==="attempts"&&typeof value==="number"&&(!Number.isSafeInteger(now)||now<0||now>8640000000000000||value>now))continue;
     // Permission prompts and settings writes can outlive an offer. Never record
     // notification delivery for a changed release, policy or failed observation.
-    if(key==="notified"&&(!sameNotificationOffer(source,row)||value!==(row.releaseTag||row.version)))continue;
+    if(key==="notified"&&(!sameNotificationOffer(source,row)||value!==(row.releaseTag===undefined?row.version:row.releaseTag)))continue;
     const old=next.get(source.id);
     if(key==="attempts"&&typeof old==="number"&&typeof value==="number"&&old<=now&&old>value)continue;
     next.set(source.id,value);
@@ -45,7 +47,8 @@ export function freshScheduledObservation(
   target:TrackedSource, observed:TrackedSource|undefined, attemptedAt:number|undefined, now=Date.now(),
 ):boolean{
   if(!observed||observed.id!==target.id||executionBinding(observed)!==executionBinding(target)||
-     attemptedAt===undefined||!Number.isSafeInteger(attemptedAt)||attemptedAt<=0||observed.releaseCheckSucceeded!==true)return false;
+     !Number.isSafeInteger(now)||now<0||now>8640000000000000||
+     attemptedAt===undefined||!Number.isSafeInteger(attemptedAt)||attemptedAt<=0||attemptedAt>now||observed.releaseCheckSucceeded!==true)return false;
   const checked=Date.parse(observed.checkedAt);
   return Number.isFinite(checked)&&checked>=attemptedAt&&checked<=now;
 }
@@ -57,7 +60,7 @@ export function freshScheduledComparison(
   target:TrackedSource,observed:TrackedSource|undefined,attemptedAt:number|undefined,
   installedAt:number|undefined,state:ExternalStatus["updateState"],now=Date.now(),
 ):boolean{
-  if(!observed||!freshScheduledObservation(target,observed,attemptedAt,now)||state==="unknown")return false;
+  if(!observed||!freshScheduledObservation(target,observed,attemptedAt,now)||!["not-installed","up-to-date","update-available"].includes(state))return false;
   if(!observed.portableDirectory&&!observed.packageIdentity&&observed.installedVersionSource==="manual"){
     return target.installedVersionSource==="manual"&&!!observed.lastKnownInstalledVersion?.trim()&&
       observed.lastKnownInstalledVersion===target.lastKnownInstalledVersion&&state!=="not-installed";
