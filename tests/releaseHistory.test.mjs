@@ -17,6 +17,7 @@ test("history requests only the requested page and excludes drafts and incompati
   assert.deepEqual(page.entries[0].assets.map(x=>x.name),[asset.name]);
   assert.equal(page.entries[0].url,"https://github.com/a/b/releases/tag/v2");
   assert.equal(page.hasNext,true);
+  assert.equal(page.incomplete,false);
 });
 test("historical install isolates verification metadata and respects pin/skip",()=>{
   const candidate=historicalSource({...source,hashVerified:true,downloadPath:"old"},release,asset,platform);
@@ -100,6 +101,7 @@ test("historical release refuses invalid integrity metadata and ambiguous case-i
 test("history never offers the first of conflicting exact tags or malformed publication flags",async()=>{
  const response=await fetchHistoryPage(source,platform,1,async()=>({payload:[release,{...release},{...release,tag_name:"v4",draft:"true"},{...release,tag_name:"v1"}],hasNext:false,fetchedAt:1,cached:false}));
  assert.deepEqual(response.entries.map(entry=>entry.release.tag_name),["v1"]);
+ assert.equal(response.incomplete,true);
  await assert.rejects(fetchHistoryTag(source,platform,"v2",async()=>({payload:{...release,prerelease:"true"},hasNext:false,fetchedAt:1,cached:false})));
 });
 
@@ -112,4 +114,15 @@ test("repository search rejects non-public or contradictory visibility and repor
   ]},hasNext:false,fetchedAt:1,cached:false});
   assert.deepEqual(page.items.map(item=>item.name),["a/public"]);
   assert.equal(page.incomplete,true);
+});
+
+test("oversized and invalid history pages explicitly report partial evidence",async()=>{
+ const rows=Array.from({length:25},(_,i)=>({...release,tag_name:"v"+i}));
+ const result=await fetchHistoryPage(source,platform,1,async()=>({payload:rows,hasNext:null,fetchedAt:1,cached:false}));
+ assert.equal(result.entries.length,20);
+ assert.equal(result.incomplete,true);
+ assert.equal(result.hasNext,true);
+ const invalid=await fetchHistoryPage(source,platform,1,async()=>({payload:[null,{...release,tag_name:""}],hasNext:false,fetchedAt:1,cached:false}));
+ assert.deepEqual(invalid.entries,[]);
+ assert.equal(invalid.incomplete,true);
 });

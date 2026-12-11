@@ -3,14 +3,16 @@ export type PrivateAccess={provider:PrivateProvider;repositoryUrl:string};
 export type PrivateSource={url:string;privateProvider?:PrivateProvider};
 export function isPrivateProvider(value:unknown):value is PrivateProvider{return value==="github"||value==="gitlab"||value==="gitea";}
 export function privateAccess(source:PrivateSource):PrivateAccess|undefined{
-  return source.privateProvider?{provider:source.privateProvider,repositoryUrl:source.url}:undefined;
+  if(source.privateProvider===undefined)return undefined;
+  if(!isPrivateProvider(source.privateProvider))throw Error("Invalid private provider.");
+  return {provider:source.privateProvider,repositoryUrl:source.url};
 }
 export function privateArgs(source:PrivateSource):{privateAccess?:PrivateAccess}{
   const access=privateAccess(source);return access?{privateAccess:access}:{};
 }
 export function privateAssetUrl(source:PrivateSource,asset:{browser_download_url:string;apiUrl?:string}):string|undefined{
   try{
-    if(!source.privateProvider){
+    if(source.privateProvider===undefined){
       const target=new URL(asset.browser_download_url);
       if(target.protocol!=="https:"||target.username||target.password||target.hash)return undefined;
       // Signed public download links may carry query parameters; reject explicit credentials.

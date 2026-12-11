@@ -44,7 +44,7 @@
     const request = ++generation;
     const original = identity;
     busy = true; error = "";
-    if(exact!==tag||tag!==undefined||requestedPage!==page||resultIdentity!==identity){result=undefined;selected={};}
+    if(source.privateProvider||exact!==tag||tag!==undefined||requestedPage!==page||resultIdentity!==identity){result=undefined;selected={};}
     exact=tag;page=requestedPage;
     try {
       const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source)});
@@ -64,7 +64,7 @@
     else { opened = true; tagDraft=""; void load(1); }
   }
   async function install(release: Release, asset: ReleaseAsset) {
-    if (disabled || busy || installing || error || resultIdentity!==identity) return;
+    if (disabled || busy || installing || error || resultIdentity!==identity||!result?.entries.some(entry=>entry.release===release&&entry.assets.includes(asset))) return;
     installing = true;
     try { if (historicalSource(source,release,asset,platform)) await onInstall(release,asset); }
     catch (e) { if (!disposed) error = e instanceof Error ? e.message : String(e); }
@@ -96,7 +96,8 @@
     {/if}
     {#if result && resultIdentity===identity}
       {#if error}<p>{t("repositorySearch.previousResults")}</p>{/if}
-      {#if !result.entries.length}<p>{t("history.noReleases")}</p>{/if}
+      {#if result.incomplete}<p role="status">{t("repositorySearch.incomplete")}</p>{/if}
+      {#if !result.entries.length&&!result.incomplete}<p>{t("history.noReleases")}</p>{/if}
       {#each result.entries as entry (entry.release.tag_name)}
         {@const tag = entry.release.tag_name!}
         {@const asset = entry.assets.find(item => item.browser_download_url === selected[tag])}

@@ -14,7 +14,7 @@ import {publishedReleaseRows,validReleaseFlags} from "./releaseIdentityEvidence.
 
 export type ProviderPage = { payload: unknown; hasNext: boolean | null; fetchedAt: number; cached: boolean };
 export type HistoryEntry = { release: Release; url?: string; assets: ReleaseAsset[] };
-export type HistoryPage = { entries: HistoryEntry[]; hasNext: boolean; fetchedAt: number; cached: boolean };
+export type HistoryPage = { entries: HistoryEntry[]; hasNext: boolean; fetchedAt: number; cached: boolean; incomplete:boolean };
 export type RepositorySearchMode = "auto" | "disabled" | "anonymous";
 export type RepositorySearchItem = { name: string; url: string; description?: string };
 
@@ -41,8 +41,8 @@ export function parseRepositorySearch(page: ProviderPage): {
   if (!record(payload) || !Array.isArray(payload.items)) throw new Error("Invalid GitHub search response.");
   const items: RepositorySearchItem[] = [];
   const seen = new Set<string>();
-  let incomplete=payload.incomplete_results===true;
-  for (const raw of payload.items) {
+  let incomplete=payload.incomplete_results!==false||payload.items.length>100;
+  for (const raw of payload.items.slice(0,100)) {
     if (!record(raw) || raw.private !== false || (raw.visibility!==undefined&&raw.visibility!=="public") || typeof raw.full_name !== "string" || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw.full_name)) {incomplete=true;continue;}
     const url = https(raw.html_url);
     if (!url || url.hostname !== "github.com" || url.port || url.search || url.hash ||
@@ -82,9 +82,13 @@ export async function fetchHistoryPage(source: TrackedSource, platform: Platform
   const pageSize = 20;
   const response = await fetchPage(provider.releasePageApiUrls(reference,page,pageSize));
   if (!Array.isArray(response.payload)) throw new Error("Provider returned an invalid release page.");
-  const releases=publishedReleaseRows(response.payload.filter(record),raw=>provider.normalize(raw));
+  const rows=response.payload.slice(0,pageSize);
+  const records=rows.filter(record);
+  const releases=publishedReleaseRows(records,raw=>provider.normalize(raw));
   const entries:HistoryEntry[]=releases.filter(item=>item.raw.draft!==true).map(({release})=>({release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}));
-  return {entries,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
+  const validDrafts=records.filter(raw=>raw.draft===true&&validReleaseFlags(raw)&&validReviewTag(raw.tag_name)).length;
+  const incomplete=response.payload.length>pageSize||entries.length+validDrafts!==rows.length;
+  return {entries,incomplete,hasNext:page < 1000 && (response.hasNext ?? response.payload.length >= pageSize),
     fetchedAt:response.fetchedAt,cached:response.cached};
 }
 /** Exact lookup uses the provider's bounded by-tag endpoints, never a full history scan. */
@@ -98,7 +102,7 @@ export async function fetchHistoryTag(source:TrackedSource,platform:Platform,tag
   const release=provider.normalize(response.payload);
   if(release.draft||!validReleaseFlags(release)||release.tag_name!==tag)throw Error("Exact published release was not returned.");
   return {entries:[{release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}],
-    hasNext:false,fetchedAt:response.fetchedAt,cached:response.cached};
+    hasNext:false,incomplete:false,fetchedAt:response.fetchedAt,cached:response.cached};
 }
 export function historicalSource(source: TrackedSource, release: Release, asset: ReleaseAsset, platform: Platform): TrackedSource | undefined {
   if (!validReviewTag(release.tag_name) || !validReleaseFlags(release) || release.draft ||
