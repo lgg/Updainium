@@ -429,7 +429,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     cleanup(&root,&store,&mut m)?;
     Ok(state(&store,&m))
 }
-#[cfg(test)]mod tests{use super::*;
+#[cfg(test)]mod tests{use super::*;use std::os::unix::fs::DirBuilderExt;
 #[test]fn atomic_selection_keeps_retained_and_retired_separate(){
  let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:"/home/user/app".into(),current:None,packages:vec![],retired:vec![],pending:None};
  let p=|v:&str|Package{digest:v.repeat(64),version:v.into()};
