@@ -91,7 +91,7 @@ jobs:
           name: updainium-frontend-typecheck
           path: ${{ runner.temp }}/updainium-typecheck.txt
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
       - name: Test frontend
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         timeout-minutes: 10
@@ -114,7 +114,7 @@ jobs:
           name: updainium-windows-portable
           path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable/Updainium_*_x64_portable.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   frontend:
     name: Frontend checks
@@ -235,4 +235,4 @@ jobs:
           name: ${{ matrix.artifact-name }}
           path: src-tauri/target/${{ matrix.target }}/release/bundle/**/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
