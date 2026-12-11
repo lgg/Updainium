@@ -2,7 +2,7 @@ import { BaseDirectory } from "@tauri-apps/api/path";
 import { getVersion } from "@tauri-apps/api/app";
 import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { registerCommand, type Command } from "./commands";
-import { pluginRelativePath, compatiblePluginManifest } from "./pluginContract.ts";
+import { pluginRelativePath, compatiblePluginManifest, activateContributions } from "./pluginContract.ts";
 export { satisfiesEngine } from "./pluginContract.ts";
 import { isMac, registerKeybinding } from "./keymap";
 import type { Provider } from "./providers/types";
@@ -84,6 +84,8 @@ function registerPluginModule(
   if (!module || typeof module !== "object") return;
   const candidate = module as { providers?: unknown; commands?: unknown };
   if (candidate.providers !== undefined || candidate.commands !== undefined) {
+    if(candidate.providers!==undefined&&!Array.isArray(candidate.providers))throw Error("Invalid provider contributions.");
+    if(candidate.commands!==undefined&&!Array.isArray(candidate.commands))throw Error("Invalid command contributions.");
     if (Array.isArray(candidate.providers)) {
       for (const provider of candidate.providers) {
         if (isProvider(provider)) disposeCommands.push(registerProvider(provider));
@@ -93,6 +95,7 @@ function registerPluginModule(
     if (Array.isArray(candidate.commands)) {
       for (const command of candidate.commands) {
         if (isCommand(command)) disposeCommands.push(registerCommand(command));
+        else throw Error("Invalid contributed command.");
       }
     }
     return;
@@ -192,16 +195,17 @@ async function loadManifestPlugin(
           const candidate = (mod as { default?: unknown })?.default ?? mod;
           if (isCommand(candidate)) disposers.push(registerCommand(candidate));
           else if (Array.isArray(candidate)) {
-            for (const c of candidate) if (isCommand(c)) disposers.push(registerCommand(c));
+            for (const c of candidate) {if(!isCommand(c))throw Error("Invalid contributed command.");disposers.push(registerCommand(c));}
           } else if (
             candidate &&
             typeof candidate === "object" &&
             Array.isArray((candidate as { commands?: unknown }).commands)
           ) {
             for (const c of (candidate as { commands: unknown[] }).commands) {
-              if (isCommand(c)) disposers.push(registerCommand(c));
+              if(!isCommand(c))throw Error("Invalid contributed command.");
+              disposers.push(registerCommand(c));
             }
-          }
+          } else throw Error("Invalid contributed command.");
         } catch (error) { throw new Error("Plugin command contribution failed",{cause:error}); }
       } else if (isCommand(item)) {
         disposers.push(registerCommand(item));
@@ -220,9 +224,9 @@ async function loadManifestPlugin(
         if (!runFn && mainExports && typeof mainExports === "object") {
           const exp = mainExports as Record<string, unknown>;
           const runs = (exp.commands ?? exp.runs ?? exp) as Record<string, unknown>;
-          if (typeof runs[cmdId] === "function") {
+          if (Object.hasOwn(runs,cmdId) && typeof runs[cmdId] === "function") {
             runFn = runs[cmdId] as () => void;
-          } else if (typeof exp.run === "function") {
+          } else if (Object.hasOwn(exp,"run") && typeof exp.run === "function") {
             runFn = () => (exp.run as (id: string) => void)(cmdId);
           }
         }
@@ -242,8 +246,8 @@ async function loadManifestPlugin(
               run: runFn,
             }),
           );
-        }
-      }
+        } else throw Error("Invalid or unresolved contributed command.");
+      } else throw Error("Invalid contributed command.");
     }
   }
 
@@ -255,10 +259,10 @@ async function loadManifestPlugin(
           try {
             const source = await readSource(item);
             const parsed = JSON.parse(source);
-            if (parsed && typeof parsed === "object") {
-              for (const [cmd, combo] of Object.entries(parsed)) {
-                if (typeof combo === "string") disposers.push(registerKeybinding(cmd, combo));
-              }
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))throw Error("Invalid keybinding map.");
+            for (const [cmd, combo] of Object.entries(parsed)) {
+              if (typeof combo !== "string")throw Error("Invalid keybinding.");
+              disposers.push(registerKeybinding(cmd, combo));
             }
           } catch (error) { throw new Error("Plugin keybinding contribution failed",{cause:error}); }
         } else if (item && typeof item === "object") {
@@ -281,26 +285,20 @@ async function loadManifestPlugin(
                     : "";
           if (cmd && combo) {
             disposers.push(registerKeybinding(cmd, combo));
-          }
-        }
+          } else throw Error("Invalid contributed keybinding.");
+        } else throw Error("Invalid contributed keybinding.");
       }
     } else if (typeof kb === "object") {
       for (const [cmd, combo] of Object.entries(kb)) {
-        if (typeof combo === "string") {
-          disposers.push(registerKeybinding(cmd, combo));
-        }
+        if (typeof combo !== "string")throw Error("Invalid contributed keybinding.");
+        disposers.push(registerKeybinding(cmd, combo));
       }
     }
   }
 }
 
 async function activatePlugin(id:string,activate:(disposers:(()=>void)[])=>Promise<void>):Promise<void>{
-  const disposers:(()=>void)[]=[];
-  try{await activate(disposers);loadedPlugins.set(id,disposers);}
-  catch(error){
-    for(const dispose of disposers.reverse())dispose();
-    throw error;
-  }
+  loadedPlugins.set(id,await activateContributions(activate));
 }
 
 async function findPluginsInLocation(

@@ -33,3 +33,22 @@ test("engine compatibility supports bounded single-comparator SemVer and rejects
   assert.equal(compatiblePluginManifest({id:"test"},"2.0.1"),true);
   for(const path of ["CON .js","COM0.js","CONIN$.js","x/a?.js","x/a<.js"])assert.throws(()=>pluginRelativePath(path),path);
 });
+
+import {activateContributions} from "../src/lib/pluginContract.ts";
+test("malformed manifest contribution shapes fail before loading",()=>{
+  for(const manifest of [{main:"../main.js"},{main:null},{contributes:[]},{contributes:{providers:"provider.js"}},{contributes:{commands:{}}},{contributes:{keybindings:"keys.json"}}])assert.equal(compatiblePluginManifest({id:"test",...manifest},"2.0.1"),false);
+  assert.equal(compatiblePluginManifest({id:"test",main:"index.js",contributes:{providers:["p.js"],commands:[],keybindings:{"test":"ctrl+t"}}},"2.0.1"),true);
+});
+test("failed activation rolls back every registration despite failing cleanup",async()=>{
+  const base=registerCommand({id:"audit-rollback",title:"Base",run:()=>{}});const order=[];
+  try{
+    await assert.rejects(activateContributions(async disposers=>{
+      disposers.push(registerCommand({id:"audit-rollback",title:"Override",run:()=>{}}));
+      disposers.push(()=>{order.push("last");throw Error("cleanup");});
+      disposers.push(()=>order.push("first"));
+      throw Error("activate");
+    }),e=>e instanceof AggregateError&&e.errors.length===2);
+    assert.deepEqual(order,["first","last"]);
+    assert.equal(listCommands().find(c=>c.id==="audit-rollback").title,"Base");
+  }finally{base();}
+});

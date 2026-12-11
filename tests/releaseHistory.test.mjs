@@ -102,3 +102,14 @@ test("history never offers the first of conflicting exact tags or malformed publ
  assert.deepEqual(response.entries.map(entry=>entry.release.tag_name),["v1"]);
  await assert.rejects(fetchHistoryTag(source,platform,"v2",async()=>({payload:{...release,prerelease:"true"},hasNext:false,fetchedAt:1,cached:false})));
 });
+
+test("repository search rejects non-public or contradictory visibility and reports discarded rows",()=>{
+  const page=parseRepositorySearch({payload:{incomplete_results:false,items:[
+    {full_name:"a/public",html_url:"https://github.com/a/public",private:false,visibility:"public"},
+    {full_name:"a/internal",html_url:"https://github.com/a/internal",private:false,visibility:"internal"},
+    {full_name:"a/unknown",html_url:"https://github.com/a/unknown",private:false,visibility:null},
+    {full_name:"a/public",html_url:"https://github.com/a/public",private:false},
+  ]},hasNext:false,fetchedAt:1,cached:false});
+  assert.deepEqual(page.items.map(item=>item.name),["a/public"]);
+  assert.equal(page.incomplete,true);
+});

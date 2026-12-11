@@ -41,17 +41,18 @@ export function parseRepositorySearch(page: ProviderPage): {
   if (!record(payload) || !Array.isArray(payload.items)) throw new Error("Invalid GitHub search response.");
   const items: RepositorySearchItem[] = [];
   const seen = new Set<string>();
+  let incomplete=payload.incomplete_results===true;
   for (const raw of payload.items) {
-    if (!record(raw) || raw.private !== false || typeof raw.full_name !== "string") continue;
+    if (!record(raw) || raw.private !== false || (raw.visibility!==undefined&&raw.visibility!=="public") || typeof raw.full_name !== "string" || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw.full_name)) {incomplete=true;continue;}
     const url = https(raw.html_url);
     if (!url || url.hostname !== "github.com" || url.port || url.search || url.hash ||
         url.pathname.split("/").filter(Boolean).length !== 2 ||
         url.pathname.slice(1).toLowerCase() !== raw.full_name.toLowerCase() ||
-        seen.has(url.href.toLowerCase())) continue;
+        seen.has(url.href.toLowerCase())) {incomplete=true;continue;}
     seen.add(url.href.toLowerCase());
     items.push({name:raw.full_name,url:url.href,description:typeof raw.description === "string" ? raw.description.slice(0,500) : undefined});
   }
-  return {items,hasNext:page.hasNext === true,incomplete:payload.incomplete_results === true,fetchedAt:page.fetchedAt,cached:page.cached};
+  return {items,hasNext:page.hasNext === true,incomplete,fetchedAt:page.fetchedAt,cached:page.cached};
 }
 export function compatibleHistoryAssets(source: TrackedSource, release: Release, platform: Platform): ReleaseAsset[] {
   const foreign = {

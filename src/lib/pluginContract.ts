@@ -61,8 +61,30 @@ export function compatiblePluginManifest(value:unknown,appVersion:string):boolea
   if(!value||typeof value!=="object"||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
   if(typeof row.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(row.id)||["constructor","prototype","__proto__"].includes(row.id))return false;
+  if(row.main!==undefined){try{pluginRelativePath(row.main);}catch{return false;}}
+  if(row.contributes!==undefined){
+    if(!row.contributes||typeof row.contributes!=="object"||Array.isArray(row.contributes))return false;
+    const c=row.contributes as Record<string,unknown>;
+    if(c.providers!==undefined&&!Array.isArray(c.providers))return false;
+    if(c.commands!==undefined&&!Array.isArray(c.commands))return false;
+    if(c.keybindings!==undefined&&(!c.keybindings||typeof c.keybindings!=="object"))return false;
+  }
   if(row.engines===undefined)return true;
   if(!row.engines||typeof row.engines!=="object"||Array.isArray(row.engines))return false;
   const engine=(row.engines as Record<string,unknown>).updainium;
   return engine===undefined||satisfiesEngine(appVersion,engine);
+}
+
+/** Roll back all contributions in reverse order, even when a disposer fails. */
+export async function activateContributions(activate:(disposers:(()=>void)[])=>Promise<void>):Promise<(()=>void)[]>{
+  const disposers:(()=>void)[]=[];
+  try{await activate(disposers);return disposers;}
+  catch(error){
+    const failures:unknown[]=[error];
+    for(const dispose of disposers.reverse()){
+      try{dispose();}catch(failure){failures.push(failure);}
+    }
+    if(failures.length>1)throw new AggregateError(failures,"Plugin activation and rollback failed");
+    throw error;
+  }
 }
