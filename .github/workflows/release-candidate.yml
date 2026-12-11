@@ -1,0 +1,392 @@
+name: Verify and publish 2.0 candidate
+on:
+  push:
+    branches: [develop/v1.8.0-core-management]
+    paths: [.github/release-request.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: updainium-release-2
+  cancel-in-progress: false
+
+env:
+  RELEASE_CHANNEL: stable
+  VITE_RELEASE_CHANNEL: stable
+
+jobs:
+  authorize:
+    if: contains(github.event.head_commit.message, '[verify release]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.request.outputs.tag }}
+      base: ${{ steps.request.outputs.base }}
+      pr: ${{ steps.request.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate isolated release request and exact PR
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = lgg/Updainium
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/release-request.json
+          file=.github/release-request.json
+          jq -e --arg parent "$PREVIOUS" '.schema == 1 and .sourceSha == $parent and .pr == 20 and .tag == "v2.0.0" and (.baseSha | test("^[a-f0-9]{40}$"))' "$file"
+          tag="$(jq -r .tag "$file")"
+          base="$(jq -r .baseSha "$file")"
+          pr="$(jq -r .pr "$file")"
+          test "$tag" = "v$(node -p "require('./package.json').version")"
+          test "$tag" = "v$(jq -r .version src-tauri/tauri.conf.json)"
+          test "$tag" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n1)"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" | jq -e --arg sha "$GITHUB_SHA" --arg base "$base" --arg repo "$GITHUB_REPOSITORY" '.state == "open" and .head.sha == $sha and .head.repo.full_name == $repo and .base.ref == "master" and .base.sha == $base'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$base"
+          printf 'tag=%s\nbase=%s\npr=%s\n' "$tag" "$base" "$pr" >> "$GITHUB_OUTPUT"
+
+  frontend:
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  build:
+    name: Native tests and release package (${{ matrix.target }})
+    needs: [authorize, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,rpm,appimage
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - os: macos-15
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - os: [self-hosted, Windows, X64, updainium-runner-win-ci]
+            target: x86_64-pc-windows-msvc
+            bundles: portable
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check existing Windows toolchain (no installation)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/check-windows-runner.ps1 -Target "${{ matrix.target }}"
+      - uses: actions/setup-node@v4
+        if: runner.os != 'Windows'
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'Windows'
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Linux build and disposable display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev \
+            libayatana-appindicator3-dev libwebkit2gtk-4.1-dev patchelf rpm zip unzip gnupg xvfb xauth xdotool
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: ${{ matrix.target }}-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.target }}-rust-
+      - name: Clear previous bundle output
+        shell: bash
+        run: rm -rf -- "src-tauri/target/${{ matrix.target }}/release/bundle"
+      - name: Install project dependencies
+        run: npm ci
+      - name: Test native modules on the actual operating system
+        run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+      - name: Build Windows portable and verify extracted CLI identity
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/package-windows-portable.ps1 -Target "${{ matrix.target }}" -VerifyCli
+      - name: Verify Windows native portable transactions
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/${{ matrix.target }}/release/updainium.exe"
+      - name: Verify Windows CLI
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+          node scripts/verify-cli.mjs "src-tauri/target/${{ matrix.target }}/release/updainium-cli.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build native Unix distribution
+        if: runner.os != 'Windows'
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --target ${{ matrix.target }}
+      - name: Package and verify Unix CLI
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bash scripts/package-unix-cli.sh "$TARGET"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          unzip -q "src-tauri/target/$TARGET/release/bundle/cli/updainium-cli-$TARGET.zip" -d "$scratch"
+          node scripts/verify-cli.mjs "$scratch/updainium-cli"
+      - name: Check Linux glibc baseline
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          binary="src-tauri/target/${{ matrix.target }}/release/updainium"
+          highest="$(objdump -T "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n1)"
+          test -n "$highest"
+          test "$(printf '%s\nGLIBC_2.35\n' "$highest" | sort -uV | tail -n1)" = GLIBC_2.35
+      - name: Launch the actual Linux AppImage on an isolated display
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage)
+          test "${#packages[@]}" -eq 1
+          export APPIMAGE_UNDER_TEST="$(realpath "${packages[0]}")"
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          export XDG_DATA_HOME="$(mktemp -d)"
+          export XDG_CACHE_HOME="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a bash -euo pipefail <<'SMOKE'
+          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_UNDER_TEST" > "$RUNNER_TEMP/updainium-linux.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/updainium-linux.log"' EXIT
+          window=""
+          for attempt in $(seq 1 60); do
+            kill -0 "$pid"
+            window="$(xdotool search --onlyvisible --name '^Updainium$' 2>/dev/null | head -n1 || true)"
+            [[ -z "$window" ]] || break
+            sleep 1
+          done
+          test -n "$window"
+          for attempt in $(seq 1 5); do
+            kill -0 "$pid"
+            timeout 5s xdotool getwindowgeometry "$window"
+            sleep 1
+          done
+          SMOKE
+      - name: Verify and launch the shipped macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          test "${#packages[@]}" -eq 1
+          mount="$RUNNER_TEMP/updainium-dmg"
+          mkdir "$mount"
+          hdiutil attach "${packages[0]}" -nobrowse -readonly -mountpoint "$mount"
+          pid=""
+          trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; hdiutil detach "$mount" -quiet; cat "$RUNNER_TEMP/updainium-macos.log" 2>/dev/null || true' EXIT
+          apps=("$mount"/*.app)
+          test "${#apps[@]}" -eq 1
+          app="$RUNNER_TEMP/Updainium.app"
+          ditto "${apps[0]}" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          "$app/Contents/MacOS/updainium" > "$RUNNER_TEMP/updainium-macos.log" 2>&1 &
+          pid=$!
+          visible=0
+          for attempt in $(seq 1 60); do
+            kill -0 "$pid"
+            visible="$(osascript -e "tell application \"System Events\" to count windows of first process whose unix id is $pid" 2>/dev/null || echo 0)"
+            [[ "$visible" =~ ^[1-9][0-9]*$ ]] && break
+            sleep 1
+          done
+          [[ "$visible" =~ ^[1-9][0-9]*$ ]]
+          sleep 5
+          kill -0 "$pid"
+      - name: Upload exact release candidates
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/portable/*.zip
+            src-tauri/target/${{ matrix.target }}/release/bundle/cli/*.zip
+            src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
+            src-tauri/target/${{ matrix.target }}/release/bundle/rpm/*.rpm
+            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-launch:
+    name: Launch exact portable ZIP in disposable Windows desktop
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-x86_64-pc-windows-msvc
+          path: candidate
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zips = @(Get-ChildItem candidate -File -Recurse -Filter 'Updainium_*_x64_portable.zip')
+          if ($zips.Count -ne 1) { throw 'Expected exactly one verified portable ZIP' }
+          $dir = Join-Path $env:RUNNER_TEMP 'updainium-launch'
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $dir
+          $proc = Start-Process -FilePath (Join-Path $dir 'updainium.exe') -WorkingDirectory $dir -PassThru
+          try {
+            for ($i=0; $i -lt 60; $i++) {
+              $proc.Refresh()
+              if ($proc.HasExited) { throw "GUI exited: $($proc.ExitCode)" }
+              if ($proc.MainWindowHandle -ne 0) { break }
+              Start-Sleep -Seconds 1
+            }
+            if ($proc.MainWindowHandle -eq 0) { throw 'GUI did not show a window' }
+            for ($i=0; $i -lt 5; $i++) {
+              $proc.Refresh()
+              if ($proc.HasExited -or !$proc.Responding) { throw 'GUI stopped responding' }
+              Start-Sleep -Seconds 1
+            }
+            if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(15000)) { throw 'Default close did not terminate the portable GUI' }
+            if ($proc.ExitCode -ne 0) { throw "GUI exit code: $($proc.ExitCode)" }
+          } finally {
+            if (!$proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
+
+  publish:
+    name: Merge exact verified tree and publish GitHub Release
+    needs: [authorize, frontend, build, windows-launch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.authorize.outputs.tag }}
+      BASE: ${{ needs.authorize.outputs.base }}
+      PR: ${{ needs.authorize.outputs.pr }}
+    steps:
+      # No source checkout and no execution of downloaded binaries in this
+      # write-token job. Validate all assets before modifying the repository.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: candidates
+      - name: Validate asset set and create SHA-256 manifest
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, hashlib, re
+          root = Path("candidates")
+          expected = {
+              "release-x86_64-pc-windows-msvc": {".zip": 1},
+              "release-x86_64-unknown-linux-gnu": {".deb": 1, ".rpm": 1, ".appimage": 1, ".zip": 1},
+              "release-x86_64-apple-darwin": {".dmg": 1, ".zip": 1},
+              "release-aarch64-apple-darwin": {".dmg": 1, ".zip": 1},
+          }
+          assert {p.name for p in root.iterdir()} == set(expected), "Unexpected artifact set"
+          out = Path("release")
+          out.mkdir()
+          names = set()
+          for target, counts in expected.items():
+              files = [p for p in (root / target).rglob("*") if p.is_file()]
+              assert len(files) == sum(counts.values()), f"Unexpected package count: {target}"
+              actual = {}
+              for p in files:
+                  ext = p.suffix.lower()
+                  actual[ext] = actual.get(ext, 0) + 1
+                  assert re.fullmatch(r"[a-zA-Z0-9_.+-]+", p.name) and p.stat().st_size > 0
+                  assert p.name.lower() not in names, f"Duplicate release asset: {p.name}"
+                  if target.endswith("windows-msvc"):
+                      assert p.name == "Updainium_2.0.0_x64_portable.zip"
+                  elif ext == ".zip":
+                      assert p.name == f"updainium-cli-{target.removeprefix('release-')}.zip"
+                  names.add(p.name.lower())
+                  shutil.copyfile(p, out / p.name)
+              assert actual == counts, f"Wrong package types: {target}"
+          with (out / "SHA256SUMS").open("w") as manifest:
+              for p in sorted(out.iterdir()):
+                  if p.name == "SHA256SUMS": continue
+                  with p.open("rb") as f: digest = hashlib.file_digest(f, "sha256").hexdigest()
+                  manifest.write(f"{digest}  {p.name}\n")
+          PY
+          (cd release && sha256sum -c SHA256SUMS)
+      - name: Confirm unchanged PR, merge and publish tested assets
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = lgg/Updainium
+          test "$TAG" = v2.0.0
+          test "$PR" = 20
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]]
+          # Check both tags and releases before merging. Network/API failures
+          # must not be interpreted as a missing release.
+          test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
+          test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$BASE"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -e --arg sha "$GITHUB_SHA" --arg base "$BASE" --arg repo "$GITHUB_REPOSITORY" '.state == "open" and .head.sha == $sha and .head.repo.full_name == $repo and .base.ref == "master" and .base.sha == $base'
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .draft)" == true ]]; then
+            gh pr ready "$PR" -R "$GITHUB_REPOSITORY"
+          fi
+          tested_tree="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)"
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" -f sha="$GITHUB_SHA" -f merge_method=merge > merged.json
+          jq -e '.merged == true' merged.json
+          merged="$(jq -r .sha merged.json)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$merged"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$merged" --jq .tree.sha)" = "$tested_tree"
+          # Create a draft first; it is not publicly visible until all assets
+          # have been uploaded and their GitHub-reported hashes checked.
+          gh release create "$TAG" release/* -R "$GITHUB_REPOSITORY" --target "$merged" --title "Updainium 2.0.0" --generate-notes --draft
+          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id")"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" | jq -s 'add' > assets.json
+          python3 - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          files = {p.name: p for p in Path("release").iterdir()}
+          assets = json.load(open("assets.json"))
+          assert len(assets) == len(files) and {a["name"] for a in assets} == set(files)
+          for asset in assets:
+              p = files[asset["name"]]
+              assert asset["state"] == "uploaded" and asset["size"] == p.stat().st_size
+              with p.open("rb") as f: digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+              assert asset.get("digest") == digest, f"Remote asset hash mismatch: {p.name}"
+          PY
+          # Explicit tag creation binds the release to the tested merge commit.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged" >/dev/null
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e '.draft == false and .prerelease == false'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$merged"
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
