@@ -202,7 +202,7 @@ fn run(input: serde_json::Value) -> Result<PortableState, String> {
     crate::external::repository_url(input["sourceUrl"].as_str().ok_or("Missing repository URL.")?)?;
     let directory = input["directory"].as_str().ok_or("Missing portable installation folder.")?;
     let lock = directory_lock(directory)?;
-    let _guard = lock.lock().map_err(|_| "Portable directory lock is poisoned.")?;
+    let _guard = lock.try_lock().map_err(|_| "Managed directory is busy; retry after the active operation.")?;
     run_locked(input)
 }
 
@@ -729,7 +729,7 @@ pub async fn portable_open_folder(directory: String, source_id: String, source_u
         tauri::async_runtime::spawn_blocking(move || {
             crate::external::repository_url(&source_url)?;
             let lock = directory_lock(&directory)?;
-            let _guard = lock.lock().map_err(|_| "Portable directory lock is poisoned.")?;
+            let _guard = lock.try_lock().map_err(|_| "Managed directory is busy; retry after the active operation.")?;
             let path = checked_folder(&directory)?;
             let state = match current_portable_state(&directory, &source_url)? {
                 Some(state) => state,
@@ -871,7 +871,7 @@ pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id
         let environment = launch_environment.as_deref().map(crate::process::parse_launch_environment).transpose()?.unwrap_or_default();
         crate::external::repository_url(&source_url)?;
         let lock = directory_lock(&directory)?;
-        let _guard = lock.lock().map_err(|_| "Portable directory lock is poisoned.")?;
+        let _guard = lock.try_lock().map_err(|_| "Managed directory is busy; retry after the active operation.")?;
         let state = run_locked(serde_json::json!({
             "operation": "launch", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
         }))?;
