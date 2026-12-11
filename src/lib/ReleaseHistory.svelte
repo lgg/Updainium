@@ -7,14 +7,16 @@
   import type { Release } from "./providers/types";
   import { resolveProvider } from "./providers/registry";
   import { privateArgs } from "./privateAccess";
-  import { fetchHistoryPage, fetchHistoryTag, historicalSource, type HistoryPage, type ProviderPage } from "./releaseHistory";
+  import { fetchHistoryPage, fetchHistoryTag, historicalSource, canRepairHistorical, type HistoryPage, type ProviderPage } from "./releaseHistory";
   import { t } from "./i18n";
   import {executionBinding} from "./sourceAuthorization.ts";
 
-  let { source, platform, disabled, onInstall, initialRequest }: {
+  let { source, platform, disabled, onInstall, initialRequest, installedVersion, onRepair }: {
     source: TrackedSource; platform: Platform; disabled: boolean;
     onInstall: (release: Release, asset: ReleaseAsset) => Promise<void>;
     initialRequest?: {tag?:string};
+    installedVersion?:string|null;
+    onRepair?: (release:Release,asset:ReleaseAsset)=>Promise<void>;
   } = $props();
   let historyRoot:HTMLElement|undefined=$state();
   let opened = $state(false);
@@ -63,10 +65,10 @@
     if (opened) { opened = false; generation++; busy = false; result = undefined; error = ""; exact=undefined; }
     else { opened = true; tagDraft=""; void load(1); }
   }
-  async function install(release: Release, asset: ReleaseAsset) {
+  async function install(release: Release, asset: ReleaseAsset, repair=false) {
     if (disabled || busy || installing || error || resultIdentity!==identity||!result?.entries.some(entry=>entry.release===release&&entry.assets.includes(asset))) return;
     installing = true;
-    try { if (historicalSource(source,release,asset,platform)) await onInstall(release,asset); }
+    try { if(repair){if(onRepair&&canRepairHistorical(source,release,asset,platform,installedVersion))await onRepair(release,asset);}else if (historicalSource(source,release,asset,platform)) await onInstall(release,asset); }
     catch (e) { if (!disposed) error = e instanceof Error ? e.message : String(e); }
     finally { if (!disposed) installing = false; }
   }
@@ -88,6 +90,7 @@
         <button type="submit" disabled={busy || installing || disabled || !tagDraft.trim()}>{t("history.findExact")}</button>
       </form>
     {/if}
+    {#if exactSupported&&onRepair&&source.portableDirectory&&installedVersion}<button type="button" disabled={busy||installing||disabled} onclick={()=>{tagDraft=installedVersion!;void load(1,tagDraft);}}>{t("history.findInstalled")}</button>{/if}
     {#if exact!==undefined && supported}<button type="button" disabled={busy || installing || disabled} onclick={()=>void load(1)}>{t("history.browse")}</button>{/if}
     {#if busy || installing}<p role="status">{t("repositorySearch.loading")}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p><button type="button" disabled={busy || installing || disabled} onclick={() => void load(page,exact)}>{t("cards.checkAgain")}</button>{/if}
@@ -120,6 +123,7 @@
               <button type="button" disabled={disabled || busy || installing || !!error || !historicalSource(source,entry.release,asset,platform)} onclick={() => void install(entry.release,asset)}>
                 {t("history.install")}
               </button>
+              {#if onRepair&&canRepairHistorical(source,entry.release,asset,platform,installedVersion)}<button type="button" disabled={disabled||busy||installing||!!error} onclick={()=>void install(entry.release,asset,true)}>{t("portable.repairExact")}</button>{/if}
               {#if !historicalSource(source,entry.release,asset,platform)}<p>{t("detail.releaseBlockedHint")}</p>{/if}
             {/if}
           {:else}<p>{t("history.noCompatibleAssets")}</p>{/if}

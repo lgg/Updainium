@@ -398,7 +398,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
         crate::external::repository_url(&source_url)?;
         if automatic_from.is_some()!=automatic_attempt.is_some(){return Err("Automatic installation requires its durable claim.".into());}
-        if historical.is_some()&&(automatic_from.is_some()||repair==Some(true)){return Err("Historical installation requires an explicit manual operation.".into());}
+        if historical.is_some()&&automatic_from.is_some(){return Err("Historical installation requires an explicit manual operation.".into());}
         let row=crate::tracked_authority::source(config,&source_id)?;
         if row["url"].as_str()!=Some(source_url.as_str())||row["portableDirectory"].as_str()!=Some(directory.as_str())||
             row["portableExecutable"].as_str()!=executable.as_deref()||!row["appIdentifier"].is_null()||!row["packageIdentity"].is_null()||row["trackingOnly"].as_bool()==Some(true){
@@ -407,6 +407,7 @@ pub(crate) fn install_cached(config:&std::path::Path,cache:&std::path::Path,dire
         let original=asset_name.as_deref().ok_or("Missing reviewed managed asset name.")?;
         let reviewed_url=asset_url.as_deref().ok_or("Missing reviewed managed asset endpoint.")?;
         let published=crate::normalize_expected_sha256(expected_sha256)?;
+        if repair==Some(true)&&published.is_none(){return Err("Repair requires the published checksum of the exact installed release.".into());}
         let digest=crate::normalize_expected_sha256(Some(sha256.clone()))?.ok_or("Missing managed checksum.")?;
         let cached_name=archive.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached asset name.")?;
         let lower=original.to_ascii_lowercase();

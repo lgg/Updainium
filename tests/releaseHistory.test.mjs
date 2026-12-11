@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchHistoryPage, fetchHistoryTag, historicalSource, parseRepositorySearch, searchEnabled, searchMode } from "../src/lib/releaseHistory.ts";
+import { fetchHistoryPage, fetchHistoryTag, historicalSource, canRepairHistorical, parseRepositorySearch, searchEnabled, searchMode } from "../src/lib/releaseHistory.ts";
 const platform={os:"windows",arch:"x86_64"};
 const source={id:"app",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v3",assetName:"b-win-x64.exe",assetUrl:"https://github.com/a/b/releases/download/v3/b.exe",checkedAt:"",error:""};
 const asset={name:"b-win-x64.exe",browser_download_url:"https://github.com/a/b/releases/download/v2/b.exe"};
@@ -128,4 +128,14 @@ test("oversized and invalid history pages explicitly report partial evidence",as
  const invalid=await fetchHistoryPage(source,platform,1,async()=>({payload:[null,{...release,tag_name:""}],hasNext:false,fetchedAt:1,cached:false}));
  assert.deepEqual(invalid.entries,[]);
  assert.equal(invalid.incomplete,true);
+});
+
+test("historical repair requires a managed exact installed tag and published checksum",()=>{
+ const row={...source,portableDirectory:"C:/Apps/B",assetExtension:".exe",portableExecutable:"b.exe"};
+ const signed={...asset,sha256:"a".repeat(64)};const old={...release,assets:[signed]};
+ assert.equal(canRepairHistorical(row,old,signed,platform,"v2"),true);
+ for(const installed of [null,undefined,"v3","2"])assert.equal(canRepairHistorical(row,old,signed,platform,installed),false);
+ assert.equal(canRepairHistorical(row,{...old,assets:[asset]},asset,platform,"v2"),false);
+ assert.equal(canRepairHistorical({...row,pinnedVersion:"v3"},old,signed,platform,"v2"),false);
+ assert.equal(canRepairHistorical(source,old,signed,platform,"v2"),false);
 });

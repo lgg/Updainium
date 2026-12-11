@@ -106,6 +106,10 @@ export async function fetchHistoryTag(source:TrackedSource,platform:Platform,tag
   return {entries:[{release,url:resolveReleasePageUrl(provider,reference,release),assets:compatibleHistoryAssets(source,release,platform)}],
     hasNext:false,incomplete:false,fetchedAt:response.fetchedAt,cached:response.cached};
 }
+export function canRepairHistorical(source:TrackedSource,release:Release,asset:ReleaseAsset,platform:Platform,installed:string|null|undefined):boolean{
+  const candidate=historicalSource(source,release,asset,platform);
+  return !!candidate?.portableDirectory&&typeof installed==="string"&&installed===candidate.version&&typeof candidate.sha256==="string"&&/^[a-f0-9]{64}$/i.test(candidate.sha256);
+}
 export function historicalSource(source: TrackedSource, release: Release, asset: ReleaseAsset, platform: Platform): TrackedSource | undefined {
   if (!validReviewTag(release.tag_name) || !validReleaseFlags(release) || release.draft ||
       !compatibleHistoryAssets(source,release,platform).some(candidate => candidate.name === asset.name &&

@@ -40,7 +40,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import {observeNativePackage} from "#lib/nativeObservation";
   import {reviewNativeAction,reviewNativeInstallOrUpdate,type NativeActionReview,type NativeObservationState} from "#lib/nativeActionReview";
   import {SourceChecks} from "#lib/sourceChecks";
-  import { historicalSource } from "#lib/releaseHistory";
+  import { historicalSource, canRepairHistorical } from "#lib/releaseHistory";
   import { comparableVersion, updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
   import RepositorySearch from "#lib/RepositorySearch.svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
@@ -2991,23 +2991,24 @@ const downloadStatusLabel = $derived(
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
-  async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset): Promise<void> {
+  async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset, repair=false): Promise<void> {
     if (weeklyRunning||scheduledCheckRunning||!lifecycleAllowed(source)||!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source) || source.trackingOnly) return;
     const candidate = historicalSource(source,release,asset,platform);
     if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
+    if(repair&&!canRepairHistorical(source,release,asset,platform,operationVersion(source)))throw Error(t("history.verifyFailed"));
     if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
-    const description = candidate.portableDirectory ? t("history.confirmPortable",{version:candidate.version,asset:candidate.assetName}) :
+    const description = repair?t("portable.repairExactConfirm",{version:candidate.version}):candidate.portableDirectory ? t("history.confirmPortable",{version:candidate.version,asset:candidate.assetName}) :
       t("history.confirmInstaller",{version:candidate.version,asset:candidate.assetName});
     if (!(await requestConfirm(description,{title:t("history.heading"),actionLabel:t("history.install")}))) return;
     const current = sources.find(item => item.id === source.id);
     if (weeklyRunning||scheduledCheckRunning||!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
         installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source) || executionBinding(current)!==executionBinding(source) || !lifecycleAllowed(current) || !isSettingsFileValid()) return;
     const target = historicalSource(current,release,asset,platform);
-    if (!target || isSelfPortable(current)) return;
+    if (!target || isSelfPortable(current)||repair&&!canRepairHistorical(current,release,asset,platform,operationVersion(current))) return;
     installWatches.delete(target.id);
     downloading = target.id; downloadStatus = "idle"; downloadProgress = null;
     try {
-      const result = await downloadManager.downloadAndOpen(target,{historical:true});
+      const result = await downloadManager.downloadAndOpen(target,{historical:true,repair});
       if (!result.ok) {
         if (result.error !== t("download.cancelled")) setSourceError(target.id,result.error ?? t("errors.downloadFailed"));
         if(result.reconciliationRequired)await checkInstalled(current,true);
@@ -4208,6 +4209,7 @@ const downloadStatusLabel = $derived(
             <section class="detail-card padded-detail" aria-label={t("history.heading")}>
               {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource,requestedHistory(selectedSource)?.nonce??null])}
                 <ReleaseHistory source={selectedSource} {platform} initialRequest={requestedHistory(selectedSource)} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true || !lifecycleAllowed(selectedSource)}
+                  installedVersion={operationVersion(selectedSource)} onRepair={selectedSource.portableDirectory?(release,asset)=>installHistoricalRelease(selectedSource,release,asset,true):undefined}
                   onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
               {/key}
             </section>
