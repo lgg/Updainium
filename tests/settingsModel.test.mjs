@@ -15,3 +15,11 @@ test("settings reject reserved source identities and catalogs above the supporte
  for(const id of ["constructor","toString","_hidden","a/b","a".repeat(129)])assert.throws(()=>parseSettings({sources:[{...source,id}]}));
  assert.throws(()=>parseSettings({sources:Array.from({length:1001},(_,i)=>({...source,id:"app-"+i}))}));
 });
+
+test("settings migration keeps one canonical favorite list and normalizes organization",()=>{
+ const settings=parseSettings({sources:[{...source,favorite:true}],plugins:{pinned:["a","gone"],libraryOrganization:{categories:["Tools"],assignments:{a:["tools"],gone:["Tools"]}}}});
+ assert.deepEqual(settings.plugins.favorites,["a"]);
+ assert.deepEqual(settings.plugins.pinned,["a"]);
+ assert.deepEqual(settings.plugins.libraryOrganization.assignments,{a:["Tools"]});
+ assert.deepEqual(parseSettings({...settings,plugins:{...settings.plugins,favorites:[]}}).plugins.favorites,[]);
+});

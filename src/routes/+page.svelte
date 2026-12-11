@@ -58,7 +58,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion } from "#lib/installedDetection";
-  import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
+  import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
@@ -74,7 +74,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
-  import { normalizeOrganization, changeCategory, setAppLabels, type Organization } from "#lib/libraryOrganization";
+  import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory } from "#lib/systemCategories";
   import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
@@ -591,18 +591,27 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   async function saveOrganization(next: Organization) {
     if (catalogMutationInProgress || organizationBusy || !ready) throw new Error(t("operations.notCompleted"));
     organizationBusy = true;
+    const expected=JSON.stringify(organization);
     try {
-      await setSetting("plugins.libraryOrganization", next);
-      organization = next;
+      await updateSettings(current=>{
+        const ids=current.sources.map(source=>source.id);
+        const actual=normalizeOrganization(current.plugins.libraryOrganization,ids);
+        if(JSON.stringify(actual)!==expected)throw Error(t("operations.notCompleted"));
+        return {...current,plugins:{...current.plugins,libraryOrganization:normalizeOrganization(next,ids)}};
+      });
+      organization=normalizeOrganization(getSetting("plugins.libraryOrganization"),getSettings().sources.map(source=>source.id));
+      if(filterTag&&!matchesLabel(tagOptions(organization),filterTag))filterTag="";
+      if(filterCategory&&!organization.categories.includes(filterCategory))filterCategory="";
     } finally { organizationBusy = false; }
   }
   async function editCategory(remove = false) {
     const old = categoryEditing || null;
     if (remove && (!old || !(await requestConfirm(t("organization.deleteConfirm",{name:old}))))) return;
     try {
+      const previousFilter=filterCategory;
       const next = changeCategory(organization,old,remove ? null : categoryDraft);
       await saveOrganization(next);
-      if (filterCategory === old) filterCategory = remove ? "" : categoryDraft.trim();
+      if (old!==null && previousFilter===old) filterCategory = remove ? "" : categoryDraft.trim();
       categoryDraft = ""; categoryEditing = "";
     } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
   }
@@ -630,7 +639,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
   }
   function saveTags(id: string) {
-    void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],tagDraft.split(","))).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    try {
+      void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],parseTagDraft(tagDraft))).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
   }
   let appPinned = $state<Set<string>>(new Set());
 
@@ -663,13 +674,13 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (filterCategory && (!appCategories[source.id] || !appCategories[source.id].includes(filterCategory))) {
           return false;
         }
-        if (filterTag && !(organization.tags[source.id] ?? []).includes(filterTag)) return false;
+        if (filterTag && !matchesLabel(organization.tags[source.id] ?? [],filterTag)) return false;
         const ignored = isIgnored(source);
         if (primaryView === "ignored" && !ignored) return false;
         if (filterIntelOnly && !isIntelOnlySource(source)) return false;
         if (filterDiscontinued && !isDiscontinuedSource(source)) return false;
         if (filterCheckFailures && !hasCheckFailure(source)) return false;
-        if (filterFavorites && !isFavoriteSource(source, favoriteIds)) return false;
+        if (filterFavorites && !favoriteIds.has(source.id)) return false;
         if (filterRecent && !isRecentSource(source, { now: new Date() })) return false;
         return true;
       })
@@ -693,9 +704,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         }
 
         if (sortBy === "lastUpdated") {
-          const aDate = a.releaseDate ? new Date(a.releaseDate).getTime() : 0;
-          const bDate = b.releaseDate ? new Date(b.releaseDate).getTime() : 0;
-          if (aDate !== bDate) return sortDirection === "asc" ? aDate - bDate : bDate - aDate;
+          const aDate = Date.parse(a.releaseDate??"");
+          const bDate = Date.parse(b.releaseDate??"");
+          if(Number.isFinite(aDate)!==Number.isFinite(bDate))return Number.isFinite(aDate)?-1:1;
+          if(Number.isFinite(aDate)&&Number.isFinite(bDate)&&aDate!==bDate)return sortDirection==="asc"?aDate-bDate:bDate-aDate;
         }
 
         if (sortBy === "name") {
@@ -908,17 +920,13 @@ const downloadStatusLabel = $derived(
         sortDirection = savedSort.sortDirection as "asc" | "desc";
       }
       const savedPinned = getSetting("plugins.pinned");
-      if (Array.isArray(savedPinned)) {
-        appPinned = new Set(savedPinned.filter((id): id is string => typeof id === "string"));
-      }
+      appPinned = new Set(normalizePreferenceIds(savedPinned,sources.map(source=>source.id)));
       const savedView = getSetting("plugins.applicationView");
       if (savedView === "all" || savedView === "ignored") {
         primaryView = savedView;
       }
       const savedFavorites = getSetting("plugins.favorites");
-      if (Array.isArray(savedFavorites)) {
-        favoriteIds = new Set(savedFavorites.filter((id): id is string => typeof id === "string"));
-      }
+      favoriteIds = new Set(normalizePreferenceIds(savedFavorites,sources.map(source=>source.id)));
       // Legacy localStorage records were not bound to a source route; never execute them.
       try{localStorage.removeItem("updainium.resume.v1");}catch{/* No legacy migration needed. */}
     } catch (error) {
@@ -3221,18 +3229,20 @@ const downloadStatusLabel = $derived(
     return selectedAppIds.has(sourceId);
   }
 
-  function savePinned(): void {
-    if (!ready) return;
-    void setSetting("plugins.pinned", [...appPinned]).catch((error) => {
-      showSnackbar(t("snackbar.savePinnedError", { error: messageOf(error) }), 6000, "error");
-    });
-  }
-
-  function saveFavorites(): void {
-    if (!ready) return;
-    void setSetting("plugins.favorites", [...favoriteIds]).catch((error) => {
-      showSnackbar(t("snackbar.saveFavoritesError", { error: messageOf(error) }), 6000, "error");
-    });
+  async function toggleLibraryPreference(key:"pinned"|"favorites",sourceId:string):Promise<void>{
+    if(!ready||catalogMutationInProgress||organizationBusy)return;
+    const source=sources.find(item=>item.id===sourceId);
+    if(!source)return;
+    try{
+      await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===sourceId&&item.url===source.url))throw Error(t("operations.notCompleted"));
+        const next=new Set(normalizePreferenceIds(current.plugins[key],current.sources.map(item=>item.id)));
+        if(next.has(sourceId))next.delete(sourceId);else next.add(sourceId);
+        return {...current,plugins:{...current.plugins,[key]:[...next]}};
+      });
+      const ids=new Set(normalizePreferenceIds(getSetting("plugins."+key),getSettings().sources.map(item=>item.id)));
+      if(key==="pinned")appPinned=ids;else favoriteIds=ids;
+    }catch(error){showSnackbar(t(key==="pinned"?"snackbar.savePinnedError":"snackbar.saveFavoritesError",{error:messageOf(error)}),6000,"error");}
   }
 
   function setPrimaryView(view: "all" | "ignored"): void {
@@ -3245,12 +3255,7 @@ const downloadStatusLabel = $derived(
   }
 
   function toggleFavorite(sourceId: string): void {
-    if(catalogMutationInProgress)return;
-    const next = new Set(favoriteIds);
-    if (next.has(sourceId)) next.delete(sourceId);
-    else next.add(sourceId);
-    favoriteIds = next;
-    saveFavorites();
+    void toggleLibraryPreference("favorites",sourceId);
   }
 
   function isFavorite(sourceId: string): boolean {
@@ -3258,15 +3263,7 @@ const downloadStatusLabel = $derived(
   }
 
   function togglePin(sourceId: string): void {
-    if(catalogMutationInProgress)return;
-    const newPinned = new Set(appPinned);
-    if (newPinned.has(sourceId)) {
-      newPinned.delete(sourceId);
-    } else {
-      newPinned.add(sourceId);
-    }
-    appPinned = newPinned;
-    savePinned();
+    void toggleLibraryPreference("pinned",sourceId);
   }
 
   function isPinned(sourceId: string): boolean {
@@ -3498,7 +3495,7 @@ const downloadStatusLabel = $derived(
   );
 
   const allSources = $derived([...new Set(sources.flatMap(s=>{try{return [new URL(s.url).hostname];}catch{return [];}}))].sort());
-  const allTags = $derived([...new Set(Object.values(organization.tags).flat())].sort());
+  const allTags = $derived(tagOptions(organization));
   $effect(() => {
     if (!ready || !isSettingsFileValid()) return;
     const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,systemCategory:filterSystemCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
@@ -3591,7 +3588,7 @@ const downloadStatusLabel = $derived(
             <label class="filter-field"><span>{t("organization.categoryName")}</span><input bind:value={categoryDraft} maxlength="64" /></label>
             <button class="mark-current-button" type="button" disabled={organizationBusy || !categoryDraft.trim()} onclick={()=>editCategory()}>{categoryEditing ? t("organization.rename") : t("organization.create")}</button>
             {#if categoryEditing}<button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>editCategory(true)}>{t("organization.delete")}</button>{/if}
-            <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1920" /></label>
+            <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1978" /></label>
             <button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>saveTags(detailSource.id)}>{t("organization.saveTags")}</button>
           </section>
 {/snippet}

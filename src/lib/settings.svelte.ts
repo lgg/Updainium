@@ -16,7 +16,9 @@ function migrateSettings(): Settings {
   const raw = localStorage.getItem(legacySourcesKey);
   if (raw !== null) {
     const parsed: unknown = JSON.parse(raw);
-    result.sources = parseSettings({ sources: parsed }).sources;
+    const migrated=parseSettings({ sources: parsed });
+    result.sources = migrated.sources;
+    result.plugins = migrated.plugins;
   }
   result.backgroundEnabled = localStorage.getItem(legacyBackgroundKey) === "true";
   const keys: string[] = [];

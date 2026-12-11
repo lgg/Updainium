@@ -3,7 +3,7 @@ import { isValidTrackedSource, normalizeSavedSource, type TrackedSource } from "
 import { t } from "./i18n.ts";
 import { enabledManagerIds } from "./packageIdentity.ts";
 import { normalizeHistory, type HistoryEntry } from "./operationHistory.ts";
-import { normalizeOrganization } from "./libraryOrganization.ts";
+import { normalizeOrganization,libraryPreferences } from "./libraryOrganization.ts";
 
 export type Settings = {
   version: 1;
@@ -58,7 +58,7 @@ export function parseSettings(input: unknown): Settings {
     backgroundEnabled: input.backgroundEnabled === true,
     startOnLogin: input.startOnLogin === true,
     mainBackups,
-    plugins: record(input.plugins) ? {...input.plugins,...(Object.hasOwn(input.plugins,"nativeManagers")?{nativeManagers:enabledManagerIds(input.plugins.nativeManagers)}:{})} : {},
+    plugins: libraryPreferences(record(input.plugins) ? {...input.plugins,...(Object.hasOwn(input.plugins,"nativeManagers")?{nativeManagers:enabledManagerIds(input.plugins.nativeManagers)}:{})} : {},sources),
   };
 }
 
