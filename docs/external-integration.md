@@ -182,3 +182,7 @@ Closed-GUI built-in release checks support the two shared built-in numeric/SemVe
 Public version projections share a bounded allowlist across cached list/status, live checks and operation history. Native version strings retain epochs, revisions and Homebrew comma-separated build identities without generic SemVer conversion. Unsupported or sensitive/path-like values are withheld rather than truncated, and redacted installed evidence cannot become a confirmed absence. An ignored update is not offered by a live check. Duplicate operation history IDs are excluded instead of returning an arbitrary occurrence.
 
 Headless direct-release checks retain bounded exact local installed and release identities even when ordering is unknown or the public CLI cannot display the text. Public projection remains independently redacted; a withheld value never establishes absence. An interrupted automatic install pauses subsequent automatic transfers until verified completion of the exact claim or renewed local per-app authorization.
+
+### Local external adapter extension protocol
+
+Explicitly approved, enabled ext-* native adapters support the same manual read-only manager-version, manager-installed, manager-search and manager-updates CLI routes (device catalog only). The managers JSON discovery marks them external and does not publish executable paths or fingerprints. They are never automatically executed or granted catalog tracking/mutation authority. Their local approval and manual GUI review are documented in [native managers](native-managers.md).

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import ExternalAdapterSettings from "#lib/ExternalAdapterSettings.svelte";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {patchAutomationPolicy,type AutomationOverride} from "#lib/automationPolicy";
   import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
@@ -1062,6 +1063,9 @@ import { locale, locales, t } from "#lib/i18n";
 
 <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="native-managers-heading">
   <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery configure /></div>
+</section>
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="external-adapters-heading">
+  <h2 id="external-adapters-heading">{t("externalAdapters.title")}</h2><div class="group-body"><ExternalAdapterSettings /></div>
 </section>
 
 <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="private-provider-heading">

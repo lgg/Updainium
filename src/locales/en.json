@@ -1542,5 +1542,25 @@
     "osEnable": "Enable",
     "osDisable": "Remove",
     "osRefresh": "Refresh status"
+  },
+  "externalAdapters": {
+    "title": "External read-only adapters",
+    "description": "Optional native extension protocol. Nothing runs automatically; approve a manifest and separately enable its binary. Results are for manual review and are not native installation authority.",
+    "choose": "Choose manifest",
+    "warning": "The executable runs with your operating-system user permissions. Fingerprint approval is not a sandbox or proof of trust. Only approve code you trust.",
+    "approve": "Approve executable",
+    "cancel": "Cancel",
+    "invalid": "Invalid approval",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "enable": "Enable",
+    "disable": "Disable",
+    "remove": "Remove approval",
+    "select": "Select adapter",
+    "version": "Version",
+    "inventory": "Installed inventory",
+    "updates": "Check updates",
+    "search": "Search",
+    "results": "Results: {count}"
   }
 }

@@ -111,7 +111,7 @@ fn exited(child:&mut Child)->std::io::Result<Option<ExitStatus>>{
 }
 #[cfg(not(unix))]
 fn exited(child:&mut Child)->std::io::Result<Option<ExitStatus>>{child.try_wait()}
-fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBool>)->Result<(ExitStatus,Capture,Capture),String>{
+pub(super) fn capture_prepared(mut command:Command,deadline:Instant,cancel:Option<&AtomicBool>)->Result<(ExitStatus,Capture,Capture),String>{
     if cancel.is_some_and(|flag|flag.load(Ordering::Acquire)){return Err("Native query cancelled.".into());}
     if Instant::now() >= deadline { return Err("Native query timed out.".into()); }
     let (stdout, out)=Capture::new()?;

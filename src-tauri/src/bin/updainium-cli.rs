@@ -118,9 +118,14 @@ fn manager_query(manager:&str,request:package_managers::ManagerQuery)->Result<()
         return Err("UPDAINIUM_CONFIG_DIR is read-only; native live queries require the actual device catalog.".into());
     }
     let directory=external_store::config_dir()?;
-    package_managers::require_enabled(&directory,manager)?;
-    let result=package_managers::query(manager,request)?;
-    package_managers::require_enabled(&directory,manager)?;
+    let result=if package_managers::extension::valid_id(manager){
+        package_managers::extension::query_manual(&directory,manager,request)?
+    }else{
+        package_managers::require_enabled(&directory,manager)?;
+        let result=package_managers::query(manager,request)?;
+        package_managers::require_enabled(&directory,manager)?;
+        result
+    };
     println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"result":result}));
     Ok(())
 }
@@ -145,8 +150,12 @@ fn main() -> ExitCode {
             }
         }
         Cli::Managers => {
-            match external_store::config_dir().and_then(|dir|external_store::enabled_managers(&dir)){
-                Ok(enabled)=>{let mut managers=serde_json::to_value(package_managers::discover()).expect("serializable manager discovery");if let Some(rows)=managers.as_array_mut(){for row in rows{row["enabled"]=serde_json::json!(row["id"].as_str().is_some_and(|id|enabled.iter().any(|value|value==id)));}}
+            match external_store::config_dir().and_then(|dir|{
+                let enabled=external_store::enabled_managers(&dir)?;
+                let external=if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some(){vec![]}else{package_managers::extension::public_discovery(&dir)?};
+                Ok((enabled,external))
+            }){
+                Ok((enabled,external))=>{let mut managers=serde_json::to_value(package_managers::discover()).expect("serializable manager discovery");if let Some(rows)=managers.as_array_mut(){for row in rows.iter_mut(){row["enabled"]=serde_json::json!(row["id"].as_str().is_some_and(|id|enabled.iter().any(|value|value==id)));}rows.extend(external);}
                     println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"managerContractVersion":package_managers::CONTRACT_VERSION,"managers":managers}));},
                 Err(error)=>{eprintln!("{error}");return ExitCode::from(4);}
             }
