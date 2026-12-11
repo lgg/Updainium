@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { startCatalogScheduler } from "#lib/sharedCatalogStore";
+  import { localSubscriptions } from "#lib/sharedCatalog";
   import { getSyncConfig, startSyncScheduler } from "#lib/gistSync.svelte";
   import { syncIdentity } from "#lib/gistSync";
   import { goto } from "$app/navigation";
@@ -41,6 +43,8 @@
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
   onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
   $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
+  const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&row.location.kind==="public"));
+  $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error")));});
 
   async function copyErrorMessage(): Promise<void> {
     try {
@@ -63,6 +67,11 @@
       peek: () => invoke<PendingAction | null>("peek_pending_deep_link"),
       ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
       dispatch: async (action) => {
+        if(action.kind==="catalog"||action.kind==="subscribe-catalog"){
+          const query=new URLSearchParams({url:action.payload??"",intent:action.kind});
+          await goto("/catalogs?"+query.toString());
+          return page.url.pathname==="/catalogs"&&page.url.searchParams.get("url")===action.payload;
+        }
         if (page.url.pathname === "/settings" && action.kind === "settings") return true;
         if (page.url.pathname !== "/") await goto("/");
         return dispatchToLibrary(action);
