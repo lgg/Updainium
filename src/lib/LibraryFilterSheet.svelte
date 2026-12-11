@@ -122,6 +122,7 @@
   }
   .filter-field input,
   .filter-field select {
+    min-width:0;max-width:100%;
     padding: 10px 12px;
     border: 1px solid var(--border, #e9e0ec);
     border-radius: 10px;

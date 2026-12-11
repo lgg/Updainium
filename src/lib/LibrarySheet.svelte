@@ -59,6 +59,7 @@
     border-bottom: 1px solid var(--border, #e9e0ec);
   }
   .sheet-header h2 {
+    min-width:0;overflow-wrap:anywhere;
     margin: 0;
     font-size: 18px;
     font-weight: 600;
@@ -68,6 +69,7 @@
     display: grid;
     width: 40px;
     height: 40px;
+    flex:none;
     place-items: center;
     border: 0;
     border-radius: 50%;
@@ -94,6 +96,8 @@
     background: var(--surface, #f7f0f8);
     border-radius: 0 0 24px 24px;
   }
+  @media(prefers-reduced-motion:reduce){.bottom-sheet{animation:none}}
+  @media(max-width:480px){.sheet-header,.sheet-content,.sheet-actions{padding:12px 16px}}
   @keyframes slide-up {
     from { transform: translateY(100%); opacity: 0; }
     to { transform: translateY(0); opacity: 1; }

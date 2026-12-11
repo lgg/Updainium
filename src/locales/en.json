@@ -1208,7 +1208,8 @@
     "reportedVersion": "Reported version (unconfirmed)",
     "installedConfirmed": "Installed",
     "discardingQuery": "Cancellation requested. Results will be discarded; wait for the current query to finish.",
-    "queryDiscarded": "Query results discarded."
+    "queryDiscarded": "Query results discarded.",
+    "lastReportedVersion": "Last reported candidate: {version} (not confirmed)"
   },
   "gistSync": {
     "title": "Automatic Gist backup",

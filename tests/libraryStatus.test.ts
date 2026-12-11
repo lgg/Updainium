@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,versionEvidenceLabel,type DirectStatusInput} from "../src/lib/libraryStatus.ts";
+import {directStatus,confirmedAbsent,cardActivation,nativePresenceLabel,versionEvidenceLabel,type DirectStatusInput,primaryAction} from "../src/lib/libraryStatus.ts";
 const base:DirectStatusInput={installed:"4.0.0.9",manual:false,bound:true,checking:false,failed:false,releaseKnown:true,blocked:false,repair:false,update:false,current:true};
 test("an unknown or failed native observation never advertises an up-to-date app",()=>{
  assert.equal(directStatus({...base,installed:undefined}),"sourceStatus.installationUnknown");
@@ -48,4 +48,18 @@ test("cached or incomplete versions are never labelled as verified installed ver
  assert.equal(versionEvidenceLabel(input),"detail.installedVersion");
  for(const patch of [{checking:true},{failed:true},{complete:false},{observed:undefined}])assert.equal(versionEvidenceLabel({...input,...patch}),"cards.lastKnown");
  assert.equal(versionEvidenceLabel({...input,manual:true}),"cards.manuallySet");
+});
+
+test("install/update primary action never falls through to uninstall",()=>{
+ const base={allowed:true,trackingOnly:false,blocked:false,bound:true,observed:"4.0.0.9",uncertain:false,repair:false,update:false,review:false};
+ assert.equal(primaryAction(base),"current");
+ assert.equal(primaryAction({...base,update:true}),"update");
+ assert.equal(primaryAction({...base,review:true}),"review");
+ assert.equal(primaryAction({...base,observed:null,update:true}),"install");
+ assert.equal(primaryAction({...base,observed:undefined,update:true}),"unknown");
+ assert.equal(primaryAction({...base,uncertain:true}),"unknown");
+ assert.equal(primaryAction({...base,blocked:true}),"blocked");
+ assert.equal(primaryAction({...base,trackingOnly:true}),"download");
+ assert.equal(primaryAction({...base,repair:true}),"repair");
+ assert.equal(primaryAction({...base,bound:false,observed:undefined}),"install");
 });

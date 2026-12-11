@@ -46,3 +46,16 @@ export function versionEvidenceLabel(input:{manual:boolean;observed:string|null|
   if(input.checking||input.failed||!input.complete||input.observed===undefined)return "cards.lastKnown";
   return "detail.installedVersion";
 }
+
+export type PrimaryAction = "download"|"install"|"update"|"repair"|"review"|"current"|"unknown"|"blocked";
+export function primaryAction(input:{allowed:boolean;trackingOnly:boolean;blocked:boolean;bound:boolean;observed:string|null|undefined;uncertain:boolean;repair:boolean;update:boolean;review:boolean}):PrimaryAction{
+  if(!input.allowed||input.blocked)return "blocked";
+  if(input.trackingOnly)return "download";
+  if(input.uncertain||input.bound&&input.observed===undefined)return "unknown";
+  if(input.repair)return "repair";
+  if(input.bound&&input.observed===null)return "install";
+  if(input.review)return "review";
+  if(input.update)return "update";
+  if(typeof input.observed==="string"&&input.observed.trim())return "current";
+  return input.bound?"unknown":"install";
+}

@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { resolveInstalledVersion, versionsEqual } from "./versionComparison.ts";
+import { resolveInstalledVersion, versionsEqual, validVersionIdentity } from "./versionComparison.ts";
 
 export type InstalledVersionOrigin = "detected" | "manual" | "upToDate" | "unknown";
 
@@ -12,7 +12,7 @@ export function getInstalledVersion(
 
 export function applyDetectedVersion(source: TrackedSource, version: string | null | undefined): TrackedSource {
   const normalized = (version ?? "").trim();
-  if (!normalized) return source;
+  if (!validVersionIdentity(normalized)) return source;
   if (source.installedVersionSource === "manual") return source;
   return {
     ...source,
@@ -23,7 +23,7 @@ export function applyDetectedVersion(source: TrackedSource, version: string | nu
 
 export function applyManualVersion(source: TrackedSource, version: string): TrackedSource {
   const normalized = version.trim();
-  if (!normalized) return source;
+  if (!validVersionIdentity(normalized)) return source;
   return {
     ...source,
     lastKnownInstalledVersion: normalized,
@@ -37,7 +37,7 @@ export function clearInstalledVersion(source: TrackedSource): TrackedSource {
 }
 
 export function markUpToDate(source: TrackedSource): TrackedSource {
-  if (!source.version || source.version === "Unversioned release") return source;
+  if (!validVersionIdentity(source.version) || source.version === "Unversioned release") return source;
   return {
     ...source,
     lastKnownInstalledVersion: source.version,
@@ -143,6 +143,7 @@ export async function watchForInstalledVersion(
         const version=await dependencies.invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
         if(isCancelled())return result(attempt,true);
         const normalized=(version??"").trim();
+        if(version!==null&&!validVersionIdentity(version))throw Error("Installed application returned no usable version.");
         if(normalized&&(!dependencies.expectedVersion||versionsEqual(normalized,dependencies.expectedVersion))){
           return {...result(attempt),source:applyDetectedVersion(source,normalized),detected:true,installedVersion:normalized};
         }
@@ -191,7 +192,7 @@ export async function checkInstalledFlow(
     const installedVersion = await dependencies.invoke<string | null>("get_installed_app_version", {
       identifier: source.appIdentifier,
     });
-    if(installedVersion!==null&&(!installedVersion||!installedVersion.trim()))throw Error("Installed application returned no usable version.");
+    if(installedVersion!==null&&!validVersionIdentity(installedVersion))throw Error("Installed application returned no usable version.");
     const nextSource =
       installedVersion && installedVersion.trim() && source.installedVersionSource !== "manual"
         ? applyDetectedVersion(source, installedVersion)

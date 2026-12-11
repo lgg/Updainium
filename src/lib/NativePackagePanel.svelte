@@ -74,8 +74,8 @@
   {/if}
 
   {#if enabled&&source.version&&installed&&source.version!==installed}
-    <p>{t("nativeManagers.availableVersion",{version:source.version})}</p>
-    {#if !source.releaseCheckSucceeded}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
+    <p>{t(installedComplete&&updatesComplete&&source.releaseCheckSucceeded===true?"nativeManagers.availableVersion":"nativeManagers.lastReportedVersion",{version:source.version})}</p>
+    {#if !source.releaseCheckSucceeded||!updatesComplete||!installedComplete}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
     {#if !nativeUpdateAllowed(identity,source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
   {:else if enabled&&installedComplete&&updatesComplete&&!checkingInstalled&&nativeVersionState(source,installed)==="up-to-date"}
     <p>{t("nativeManagers.noReportedUpdates")}</p>

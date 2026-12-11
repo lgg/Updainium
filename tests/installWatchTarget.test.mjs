@@ -63,3 +63,13 @@ test("registered app with blank native version is unknown, not a successful abse
  assert.equal(absent.ok,true);
  assert.equal(absent.installedVersion,null);
 });
+
+test("malformed reported native versions never become detected state",async()=>{
+ for(const bad of ["v2\n0","x".repeat(1025)]){
+  const check=await checkInstalledFlow(source,{invoke:async()=>bad});
+  assert.equal(check.ok,false);
+  const watch=await watchForInstalledVersion(source,{invoke:async()=>bad,attempts:1});
+  assert.equal(watch.detected,false);
+  assert.match(watch.error,/no usable version/);
+ }
+});

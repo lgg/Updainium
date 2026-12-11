@@ -59,7 +59,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
-  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel } from "#lib/libraryStatus";
+  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel, primaryAction } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
@@ -663,7 +663,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (filterAuthor && !author.toLowerCase().includes(filterAuthor.toLowerCase())) {
           return false;
         }
-        if (filterAppId && !(source.appIdentifier ?? "").toLowerCase().includes(filterAppId.toLowerCase())) {
+        if (filterAppId && !(source.packageIdentity?.id ?? source.appIdentifier ?? "").toLowerCase().includes(filterAppId.trim().toLowerCase())) {
           return false;
         }
         if (filterUpdatedOnly && !hasUpdate(source)) {
@@ -753,15 +753,16 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let translationBusyKey = $state<string | null>(null);
   let translationProgress = $state<string | null>(null);
   let translationError = $state<{ key: string; message: string } | null>(null);
-  const releaseNotesTranslationEnabled = true;
+  const releaseNotesTranslationEnabled = $derived(getSetting("plugins.releaseNotes.enabled")===true);
+  const translationLanguage=$derived(String(getSetting("plugins.releaseNotes.language")||"en"));
 
-  const translationKey = $derived(selectedSource ? `${selectedSource.id}@${selectedSource.version ?? ""}` : "");
+  const translationKey = $derived(selectedSource ? JSON.stringify([selectedSource.id,selectedSource.releaseTag??selectedSource.version,selectedSource.releaseNotes??"",translationLanguage]) : "");
   const translationIsShown = $derived(translatedNotesShown !== null && translatedNotesShown === translationKey);
 
   async function toggleLatestReleaseNotesTranslation(): Promise<void> {
     const source = selectedSource;
     const key = translationKey;
-    if (!source || !key) return;
+    if (!source || !key || !releaseNotesTranslationEnabled || translationBusyKey!==null) return;
     if (translationIsShown) {
       translatedNotesShown = null;
       return;
@@ -772,7 +773,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     }
     const notes = source.releaseNotes?.trim();
     if (!notes) return;
-    const target = navigator.language.split("-")[0] || "es";
+    const target = translationLanguage;
     if (target === "en") {
       translationError = { key, message: t("errors.nothingToTranslate") };
       return;
@@ -789,7 +790,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         return;
       }
       translatedNotes = { ...translatedNotes, [key]: result.translated };
-      translatedNotesShown = key;
+      if(translationKey===key&&releaseNotesTranslationEnabled)translatedNotesShown = key;
     } catch (e) {
       console.error("Translation failed:", e);
       translationError = { key, message: t("errors.translationFailedGeneric") };
@@ -1245,7 +1246,7 @@ const downloadStatusLabel = $derived(
     selectedSourceId = null;
     historyRequest=null;
     migrationReviewId=null;
-    clearFilters();
+    clearFilters(); closeFilterSheet();
     filter = query;
     primaryView = "all";
     filterIntelOnly = false;
@@ -1640,8 +1641,8 @@ const downloadStatusLabel = $derived(
         id: "source.primary",
         title: t("tray.primaryAction", { action: installActionLabel(source), repo: source.repo }),
         category: t("tray.categorySource"),
-        keywords: ["install", "update", "uninstall"],
-        when: () => canInstallOrUpdate(source) || canUninstall(source),
+        keywords: ["install", "update"],
+        when: () => canInstallOrUpdate(source),
         run: () => runPrimaryAction(source),
       }),
       registerCommand({
@@ -2554,7 +2555,7 @@ const downloadStatusLabel = $derived(
         identifier: source.appIdentifier,
       });
       if (!isCurrent()) return;
-      if(installedVersion!==null&&(!installedVersion||!installedVersion.trim()))throw Error(t("sourceStatus.versionUnavailable"));
+      if(installedVersion!==null&&!validVersionIdentity(installedVersion))throw Error(t("sourceStatus.versionUnavailable"));
       installedVersions[source.id] = installedVersion;
       if (installedVersion?.trim()) { rememberInstalledVersion(source.id, installedVersion, "detected"); await reconcileDetected(source,installedVersion); }
       await maybeResumeApp(source);
@@ -2659,7 +2660,6 @@ const downloadStatusLabel = $derived(
         : item,
     );
     if (source === "manual") {
-      installedObservedAt[sourceId] = Date.now();
       void persistSources();
     }
   }
@@ -2683,7 +2683,7 @@ const downloadStatusLabel = $derived(
   function saveManualInstalledVersion(source: TrackedSource): void {
     if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     const version = installedVersionDraft.trim();
-    if (!version) return;
+    if (!validVersionIdentity(version)){showSnackbar(t("installationLink.invalidVersion"),6000,"error");return;}
     rememberInstalledVersion(source.id, version, "manual");
     installedVersionEditorOpenFor = null;
   }
@@ -2774,7 +2774,7 @@ const downloadStatusLabel = $derived(
 
   function markUpToDate(source: TrackedSource): void {
     if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
-    if (!source.version || source.version === t("cards.unversionedRelease")) return;
+    if (!validVersionIdentity(source.version) || source.releaseCheckSucceeded!==true || source.version === t("cards.unversionedRelease")) return;
     rememberInstalledVersion(source.id, source.version, "manual");
     persistSources();
   }
@@ -2798,23 +2798,15 @@ const downloadStatusLabel = $derived(
     const normalized=comparableInstalledVersion(source,installed);
     return !normalized||Number.isNaN(compareVersions(normalized,source.normalizedVersion??source.version));
   }
+  function actionFor(source:TrackedSource){
+    return primaryAction({allowed:lifecycleAllowed(source),trackingOnly:source.trackingOnly===true,blocked:isReleaseBlocked(source),bound:!!(source.appIdentifier||source.portableDirectory),observed:installedVersions[source.id],uncertain:checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id),repair:!!source.portableDirectory&&isInstalled(source)&&!portableStates[source.id]?.executable&&!hasUpdate(source),update:hasUpdate(source),review:needsManualVersionReview(source)});
+  }
   function installActionLabel(source: TrackedSource): string {
     if(!lifecycleAllowed(source))return t("trackedAuthority.delegated");
-    if(source.trackingOnly)return t("actions.downloadAsset");
-    if (uninstalling === source.id) return t("installAction.uninstalling");
-    if (isReleaseBlocked(source)) return t("detail.releaseBlocked");
-    if (isSelfPortable(source)) return downloading === source.id ? t("installAction.updating") : hasUpdate(source) ? t("portable.selfDownload") : t("portable.selfTracked");
-    if ((source.portableDirectory||source.appIdentifier) && (checkingInstalledIds.includes(source.id)||installedVersions[source.id] === undefined) && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
-    if (downloading === source.id) return hasUpdate(source) ? t("installAction.updating") : t("installAction.installing");
-    if(needsManualVersionReview(source))return t("history.reviewUnknown");
-    if (installedCheckErrors.includes(source.id)) return t("sourceStatus.installationUnknown");
-    if (installedVersions[source.id] === undefined) {
-      if (isInstalled(source)) return hasUpdate(source) ? t("actions.update") : t("actions.uninstall");
-      return source.appIdentifier ? t("installAction.checking") : t("actions.install");
-    }
-    if (isInstalled(source)) return hasUpdate(source) ? t("actions.update") : t("actions.uninstall");
-    return t("actions.install");
+    if(isSelfPortable(source))return downloading===source.id?t("installAction.updating"):hasUpdate(source)?t("portable.selfDownload"):t("portable.selfTracked");
+    if(downloading===source.id)return t(hasUpdate(source)?"installAction.updating":"installAction.installing");
+    const labels={download:"actions.downloadAsset",install:"actions.install",update:"actions.update",repair:"portable.repair",review:"history.reviewUnknown",current:"sourceStatus.upToDate",unknown:checkingInstalledIds.includes(source.id)?"installAction.checking":"sourceStatus.installationUnknown",blocked:"detail.releaseBlocked"};
+    return t(labels[actionFor(source)]);
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
@@ -2824,7 +2816,7 @@ const downloadStatusLabel = $derived(
     if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||(typeof installedVersions[source.id]==="string"&&!installedVersions[source.id]?.trim())))return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
     if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return canRepairPortable(source)||hasUpdate(source);
-    return !(isInstalled(source) && !hasUpdate(source) && !needsManualVersionReview(source));
+    return ["install","update","review","repair"].includes(actionFor(source));
   }
 
   function canUninstall(source: TrackedSource): boolean {
@@ -2834,22 +2826,10 @@ const downloadStatusLabel = $derived(
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
-    if (!lifecycleAllowed(source)||isReleaseBlocked(source)) return;
-    if(source.trackingOnly){if(canInstallOrUpdate(source))await downloadAndOpen(source);return;}
-    if (isSelfPortable(source)) {
-      if (canInstallOrUpdate(source)) await downloadAndOpen(source);
-      return;
-    }
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) {
-      if(canRepairPortable(source))await repairPortable(source);
-      else if(hasUpdate(source)&&canInstallOrUpdate(source))await downloadAndOpen(source);
-    } else if(needsManualVersionReview(source)&&canInstallOrUpdate(source)){
-      await downloadAndOpen(source);
-    } else if (isInstalled(source) && !hasUpdate(source)) {
-      await uninstallApp(source);
-    } else if (canInstallOrUpdate(source)) {
-      await downloadAndOpen(source);
-    }
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!installedSourceIsCurrent(source)||!canInstallOrUpdate(current))return;
+    if(actionFor(current)==="repair"){if(canRepairPortable(current))await repairPortable(current);return;}
+    await downloadAndOpen(current);
   }
 
   async function verifySource(source: TrackedSource): Promise<void> {
@@ -2949,7 +2929,7 @@ const downloadStatusLabel = $derived(
   function hasUpdate(source: TrackedSource): boolean {
     if(source.packageIdentity)return managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&nativeInstalledComplete[source.id]===true&&nativeUpdatesComplete[source.id]===true&&nativeVersionState(source,installedVersions[source.id])==="update-available";
     if(checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
-    if(source.installedVersionSource!=="manual"&&(source.appIdentifier||source.portableDirectory)&&typeof installedVersions[source.id]!=="string")return false;
+    if((source.appIdentifier||source.portableDirectory)&&typeof installedVersions[source.id]!=="string")return false;
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
@@ -3471,7 +3451,8 @@ const downloadStatusLabel = $derived(
     filterNotInstalledOnly = false;
     filterSource = "";
     filterCategory = ""; filterSystemCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
-    closeFilterSheet();
+    filter = ""; primaryView = "all";
+    void setSetting("plugins.applicationView","all").catch(error=>showSnackbar(messageOf(error),6000,"error"));
   }
 
   const hasActiveFilters = $derived(
@@ -4001,14 +3982,14 @@ const downloadStatusLabel = $derived(
               {/if}
             <button
               class="detail-install-button"
-              class:destructive={!isReleaseBlocked(selectedSource) && !isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !needsManualVersionReview(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
               type="button"
               onclick={() => runPrimaryAction(selectedSource)}
-              disabled={isReleaseBlocked(selectedSource) || (selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource))}
+              disabled={!canInstallOrUpdate(selectedSource)}
             >
-              {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
+              {#if downloading === selectedSource.id}<span class="button-spinner"></span>{/if}
               {installActionLabel(selectedSource)}
             </button>
+            {#if canUninstall(selectedSource)||uninstalling===selectedSource.id}<button type="button" class="detail-install-button destructive" disabled={!canUninstall(selectedSource)} onclick={()=>uninstallApp(selectedSource)}>{t(uninstalling===selectedSource.id?"installAction.uninstalling":"actions.uninstall")}</button>{/if}
             </div>
           </div>
 
@@ -4095,7 +4076,7 @@ const downloadStatusLabel = $derived(
               {#if !isSelfPortable(selectedSource)&&isInstalled(selectedSource)}<button class="mark-current-button" type="button" disabled={!canRepairPortable(selectedSource)} onclick={()=>repairPortable(selectedSource)}>{t("portable.repairExact")}</button><p class="detail-hint">{t("portable.repairExactHint")}</p>{/if}
               {#if isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable}
                 <p class="detail-hint">{t("portable.repairHint")}</p>
-                <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
+
               {/if}
               {#if isSelfPortable(selectedSource)}
                 <p class="detail-hint">{t("portable.selfUpdateConfirm")}</p>
@@ -4130,9 +4111,7 @@ const downloadStatusLabel = $derived(
             {/each}
             {#if isReleaseBlocked(selectedSource)}
               <p class="detail-hint" role="status">{t("detail.releaseBlockedHint")}</p>
-              {#if canUninstall(selectedSource) && !isSelfPortable(selectedSource)}
-                <button class="mark-current-button" type="button" onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
-              {/if}
+
             {/if}
           </section>
 {#if selectedSource.version && selectedSource.version !== t("cards.unversionedRelease")}
