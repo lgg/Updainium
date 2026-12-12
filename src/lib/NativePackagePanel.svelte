@@ -115,7 +115,7 @@
   p {margin:0;overflow-wrap:anywhere;font-size:14px;}
   .version {font-size:20px;font-weight:550;}
   .hint {color:var(--muted,#56515d);font-size:12px;}
-  .error {color:#b84b48;}
+  .error {color:var(--danger,#a12e31);}
   .options {display:grid;gap:10px;padding-block:12px;border-block:1px solid var(--border,#e9e0ec);}
   .policy{border:1px solid var(--border);padding:10px 12px;border-radius:10px}.policy summary{cursor:pointer}.policy[open] summary{margin-bottom:10px}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   label {display:grid;gap:5px;font-size:12px;color:var(--muted,#56515d);}
@@ -125,9 +125,9 @@
   .actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
   button {min-height:38px;border:1px solid var(--border,#e9e0ec);border-radius:18px;padding:7px 14px;background:var(--surface-raised,#fffaff);color:var(--text,#24212a);font:inherit;font-size:13px;cursor:pointer;}
   button:hover:not(:disabled) {background:var(--surface-muted,#eee7f0);}
-  button.primary {background:var(--accent,#705394);border-color:transparent;color:#fff;}
+  button.primary {background:var(--accent,#705394);border-color:transparent;color:var(--on-accent,#fff);}
   button.primary:hover:not(:disabled) {filter:brightness(.93);}
-  button.destructive {color:#b84b48;}
+  button.destructive {color:var(--danger,#a12e31);}
   button:disabled,input:disabled,select:disabled {opacity:.55;cursor:not-allowed;}
   @media(max-width:600px){.native-package-panel{padding:16px;}}
 </style>

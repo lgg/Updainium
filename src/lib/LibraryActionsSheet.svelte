@@ -69,17 +69,17 @@
     background: var(--surface-muted, #eee7f0);
   }
   .action-item.destructive {
-    color: #b84b48;
+    color: var(--danger,#a12e31);
   }
   .action-item.destructive:hover {
-    background: color-mix(in srgb, #b84b48 10%, transparent);
+    background: color-mix(in srgb, var(--danger,#a12e31) 10%, transparent);
   }
   .action-item svg {
     flex: 0 0 auto;
     color: var(--muted, #56515d);
   }
   .action-item.destructive svg {
-    color: #b84b48;
+    color: var(--danger,#a12e31);
   }
 
   .action-item:disabled {opacity:.5;cursor:wait;}

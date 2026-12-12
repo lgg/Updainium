@@ -14,3 +14,7 @@ Baseline: 8c57ea96e16a1a31014f95a193e67c34ee94194c. All A01–A109 remain tracke
 ## Acceptance
 
 Run focused editorIntegrity regressions and full existing checks only at the authorized final gate. No coverage assertions or native visual verification claimed. Preserve exact platform permissions and all prior tests. Remaining findings include app-lifetime scheduling, download center/queue lifecycle, storage, IPC, package managers, backup durability, self-update, native GUI acceptance and roadmap evidence. See #29 for full criteria. No master merge or release until the consolidated implementation is ready.
+
+## Second implementation batch — appearance
+
+- A77/A78/A79/A87/A90/A94/A95 (partial): explicit persisted Light and true Black presets using existing portable theme manager and Default reset; fixed style layer creation order; safe fallback palette variables, effective color-scheme and contrast foreground for literal root palette; exclude destructive buttons from primary bridge; native package and filter contrast corrections; inert root-only preview, initial loading state. Imported arbitrary CSS recovery, all component contrasts, remote cancellation and rendered platform checks remain open. Built-in name collisions are rejected, never overwrite a local theme. Presets retain existing appearance backup format. New palette tests not executed. No claim of full theme acceptance.

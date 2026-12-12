@@ -385,11 +385,11 @@
 <style>
   .workspace-shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.workspace-content{flex:1;min-height:0;min-width:0;overflow:auto;--workspace-height:100%}
   .catalog-blocked { flex:none;max-height:30dvh;overflow:auto;padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
-  :global(:root) { color-scheme:light; --page:#fff8ff; --surface:#f7f0f8; --surface-raised:#fffaff; --surface-muted:#eee7f0; --text:#24212a; --muted:#56515d; --subtle:#817b87; --border:#e9e0ec; --accent:#705394; --accent-strong:#60427f; }
+  :global(:root) { color-scheme:light; --base-page:#fff8ff; --page:var(--base-page); --base-surface:#f7f0f8; --surface:var(--base-surface); --base-surface-raised:#fffaff; --surface-raised:var(--base-surface-raised); --base-surface-muted:#eee7f0; --surface-muted:var(--base-surface-muted); --base-text:#24212a; --text:var(--base-text); --base-muted:#56515d; --muted:var(--base-muted); --base-subtle:#625b69; --subtle:var(--base-subtle); --base-border:#e9e0ec; --border:var(--base-border); --base-accent:#705394; --accent:var(--base-accent); --base-accent-strong:#60427f; --accent-strong:var(--base-accent-strong); --base-on-accent:#ffffff; --on-accent:var(--base-on-accent); --base-danger:#a12e31; --danger:var(--base-danger); }
   :global(body) { margin:0; background:var(--page); color:var(--text); font:14px/1.45 "Roboto","Segoe UI",sans-serif; }
   :global(*) { box-sizing:border-box; }
   @media (prefers-color-scheme: dark) {
-    :global(:root) { color-scheme:dark; --page:#151217; --surface:#201d23; --surface-raised:#252128; --surface-muted:#302b34; --text:#f0eaf3; --muted:#c4bbc9; --subtle:#a29aa8; --border:#39333d; --accent:#d2b7ff; --accent-strong:#c5a6fb; }
+    :global(:root) { color-scheme:dark; --base-page:#151217; --page:var(--base-page); --base-surface:#201d23; --surface:var(--base-surface); --base-surface-raised:#252128; --surface-raised:var(--base-surface-raised); --base-surface-muted:#302b34; --surface-muted:var(--base-surface-muted); --base-text:#f0eaf3; --text:var(--base-text); --base-muted:#c4bbc9; --muted:var(--base-muted); --base-subtle:#a29aa8; --subtle:var(--base-subtle); --base-border:#39333d; --border:var(--base-border); --base-accent:#d2b7ff; --accent:var(--base-accent); --base-accent-strong:#c5a6fb; --accent-strong:var(--base-accent-strong); --base-on-accent:#241832; --on-accent:var(--base-on-accent); --base-danger:#ff9494; --danger:var(--base-danger); }
   }
   .app-tooltip {
     position: fixed;
