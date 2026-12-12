@@ -79,7 +79,7 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
     let sources=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid backup catalog.")?;
     let mut ids=std::collections::HashSet::new();
     for row in sources{
-        fields(row,&["id","repo","url","privateProvider","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"])?;
+        fields(row,&["id","repo","url","privateProvider","privateCatalogOrigin","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"])?;
         let id=row["id"].as_str().filter(|id|crate::external::valid_id(id)).ok_or("Invalid backup source ID.")?;
         if !ids.insert(id)||!row["repo"].as_str().is_some_and(|v|!v.trim().is_empty()){return Err("Invalid or duplicate backup source.".into());}
         let url=row["url"].as_str().ok_or("Invalid backup source URL.")?;
@@ -92,6 +92,7 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
         }
         for key in ["trackingOnly","ignoreIndefinitely"]{if row.get(key).is_some_and(|v|!v.is_boolean()){return Err("Invalid portable source flag.".into());}}
         if row.get("skippedVersions").is_some_and(|v|!strings(v)){return Err("Invalid portable skipped versions.".into());}
+        if row.get("privateCatalogOrigin").is_some_and(|value|value.as_bool()!=Some(true)){return Err("Invalid private catalog provenance.".into());}
         if let Some(provider)=row.get("privateProvider"){
             let provider=serde_json::from_value::<crate::private_provider::Provider>(provider.clone()).map_err(|_|"Invalid private provider.")?;
             crate::private_provider::Scope::from_access(&crate::private_provider::PrivateAccess{provider,repository_url:url.to_owned()})?;
