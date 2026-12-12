@@ -125,9 +125,17 @@ pub(crate) fn identify_path_until(path:&Path,deadline:Instant)->Result<String,St
     let installed=observe(&id,false,deadline)?.filter(|v|v.manager==manager).ok_or("File owner is not a confirmed installed package.")?;
     Ok(installed.id)
 }
+fn ensure_removable(installed:&Installed)->Result<(),String>{
+    if installed.manager==Manager::Rpm{
+        let (name,_)=installed.id.rsplit_once('.').ok_or("RPM identity requires architecture.")?;
+        if crate::package_managers::rpm_removal_protected(name){return Err("Core RPM packages must be managed using the system package manager.".into());}
+    }
+    Ok(())
+}
 pub(crate) fn uninstall(id:&str)->Result<(),String>{
     let deadline=Instant::now()+Duration::from_secs(30);
     let installed=observe(id,false,deadline)?.ok_or("No exact installed native package found.")?;
+    ensure_removable(&installed)?;
     let tool=match installed.manager{
         Manager::Debian=>executable(&["/usr/bin/dpkg","/bin/dpkg"]),
         Manager::Rpm=>rpm(),
@@ -141,6 +149,13 @@ pub(crate) fn uninstall(id:&str)->Result<(),String>{
     if status.success(){Ok(())}else{Err(format!("Native package removal exited with {status}."))}
 }
 #[cfg(test)]mod tests{use super::*;
+ #[test]fn direct_rpm_removal_respects_manager_protection(){
+    for id in ["kernel-core.x86_64","glibc.x86_64","systemd-libs.aarch64","dnf5.noarch"]{
+        assert!(ensure_removable(&Installed{manager:Manager::Rpm,id:id.into(),version:"1".into()}).is_err());
+    }
+    assert!(ensure_removable(&Installed{manager:Manager::Rpm,id:"example.app.x86_64".into(),version:"1".into()}).is_ok());
+    assert!(ensure_removable(&Installed{manager:Manager::Rpm,id:"invalid".into(),version:"1".into()}).is_err());
+ }
  #[test]fn exact_package_observation_distinguishes_absence_failure_and_ambiguity(){
     let row="app:amd64\tamd64\tinstalled\t1.2\n";
     assert_eq!(debian_observation("app",(Some(0),row.into(),"".into())).unwrap().unwrap().id,"app:amd64");

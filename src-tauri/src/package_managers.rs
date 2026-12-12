@@ -4,6 +4,8 @@ use tauri::Manager;
 pub(crate) mod query;
 pub(crate) mod process;
 mod adapters;
+#[cfg(target_os="linux")]
+pub(crate) fn rpm_removal_protected(name:&str)->bool{adapters::rpm_protected(name)}
 mod actions;
 mod journal;
 pub mod extension;
