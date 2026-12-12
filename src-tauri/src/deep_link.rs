@@ -82,8 +82,9 @@ pub fn handle_args<R:Runtime>(app:&tauri::AppHandle<R>,args:&[String]){
             let config=app.path().app_config_dir().map_err(|_|"CLI delivery configuration unavailable.")?;
             let pending=app.try_state::<PendingDeepLinks>().ok_or("External command queue unavailable.")?;
             let mut queue=pending.0.lock().map_err(|_|"External command queue unavailable.")?;
-            crate::cli_delivery::claim(&config,&args[1],&args[2])?;
-            let result=parse_uri(&args[2]).and_then(|action|queue.push(action));
+            let uri=args[2].strip_prefix("receipt-").ok_or("Missing internal CLI payload envelope.")?;
+            crate::cli_delivery::claim(&config,&args[1],uri)?;
+            let result=parse_uri(uri).and_then(|action|queue.push(action));
             let finished=crate::cli_delivery::finish(&config,&args[1],result.is_ok());
             drop(queue);
             if result.is_ok(){let _=app.emit("deep-link://action",());}
