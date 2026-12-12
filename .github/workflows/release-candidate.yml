@@ -81,7 +81,23 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm.cmd ci
-      - run: npm.cmd run check -- --fail-on-warnings
+      - name: Typecheck frontend
+        id: typecheck
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'updainium-typecheck.txt'
+          $ErrorActionPreference = 'Continue'
+          npm.cmd run check -- --fail-on-warnings 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
+          exit $code
+      - name: Retain typecheck failure diagnostics
+        if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: updainium-frontend-typecheck-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/updainium-typecheck.txt
+          if-no-files-found: warn
+          retention-days: 7
       - run: npm.cmd test
       - run: node.exe scripts/release-artifacts.mjs checkout
 

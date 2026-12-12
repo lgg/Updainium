@@ -53,6 +53,7 @@ export async function sealPackage(dir,zip){
 }
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
 function checkout(env){
+ if(process.argv[2]!=="preflight-output")assert.match(env.EXPECTED_TREE??"",shaPattern,"Missing independent source tree proof");
  const tree=verifyCheckout(git,env.GITHUB_SHA,env.EXPECTED_TREE||undefined);
  assert.match(tree,shaPattern);
  return tree;

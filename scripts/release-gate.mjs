@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 export const repository="lgg/Updainium",baseBranch="master";
-export const stableVersion=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+export const stableVersion=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?![\s\S])/;
 export const root="/repos/"+repository;
 export const shaPattern=/^[a-f0-9]{40}$/;
 export function verifyCheckout(git,sha,expectedTree){
@@ -9,7 +9,8 @@ export function verifyCheckout(git,sha,expectedTree){
  const tree=git("rev-parse","HEAD^{tree}");
  assert.match(tree,shaPattern);
  if(expectedTree!==undefined)assert.equal(tree,expectedTree,"Checkout tree differs from verified tree");
- assert.equal(git("status","--porcelain","--untracked-files=all"),"","Release checkout contains uncommitted source files");
+ const dirty=git("status","--porcelain","--untracked-files=all");
+ assert.equal(dirty,"","Release checkout contains uncommitted source files: "+dirty);
  return tree;
 }
 export function cargoPackageVersion(manifest){
