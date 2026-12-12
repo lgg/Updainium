@@ -90,10 +90,22 @@ fn settle(dir:&Path,attempt:&str,outcome:&str)->Result<(),String>{
     let row=journal.rows.iter_mut().find(|row|row.attempt==attempt&&row.outcome=="reconciliation-required").ok_or("Startup attempt no longer matches its journal.")?;
     row.outcome=outcome.into();write(dir,&journal,raw.as_deref())
 }
-pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str,work:impl FnOnce()->Result<T,String>)->Result<T,String>{
-    let attempt=begin(dir,adapter,id,action,before,after)?;
-    let value=work()?;
-    settle(dir,&attempt,"completed").map_err(|_|"Native change requires reconciliation; startup history completion could not be persisted.")?;
+pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str,work:impl FnOnce(&dyn Fn()->Result<(),String>)->Result<T,String>)->Result<T,String>{
+    // Check journal integrity before review; publish uncertainty only at the
+    // side-effect boundary, not for rejected or no-op reviews.
+    let _=read(dir)?;
+    let attempt=std::cell::RefCell::new(None::<String>);
+    let dispatch=||{
+        if attempt.borrow().is_none(){
+            let id=begin(dir,adapter,id,action,before,after)?;
+            *attempt.borrow_mut()=Some(id);
+        }
+        Ok(())
+    };
+    let value=work(&dispatch)?;
+    if let Some(id)=attempt.into_inner(){
+        settle(dir,&id,"completed").map_err(|_|"Native change requires reconciliation; startup history completion could not be persisted.")?;
+    }
     Ok(value)
 }
 pub(super) fn acknowledge(dir:&Path,attempt:&str)->Result<(),String>{settle(dir,attempt,"reviewed")}
@@ -102,14 +114,18 @@ pub(super) fn acknowledge(dir:&Path,attempt:&str)->Result<(),String>{settle(dir,
     #[test]fn uncertain_attempt_survives_restart_and_corrupt_history_prevents_mutation(){
         let dir=std::env::temp_dir().join(format!("updainium-startup-history-{}-{}",std::process::id(),crate::external_store::now_ms()));
         fs::create_dir(&dir).unwrap();let dir=fs::canonicalize(dir).unwrap();
-        let failed=perform(&dir,"xdg","fixture.desktop","disable","enabled","disabled",||Err::<(),_>("native error".into()));
+        let failed=perform(&dir,"xdg","fixture.desktop","disable","enabled","disabled",|dispatch|{dispatch()?;Err::<(),_>("native error".into())});
         assert!(failed.is_err());assert_eq!(read(&dir).unwrap()[0].outcome,"reconciliation-required");
-        assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",||Ok(42)).unwrap(),42);
+        assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",|dispatch|{dispatch()?;Ok(42)}).unwrap(),42);
+        for _ in 0..250{
+            assert!(perform(&dir,"xdg","fixture.desktop","disable","enabled","disabled",|_|Err::<(),_>("stale review".into())).is_err());
+        }
+        assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","enabled","enabled",|_|Ok(7)).unwrap(),7);
         let rows=read(&dir).unwrap();assert_eq!(rows.len(),2);assert_eq!(rows[1].outcome,"completed");
         acknowledge(&dir,&rows[0].attempt).unwrap();assert_eq!(read(&dir).unwrap()[0].outcome,"reviewed");
         assert!(acknowledge(&dir,&rows[0].attempt).is_err());
         fs::write(dir.join(FILE),b"{broken").unwrap();
-        assert!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",||->Result<(),String>{panic!("corrupt history must prevent native mutation")}).is_err());
+        assert!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",|_|->Result<(),String>{panic!("corrupt history must prevent native mutation")}).is_err());
         assert_eq!(fs::read(dir.join(FILE)).unwrap(),b"{broken");
         fs::remove_dir_all(dir).unwrap();
     }
