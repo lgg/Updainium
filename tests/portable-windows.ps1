@@ -112,10 +112,10 @@ try {
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
     if ($ReclaimOnly) {
-        # Use a real system PE as inert bytes, not a fake extractor or a rebuilt app.
+        # Generate a clean, inert PE without inherited system-file extended attributes.
         $v1=Join-Path $root 'reclaim-v1.exe'
         $v2=Join-Path $root 'reclaim-v2.exe'
-        [IO.File]::Copy((Join-Path $env:SystemRoot 'System32\where.exe'),$v1)
+        Add-Type -TypeDefinition 'public static class ReclaimFixture { public static void Main() {} }' -Language CSharp -OutputAssembly $v1 -OutputType ConsoleApplication
         [IO.File]::Copy($v1,$v2)
         $stream=[IO.File]::Open($v2,[IO.FileMode]::Append)
         try {$stream.WriteByte(42)} finally {$stream.Dispose()}
