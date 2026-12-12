@@ -106,3 +106,16 @@ test("RPM repository choice is part of the reviewed operation",()=>{
  const second=reviewNativeAction({...app,nativeOptions:{rpmRepository:"updates"}},observed,"update");
  assert.ok(first&&second);assert.notEqual(first.key,second.key);
 });
+
+import {nativeVersionState} from "../src/lib/packageIdentity.ts";
+test("revision-aware status cannot certify incomplete or contradictory updates",()=>{
+ const app:TrackedSource={...source,packageIdentity:{manager:"snap",id:"curl",source:"snap",scope:"system"},version:"1",nativeInstalledRevision:"123",nativeTargetRevision:"124"};
+ assert.equal(nativeVersionState(app,"1"),"update-available");
+ assert.equal(nativeVersionState({...app,skippedVersion:"1"},"1"),"blocked");
+ assert.equal(nativeVersionState({...app,nativeInstalledRevision:undefined},"1"),"installed");
+ assert.equal(nativeVersionState({...app,nativeTargetRevision:"123"},"1"),"up-to-date");
+ assert.equal(nativeVersionState({...app,nativeTargetRevision:undefined},"1"),"up-to-date");
+ assert.equal(nativeVersionState({...app,version:"2",nativeTargetRevision:undefined},"1"),"installed");
+ assert.equal(nativeVersionState({...app,version:"2",nativeTargetRevision:"123"},"1"),"installed");
+ assert.equal(nativeVersionState({...app,nativeTargetRevision:"bad"},"1"),"installed");
+});
