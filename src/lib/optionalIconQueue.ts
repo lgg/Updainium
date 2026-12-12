@@ -4,7 +4,13 @@ export class OptionalIconQueue {
   private waiting:Array<()=>void>=[];
   private pending=new Map<string,Promise<string|null>>();
   private cache=new Map<string,{value:string|null;expires:number}>();
-  constructor(private readonly concurrency=2,private readonly capacity=128,private readonly ttl=600_000,private readonly clock=()=>Date.now()){}
+  private readonly concurrency:number;
+  private readonly capacity:number;
+  private readonly ttl:number;
+  private readonly clock:()=>number;
+  constructor(concurrency=2,capacity=128,ttl=600_000,clock=()=>Date.now()){
+    this.concurrency=concurrency;this.capacity=capacity;this.ttl=ttl;this.clock=clock;
+  }
   request(key:string,load:()=>Promise<string|null>):Promise<string|null>{
     const cached=this.cache.get(key);
     if(cached&&cached.expires>this.clock())return Promise.resolve(cached.value);
