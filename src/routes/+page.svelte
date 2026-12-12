@@ -163,14 +163,37 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let policyPreview = $state("");
   let previewGeneration=0;
   let editorInstance=0;
+  let editorBaseline=$state("");
   let initialIgnoreDays="";
   let identificationRequest=0;
-  function editorKey(){
-    return editorReviewKey(editorInstance,[editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceInstallerDirectory,sourceTrackingOnly,sourceLaunchArguments,sourceLaunchEnvironment,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,editIgnoreDays,editIgnoreIndefinitely,platform?.os,platform?.arch]);
+  function editorFields(){
+    return [editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceInstallerDirectory,sourceTrackingOnly,sourceLaunchArguments,sourceLaunchEnvironment,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,editIgnoreDays,editIgnoreIndefinitely,editIgnoredUntil];
   }
+  function editorKey(){return editorReviewKey(editorInstance,[...editorFields(),platform?.os,platform?.arch]);}
+  function editorDirty(){return showAddSection&&JSON.stringify(editorFields())!==editorBaseline;}
+  function markEditorClean(){editorBaseline=JSON.stringify(editorFields());}
   function editorCurrent(key:string){return reviewIsCurrent(key,editorKey(),showAddSection,pageDisposed);}
   function resetEditorRequests(){editorInstance++;identificationRequest++;identifyingAppIdentifier=false;}
-  function closeEditor(){if(adding)return;resetEditorRequests();showAddSection=false;editingSourceId=null;}
+  function clearEditor(){resetEditorRequests();showAddSection=false;editingSourceId=null;editorBaseline="";}
+  function navigationBlocked(){return adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning;}
+  async function mayLeaveEditor(){
+    if(pageDisposed||navigationBlocked())return false;
+    if(!editorDirty())return true;
+    const key=editorKey();
+    return await requestConfirm(t("external.discardDraft"),{actionLabel:t("external.continue")})&&editorCurrent(key)&&!navigationBlocked();
+  }
+  async function closeEditor(){if(await mayLeaveEditor())clearEditor();}
+  async function navigateLibraryRoute(path:string){
+    if(navigationBlocked()){showSnackbar(t("operations.finishBeforeNavigation"),4000);return;}
+    if(!await mayLeaveEditor())return;
+    const key=showAddSection?editorKey():null;
+    try{
+      await persistSources(true);
+      if(pageDisposed||navigationBlocked()||(key!==null?!editorCurrent(key):showAddSection))return;
+      if(showAddSection)clearEditor();
+      await goto(path);
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
   function previewBinding(){
     return JSON.stringify([showAddSection,editingSourceId,sourceUrl,sourcePrivateProvider,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,platform?.os,platform?.arch]);
   }
@@ -1148,7 +1171,7 @@ const downloadStatusLabel = $derived(
       sources=[...sources,...committed];
     });
     if(!committed.length)return;
-    showAddSection=false;
+    if(!editorDirty())clearEditor();
     showSnackbar(t("nativeManagers.imported"));
   }
 
@@ -1305,8 +1328,8 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  function startAdd(url = ""): void {
-    if(batchBusy||adding)return;
+  async function startAdd(url = ""): Promise<void> {
+    if(!await mayLeaveEditor())return;
     resetEditorRequests();
     initialIgnoreDays="";
     editingSourceId = null;
@@ -1335,11 +1358,11 @@ const downloadStatusLabel = $derived(
     sourceUrl = url;
     sourcePrivateProvider="";
     showAddSection = true;
+    markEditorClean();
   }
 
   function showLibrary(query = "", updatesOnly = false): void {
-    showAddSection = false;
-    editingSourceId = null;
+    clearEditor();
     selectedSourceId = null;
     historyRequest=null;
     migrationReviewId=null;
@@ -1388,7 +1411,8 @@ const downloadStatusLabel = $derived(
       return true;
     }
     try {
-      if (showAddSection && !(await requestConfirm(t("external.discardDraft"), { actionLabel: t("external.continue") }))) return true;
+      if(!await mayLeaveEditor())return true;
+      if(showAddSection)clearEditor();
       const source = action.payload ? sources.find((item) => item.id === action.payload) : undefined;
       switch (action.kind) {
         case "add":
@@ -1396,8 +1420,8 @@ const downloadStatusLabel = $derived(
             const reference = resolveProvider(action.payload).reference;
             const existing = sources.find((item) => sameSourceUrl(item.url,reference.url));
             if (existing) { showLibrary(); selectedSourceId = existing.id; break; }
-            startAdd(reference.url);
-          } else startAdd();
+            await startAdd(reference.url);
+          } else await startAdd();
           break;
         case "library": showLibrary(); break;
         case "queue-review": revealQueue();showSnackbar(t("updateAll.queueInactive"));break;
@@ -1590,9 +1614,17 @@ const downloadStatusLabel = $derived(
     // A read-only release/inventory sweep can be abandoned on navigation.
     // Actual catalog mutations, transfers and weekly claims still protect
     // their durable operation state until the current step settles.
-    if(!adding&&!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)return;
+    if(navigationBlocked()){
+      navigation.cancel();
+      if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
+      return;
+    }
+    if(!editorDirty())return;
     navigation.cancel();
-    if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
+    if(!navigation.willUnload&&navigation.to?.url){
+      const target=navigation.to.url.href;
+      void navigateLibraryRoute(target);
+    }
   });
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
@@ -1679,10 +1711,13 @@ const downloadStatusLabel = $derived(
     };
     register(
       listen("tray-show-updates", () => {
-        if(adding||showAddSection)return;
-        showAddSection = false;
-        selectedSourceId = null;
-        filterUpdatedOnly = true;
+        void (async()=>{
+          if(navigationBlocked()){showSnackbar(t("operations.finishBeforeNavigation"),4000);return;}
+          if(!await mayLeaveEditor())return;
+          clearEditor();
+          selectedSourceId = null;
+          filterUpdatedOnly = true;
+        })();
       }),
     );
     register(listen("tray-check-updates", () => void runUpdateCheck({ notify: true })));
@@ -1982,8 +2017,11 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  function editSource(source: TrackedSource): void {
-    if (batchBusy || adding || operationInFlight(source) || source.packageIdentity) return;
+  async function editSource(source: TrackedSource): Promise<void> {
+    if(source.packageIdentity||operationInFlight(source)||!await mayLeaveEditor())return;
+    const latest=sources.find(item=>item.id===source.id);
+    if(!latest||latest.packageIdentity||operationInFlight(latest))return;
+    source=latest;
     resetEditorRequests();
     editingSourceId = source.id;
     sourceUrl = source.url;
@@ -2017,6 +2055,7 @@ const downloadStatusLabel = $derived(
     editIgnoreIndefinitely = source.ignoreIndefinitely ?? false;
     initialIgnoreDays=editIgnoreDays;
     showAddSection = true;
+    markEditorClean();
   }
 
   async function identifyAppIdentifier(): Promise<void> {
@@ -3828,12 +3867,12 @@ const downloadStatusLabel = $derived(
   <main class="main-content">
     <header class="topbar">
       <nav class="header-nav" aria-label={t("navigation.primary")}>
-        <button class="header-link" type="button" disabled={(!selectedSourceId&&!showAddSection)||adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={()=>{selectedSourceId=null;showAddSection=false;editingSourceId=null;}}>{t("navigation.apps")}</button>
-          <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
-          <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/catalogs");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
-          <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
-          <a class="header-link" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span><span>{t("startup.title")}</span></a>
-          <a class="header-link" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
+        <button class="header-link" type="button" disabled={(!selectedSourceId&&!showAddSection)||adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={async()=>{if(await mayLeaveEditor()){clearEditor();selectedSourceId=null;}}}>{t("navigation.apps")}</button>
+          <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/inventory");}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
+          <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/catalogs");}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
+          <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/storage");}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
+          <a class="header-link" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/startup");}}><span aria-hidden="true">⏻</span><span>{t("startup.title")}</span></a>
+          <a class="header-link" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/settings");}}>
             <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
             <span>{t("cards.settings")}</span>
           </a>
@@ -4507,30 +4546,7 @@ aria-label={t("dialogs.checkForUpdates")}
             if (selectionMode) {
               showActionsSheet = true;
             } else {
-              editingSourceId = null;
-              sourceAppIdentifier = "";
-    sourceInstallerDirectory = "";
-    sourceTrackingOnly=false;
-              sourcePortable = false;
-              sourcePortableDirectory = "";
-              sourcePortableExecutable = "";
-              sourceExtension = "";
-              sourceArchitecture = "auto";
-              sourceAssetPattern = "";
-              sourceAssetPatternMode = "regex";
-              patternPreviewAssets = null;
-              patternPreviewError = "";
-              sourceUrl = "";
-      sourcePrivateProvider="";
-              editUpdateChannel = "stable";
-              releaseTagPattern = "";
-              versionExtractionPattern = "";
-              versionExtractionSource = "tag";
-              policyPreview = "";
-              editIgnoredUntil = "";
-              editIgnoreIndefinitely = false;
-              editIgnoreDays = "";
-              showAddSection = true;
+              void startAdd();
             }
           }}>
             {#if selectionMode}
@@ -5780,7 +5796,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .topbar{position:relative;flex:none;height:auto;min-height:49px;max-height:30dvh;overflow:auto;z-index:5;gap:8px;flex-wrap:wrap;padding:8px 18px;background:var(--page);border-color:var(--border)}
   .header-nav{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
   .header-link{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:6px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-raised);color:var(--text);text-decoration:none;font:inherit;font-size:12px;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
-  .header-link svg{width:16px;height:16px;flex:none}.header-link:disabled{opacity:.7;cursor:default}.header-link:hover:not(:disabled){background:var(--surface-muted)}.header-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .header-link svg{width:16px;height:16px;flex:none}.header-link:disabled,.header-link[aria-disabled="true"]{opacity:.7;cursor:default}.header-link:hover:not(:disabled):not([aria-disabled="true"]){background:var(--surface-muted)}.header-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .sync-indicator{background:var(--surface);border-color:var(--border);color:var(--muted);max-width:100%;white-space:normal}.sync-button{width:30px;height:30px;flex:none;color:var(--muted)}
   .content{flex:1;min-height:0;min-width:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
   .app-detail{animation:none}.detail-sticky,.native-identity{position:sticky;top:0;z-index:2;background:var(--surface)}.detail-sticky{background:var(--page)}.native-identity h1{white-space:normal;overflow-wrap:anywhere}
