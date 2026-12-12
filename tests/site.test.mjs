@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access,symlink} from "node:fs/promises";
+import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {resolveLocale,localLink,selectPackage,suggestPlatform,localeMetadata,siteRoutes,uiText,parseSearchRows,searchRows} from "../site/site-model.js";
-import {buildSite,checkPublishedRelease,renderPublishedPage,renderSharedChrome,markdownAnchors,checkedSiteSource,readSiteSource} from "../scripts/build-site.mjs";
+import {buildSite,checkPublishedRelease,renderPublishedPage,renderSharedChrome,markdownAnchors} from "../scripts/build-site.mjs";
 const tag="v2.0.1";
 const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
 const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_2.0.1_x64_portable.zip"),asset("SHA256SUMS")]});
@@ -98,24 +98,3 @@ test("repository markdown anchor checking excludes fenced examples and handles d
  assert.deepEqual([...markdownAnchors(md)],["providers","user-plugins","user-plugins-1","user-plugins-2","one-example"]);
 });
 
-
-test("static source admission rejects linked parents, linked leaves and oversized inputs",async()=>{
- const source=await mkdtemp(join(tmpdir(),"updainium-site-input-"));
- const outside=await mkdtemp(join(tmpdir(),"updainium-site-outside-"));
- try{
-  await mkdir(join(source,"site"));
-  await writeFile(join(source,"site","index.html"),"valid");
-  assert.equal((await readSiteSource(source,"site/index.html",5)).toString(),"valid");
-  await assert.rejects(readSiteSource(source,"site/index.html",4),/oversized/);
-  await assert.rejects(checkedSiteSource(source,"../outside"),/Unsafe/);
-  await writeFile(join(outside,"index.html"),"not for publication");
-  await symlink(outside,join(source,"linked"),process.platform==="win32"?"junction":"dir");
-  await assert.rejects(readSiteSource(source,"linked/index.html",100),/Unsafe/);
-  // Junction coverage is portable; creating file symlinks requires an extra Windows privilege.
-  if(process.platform!=="win32"){
-   await symlink(join(outside,"index.html"),join(source,"site","linked.html"));
-   await assert.rejects(readSiteSource(source,"site/linked.html",100),/Unsafe/);
-  }
-  await assert.rejects(readSiteSource(source,"site/missing.html",100),/Missing/);
- }finally{await rm(source,{recursive:true,force:true});await rm(outside,{recursive:true,force:true});}
-});

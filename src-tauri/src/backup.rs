@@ -78,20 +78,38 @@ pub(crate) fn outbound_backup(content:&str)->Result<String,String>{
     if let Some(plugins)=settings.get("plugins"){check_preferences(plugins)?;}
     let sources=root["sources"].as_array().filter(|rows|rows.len()<=1000).ok_or("Invalid backup catalog.")?;
     let mut ids=std::collections::HashSet::new();
+    let mut urls=std::collections::HashSet::new();
     for row in sources{
         fields(row,&["id","repo","url","privateProvider","privateCatalogOrigin","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"])?;
         let id=row["id"].as_str().filter(|id|crate::external::valid_id(id)).ok_or("Invalid backup source ID.")?;
         if !ids.insert(id)||!row["repo"].as_str().is_some_and(|v|!v.trim().is_empty()){return Err("Invalid or duplicate backup source.".into());}
         let url=row["url"].as_str().ok_or("Invalid backup source URL.")?;
-        if let Some(identity)=row.get("packageIdentity"){
+        let key=if let Some(identity)=row.get("packageIdentity"){
             fields(identity,&["manager","id","source","scope","variant"])?;
             if !crate::package_managers::valid_catalog_binding(row){return Err("Invalid native backup identity.".into());}
-        }else{crate::external::repository_url(url)?;}
+            crate::package_managers::catalog_identity_key(identity).ok_or("Invalid native backup identity.")?
+        }else{
+            let parsed=crate::external::repository_url(url)?;
+            let key=parsed.as_str().strip_suffix('/').unwrap_or(parsed.as_str());
+            if parsed.host_str()==Some("github.com"){key.to_lowercase()}else{key.to_owned()}
+        };
+        if !urls.insert(key){return Err("Duplicate portable backup source identity.".into());}
         for key in ["privateProvider","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","pinnedVersion","ignoredUntil"]{
             if row.get(key).is_some_and(|v|!v.is_string()){return Err("Invalid portable source field.".into());}
         }
+        for (key,choices) in [("assetArchitecture",&["auto","x86_64","aarch64","x86","arm"][..]),("assetPatternMode",&["exact","regex"][..]),("updateChannel",&["stable","pre-release","beta","alpha","nightly","custom"][..]),("versionExtractionSource",&["tag","asset"][..])]{
+            if row.get(key).is_some_and(|v|!v.as_str().is_some_and(|s|choices.contains(&s))){return Err("Invalid portable release preference.".into());}
+        }
         for key in ["trackingOnly","ignoreIndefinitely"]{if row.get(key).is_some_and(|v|!v.is_boolean()){return Err("Invalid portable source flag.".into());}}
-        if row.get("skippedVersions").is_some_and(|v|!strings(v)){return Err("Invalid portable skipped versions.".into());}
+        let valid_tag=|value:&Value|value.as_str().is_some_and(|s|!s.trim().is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control));
+        for key in ["pinnedVersion","skippedVersion"]{
+            if row.get(key).is_some_and(|v|!(key=="skippedVersion"&&v.as_str()==Some(""))&&!valid_tag(v)){return Err("Invalid portable version identity.".into());}
+        }
+        if let Some(value)=row.get("skippedVersions"){
+            let mut seen=std::collections::HashSet::new();
+            if !value.as_array().is_some_and(|rows|rows.len()<=1000&&rows.iter().all(|v|valid_tag(v)&&seen.insert(v.as_str().unwrap()))){return Err("Invalid portable skipped versions.".into());}
+        }
+        if row.get("ignoredUntil").is_some_and(|v|v.as_str().is_none_or(|s|!s.is_empty()&&crate::version_semantics::timestamp_ms(s).is_none())){return Err("Invalid portable ignore deadline.".into());}
         if row.get("privateCatalogOrigin").is_some_and(|value|value.as_bool()!=Some(true)){return Err("Invalid private catalog provenance.".into());}
         if let Some(provider)=row.get("privateProvider"){
             let provider=serde_json::from_value::<crate::private_provider::Provider>(provider.clone()).map_err(|_|"Invalid private provider.")?;
@@ -291,6 +309,18 @@ mod tests{
         assert!(outbound_backup(&native.to_string()).is_err());
         let mut bad=base.clone();bad["sources"][0]["privateProvider"]=json!("github");bad["sources"][0]["url"]=json!("https://example.com/owner/app");
         assert!(outbound_backup(&bad.to_string()).is_err());
+        let mut dup=base.clone();dup["sources"].as_array_mut().unwrap().push(json!({"id":"other","repo":"Owner/App","url":"https://github.com/Owner/App/"}));
+        assert!(outbound_backup(&dup.to_string()).is_err());
+        let mut dup=base.clone();dup["sources"]=json!([
+            {"id":"a","repo":"winget/Vendor.App","url":"pkg://winget/Vendor.App?source=winget&scope=user","packageIdentity":{"manager":"winget","id":"Vendor.App","source":"winget","scope":"user"}},
+            {"id":"b","repo":"winget/vendor.app","url":"pkg://winget/vendor.app?source=winget&scope=user","packageIdentity":{"manager":"winget","id":"vendor.app","source":"winget","scope":"user"}}
+        ]);
+        assert!(outbound_backup(&dup.to_string()).is_err());
+        dup["sources"][1]["packageIdentity"]["scope"]=json!("machine");dup["sources"][1]["url"]=json!("pkg://winget/vendor.app?source=winget&scope=machine");
+        assert!(outbound_backup(&dup.to_string()).is_ok());
+        for (key,value) in [("assetArchitecture",json!("unknown")),("assetPatternMode",json!("broken")),("updateChannel",json!("invalid")),("versionExtractionSource",json!("other")),("pinnedVersion",json!("")),("skippedVersions",json!(["v1","v1"])),("ignoredUntil",json!("not a date"))]{
+            let mut bad=base.clone();bad["sources"][0][key]=value;assert!(outbound_backup(&bad.to_string()).is_err(),"{key}");
+        }
         let duplicate=base.to_string().replace("\"repo\":\"owner/app\"","\"repo\":\"SHOULD-NOT-LEAK\",\"repo\":\"owner/app\"");
         let projected=outbound_backup(&duplicate).unwrap();assert!(!projected.contains("SHOULD-NOT-LEAK"));
     }
