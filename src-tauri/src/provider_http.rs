@@ -367,7 +367,7 @@ fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>
 #[derive(Default)]
 struct SearchRegistry {
     active:HashMap<String,AbortHandle>,
-    cancelled:VecDeque<(String,Instant)>,
+    early:crate::request_registry::EarlyCancellation,
 }
 #[derive(Default)]
 pub struct SearchRequests(StdMutex<SearchRegistry>);
@@ -382,8 +382,7 @@ impl SearchRequests{
     fn start(&self,id:String)->Result<(SearchLease<'_>,AbortRegistration),String>{
         if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
         let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
-        state.cancelled.retain(|(_,at)|at.elapsed()<Duration::from_secs(60));
-        if state.cancelled.iter().any(|(cancelled,_)|cancelled==&id){return Err("Repository search cancelled.".into());}
+        state.early.check(&id)?;
         if state.active.len()>=4||state.active.contains_key(&id){return Err("Too many active or duplicate repository search requests.".into());}
         let (abort,registration)=AbortHandle::new_pair();
         state.active.insert(id.clone(),abort);
@@ -393,9 +392,7 @@ impl SearchRequests{
         if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
         let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
         if let Some(abort)=state.active.get(&id){abort.abort();}
-        state.cancelled.retain(|(old,at)|old!=&id&&at.elapsed()<Duration::from_secs(60));
-        if state.cancelled.len()>=64{state.cancelled.pop_front();}
-        state.cancelled.push_back((id,Instant::now()));
+        state.early.remember(&id)?;
         Ok(())
     }
 }
@@ -497,6 +494,9 @@ mod tests {
         assert!(requests.start("overflow".into()).is_err());
         drop(leases);
         assert!(requests.start("new".into()).is_ok());
+        for i in 0..=256{requests.cancel(format!("tombstone-{i}")).unwrap();}
+        assert!(requests.start("early".into()).is_err());
+        assert!(requests.start("fresh-after-saturation".into()).is_err());
     }
     #[test]
     fn search_projection_never_exports_private_or_unconfirmed_rows(){

@@ -1,6 +1,6 @@
 //! Verified portable adoption and bounded discovery in explicitly selected roots.
 use serde::{Serialize,Deserialize};
-use std::sync::{Mutex,OnceLock,Arc,atomic::{AtomicBool,Ordering}};
+use std::sync::{OnceLock,atomic::{AtomicBool,Ordering}};
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct AdoptionPreview{directory:String,version:String,owned_count:usize,extra_count:usize,owned_sample:Vec<String>,extra_sample:Vec<String>,executables:Vec<String>,revision:String}
@@ -27,22 +27,11 @@ fn excluded_discovery_name(name:&str)->bool{
     let n=name.to_ascii_lowercase();
     n.starts_with(".updainium-")||matches!(n.as_str(),"cache"|"caches"|"temp"|"tmp"|"node_modules"|".git"|"$recycle.bin"|"system volume information"|"windows"|"programdata"|"appdata"|"library"|".cache"|".config"|".local"|".ssh"|".gnupg"|".npm"|".cargo"|".rustup")
 }
-static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
-fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
-struct Lease{flag:Arc<AtomicBool>}
-impl Lease{
-    fn acquire(id:String)->Result<Self,String>{
-        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid adoption request identifier.".into());}
-        let mut a=active().lock().map_err(|_|"Adoption registry unavailable.")?;
-        if a.is_some(){return Err("Another adoption operation is active.".into());}
-        let flag=Arc::new(AtomicBool::new(false));*a=Some((id,flag.clone()));Ok(Self{flag})
-    }
-}
-impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+static ACTIVE:OnceLock<crate::request_registry::SingleRequestRegistry>=OnceLock::new();
+fn active()->&'static crate::request_registry::SingleRequestRegistry{ACTIVE.get_or_init(Default::default)}
 #[tauri::command]
 pub fn cancel_portable_adoption(request_id:String)->Result<bool,String>{
-    let a=active().lock().map_err(|_|"Adoption registry unavailable.")?;
-    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+    active().cancel(&request_id)
 }
 #[cfg(windows)]
 mod windows{
@@ -344,11 +333,13 @@ mod unix_discovery{
 #[tauri::command]
 pub async fn portable_discovery(app:tauri::AppHandle,request_id:String,root:String,executable_name:String,depth:usize,limit:usize)->Result<Discovery,String>{
     #[cfg(windows)]{
-        let lease=Lease::acquire(request_id.clone())?;
+        let lease=active().start(request_id.clone())?;
+        let _cancel_on_drop=crate::request_registry::CancelOnDrop(lease.flag.clone());
         tauri::async_runtime::spawn_blocking(move||windows::discover(&app,&request_id,&root,&executable_name,depth,limit,&lease.flag)).await.map_err(|_|"Discovery worker failed.".to_owned())?
     }
     #[cfg(any(target_os="linux",target_os="macos"))]{
-        let lease=Lease::acquire(request_id.clone())?;
+        let lease=active().start(request_id.clone())?;
+        let _cancel_on_drop=crate::request_registry::CancelOnDrop(lease.flag.clone());
         tauri::async_runtime::spawn_blocking(move||unix_discovery::discover(&app,&request_id,&root,&executable_name,depth,limit,&lease.flag)).await.map_err(|_|"Discovery worker failed.".to_owned())?
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,request_id,root,executable_name,depth,limit);Err("Targeted portable discovery is unavailable on this platform.".into())}
@@ -356,7 +347,8 @@ pub async fn portable_discovery(app:tauri::AppHandle,request_id:String,root:Stri
 #[tauri::command]
 pub async fn portable_adoption_preview(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String)->Result<AdoptionPreview,String>{
     #[cfg(windows)]{
-        let lease=Lease::acquire(request_id)?;
+        let lease=active().start(request_id)?;
+        let _cancel_on_drop=crate::request_registry::CancelOnDrop(lease.flag.clone());
         tauri::async_runtime::spawn_blocking(move||windows::inspect(&app,&source_id,&source_url,&directory,None,&lease.flag)).await.map_err(|_|"Adoption worker failed.".to_owned())?
     }
     #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory);Err("Managed ZIP adoption is currently Windows-only.".into())}
@@ -364,7 +356,7 @@ pub async fn portable_adoption_preview(app:tauri::AppHandle,request_id:String,so
 #[tauri::command]
 pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String,revision:String,executable:String)->Result<AdoptionPreview,String>{
     #[cfg(windows)]{
-        let lease=Lease::acquire(request_id)?;
+        let lease=active().start(request_id)?;
         tauri::async_runtime::spawn_blocking(move||{
             let _admission=crate::admit_gui_mutation(&app)?;
             windows::inspect(&app,&source_id,&source_url,&directory,Some((&revision,&executable)),&lease.flag)
@@ -494,7 +486,8 @@ mod unix_import{
 #[tauri::command]
 pub async fn portable_import_preview(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,original:String,destination:String,executable:Option<String>)->Result<ImportPreview,String>{
     #[cfg(any(target_os="linux",target_os="macos"))]{
-        let lease=Lease::acquire(request_id)?;
+        let lease=active().start(request_id)?;
+        let _cancel_on_drop=crate::request_registry::CancelOnDrop(lease.flag.clone());
         tauri::async_runtime::spawn_blocking(move||unix_import::inspect(&app,&source_id,&source_url,&original,&destination,executable.as_deref(),None,&lease.flag)).await.map_err(|_|"Import review worker failed.".to_owned())?
     }
     #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,request_id,source_id,source_url,original,destination,executable);Err("Verified Unix import is unavailable on this platform.".into())}
@@ -502,7 +495,7 @@ pub async fn portable_import_preview(app:tauri::AppHandle,request_id:String,sour
 #[tauri::command]
 pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,original:String,destination:String,executable:Option<String>,revision:String)->Result<ImportPreview,String>{
     #[cfg(any(target_os="linux",target_os="macos"))]{
-        let lease=Lease::acquire(request_id)?;
+        let lease=active().start(request_id)?;
         tauri::async_runtime::spawn_blocking(move||{
             let _admission=crate::admit_gui_mutation(&app)?;
             unix_import::inspect(&app,&source_id,&source_url,&original,&destination,executable.as_deref(),Some(&revision),&lease.flag)
@@ -530,6 +523,10 @@ pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,sourc
             assert!(reviewed_release_identity(&row).is_err(),"{row}");
         }
         assert!(reviewed_release_identity(&serde_json::json!({"version":"1","releaseTag":"v1","skippedVersions":["1"]})).is_ok());
+    }
+    #[test]fn early_adoption_cancel_does_not_authorize_later_registration(){
+        assert!(cancel_portable_adoption("fixture-adoption-early".into()).unwrap());
+        assert!(active().start("fixture-adoption-early".into()).is_err());
     }
     #[test]fn late_discovery_cancellation_never_reports_complete(){
         let mut result=Discovery{candidates:vec![],visited:1,complete:true,cancelled:false,reason:None};

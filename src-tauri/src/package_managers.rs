@@ -265,6 +265,7 @@ pub async fn review_aur_package(app:tauri::AppHandle,id:String,request_id:Option
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     let lease=register_query("aur",request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         require_enabled(&directory,"aur")?;
@@ -302,11 +303,13 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
     // even if the awaiting IPC request is dropped or the worker unwinds.
     let lease=register_query(&manager,request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let _lease=lease;
         require_enabled(&directory,&manager)?;
         let result=query::query_with_cancel(&manager,request,Some(&flag))?;
         require_enabled(&directory,&manager)?;
+        if flag.load(Ordering::Acquire){return Err("Package query cancelled.".into());}
         Ok(result)
     }).await.map_err(|_|"Package manager query failed.".to_owned())?
 }

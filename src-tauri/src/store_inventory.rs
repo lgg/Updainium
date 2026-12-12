@@ -1,6 +1,6 @@
 //! Bounded, read-only launcher evidence from explicitly selected manifest directories.
 use serde::Serialize;
-use std::{collections::BTreeMap,fs,io::Read,path::{Component,Path,PathBuf},sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use std::{collections::BTreeMap,fs,io::Read,path::{Component,Path,PathBuf},sync::{OnceLock,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 mod steam;
 mod epic;
 mod gog;
@@ -283,26 +283,22 @@ fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<Store
 fn inspect(adapter:&str,root:&Path,cancel:&AtomicBool)->Result<StoreInventory,String>{
     inspect_roots(adapter,&[root.to_path_buf()],cancel)
 }
-static ACTIVE:OnceLock<Mutex<Option<(String,Arc<AtomicBool>)>>>=OnceLock::new();
-fn active()->&'static Mutex<Option<(String,Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
-struct Lease(Arc<AtomicBool>);
-impl Lease{
-    fn acquire(id:String)->Result<Self,String>{
-        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid launcher inventory request.".into());}
-        let mut active=active().lock().map_err(|_|"Launcher inventory registry unavailable.")?;
-        if active.is_some(){return Err("Another launcher inventory is active.".into());}
-        let flag=Arc::new(AtomicBool::new(false));*active=Some((id,flag.clone()));Ok(Self(flag))
-    }
-}
-impl Drop for Lease{fn drop(&mut self){if let Ok(mut state)=active().lock(){*state=None;}}}
+static ACTIVE:OnceLock<crate::request_registry::SingleRequestRegistry>=OnceLock::new();
+fn active()->&'static crate::request_registry::SingleRequestRegistry{ACTIVE.get_or_init(Default::default)}
 #[tauri::command]
 pub async fn inspect_store_inventory(adapter:String,root:String,request_id:String,extra_roots:Option<Vec<String>>,include_library_folders:Option<bool>)->Result<StoreInventory,String>{
     let roots=std::iter::once(root).chain(extra_roots.unwrap_or_default()).collect::<Vec<_>>();
     if roots.len()>16||roots.iter().any(|root|!valid_text(root,4096)){return Err("Invalid manifest directory selection.".into());}
     let roots=roots.into_iter().map(PathBuf::from).collect::<Vec<_>>();
-    let lease=Lease::acquire(request_id)?;
-    let flag=lease.0.clone();
-    let worker=tauri::async_runtime::spawn_blocking(move||{let lease=lease;inspect_roots_with_libraries(&adapter,&roots,&lease.0,include_library_folders==Some(true))});
+    let lease=active().start(request_id)?;
+    let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
+    let worker=tauri::async_runtime::spawn_blocking(move||{
+        let lease=lease;
+        let mut result=inspect_roots_with_libraries(&adapter,&roots,&lease.flag,include_library_folders==Some(true))?;
+        if lease.flag.load(Ordering::Acquire){result.cancelled=true;result.complete=false;}
+        Ok::<_,String>(result)
+    });
     match tokio::time::timeout(Duration::from_secs(12),worker).await{
         Ok(result)=>result.map_err(|_|"Launcher inventory worker failed.".to_owned())?,
         Err(_)=>{
@@ -315,8 +311,7 @@ pub async fn inspect_store_inventory(adapter:String,root:String,request_id:Strin
 }
 #[tauri::command]
 pub fn cancel_store_inventory(request_id:String)->Result<bool,String>{
-    let state=active().lock().map_err(|_|"Launcher inventory registry unavailable.")?;
-    if let Some((id,flag))=&*state{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+    active().cancel(&request_id)
 }
 #[cfg(test)]
 mod tests{
@@ -333,12 +328,15 @@ mod tests{
         assert!(!scan.complete);
     }
     #[test]fn lease_blocks_overlap_and_cancels_only_matching_request(){
-        let lease=Lease::acquire("fixture-one".into()).unwrap();
-        assert!(Lease::acquire("fixture-two".into()).is_err());
-        assert!(!cancel_store_inventory("fixture-two".into()).unwrap());
+        let lease=active().start("fixture-one".into()).unwrap();
+        assert!(active().start("fixture-two".into()).is_err());
+        assert!(cancel_store_inventory("fixture-two".into()).unwrap());
+        assert!(!lease.flag.load(Ordering::Acquire));
         assert!(cancel_store_inventory("fixture-one".into()).unwrap());
-        assert!(lease.0.load(Ordering::Acquire));drop(lease);
-        assert!(Lease::acquire("fixture-two".into()).is_ok());
+        assert!(lease.flag.load(Ordering::Acquire));drop(lease);
+        assert!(active().start("fixture-two".into()).is_err());
+        assert!(active().start("fixture-one".into()).is_err());
+        assert!(active().start("fixture-three".into()).is_ok());
     }
     #[cfg(target_os="linux")]
     #[test]fn scans_independent_libraries_and_verified_payloads(){
