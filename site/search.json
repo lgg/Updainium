@@ -77,7 +77,7 @@
   {
     "title": "Developer documentation — Plugins and themes",
     "path": "developers/#plugins",
-    "text": "Plugins and themes Local plugins are explicitly trusted code. Use a plugin manifest and documented provider, command and keybinding registration. CSS themes must not relax CSP or execute JavaScript. Public GitHub releases may contain one updainium-theme.json asset: schemaVersion 1, exact stable release version, source, ID, app compatibility bounds and a single CSS file containing all nine literal --up-* colors. See the synthetic theme example ; set its source to your repository. Native validation binds filename, palette digest and reviewed revision. Local CSS import has a separate, explicitly trusted policy. Theme contract · Plugin examples ."
+    "text": "Plugins and themes Local plugins are explicitly trusted code. Use a plugin manifest and documented provider, command and keybinding registration. CSS themes must not relax CSP or execute JavaScript. Public GitHub releases may contain one updainium-theme.json asset: schemaVersion 1, exact stable release version, source, ID, app compatibility bounds and a single CSS file containing all nine literal --up-* colors. See the synthetic theme example ; set its source to your repository. Native validation binds filename, palette digest and reviewed revision. Local CSS import has a separate, explicitly trusted policy. Theme contract · Plugin contract and examples ."
   },
   {
     "title": "Developer documentation — CLI and deep links",

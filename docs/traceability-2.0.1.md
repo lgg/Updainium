@@ -300,3 +300,5 @@ Further audit: PR #20 patch inventory (402 paths, 364 text patches); local JS pl
 Website source also includes explicit release rendering (`--published`): clean tag checkout, actual stable release metadata, exact digested assets, tag commit check, immutable doc links and regenerated search. No publication or CI.
 
 Shared website chrome now has one source of truth (stable routes and locale/UI metadata); all four pages use generated header/footer slots. Source-only change; fixture added, full build pending.
+
+Recheck: 208 isolated JS assertions at 727723c (four generated pages, 113 local links/assets/anchors, 25 search sections, publication transform with synthetic release, locale metadata); no native or CI run. Corrected stale plugin examples link and added source-doc link checks. Full site filesystem build and live deployment still pending.

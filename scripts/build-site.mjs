@@ -32,6 +32,14 @@ export function makeIndex(htmlPages){
  }
  return rows;
 }
+async function checkRepositoryDoc(source,raw){
+ const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:[#?].*)?$/);
+ if(!match)return;
+ const path=resolve(source,decodeURIComponent(match[2]));
+ if(!path.startsWith(source+sep))throw Error("Repository documentation path escapes source: "+raw);
+ const meta=await lstat(path);
+ if(meta.isSymbolicLink()||(match[1]==="blob"?!meta.isFile():!meta.isDirectory()))throw Error("Missing or unsafe repository documentation: "+raw);
+}
 async function checkLink(out,from,raw){
  if(/^(https:\/\/|updainium:)/.test(raw))return;
  if(/^[a-z][a-z0-9+.-]*:/i.test(raw)||raw.startsWith("//"))throw Error("Unsafe link: "+raw);
@@ -95,6 +103,7 @@ async function publishedTag(source){
  return checkPublishedRelease(version,release,head,target.sha);
 }
 export async function buildSite(source=root,{releaseTag=null}={}){
+ source=resolve(source);
  const out=await mkdtemp(join(tmpdir(),"updainium-site-"));
  try{
   // Publish an explicit allowlist, not the entire source directory.
@@ -118,7 +127,7 @@ export async function buildSite(source=root,{releaseTag=null}={}){
    htmlPages[path]=html;
    const ids=[...html.matchAll(/\bid=["']([^"']+)["']/g)].map(m=>m[1]);
    if(new Set(ids).size!==ids.length)throw Error("Duplicate ID: "+path);
-   for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);links++;}
+   for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);await checkRepositoryDoc(source,m[1]);links++;}
   }
   const index=makeIndex(htmlPages);
   for(const row of index)await checkLink(out,join(out,"index.html"),row.path);
