@@ -1,4 +1,5 @@
 import {portableCombo,resolveCombo,uniqueShortcut,shortcutConflicts} from "./shortcutModel.ts";
+import {notifyObserver} from "./progressObservers.ts";
 import { BaseDirectory } from "@tauri-apps/api/path";
 import { exists, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 
@@ -53,11 +54,16 @@ export async function loadKeymap(): Promise<Keymap> {
 }
 
 let activeKeymap: Keymap = {};
+const keymapObservers=new Set<()=>void>();
+export function onKeymapChanged(listener:()=>void):()=>void{
+  keymapObservers.add(listener);return ()=>{keymapObservers.delete(listener);};
+}
 let localKeymap: Keymap = normalizeKeymap(defaultKeymap);
 const pluginBindings=new Map<string,{binding:string}[]>();
 function rebuildKeymap(){
   const logical={...Object.fromEntries([...pluginBindings].map(([id,stack])=>[id,stack[stack.length-1].binding])),...localKeymap};
   activeKeymap=Object.fromEntries(Object.entries(logical).map(([id,binding])=>[id,resolveCombo(binding,isMac)]));
+  for(const listener of [...keymapObservers])if(keymapObservers.has(listener))notifyObserver(listener,undefined);
 }
 
 export function registerKeybinding(command: string, combo: string): () => void {

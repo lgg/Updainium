@@ -30,3 +30,12 @@ export function uniqueShortcut(keymap:Record<string,string>,combo:string):string
   const matching=Object.entries(keymap).filter(([,binding])=>binding===combo);
   return matching.length===1?matching[0][0]:undefined;
 }
+
+export type ShortcutReviewState="active"|"conflict"|"unbound"|"unavailable";
+export function reviewShortcutBindings(keymap:Record<string,string>,available:ReadonlySet<string>){
+  const conflicting=new Set(Object.values(shortcutConflicts(keymap)).flat());
+  return Object.entries(keymap).sort(([a],[b])=>a.localeCompare(b)).map(([id,binding])=>{
+    const state:ShortcutReviewState=!binding?"unbound":conflicting.has(id)?"conflict":available.has(id)?"active":"unavailable";
+    return {id,binding,state};
+  });
+}

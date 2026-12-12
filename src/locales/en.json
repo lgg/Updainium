@@ -631,6 +631,16 @@
     "detectingSystem": "Detecting system…",
     "syncStatus": "Sync status"
   },
+  "keymapReview": {
+    "title": "Keyboard shortcuts",
+    "hint": "These are the effective bindings for this device. Conflicting bindings are disabled, regardless of plugin registration order. Edit keymap.json to resolve conflicts or set a command to an empty string to unbind it, then restart Updainium.",
+    "conflicts": "{count} conflicting command bindings require review.",
+    "active": "Available",
+    "conflict": "Disabled — conflicting shortcut",
+    "unbound": "Unbound",
+    "unavailable": "Unavailable on this screen",
+    "empty": "No shortcuts are currently registered."
+  },
   "settings": {
     "title": "Settings",
     "theme": "Theme",
