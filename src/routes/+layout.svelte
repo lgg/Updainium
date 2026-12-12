@@ -47,7 +47,7 @@
   onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
   $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
   const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
-  $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),async count=>{if(await catalogNotificationPermission())sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}));});
+  $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission,send:async count=>{await sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}}));});
 
   async function copyErrorMessage(): Promise<void> {
     try {

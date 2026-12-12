@@ -10,7 +10,7 @@
   import {sourceKey} from "#lib/sourceIdentity";
   import {normalizeOrganization} from "#lib/libraryOrganization";
   import {catalogLocation,parsePrivateCatalogReference,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
-  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,forgetCatalogDiff,type CatalogPreview} from "#lib/sharedCatalogStore";
+  import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,forgetCatalogDiff,acknowledgeCatalogNotification,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
@@ -196,6 +196,7 @@
         <strong>{row.location.kind==="public"?row.catalog?.name??row.location.url:"Private GitHub catalog"}</strong>
         <small>{row.checkedAt?new Date(row.checkedAt).toLocaleString():"Not checked"} · {row.paused?"Manual refresh":"Every "+row.intervalHours+"h"}</small>
         {#if row.error}<small role="status">{row.error}</small>{/if}
+        {#if row.notificationIntent}<small role="status">{row.notificationIntent.state==="pending"?"New entries: notification pending":"Notification handoff uncertain. Review entries before acknowledging."}</small>{#if row.notificationIntent.state==="uncertain"}<button disabled={busy||writing} onclick={async()=>{writing=true;try{await acknowledgeCatalogNotification(row.location,row.notificationIntent!.revision);}catch(e){error=String(e);}finally{writing=false;}}}>Acknowledge notification review</button>{/if}{/if}
         {#if row.changes}<small>Last changes: +{row.changes.added} / −{row.changes.removed} / {row.changes.changed} changed</small>{/if}
         {#if Number.isFinite(nextRefresh(row))}<small>Next check: {new Date(nextRefresh(row)).toLocaleString()}</small>{/if}
         <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}{#if row.location.kind==="public"}<button disabled={busy||writing} onclick={()=>reviewPublicAddress(row)}>Review address</button>{/if}{#if row.location.kind==="github"}<button disabled={busy||writing} onclick={()=>reviewAccess(row)}>Review access</button><button disabled={busy||writing} onclick={()=>revokeCredential(row)}>Revoke access</button>{/if}<label class="inline"><input type="checkbox" checked={row.notifyNew===true} disabled={busy||writing} onchange={event=>configure(row,row.paused,row.intervalHours,event.currentTarget.checked)}/> Notify about additions</label><button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
