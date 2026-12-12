@@ -545,6 +545,7 @@ pub fn run() {
             portable::portable_validate_root,
             portable::portable_self_info,
             self_update::start_portable_self_update,
+            self_update::confirm_self_update_ready,
             portable::portable_state,
             portable::portable_install,
             portable::portable_rollback,
