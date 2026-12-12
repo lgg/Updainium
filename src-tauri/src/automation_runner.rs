@@ -170,6 +170,7 @@ pub fn tick()->(u8,Value){
     if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some(){return result(4,"read-only-override",vec![]);}
     let Ok(config)=external_store::device_config_dir()else{return result(4,"catalog-location",vec![])};
     let _lease=match external_store::CatalogLease::acquire(&config){Ok(v)=>v,Err(e) if e=="Catalog writer is busy."=>return result(6,"busy",vec![]),Err(_)=>return result(4,"catalog-lease",vec![])};
+    if crate::appearance::recover_pending(&config).is_err(){return result(4,"appearance-recovery",vec![]);}
     let cache=match super::os_scheduler::authorized_cache(&config){Ok(Some(v))=>v,Ok(None)=>return result(0,"disabled",vec![]),Err(_)=>return result(4,"registration-conflict",vec![])};
     let mut expected_catalog=match external_store::read_settings(&config){Ok(Some(v))=>v,_=>return result(4,"invalid-catalog",vec![])};
     let mut root:Value=match serde_json::from_str(&expected_catalog){Ok(v)=>v,Err(_)=>return result(4,"invalid-catalog",vec![])};
