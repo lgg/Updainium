@@ -1,20 +1,39 @@
 <script lang="ts">
+  import {sameOrNestedPortablePath} from "#lib/portablePaths";
   import { onMount, tick } from "svelte";
+  import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import ExternalAdapterSettings from "#lib/ExternalAdapterSettings.svelte";
+  import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
+  import {patchAutomationPolicy,type AutomationOverride} from "#lib/automationPolicy";
+  import PrivateProviderSettings from "#lib/PrivateProviderSettings.svelte";
+  import { getSyncConfig, configureSync, disableSync, runSync, syncBusy, acknowledgeManualUploadLocked, withManualSync } from "#lib/gistSync.svelte";
+  import { syncIntervals, syncAfterRestore, syncForSelection, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import { invoke } from "@tauri-apps/api/core";
-  import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
+  import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { createBackup, parseBackup, parseGistId, restoreSources, type Backup } from "#lib/backup";
+  import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
+  import { portableBackupContent } from "#lib/portableBackup.svelte";
+  import { loadActiveTheme,loadCustomStyles } from "#lib/themes";
+  import ThemeManager from "#lib/ThemeManager.svelte";
+  import { initKeymap } from "#lib/keymap";
   import { registerCommand } from "#lib/commands";
   import { cacheGists, clearCachedGists, readCachedGists, chooseMainBackup, type Gist, type GistRevision } from "#lib/gists";
-  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
+  import { getSetting, getSettings, loadSettings, setSetting, updateSettings, isSettingsFileValid, isSettingsRestartRequired, isSettingsRecoveryAllowed, restoreInvalidSettings, type Settings } from "#lib/settings.svelte";
   import { normalizeUpdateCheckInterval, updateCheckIntervals, type UpdateCheckInterval } from "#lib/updateSchedule";
   import { showSnackbar } from "#lib/snackbar.svelte";
   import { clearReleaseNotesTranslationCache, preloadTranslationModel } from "#lib/releaseNotes";
 import { locale, locales, t } from "#lib/i18n";
 
   let portableRoot = $state("");
+  let portableRetention = $state(1);
+  let portableBudget=$state(16);
+  async function changePortableBudget(value:number){try{await updateSettings(current=>({...current,portableRollbackBudgetGiB:value}));portableBudget=value;}catch(error){showSnackbar(messageOf(error),6000,"error");}}
+  async function changePortableRetention(value: number) {
+    try { await updateSettings(current => ({...current,portableRollbackRetention:value})); portableRetention = value; }
+    catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
   let portableRootBusy = $state(false);
   let defaultPortableRoot = $state("");
   let portableSupported = $state(false);
@@ -25,8 +44,14 @@ import { locale, locales, t } from "#lib/i18n";
     try {
       const path = await openFolderDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
       if (typeof path !== "string") return;
-      await updateSettings((current) => ({ ...current, portableRoot: path }));
-      portableRoot = path;
+      const validated = await invoke<string>("portable_validate_root", {directory:path});
+      const {os}=await invoke<{os:string}>("get_platform");
+      if(!["windows","linux","macos"].includes(os))throw Error(t("portable.folderConflict"));
+      await updateSettings(current=>{
+        if(current.sources.some(source=>source.portableDirectory&&sameOrNestedPortablePath(validated,source.portableDirectory,os)))throw Error(t("portable.folderConflict"));
+        return {...current,portableRoot:validated};
+      });
+      portableRoot = validated;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
     finally { portableRootBusy = false; }
   }
@@ -42,8 +67,35 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   let backgroundEnabled = $state(false);
+  let backgroundKnown=$state(false);
+  let backgroundChanging = $state(false);
   let startOnLogin = $state(false);
+  let startOnLoginChanging = $state(false);
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
+  let notifyUpdates = $state(false);
+  let automaticUpdatesEnabled=$state(false);
+  async function saveGlobalAutomationPolicy(patch:AutomationOverride){
+    if(!ready||busy)throw Error(t("operations.notCompleted"));
+    busy=true;
+    try{await updateSettings(current=>({...current,plugins:{...current.plugins,automaticUpdates:patchAutomationPolicy(current.plugins.automaticUpdates,undefined,patch)}}));}
+    finally{busy=false;}
+  }
+  type SchedulerStatus={backend:string;state:string;enabled:boolean;available:boolean;hasBinding:boolean;detail:string};
+  let osScheduler=$state<SchedulerStatus|null>(null);
+  let osSchedulerBusy=$state(false);
+  async function refreshOsScheduler(){
+    try{osScheduler=await invoke<SchedulerStatus>("os_scheduler_status");}
+    catch(error){osScheduler={backend:"unknown",state:"unavailable",enabled:false,available:false,hasBinding:false,detail:messageOf(error)};}
+  }
+  async function changeOsScheduler(enabled:boolean){
+    if(osSchedulerBusy||busy||(enabled&&(!ready||!isSettingsFileValid())))return;
+    if(!await confirmDialog(t(enabled?"jobs.osEnableConfirm":"jobs.osDisableConfirm")))return;
+    osSchedulerBusy=true;
+    try{osScheduler=await invoke<SchedulerStatus>("os_scheduler_set",{enabled});}
+    catch(error){showSnackbar(messageOf(error),6000,"error");await refreshOsScheduler();}
+    finally{osSchedulerBusy=false;}
+  }
+  let prefetchUpdates = $state(false);
   let releaseNotesTranslationEnabled = $state(false);
   let releaseNotesTranslationLanguage = $state("en");
   let translationCacheStatus = $state("");
@@ -52,12 +104,9 @@ import { locale, locales, t } from "#lib/i18n";
     installers: { fileName: string; path: string; size: number }[];
     totalSize: number;
   };
-  type InstallerCacheCleanup = { removedCount: number; freedBytes: number };
   let installerCacheDirectory = $state("");
   let installerCacheSize = $state(0);
   let installerCacheCount = $state(0);
-  let installerCacheBusy = $state(false);
-  let installerCacheStatus = $state("");
 
   function clearTranslationCache(): void {
     const removed = clearReleaseNotesTranslationCache();
@@ -82,28 +131,7 @@ import { locale, locales, t } from "#lib/i18n";
     }
   }
 
-  async function clearInstallerCache(): Promise<void> {
-    if (installerCacheBusy) return;
-    installerCacheBusy = true;
-    installerCacheStatus = "";
-    try {
-      const result = await invoke<InstallerCacheCleanup>("clear_installer_cache");
-      if (result.removedCount === 0 && result.freedBytes > 0) {
-        installerCacheStatus = t("settingsPage.installerCacheClearedLeftovers", { size: formatBytes(result.freedBytes) });
-      } else if (result.removedCount === 0) {
-        installerCacheStatus = t("settingsPage.installerCacheNothingToDelete");
-      } else if (result.removedCount === 1) {
-        installerCacheStatus = t("settingsPage.installerCacheClearedOne", { size: formatBytes(result.freedBytes) });
-      } else {
-        installerCacheStatus = t("settingsPage.installerCacheClearedMany", { count: result.removedCount, size: formatBytes(result.freedBytes) });
-      }
-      await refreshInstallerCache();
-    } catch (cause) {
-      installerCacheStatus = t("settingsPage.installerCacheClearFailed", { error: messageOf(cause) });
-    } finally {
-      installerCacheBusy = false;
-    }
-  }
+
   let releaseNotesTranslationConfirmOpen = $state(false);
   let releaseNotesTranslationPending = $state(false);
   let releaseNotesTranslationDownloadProgress = $state<string | null>(null);
@@ -149,6 +177,7 @@ import { locale, locales, t } from "#lib/i18n";
   let pendingBackup = $state<Backup | null>(null);
   let importMode = $state<"merge" | "replace">("merge");
   let applyPreferences = $state(true);
+  let applySchedule=$state(false);
   let login = $state("");
   let accessToken = $state("");
   let apiToken = $state("");
@@ -165,6 +194,21 @@ import { locale, locales, t } from "#lib/i18n";
   let selectedRevision = $state("");
   let gistVisibility = $state<"secret" | "public">("secret");
   let sharedGist = $state("");
+  let syncInterval=$state<SyncInterval>("daily");
+  let syncPrivateConsent=$state(false);
+  let uploadPrivateConsent=$state(false);
+  const hasPrivateSources=$derived(getSettings().sources.some(source=>!!source.privateProvider));
+  let atomicGit=$state(false);
+  const syncConfig=$derived(getSyncConfig());
+  const matchingSync=$derived(syncConfig?.login===login.toLowerCase()&&syncConfig?.gistId===selectedGist.toLowerCase());
+  async function checkAtomicGit(){atomicGit=await invoke<boolean>("github_atomic_backup_available");}
+  async function changeSync(){if(matchingSync)await disableSync();else await configureSync(login,selectedGist,syncInterval,syncPrivateConsent);}
+  async function changeSyncInterval(value:SyncInterval){syncInterval=value;if(matchingSync)await configureSync(login,selectedGist,value,syncConfig?.allowPrivateSources===true);}
+
+  async function changePrivateSyncConsent(value:boolean){
+    syncPrivateConsent=value;
+    if(matchingSync&&syncConfig)await configureSync(login,selectedGist,syncConfig.interval,value);
+  }
 
   beforeNavigate((navigation) => {
     if (busy) navigation.cancel();
@@ -217,7 +261,7 @@ import { locale, locales, t } from "#lib/i18n";
       if (cached !== undefined) {
         gists = cached;
         backupsLoaded = true;
-        selectMainBackup(chooseMainBackup(gists, getSettings().mainBackups[login.toLowerCase()] ?? ""));
+        return selectMainBackup(chooseMainBackup(gists, getSettings().mainBackups[login.toLowerCase()] ?? ""));
       }
     }).catch((cause) => {
       if (!disposed) showSnackbar(messageOf(cause), 6000, "error");
@@ -297,14 +341,10 @@ import { locale, locales, t } from "#lib/i18n";
     }
   }
 
+  let exportAppearance=$state(true);
+  let applyAppearance=$state(false);
   async function backupContent(): Promise<string> {
-    if (!isSettingsFileValid()) throw new Error(t("external.invalidCatalog"));
-    return JSON.stringify(createBackup({
-      sources: getSettings().sources,
-      backgroundEnabled: getSettings().backgroundEnabled,
-      mainBackups: getSettings().mainBackups,
-      plugins: getSettings().plugins,
-    }, await isEnabled()), null, 2);
+    return portableBackupContent(exportAppearance);
   }
 
   async function exportJson(): Promise<void> {
@@ -313,9 +353,12 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   function previewImport(content: string, preferences = true): void {
+    if(isSettingsRestartRequired())throw Error(t("settings.restartRequired"));
     pendingBackup = parseBackup(content);
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
+    applyAppearance = false;
+    applySchedule = false;
     void tick().then(() => document.getElementById("preview-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
@@ -324,54 +367,48 @@ import { locale, locales, t } from "#lib/i18n";
     if (content !== null) previewImport(content);
   }
 
-  async function applyImport(): Promise<void> {
+  async function applyImport(): Promise<void> {await withManualSync(()=>applyImportLocked());}
+  async function applyImportLocked(): Promise<void> {
     if (!pendingBackup) return;
     const backup = pendingBackup;
     const recovering = !isSettingsFileValid();
+    if(recovering&&!isSettingsRecoveryAllowed())throw Error(t("settings.restartRequired"));
     if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
-    const previousAutostart = await isEnabled();
-    const previousBackground = getSettings().backgroundEnabled;
-    const current = importMode === "merge" ? getSettings().sources : [];
-    const nextSources = restoreSources(backup, current, importMode);
-    try {
-      if (applyPreferences) {
-        if (backup.settings.startOnLogin) await enable(); else await disable();
-        await invoke("set_background_mode", { enabled: backup.settings.backgroundEnabled });
-      }
-      const apply = (current: Settings): Settings => ({
+    const apply = (current: Settings): Settings => {
+      const sources = restoreSources(backup, current.sources, importMode);
+      const plugins=restoreLibraryPreferences(backup,sources,current.plugins,importMode,applySchedule,applyPreferences);
+      return {
         ...current,
-        sources: nextSources,
-        backgroundEnabled: applyPreferences ? backup.settings.backgroundEnabled : current.backgroundEnabled,
-        startOnLogin: applyPreferences ? backup.settings.startOnLogin : current.startOnLogin,
-        mainBackups: backup.settings.mainBackups ? { ...current.mainBackups, ...backup.settings.mainBackups } : current.mainBackups,
-        plugins: backup.settings.plugins ? { ...current.plugins, ...backup.settings.plugins } : current.plugins,
-      });
-      if (recovering) {
-        const recovery = await restoreInvalidSettings(apply(oldSettings));
-        if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
-      } else await updateSettings(apply);
-    } catch (cause) {
-      const rollbackErrors: string[] = [];
-      if (applyPreferences) {
-        for (const restore of [
-          () => previousAutostart ? enable() : disable(),
-          () => invoke("set_background_mode", { enabled: previousBackground }),
-        ]) {
-          try { await restore(); } catch (rollback) { rollbackErrors.push(messageOf(rollback)); }
-        }
-      }
-      throw new Error(t("settingsPage.importFailed", { cause: messageOf(cause), rollbackErrors: rollbackErrors.length ? ` Some settings could not be restored: ${rollbackErrors.join("; ")}` : " Your previous settings were restored." }));
+        sources,
+        portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
+        portableRollbackBudgetGiB:applyPreferences?backup.settings.portableRollbackBudgetGiB??current.portableRollbackBudgetGiB:current.portableRollbackBudgetGiB,
+        plugins: Object.hasOwn(plugins,"gistSync")?{...plugins,gistSync:syncAfterRestore(plugins.gistSync)}:plugins,
+      };
+    };
+    const appearance=applyAppearance?backup.settings.appearance:undefined;
+    if (recovering) {
+      const recovery = await restoreInvalidSettings(apply(oldSettings),appearance);
+      if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
+    } else await updateSettings(apply,appearance,true);
+    if(appearance){
+      if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
+      await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);
     }
-    if (applyPreferences) {
-      backgroundEnabled = backup.settings.backgroundEnabled;
-      startOnLogin = backup.settings.startOnLogin;
-    }
+    const nextSources = getSettings().sources;
+    portableRetention = getSettings().portableRollbackRetention ?? 1;
+    portableBudget=getSettings().portableRollbackBudgetGiB??16;
+    updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
     pendingBackup = null;
     showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
   }
 
   async function loadGists(): Promise<void> {
+    const attempt=githubAttempt;
+    await withManualSync(async()=>{if(attempt===githubAttempt)await loadGistsLocked();});
+  }
+
+  async function loadGistsLocked(): Promise<void> {
     connectionStatus = t("settingsPage.connectingAndLoading");
     const attempt = githubAttempt;
     const loaded = await invoke<Gist[]>("github_list_backups");
@@ -380,22 +417,31 @@ import { locale, locales, t } from "#lib/i18n";
     cacheGists(login, loaded);
     backupsLoaded = true;
     const remembered = getSettings().mainBackups[login.toLowerCase()] ?? "";
-    selectMainBackup(chooseMainBackup(gists, remembered));
+    await selectMainBackupLocked(chooseMainBackup(gists, remembered));
   }
 
-  function selectMainBackup(id: string): void {
+  async function selectMainBackup(id: string): Promise<void> {
+    const account=login.toLowerCase(),attempt=githubAttempt;
+    await withManualSync(async()=>{if(account===login.toLowerCase()&&attempt===githubAttempt)await selectMainBackupLocked(id);});
+  }
+
+  async function selectMainBackupLocked(id: string): Promise<void> {
+    const account=login.toLowerCase();
+    if(!account)return;
+    await updateSettings((current) => {
+      const mainBackups = { ...current.mainBackups };
+      if (id) mainBackups[account] = id;
+      else delete mainBackups[account];
+      const plugins=Object.hasOwn(current.plugins,"gistSync")?{...current.plugins,gistSync:syncForSelection(current.plugins.gistSync,account,mainBackups)}:current.plugins;
+      return { ...current, mainBackups, plugins };
+    });
+    if(selectedGist!==id){syncPrivateConsent=false;uploadPrivateConsent=false;}
     selectedGist = id;
     confirmUpload = false;
     expectedRevision = "";
     showRestore = false;
     revisions = [];
     selectedRevision = "";
-    void updateSettings((current) => {
-      const mainBackups = { ...current.mainBackups };
-      if (id) mainBackups[login.toLowerCase()] = id;
-      else delete mainBackups[login.toLowerCase()];
-      return { ...current, mainBackups };
-    });
   }
 
   async function prepareUpdate(): Promise<void> {
@@ -406,6 +452,7 @@ import { locale, locales, t } from "#lib/i18n";
     gists = gists.map((gist) => gist.id === info.gist.id ? info.gist : gist);
     cacheGists(login, gists);
     expectedRevision = info.revision;
+    uploadPrivateConsent=false;
     confirmUpload = true;
   }
 
@@ -427,12 +474,14 @@ import { locale, locales, t } from "#lib/i18n";
     if (attempt !== githubAttempt) return;
     accessToken = "";
     login = account.login;
+    if(getSyncConfig()&&getSyncConfig()?.login!==login.toLowerCase())await disableSync();
     connectionStatus = t("settingsPage.connectedAsSnackbar", { login });
     await loadGists();
     showSnackbar(t("settingsPage.connectedAsSnackbar", { login }));
   }
 
   async function disconnect(): Promise<void> {
+    await disableSync();
     await invoke("github_disconnect");
     clearCachedGists(login);
     login = "";
@@ -484,22 +533,30 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function uploadGist(id: string | null): Promise<void> {
+    const attempt=githubAttempt,account=login;
+    await withManualSync(async()=>{if(attempt===githubAttempt&&account===login)await uploadGistLocked(id);});
+  }
+  async function uploadGistLocked(id: string | null): Promise<void> {
     const attempt = githubAttempt;
     connectionStatus = t("settingsPage.uploadingBackup");
     const content = await backupContent();
     if (attempt !== githubAttempt) return;
-    const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null });
+    const allowPrivateSources=uploadPrivateConsent;
+    uploadPrivateConsent=false;
+    const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
+    if (attempt !== githubAttempt) return;
+    try{await acknowledgeManualUploadLocked(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
-    selectMainBackup(gist.id);
-    await loadGists();
+    await selectMainBackupLocked(gist.id);
+    await loadGistsLocked();
     showSnackbar(t("settingsPage.backupSavedToGist", { visibility: gist.public ? "public" : "secret", url: `https://gist.github.com/${gist.id}` }));
   }
 
   async function downloadGist(): Promise<void> {
     const attempt = githubAttempt;
     connectionStatus = t("settingsPage.downloadingBackup");
-    const content = await invoke<string>("github_read_backup", { id: parseGistId(selectedGist), revision: selectedRevision || null });
+    const content = await invoke<string>("github_read_backup", { id: parseGistId(selectedGist), revision: selectedRevision || null, authenticated: true });
     if (attempt === githubAttempt) previewImport(content);
   }
 
@@ -512,11 +569,22 @@ import { locale, locales, t } from "#lib/i18n";
 
   onMount(async () => {
     await loadSettings();
+    syncInterval=getSyncConfig()?.interval??"daily";
+    void checkAtomicGit().catch(cause=>showSnackbar(messageOf(cause),6000,"error"));
     void refreshInstallerCache();
-    backgroundEnabled = getSettings().backgroundEnabled;
+    void refreshOsScheduler();
+    try {
+      await invoke("set_background_mode",{enabled:isSettingsFileValid()&&getSettings().backgroundEnabled});
+      backgroundEnabled=await invoke<boolean>("get_background_mode");backgroundKnown=true;
+    } catch (cause) { backgroundKnown=false;showSnackbar(messageOf(cause),6000,"error"); }
     portableRoot = getSettings().portableRoot ?? "";
+    portableRetention = getSettings().portableRollbackRetention ?? 1;
+    portableBudget=getSettings().portableRollbackBudgetGiB??16;
     try { defaultPortableRoot = await invoke<string>("portable_default_root"); portableSupported = true; } catch { portableSupported = false; }
     updateCheckInterval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
+    notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;
+    automaticUpdatesEnabled=getSetting("plugins.automaticUpdates.enabled")===true;
+    prefetchUpdates=getSetting("plugins.updateChecks.prefetch")===true;
     releaseNotesTranslationEnabled = getSetting("plugins.releaseNotes.enabled") === true;
     releaseNotesTranslationLanguage = (getSetting("plugins.releaseNotes.language") as string) || "en";
     try {
@@ -529,22 +597,37 @@ import { locale, locales, t } from "#lib/i18n";
   });
 
   async function setBackgroundEnabled(enabled: boolean): Promise<void> {
+    if(backgroundChanging)return;
+    backgroundChanging=true;
+    const previous=backgroundEnabled;
     try {
       await invoke("set_background_mode", { enabled });
-      await updateSettings((current) => ({ ...current, backgroundEnabled: enabled }));
-      backgroundEnabled = enabled;
+      try{await updateSettings((current) => ({ ...current, backgroundEnabled: enabled }));}
+      catch(error){
+        // A failed catalog write cannot leave a hidden-on-close preference
+        // enabled only in the native process.
+        try{await invoke("set_background_mode",{enabled:previous});}catch(rollback){throw Error(messageOf(error)+"\n"+t("settingsPage.backgroundRollbackFailed",{error:messageOf(rollback)}));}
+        throw error;
+      }
     } catch (cause) {
       showSnackbar(messageOf(cause), 6000, "error");
+    } finally {
+      try{backgroundEnabled=await invoke<boolean>("get_background_mode");backgroundKnown=true;}catch(cause){backgroundKnown=false;showSnackbar(messageOf(cause),6000,"error");}
+      backgroundChanging=false;
     }
   }
 
   async function setStartOnLogin(enabled: boolean): Promise<void> {
+    if(startOnLoginChanging)return;
+    startOnLoginChanging=true;
     try {
       if (enabled) await enable();
       else await disable();
-      startOnLogin = enabled;
     } catch (cause) {
       showSnackbar(messageOf(cause), 6000, "error");
+    } finally {
+      try{startOnLogin=await isEnabled();}catch(cause){showSnackbar(messageOf(cause),6000,"error");}
+      startOnLoginChanging=false;
     }
   }
 
@@ -607,6 +690,10 @@ import { locale, locales, t } from "#lib/i18n";
   <meta name="description" content={t("settingsPage.subtitle")} />
 </svelte:head>
 
+{#snippet privateGistConsent()}
+  {#if hasPrivateSources}<label class="check-field"><input type="checkbox" bind:checked={uploadPrivateConsent} disabled={busy}/>{t("gistSync.privateUploadConsent")}</label><p class="warning">{t("gistSync.privateWarning")}</p>{/if}
+{/snippet}
+
 {#snippet backupVisibility()}
   <label class="field">{t("settingsPage.backupVisibility")}
     <select bind:value={gistVisibility} disabled={busy}>
@@ -615,6 +702,7 @@ import { locale, locales, t } from "#lib/i18n";
     </select>
   </label>
   {#if gistVisibility === "public"}<p class="warning">{t("settingsPage.publicWarning")}</p>{/if}
+  {@render privateGistConsent()}
 {/snippet}
 
 <main class="settings-page">
@@ -629,7 +717,13 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </div>
 
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="language-heading" style="margin-bottom: 24px;">
+      <nav class="settings-jump" aria-label={t("settingsPage.sections")} inert={!!pendingBackup}>
+        {#each [["language-heading","settingsPage.language"],["themes-heading","themes.managerTitle"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],["portable-root-heading","portable.defaultRoot"],["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
+          <button type="button" class="secondary" onclick={()=>document.getElementById(item[0])?.scrollIntoView({block:"start"})}>{t(item[1])}</button>
+        {/each}
+      </nav>
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="themes-heading"><h2 id="themes-heading">{t("themes.managerTitle")}</h2><div class="group-body"><ThemeManager/></div></section>
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="language-heading">
         <h2 id="language-heading">{t("settingsPage.language")}</h2>
         <div class="group-body">
           <label class="field">{t("settingsPage.interfaceLanguage")}
@@ -647,13 +741,14 @@ import { locale, locales, t } from "#lib/i18n";
           <span class="setting-copy">
             <strong>{t("settingsPage.background")}</strong>
             <span>{t("settingsPage.backgroundDesc")}</span>
+            {#if ready&&!backgroundKnown}<span role="status">{t("settingsPage.backgroundUnknown")}</span>{/if}
           </span>
           <span class="material-switch">
             <input
               type="checkbox"
               checked={backgroundEnabled}
-              disabled={!ready || busy}
-              onchange={(event) => run(() => setBackgroundEnabled(event.currentTarget.checked))}
+              disabled={!ready || busy || backgroundChanging || !backgroundKnown}
+              onchange={(event) => {const enabled=event.currentTarget.checked;void run(()=>setBackgroundEnabled(enabled));}}
             />
             <span class="switch-track"></span>
           </span>
@@ -667,15 +762,29 @@ import { locale, locales, t } from "#lib/i18n";
             <input
               type="checkbox"
               checked={startOnLogin}
-              disabled={!ready || busy}
-              onchange={(event) => run(() => setStartOnLogin(event.currentTarget.checked))}
+              disabled={!ready || busy || startOnLoginChanging}
+              onchange={(event) => {const enabled=event.currentTarget.checked;void run(()=>setStartOnLogin(enabled));}}
             />
             <span class="switch-track"></span>
           </span>
         </label>
       </section>
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading">
         <h2 id="update-checks-heading">{t("settingsPage.updateChecks")}</h2>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
+        <div class="group-body"><AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/></div>
+        <div class="setting-row">
+          <span class="setting-copy"><strong>{t("jobs.osMode")}</strong><span>{t("jobs.osModeHint")}</span>
+            {#if osScheduler}<span>{osScheduler.backend} · {osScheduler.state}</span>{#if osScheduler.detail}<span role="status">{osScheduler.detail}</span>{/if}{/if}
+          </span>
+          <div class="action-row">
+            {#if osScheduler?.hasBinding}<button type="button" disabled={osSchedulerBusy||busy} onclick={()=>changeOsScheduler(false)}>{t("jobs.osDisable")}</button>
+            {:else}<button type="button" disabled={osSchedulerBusy||busy||!ready||!osScheduler?.available||osScheduler?.state!=="missing"} onclick={()=>changeOsScheduler(true)}>{t("jobs.osEnable")}</button>{/if}
+            <button type="button" disabled={osSchedulerBusy||busy} onclick={refreshOsScheduler}>{t("jobs.osRefresh")}</button>
+          </div>
+        </div>
         <div class="setting-row interval-row">
           <span class="setting-copy">
             <strong>{t("settingsPage.frequency")}: {updateCheckLabels[updateCheckInterval]}</strong>
@@ -715,7 +824,7 @@ import { locale, locales, t } from "#lib/i18n";
           </div>
         </div>
       </section>
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="release-notes-translation-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="release-notes-translation-heading">
         <h2 id="release-notes-translation-heading">{t("settingsPage.releaseNotesTranslation")}</h2>
         <div class="group-body">
           <label class="setting-row">
@@ -807,11 +916,14 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </section>
       {#if portableSupported}
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="portable-root-heading">
         <h2 id="portable-root-heading">{t("portable.defaultRoot")}</h2>
         <div class="group-body">
           <p>{t("portable.defaultRootHint")}</p>
           <div class="portable-root-path" title={portableRoot || defaultPortableRoot}>{portableRoot || defaultPortableRoot}</div>
+          <label>{t("portable.retention")} <select value={portableRetention} onchange={(e) => void changePortableRetention(Number(e.currentTarget.value))} disabled={!ready || busy}>{#each [1,2,3,4,5] as count}<option value={count}>{count}</option>{/each}</select></label>
+          <p>{t("portable.retentionHint")}</p>
+          <label>{t("portable.retentionBudget")} <select value={portableBudget} onchange={e=>void changePortableBudget(Number(e.currentTarget.value))} disabled={!ready||busy}>{#each [...new Set([1,2,4,8,16,32,64,128,portableBudget])].sort((a,b)=>a-b) as value}<option value={value}>{value} GiB</option>{/each}</select></label><p>{t("portable.retentionBudgetHint")}</p>
           <div class="actions">
             <button type="button" onclick={choosePortableRoot} disabled={!ready || busy || portableRootBusy}>{t("portable.chooseFolder")}</button>
             <button class="secondary" type="button" onclick={resetPortableRoot} disabled={!ready || busy || portableRootBusy || !portableRoot}>{t("portable.resetDefault")}</button>
@@ -819,7 +931,7 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       </section>
       {/if}
-      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading" style="margin-top: 24px;">
+      <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="installer-cache-heading">
         <h2 id="installer-cache-heading">{t("settingsPage.installerCache")}</h2>
         <div class="group-body">
           <p>{t("settingsPage.installerCacheDesc")}</p>
@@ -834,19 +946,15 @@ import { locale, locales, t } from "#lib/i18n";
             <p class="installer-cache-path">{installerCacheDirectory}</p>
           {/if}
           <div class="actions">
-            <button class="secondary" type="button" disabled={!ready || installerCacheBusy} onclick={() => void clearInstallerCache()}>
-              {installerCacheBusy ? t("settingsPage.installerCacheClearing") : t("settingsPage.clearInstallerCacheBtn")}
-            </button>
+            <a href="/storage">{t("storage.preview")}</a>
           </div>
-          {#if installerCacheStatus}
-            <p role="status" aria-live="polite" style="font-size: 13px;">{installerCacheStatus}</p>
-          {/if}
         </div>
       </section>
       <section class="settings-group backup-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="backup-heading">
         <h2 id="backup-heading">{t("settingsPage.backups")}</h2>
         <div class="group-body">
           <p>{t("settingsPage.backupDesc")}</p>
+          <label class="check-field"><input type="checkbox" bind:checked={exportAppearance} disabled={busy}/>{t("settingsPage.exportAppearance")}</label>
           <div class="actions">
             <button disabled={!ready || busy} onclick={() => run(exportJson)}>{t("settingsPage.export")}</button>
             <button disabled={!ready || busy} onclick={() => run(importJson)}>{t("settingsPage.import")}</button>
@@ -876,10 +984,12 @@ import { locale, locales, t } from "#lib/i18n";
           </label>
           {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
-          <p>{t("settingsPage.backupPrefs", { background: pendingBackup.settings.backgroundEnabled ? "on" : "off", startOnLogin: pendingBackup.settings.startOnLogin ? "on" : "off" })}</p>
+          <p>{t("settingsPage.backupPrefs")}</p>
+          {#if pendingBackup.settings.plugins?.updateChecks}<label class="check-field"><input type="checkbox" bind:checked={applySchedule} disabled={busy||!applyPreferences}/>{t("settingsPage.restoreSchedule")}</label><p>{t("settingsPage.scheduleWarning")}</p>{/if}
+          {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy}/>{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearanceWarning")}</p>{/if}
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">
-            <button disabled={busy} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
+            <button disabled={busy||isSettingsRestartRequired()} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
             <button class="secondary" disabled={busy} onclick={() => pendingBackup = null}>{t("settingsPage.cancel")}</button>
           </div>
         </div>
@@ -901,13 +1011,13 @@ import { locale, locales, t } from "#lib/i18n";
               <p>{t("settingsPage.createBackupDesc")}</p>
               {@render backupVisibility()}
               <div class="actions">
-                <button disabled={!ready || busy} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createBackup")}</button>
+                <button disabled={!ready || busy || (hasPrivateSources&&!uploadPrivateConsent)} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createBackup")}</button>
                 <button class="secondary" disabled={busy} onclick={() => runGithub(loadGists)}>{t("settingsPage.refresh")}</button>
               </div>
             {:else}
               {#if gists.length > 1}
                 <label class="field">{t("settingsPage.mainBackup")}
-                  <select value={selectedGist} disabled={busy} onchange={(event) => selectMainBackup(event.currentTarget.value)}>
+                  <select value={selectedGist} disabled={busy} onchange={(event) => {const id=event.currentTarget.value;void run(()=>selectMainBackup(id));}}>
                     <option value="">{t("settingsPage.chooseMainBackup")}</option>
                     {#each gists as gist}<option value={gist.id}>{t("settingsPage.backupDescription", { description: gist.description || t("settingsPage.updainiumBackup"), date: new Date(gist.updated_at).toLocaleString(), id: gist.id.slice(0, 8), visibility: gist.public ? t("settingsPage.public") : t("settingsPage.secret") })}</option>{/each}
                   </select>
@@ -917,21 +1027,33 @@ import { locale, locales, t } from "#lib/i18n";
               {#if mainBackup}
                 <p><strong>{t("settingsPage.mainBackupUpdated", { visibility: mainBackup.public ? t("settingsPage.public") : t("settingsPage.secret") })}</strong><br />{t("settingsPage.lastUpdated", { date: new Date(mainBackup.updated_at).toLocaleString() })}</p>
                 <p>{t("settingsPage.updatesReuseGist")}</p>
+                {#if !atomicGit}<p class="warning">{t("gistSync.gitRequired")}</p><button class="secondary" disabled={busy} onclick={()=>run(checkAtomicGit)}>{t("gistSync.checkGit")}</button>{/if}
               {:else}
                 <p>{t("settingsPage.selectGistToUpdate")}</p>
               {/if}
               <div class="actions">
-                <button disabled={!ready || busy || !mainBackup} onclick={() => runGithub(prepareUpdate)}>{t("settingsPage.updateBackup")}</button>
+                <button disabled={!ready || busy || !mainBackup || !atomicGit || syncBusy()} onclick={() => runGithub(prepareUpdate)}>{t("settingsPage.updateBackup")}</button>
                 <button class="secondary" disabled={!ready || busy || !mainBackup} onclick={() => runGithub(prepareRestore)}>{t("settingsPage.restoreBackup")}</button>
                 <button class="secondary" disabled={busy || !mainBackup} onclick={() => runGithub(() => openGist(selectedGist))}>{t("settingsPage.openGist")}</button>
                 <button class="secondary" disabled={busy} onclick={() => runGithub(loadGists)}>{t("settingsPage.refresh")}</button>
               </div>
+              {#if mainBackup}
+                <div class="upload-confirm">
+                  <strong>{t("gistSync.title")}</strong><p>{t("gistSync.description")}</p>
+                  {#if syncConfig && !matchingSync}<p>{t("gistSync.otherGist")}</p><button class="secondary" disabled={busy} onclick={()=>run(disableSync)}>{t("gistSync.disable")}</button>{/if}
+                  <label class="field">{t("gistSync.interval")}<select value={matchingSync?syncConfig?.interval:syncInterval} disabled={busy} onchange={event=>run(()=>changeSyncInterval(event.currentTarget.value as SyncInterval))}>{#each syncIntervals as interval}<option value={interval}>{t("gistSync."+interval)}</option>{/each}</select></label>
+                  <label class="check-field"><input type="checkbox" checked={matchingSync?syncConfig?.allowPrivateSources===true:syncPrivateConsent} disabled={busy||!!(syncConfig&&!matchingSync)} onchange={event=>{const checked=event.currentTarget.checked;void run(()=>changePrivateSyncConsent(checked));}}/>{t("gistSync.privateSyncConsent")}</label><p class="warning">{t("gistSync.privateWarning")}</p>
+                  <div class="actions"><button disabled={busy||(!matchingSync&&!atomicGit)||!!(syncConfig&&!matchingSync)} onclick={()=>run(changeSync)}>{t(matchingSync?"gistSync.disable":"gistSync.enable")}</button>{#if matchingSync}<button class="secondary" disabled={busy||syncBusy()} onclick={()=>run(()=>runSync(true))}>{t("gistSync.checkNow")}</button>{/if}</div>
+                  {#if matchingSync && syncConfig}<p role="status">{t("gistSync."+(syncBusy()?"checking":syncConfig.status??"idle"))}</p>{#if syncConfig.lastSync}<p>{t("gistSync.lastSync",{date:new Date(syncConfig.lastSync).toLocaleString()})}</p>{/if}{#if syncConfig.error}<p role="alert">{syncConfig.error}</p>{/if}{/if}
+                </div>
+              {/if}
               {#if confirmUpload && mainBackup}
                 <div class="upload-confirm">
                   <p>{t("settingsPage.latestBackupUpdated", { date: new Date(mainBackup.updated_at).toLocaleString() })}</p>
                   <p>{t("settingsPage.uploadCurrentAsRevision")}</p>
+                  {@render privateGistConsent()}
                   <div class="actions">
-                    <button disabled={busy} onclick={() => runGithub(() => uploadGist(selectedGist))}>{t("settingsPage.confirmUpdate")}</button>
+                    <button disabled={busy||(hasPrivateSources&&!uploadPrivateConsent)} onclick={() => runGithub(() => uploadGist(selectedGist))}>{t("settingsPage.confirmUpdate")}</button>
                     <button class="secondary" disabled={busy} onclick={() => confirmUpload = false}>{t("settingsPage.cancel")}</button>
                   </div>
                 </div>
@@ -955,7 +1077,7 @@ import { locale, locales, t } from "#lib/i18n";
                 <summary>{t("settingsPage.createSeparateBackup")}</summary>
                 <p>{t("settingsPage.separateBackupDesc")}</p>
                 {@render backupVisibility()}
-                <div class="actions"><button class="secondary" disabled={!ready || busy} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createSeparateBackupBtn")}</button></div>
+                <div class="actions"><button class="secondary" disabled={!ready || busy || (hasPrivateSources&&!uploadPrivateConsent)} onclick={() => runGithub(() => uploadGist(null))}>{t("settingsPage.createSeparateBackupBtn")}</button></div>
               </details>
             {/if}
           {:else}
@@ -970,6 +1092,17 @@ import { locale, locales, t } from "#lib/i18n";
           {/if}
         </div>
       </section>
+
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="native-managers-heading">
+  <h2 id="native-managers-heading">{t("nativeManagers.title")}</h2><div class="group-body"><ManagerDiscovery configure /></div>
+</section>
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="external-adapters-heading">
+  <h2 id="external-adapters-heading">{t("externalAdapters.title")}</h2><div class="group-body"><ExternalAdapterSettings /></div>
+</section>
+
+<section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="private-provider-heading">
+  <h2 id="private-provider-heading">{t("privateProvider.settingsTitle")}</h2><div class="group-body"><PrivateProviderSettings /></div>
+</section>
 
 <section class="settings-group backup-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="api-token-heading">
         <h2 id="api-token-heading">{t("settingsPage.apiToken")}</h2>
@@ -1031,7 +1164,7 @@ import { locale, locales, t } from "#lib/i18n";
   :global(*) { box-sizing: border-box; }
   :global(:root) { --page: #fff8ff; --surface: #f7f0f8; --surface-raised: #fffaff; --surface-muted: #eee7f0; --text: #24212a; --muted: #56515d; --subtle: #817b87; --border: #e9e0ec; --accent: #705394; }
   :global(body) { margin: 0; color: var(--text); background: var(--page); font-family: "Roboto", "Segoe UI", sans-serif; font-size: 14px; -webkit-font-smoothing: antialiased; }
-  .settings-page { min-height: 100vh; }
+  .settings-page { min-height: 0; height:var(--workspace-height,100dvh); overflow:auto; scrollbar-gutter:stable; }
   .github-progress { width: min(440px, calc(100vw - 40px)); padding: 0; border: 1px solid var(--border); border-radius: 24px; color: var(--text); background: var(--surface-raised); box-shadow: 0 16px 64px #0004; }
   .github-progress::backdrop { background: #0006; }
   .progress-track { height: 4px; overflow: hidden; border-radius: 4px; background: var(--surface-muted); margin-top: 12px; }
@@ -1066,7 +1199,8 @@ import { locale, locales, t } from "#lib/i18n";
   .group-body .warning { color: #b45309; }
   .busy-status { color: var(--muted); }
   .content { width: min(880px, 100%); margin: 0 auto; padding: 72px 52px 60px; }
-  .page-heading { display: flex; align-items: center; gap: 15px; margin-bottom: 34px; }
+  .page-heading { position:sticky; top:0; z-index:2; background:var(--page); display:flex; align-items:center; gap:15px; padding:12px 0; margin-bottom:22px; }
+  .settings-jump{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}.settings-jump button{font-size:12px;padding:6px 10px;border-radius:8px}.settings-group h2{scroll-margin-top:128px}.settings-jump button:focus-visible,.back-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .back-button { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--text); text-decoration: none; transition: background .16s ease, transform .16s ease; }
   .back-button:hover { background: var(--surface-muted); }
   .back-button:active { transform: translateX(-2px); }
@@ -1074,7 +1208,10 @@ import { locale, locales, t } from "#lib/i18n";
   h1 { margin: 0; color: var(--text); font-size: 36px; font-weight: 500; letter-spacing: -.8px; }
   .page-heading p { margin: 9px 0 0; color: var(--muted); font-size: 14px; }
   .settings-group { max-width: 760px; overflow: hidden; border: 1px solid transparent; border-radius: 24px; background: var(--surface); }
-  .settings-group { transition: opacity .2s ease; }
+  .settings-group { transition: opacity .2s ease; min-width: 0; }
+  .settings-group + .settings-group { margin-top: 24px; }
+  .setting-row > input[type="checkbox"], .check-field input[type="checkbox"] { width:18px; height:18px; flex:none; margin:0; accent-color:var(--accent); }
+  .group-body select:not(.field select) { max-width:100%; min-width:0; padding:8px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-raised); color:var(--text); font:inherit; }
   .release-notes-translation-legend { margin: 12px 0 0; padding: 0; color: var(--muted, #56515d); font-size: 13px; line-height: 1.5; }
   .settings-group .field { margin-top: 12px; }
   .release-notes-translation-dialog { width: min(480px, calc(100vw - 40px)); padding: 0; border: 1px solid var(--border); border-radius: 24px; color: var(--text); background: var(--surface-raised); box-shadow: 0 16px 64px #0004; }
@@ -1091,7 +1228,7 @@ import { locale, locales, t } from "#lib/i18n";
   .setting-row { display: flex; min-height: 86px; align-items: center; justify-content: space-between; gap: 24px; padding: 17px 26px; cursor: pointer; }
   .setting-row + .setting-row { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
   .interval-row { align-items: flex-start; }
-  .interval-slider { display: grid; flex: 0 0 320px; gap: 6px; min-width: 220px; padding-top: 4px; }
+  .interval-slider { display: grid; flex: 0 1 320px; gap: 6px; min-width: min(220px,100%); max-width:100%; padding-top: 4px; }
   .interval-control { position: relative; height: 44px; }
   .interval-track { position: absolute; top: 50%; right: 0; left: 0; height: 16px; transform: translateY(-50%); border-radius: 999px; background: linear-gradient(to right, var(--accent, #705394) var(--fill), #e2ddf6 var(--fill)); }
   .interval-stop { position: absolute; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: var(--accent, #705394); }
@@ -1109,7 +1246,7 @@ import { locale, locales, t } from "#lib/i18n";
 
 
   .interval-stops .active { color: var(--accent); font-weight: 600; }
-  .setting-copy { display: grid; gap: 6px; }
+  .setting-copy { display: grid; gap: 6px; min-width:0; overflow-wrap:anywhere; }
   .setting-copy strong { color: var(--text); font-size: 15px; font-weight: 500; }
   .setting-copy span { color: var(--muted); font-size: 13px; line-height: 1.45; }
   .material-switch { position: relative; display: grid; width: 52px; height: 32px; flex: 0 0 auto; place-items: center; }

@@ -1,4 +1,11 @@
+import {validSourceId} from "./sourceId.ts";
+import {hasVerifiedCacheEvidence,type CacheFields} from "./downloadCache.ts";
 import type { Architecture, AssetPatternMode } from "./assets";
+import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
+import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
+import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
+import { validVersionIdentity, validSkippedVersions, isMajorVersionChange as compareMajorVersion, type InstalledNormalization } from "./versionComparison.ts";
+import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 
 export type ExternalStatus = {
   installedVersion?: string;
@@ -9,11 +16,18 @@ export type ExternalStatus = {
   updateState: "unknown" | "not-installed" | "up-to-date" | "update-available";
 };
 
-export type TrackedSource = {
+export type TrackedSource = CacheFields & {
   id: string;
   repo: string;
   url: string;
+  privateProvider?: PrivateProvider;
+  packageIdentity?: PackageIdentity;
+  nativeOptions?: NativeOptions;
   appIdentifier?: string;
+  installerDirectory?: string;
+  trackingOnly?: boolean;
+  installationOrigin?: Origin;
+  updateAuthority?: Authority;
   portableDirectory?: string;
   portableExecutable?: string;
   releaseCheckSucceeded?: boolean;
@@ -26,6 +40,8 @@ export type TrackedSource = {
   assetPatternMode?: AssetPatternMode;
   version: string;
   releaseDate?: string;
+  releasePageUrl?: string;
+  releaseTag?: string;
   releaseNotes?: string;
   installedReleaseNotes?: string;
   installedReleaseNotesVersion?: string;
@@ -34,17 +50,19 @@ export type TrackedSource = {
   checkedAt: string;
   error: string;
   iconUrl?: string;
-  downloadPath?: string;
   sha256?: string;
-  downloadedSha256?: string;
-  hashVerified?: boolean;
-  verificationStatus?: "verified" | "pending" | "unverified" | "failed" | "unavailable";
-  signatureStatus?: "valid" | "invalid" | "unavailable";
-  signatureIdentity?: string;
   lastKnownInstalledVersion?: string;
   installedVersionSource?: "detected" | "manual";
-  updateChannel?: "stable" | "pre-release";
+  updateChannel?: UpdateChannel;
+  releaseTagPattern?: string;
+  versionExtractionPattern?: string;
+  versionExtractionSource?: VersionExtractionSource;
+  normalizedVersion?: string;
+  installedNormalization?: InstalledNormalization;
+  releasePrerelease?: boolean;
   skippedVersion?: string;
+  skippedVersions?: string[];
+  pinnedVersion?: string;
   ignoredUntil?: string;
   ignoreIndefinitely?: boolean;
   favorite?: boolean;
@@ -120,29 +138,31 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 export { removeSourceFlow } from "./removeFlow.ts";
 
 export function isVerifiedSource(source: { verificationStatus?: string; hashVerified?: boolean } | null | undefined): boolean {
-  if (!source) return false;
-  return source.verificationStatus === "verified" || source.hashVerified === true;
+  return hasVerifiedCacheEvidence(source);
 }
 
 export function isMajorVersionChange(
   installedVersion: string | null | undefined,
   latestVersion: string | null | undefined,
 ): boolean {
-  const toParts = (value: string | null | undefined) => value?.match(/\d+/g)?.map(Number) ?? [];
-  const installed = toParts(installedVersion);
-  const latest = toParts(latestVersion);
-  if (!installed.length || !latest.length) return false;
-  return (latest[0] ?? 0) > (installed[0] ?? 0);
+  return compareMajorVersion(installedVersion,latestVersion);
 }
 
 export function isValidTrackedSource(value: unknown): value is TrackedSource {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const source = value as Record<string, unknown>;
   return (
-    typeof source.id === "string" &&
+    validSourceId(source.id) &&
     typeof source.repo === "string" &&
     typeof source.url === "string" &&
+    (source.packageIdentity === undefined ? !source.url.startsWith("pkg:") && source.nativeOptions===undefined : validPackageSource(source)) &&
+    (source.privateProvider === undefined || isPrivateProvider(source.privateProvider)) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
+    (source.trackingOnly === undefined || typeof source.trackingOnly === "boolean") &&
+    (source.installationOrigin === undefined || validOrigin(source.installationOrigin)) &&
+    (source.updateAuthority === undefined || validAuthority(source.updateAuthority)) &&
+    (source.trackingOnly !== true || (!source.packageIdentity && !source.portableDirectory && !source.installerDirectory)) &&
+    (source.installerDirectory === undefined || (typeof source.installerDirectory === "string" && source.installerDirectory.length <= 1024 && !/[\x00-\x1f\x7f]/.test(source.installerDirectory))) &&
     (source.portableDirectory === undefined || (typeof source.portableDirectory === "string" && source.portableDirectory.trim().length > 0)) &&
     (source.portableExecutable === undefined || typeof source.portableExecutable === "string") &&
     (source.releaseCheckSucceeded === undefined || typeof source.releaseCheckSucceeded === "boolean") &&
@@ -150,13 +170,15 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.launchEnvironment === undefined || typeof source.launchEnvironment === "string") &&
     (source.assetExtension === undefined || typeof source.assetExtension === "string") &&
     (source.assetArchitecture === undefined ||
-      architectureValues.includes(String(source.assetArchitecture))) &&
+      typeof source.assetArchitecture==="string"&&architectureValues.includes(source.assetArchitecture)) &&
     (source.assetPattern === undefined || typeof source.assetPattern === "string") &&
     (source.assetPatternMode === undefined ||
       source.assetPatternMode === "exact" ||
       source.assetPatternMode === "regex") &&
     typeof source.version === "string" &&
     (source.releaseDate === undefined || typeof source.releaseDate === "string") &&
+    (source.releasePageUrl === undefined || typeof source.releasePageUrl === "string") &&
+    (source.releaseTag === undefined || typeof source.releaseTag === "string") &&
     (source.releaseNotes === undefined || typeof source.releaseNotes === "string") &&
     (source.installedReleaseNotes === undefined || typeof source.installedReleaseNotes === "string") &&
     (source.installedReleaseNotesVersion === undefined || typeof source.installedReleaseNotesVersion === "string") &&
@@ -173,15 +195,21 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.downloadedSha256 === undefined || typeof source.downloadedSha256 === "string") &&
     (source.hashVerified === undefined || typeof source.hashVerified === "boolean") &&
     (source.verificationStatus === undefined ||
-      ["verified", "pending", "unverified", "failed", "unavailable"].includes(String(source.verificationStatus))) &&
+      typeof source.verificationStatus==="string"&&["verified", "pending", "unverified", "failed", "unavailable"].includes(source.verificationStatus)) &&
     (source.signatureStatus === undefined ||
-      ["valid", "invalid", "unavailable"].includes(String(source.signatureStatus))) &&
+      typeof source.signatureStatus==="string"&&["valid", "invalid", "unavailable"].includes(source.signatureStatus)) &&
     (source.signatureIdentity === undefined || typeof source.signatureIdentity === "string") &&
     (source.iconUrl === undefined || typeof source.iconUrl === "string") &&
-    (source.updateChannel === undefined ||
-      source.updateChannel === "stable" ||
-      source.updateChannel === "pre-release") &&
+    (source.updateChannel === undefined || isUpdateChannel(source.updateChannel)) &&
+    (source.releaseTagPattern === undefined || typeof source.releaseTagPattern === "string") &&
+    (source.versionExtractionPattern === undefined || typeof source.versionExtractionPattern === "string") &&
+    (source.versionExtractionSource === undefined || source.versionExtractionSource === "tag" || source.versionExtractionSource === "asset") &&
+    (source.normalizedVersion === undefined || typeof source.normalizedVersion === "string") &&
+    (source.installedNormalization === undefined || (source.installedNormalization !== null && typeof source.installedNormalization === "object" && typeof (source.installedNormalization as InstalledNormalization).tag === "string" && typeof (source.installedNormalization as InstalledNormalization).version === "string" && typeof (source.installedNormalization as InstalledNormalization).pattern === "string" && ["tag","asset"].includes((source.installedNormalization as InstalledNormalization).source))) &&
+    (source.releasePrerelease === undefined || typeof source.releasePrerelease === "boolean") &&
     (source.skippedVersion === undefined || typeof source.skippedVersion === "string") &&
+    (source.pinnedVersion === undefined || validVersionIdentity(source.pinnedVersion)) &&
+    (source.skippedVersions === undefined || validSkippedVersions(source.skippedVersions)) &&
     (source.ignoredUntil === undefined || typeof source.ignoredUntil === "string") &&
     (source.ignoreIndefinitely === undefined || typeof source.ignoreIndefinitely === "boolean") &&
     (source.favorite === undefined || typeof source.favorite === "boolean") &&

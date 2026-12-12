@@ -1,3 +1,9 @@
+param([string]$ExtractorPath, [switch]$TransportOnly, [switch]$ReclaimOnly)
+if ($TransportOnly -and $ReclaimOnly) { throw "Select only one targeted test mode." }
+if (!$TransportOnly -and !$ReclaimOnly) {
+    if (!$ExtractorPath) { throw "ExtractorPath is required for the transaction suite." }
+    $env:UPDAINIUM_EXTRACTOR = (Resolve-Path -LiteralPath $ExtractorPath).Path
+}
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
@@ -22,40 +28,144 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '') {
+# Match the production worker contract: stdout is JSON; stderr is diagnostics.
+# Read both pipes concurrently so a diagnostic cannot block the child or corrupt JSON.
+function Invoke-PortableWorker([string]$workerScript) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $info.Arguments = '-NoLogo -NoProfile -NonInteractive -Command "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    # .NET Framework creates the redirected stdin writer from Console.InputEncoding.
+    # Its preamble must be empty before Start, even when writing via BaseStream.
+    $oldInputEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        $process = [Diagnostics.Process]::Start($info)
+    } finally { [Console]::InputEncoding = $oldInputEncoding }
+    try {
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        # Write UTF-8 bytes directly (StreamWriter's default encoding may be different).
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($workerScript)
+        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $process.StandardInput.Close()
+        if (!$process.WaitForExit(600000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw 'Portable integration worker timed out.'
+        }
+        return @{ code = $process.ExitCode; stdout = $stdoutTask.GetAwaiter().GetResult(); stderr = $stderrTask.GetAwaiter().GetResult() }
+    } finally { $process.Dispose() }
+}
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '', [bool]$standaloneExe = $false) {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable } | ConvertTo-Json -Compress
-    $env:UPDAINIUM_PORTABLE_SCRIPT = $script
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '& ([scriptblock]::Create($env:UPDAINIUM_PORTABLE_SCRIPT))' 2>&1
-        $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $old }
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; catalogPath = $catalogPath; revision = $revision; standaloneExe = $standaloneExe } | ConvertTo-Json -Compress
+    $result = Invoke-PortableWorker $script
     if ($shouldFail) {
-        Assert ($code -ne 0) "Expected $operation to fail"
-        if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure: $output" }
+        Assert ($result.code -ne 0) "Expected $operation to fail for $target"
+        if ($expectedError) { Assert ($result.stderr -match [regex]::Escape($expectedError)) "Unexpected failure for $operation at $target (expected '$expectedError'): $($result.stderr); stdout: $($result.stdout)" }
         return
     }
-    Assert ($code -eq 0) "Operation $operation failed: $output"
-    return ($output | Out-String | ConvertFrom-Json)
+    Assert ($result.code -eq 0) "Operation $operation failed at $target (exit $($result.code)): $($result.stderr); stdout: $($result.stdout)"
+    if ($result.stderr.Trim()) { Write-Host "Portable $operation diagnostic: $($result.stderr.Trim())" }
+    try { return (ConvertFrom-Json -InputObject $result.stdout -ErrorAction Stop) }
+    catch { throw "Invalid JSON for portable $operation at ${target}: $($_.Exception.Message); stdout: $($result.stdout); stderr: $($result.stderr)" }
+}
+# Normalize only disposable fixture trees, never real application data.
+# Set-Acl can rewrite inherited ACEs as explicit rules on moved NTFS trees.
+function Initialize-ReclaimFixtureAcl([string[]]$folders) {
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    foreach($folder in $folders){
+        Assert ($folder.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) 'ACL fixture escaped its private test root'
+        $output=& $icacls $folder /reset /T /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture ACL reset failed: $output"
+        $output=& $icacls $folder /setowner ('*'+$sid.Value) /T /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture owner update failed: $output"
+        foreach($entry in (@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force))){
+            $acl=Get-Acl -LiteralPath $entry.FullName
+            Assert ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value -and !$acl.AreAccessRulesProtected -and !(@($acl.Access|Where-Object {!$_.IsInherited}).Count)) "Unsupported fixture ACL at $($entry.FullName): $($acl.Sddl)"
+        }
+    }
+}
+function Install-ReclaimFixture([string]$archive,[string]$version,[string]$target) {
+    Run-Operation -operation install -archive $archive -version $version -target $target -standaloneExe ([bool]$ReclaimOnly)
 }
 try {
+    # Regression: successful stderr is not JSON, and a failed worker preserves its diagnostic.
+    $probe = Invoke-PortableWorker '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Error.WriteLine("diagnostic"); [Console]::WriteLine(''{"version":"probe"}''); exit 0'
+    Assert ($probe.code -eq 0 -and $probe.stderr.Trim() -eq 'diagnostic' -and (ConvertFrom-Json -InputObject $probe.stdout).version -eq 'probe') "Worker stream separation failed: $(ConvertTo-Json -InputObject $probe -Compress)"
+    $probe = Invoke-PortableWorker '[Console]::Error.WriteLine("expected failure"); exit 7'
+    Assert ($probe.code -eq 7 -and $probe.stderr.Trim() -eq 'expected failure' -and !$probe.stdout.Trim()) "Worker exit status or diagnostic lost: $(ConvertTo-Json -InputObject $probe -Compress)"
+    if ($TransportOnly) { Write-Output 'Portable worker transport checks passed.'; return }
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
+    if ($ReclaimOnly) {
+        # Generate a clean, inert PE without inherited system-file extended attributes.
+        $v1=Join-Path $root 'reclaim-v1.exe'
+        $v2=Join-Path $root 'reclaim-v2.exe'
+        Add-Type -TypeDefinition 'public static class ReclaimFixture { public static void Main() {} }' -Language CSharp -OutputAssembly $v1 -OutputType ConsoleApplication
+        [IO.File]::Copy($v1,$v2)
+        $stream=[IO.File]::Open($v2,[IO.FileMode]::Append)
+        try {$stream.WriteByte(42)} finally {$stream.Dispose()}
+    } else {
+    # Disposable bytes from the build's own executable; never launch the fixture.
+    $singleDir=Join-Path $root 'Standalone'
+    $single1=Join-Path $root 'portable-v1.exe'
+    $single2=Join-Path $root 'portable-v2.exe'
+    [IO.File]::Copy($env:UPDAINIUM_EXTRACTOR,$single1)
+    [IO.File]::Copy($single1,$single2)
+    $stream=[IO.File]::Open($single2,[IO.FileMode]::Append)
+    try {$stream.WriteByte(42)} finally {$stream.Dispose()}
+    $state=Run-Operation -operation install -archive $single1 -version '4.0.0.8' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true
+    Assert ($state.version -eq '4.0.0.8') 'Standalone install failed'
+    Set-Content -LiteralPath (Join-Path $singleDir 'user.txt') -Value 'preserve'
+    Run-Operation -operation install -archive $single2 -version '4.0.0.9' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true -shouldFail $true -digestOverride ('0'*64) -expectedError 'checksum mismatch'
+    Assert ((Run-Operation status '' '' $singleDir).version -eq '4.0.0.8') 'Checksum failure changed active version'
+    $state=Run-Operation -operation install -archive $single2 -version '4.0.0.9' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true
+    Assert ($state.version -eq '4.0.0.9' -and $state.rollback) 'Standalone update failed'
+    $singleManifest=Get-Content -LiteralPath (Join-Path $singleDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    Assert ($singleManifest.packageFormat -eq 'exe' -and @($singleManifest.files).Count -eq 1) 'Standalone package ownership is not exact'
+    Assert ((Run-Operation rollback '' '' $singleDir).version -eq '4.0.0.8') 'Standalone rollback failed'
+    Assert (Test-Path -LiteralPath (Join-Path $singleDir 'user.txt')) 'Standalone update lost user data'
+    Run-Operation -operation install -archive $v2 -version '4.0.0.10' -target $singleDir -shouldFail $true -expectedError 'Cannot switch the format'
+    Run-Operation uninstall '' '' $singleDir | Out-Null
+    Assert (Test-Path -LiteralPath (Join-Path $singleDir 'user.txt')) 'Standalone uninstall removed user data'
     $state = Run-Operation install $v1 'v1'
     $sourceUrl = 'https://github.com/Example/Portable-Test'
     Assert ((Run-Operation status).version -eq 'v1') 'GitHub repository case change broke ownership'
     $sourceUrl = 'https://github.com/example/portable-test'
     Assert ($state.version -eq 'v1') 'Initial version was not saved'
+    Assert ((Run-Operation open-folder).version -eq 'v1') 'Owned folder was not recognized'
+    Run-Operation open-folder '' '' (Join-Path $root 'Missing') $true
+    Run-Operation open-folder '' '' (Join-Path $directory '..') $true
     $launchState = Run-Operation launch
     Assert (!$launchState.running -and @($launchState.processIds).Count -eq 0) 'Stopped app must not report a running process'
     Assert ((Get-Content (Join-Path $directory 'App.exe') -Raw) -eq 'version 1') 'Wrapper folder was not flattened'
+    $verified = Run-Operation launch '' '' $directory $false '' 'App.exe' '' 1 '' '' $true
+    Assert ($verified.version -eq 'v1') 'Unchanged startup package was rejected'
+    $exePath = Join-Path $directory 'App.exe'
+    $originalBytes = [IO.File]::ReadAllBytes($exePath)
+    try {
+        [IO.File]::WriteAllText($exePath, 'modified executable')
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+    } finally { [IO.File]::WriteAllBytes($exePath, $originalBytes) }
+    $extra=Join-Path $directory 'unowned.dll'
+    try {
+        [IO.File]::WriteAllText($extra, 'additional executable content')
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+    } finally { Remove-Item -LiteralPath $extra -Force }
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
     $state = Run-Operation install $v2 'v2'
     Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'
@@ -69,7 +179,16 @@ try {
         @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $manifest.directoryKey } |
             ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $txn 'transaction.json') -Encoding UTF8
     }
+    # Oversized/unrecognized metadata must never trigger recovery or mutate live data.
+    [IO.Directory]::CreateDirectory($txn) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $txn 'transaction.json'),('x'*65537))
+    Run-Operation status '' '' $directory $true '' 'App.exe' 'oversized portable metadata'
+    Assert (Test-Path -LiteralPath $txn) 'Oversized transaction evidence was deleted'
+    Assert ((Get-Content -LiteralPath (Join-Path $directory 'App.exe') -Raw) -eq 'version 2') 'Invalid recovery journal changed installed files'
+    Remove-Item -LiteralPath $txn -Recurse -Force
     New-Transaction
+    Run-Operation open-folder '' '' $directory $true '' 'App.exe' 'requires recovery'
+    Assert (Test-Path -LiteralPath $txn) 'Folder browsing triggered transaction recovery'
     [IO.Directory]::CreateDirectory((Join-Path $txn 'stage')) | Out-Null
     [IO.Directory]::Move($directory, (Join-Path $txn 'current'))
     Assert ((Run-Operation status).version -eq 'v2') 'Interrupted swap did not restore original directory'
@@ -95,6 +214,7 @@ try {
     Assert ((Run-Operation status).version -eq 'v1') 'Re-added repository could not reattach to managed folder'
     $sourceUrl = 'https://github.com/example/different-app'
     Run-Operation status '' '' $directory $true
+    Run-Operation open-folder '' '' $directory $true
     $sourceUrl = 'https://github.com/example/portable-test'
     Run-Operation install $v2 'v2' $directory $true ('0' * 64)
     Assert ((Run-Operation status).version -eq 'v1') 'Invalid checksum changed installation'
@@ -105,15 +225,21 @@ try {
     $bad = New-Zip 'bad.zip' @{ '../escape.txt' = 'bad'; 'App.exe' = 'bad' }
     Run-Operation install $bad 'bad' $directory $true
     Assert (!(Test-Path (Join-Path $root 'escape.txt'))) 'ZIP traversal escaped the staging folder'
+    Assert ((Run-Operation status).version -eq 'v1') 'Rejected ZIP changed the active version'
+    Assert ((Get-Content -LiteralPath (Join-Path $directory 'config.ini') -Raw).Trim() -eq 'my settings') 'Rejected ZIP changed user data'
+    Assert (!(Test-Path -LiteralPath $txn)) 'Rejected ZIP left an unexpected transaction'
+    Assert (Test-Path -LiteralPath $backup) 'Rejected ZIP removed rollback evidence'
     $reserved = New-Zip 'reserved.zip' @{ 'CON.txt' = 'bad'; 'App.exe' = 'bad' }
     Run-Operation install $reserved 'bad' $directory $true
     $foreign = Join-Path $root 'Foreign'
     [IO.Directory]::CreateDirectory($foreign) | Out-Null
     Set-Content -LiteralPath (Join-Path $foreign 'keep.txt') -Value 'keep'
+    Run-Operation open-folder '' '' $foreign $true
     Run-Operation install $v2 'v2' $foreign $true
     Assert (Test-Path (Join-Path $foreign 'keep.txt')) 'Foreign folder was modified'
     $state = Run-Operation uninstall
     Assert (!$state.version) 'Uninstalled version still detected'
+    Run-Operation open-folder '' '' $directory $true
     Assert (Test-Path (Join-Path $directory 'user.txt')) 'Uninstall deleted user data'
     Assert (Test-Path (Join-Path $directory 'config.ini')) 'Uninstall deleted modified package data'
     $sourceUrl = 'https://github.com/webtorrent/webtorrent-desktop'
@@ -148,10 +274,153 @@ try {
     }
     $state = Run-Operation launch '' '' $launchDirectory
     Assert (!$state.running -and @($state.processIds).Count -eq 0) 'Exited executable still detected'
-    Write-Output 'Portable integration checks passed.'
+    $sourceUrl = 'https://github.com/example/snapshot-test'
+    $sourceId = 'snapshot-test'
+    $snapDir = Join-Path $root 'Snapshots'
+    $v3 = New-Zip 'v3.zip' @{ 'App.exe' = 'version 3'; 'config.ini' = 'default' }
+    $v4 = New-Zip 'v4.zip' @{ 'App.exe' = 'version 4'; 'config.ini' = 'default' }
+    $null = Run-Operation install $v1 'v1' $snapDir $false '' 'App.exe' '' 3
+    $null = Run-Operation install $v2 'v2' $snapDir $false '' 'App.exe' '' 3
+    $null = Run-Operation install $v3 'v3' $snapDir $false '' 'App.exe' '' 3
+    $state = Run-Operation install $v4 'v4' $snapDir $false '' 'App.exe' '' 3
+    Assert (@($state.snapshots).Count -eq 3) 'Three retained versions were not listed'
+    $selected = @($state.snapshots | Where-Object { $_.version -eq 'v1' })[0]
+    Assert ($selected.id -and $selected.id -ne 'previous') 'Old snapshot has no stable identifier'
+    $snapManifest = Get-Content -LiteralPath (Join-Path $snapDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $snapTxn = Join-Path $root ('.updainium-txn-' + $snapManifest.directoryKey)
+    [IO.Directory]::CreateDirectory($snapTxn) | Out-Null
+    @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $snapManifest.directoryKey; retention = 1; snapshotId = ([DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')); selectedSnapshot = $selected.id } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $snapTxn 'transaction.json') -Encoding UTF8
+    $state = Run-Operation status '' '' $snapDir
+    Assert ($state.version -eq 'v4' -and @($state.snapshots).Count -eq 3) 'Unprepared transaction consumed retained snapshots'
+    Set-Content -LiteralPath (Join-Path $snapDir 'user.txt') -Value 'preserve'
+    $state = Run-Operation rollback '' '' $snapDir $false '' 'App.exe' '' 1 $selected.id
+    Assert ($state.version -eq 'v1') 'Selected older snapshot was not restored'
+    Assert (@($state.snapshots).Count -eq 1) 'Retention reduction was not applied'
+    Assert ((Get-Content -LiteralPath (Join-Path $snapDir 'user.txt')) -eq 'preserve') 'Rollback lost live user data'
+    # Retention is a target, never permission to discard unique user data.
+    $state = Run-Operation install $v2 'v2' $snapDir $false '' 'App.exe' '' 1
+    $snapManifest = Get-Content -LiteralPath (Join-Path $snapDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $previousPath = Join-Path $root ('.updainium-previous-' + $snapManifest.directoryKey)
+    Set-Content -LiteralPath (Join-Path $previousPath 'unique-user-data.txt') -Value 'only in previous version'
+    $state = Run-Operation install $v3 'v3' $snapDir $false '' 'App.exe' '' 1
+    $preserved = @(Get-ChildItem -LiteralPath $root -Directory -Force | Where-Object { $_.Name.StartsWith('.updainium-preserved-' + $snapManifest.directoryKey + '-') })
+    Assert ($preserved.Count -ge 1 -and $state.cleanupPending -ge 1) 'Retention discarded unique previous-version user data'
+    Assert (@($preserved | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'unique-user-data.txt') }).Count -eq 1) 'Unique user data was not retained'
+    # Alternate streams are not represented by the package hash and must be retained.
+    $metadataDir=Join-Path $root 'MetadataRetention'
+    $null=Run-Operation install $v1 'v1' $metadataDir
+    $null=Run-Operation install $v2 'v2' $metadataDir
+    $metadataManifest=Get-Content -LiteralPath (Join-Path $metadataDir '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $metadataPrevious=Join-Path $root ('.updainium-previous-'+$metadataManifest.directoryKey)
+    Set-Content -LiteralPath (Join-Path $metadataPrevious 'App.exe') -Stream 'user-metadata' -Value 'preserve stream'
+    $null=Run-Operation install $v3 'v3' $metadataDir
+    $metadataHeld=@(Get-ChildItem -LiteralPath $root -Directory -Force|Where-Object {$_.Name.StartsWith('.updainium-preserved-'+$metadataManifest.directoryKey+'-')})
+    Assert (@($metadataHeld|Where-Object {Get-Item -LiteralPath (Join-Path $_.FullName 'App.exe') -Stream 'user-metadata' -ErrorAction SilentlyContinue}).Count -eq 1) 'Retirement deleted an alternate data stream'
+    # The same unsupported metadata must block a relocation before catalog switching.
+    $metadataDest=Join-Path $root 'MetadataMove'
+    Run-Operation relocate '' '' $metadataDir $true '' 'App.exe' 'Alternate data streams' 1 '' $metadataDest
+    Assert (!(Test-Path -LiteralPath $metadataDest)) 'Unsupported metadata was published'
+    Assert (Test-Path -LiteralPath (Join-Path $metadataDir 'App.exe')) 'Rejected relocation deleted source'
+    # An update must not drop metadata from the active tree, even on an unchanged owned file.
+    Set-Content -LiteralPath (Join-Path $metadataDir 'App.exe') -Stream 'active-metadata' -Value 'active stream'
+    Run-Operation install $v2 'v2' $metadataDir $true '' 'App.exe' 'Alternate data streams'
+    Assert ((Run-Operation status '' '' $metadataDir).version -eq 'v3') 'Unsupported active metadata changed installation'
+    Assert ((Get-Content -LiteralPath (Join-Path $metadataDir 'App.exe') -Stream 'active-metadata') -eq 'active stream') 'Active stream was lost'
+    # Relocation retains all originals, copies unique data and supports verified retry.
+    $moveDest = Join-Path $root 'Relocated'
+    $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest
+    Assert ($moveState.version -eq 'v3' -and (Test-Path -LiteralPath (Join-Path $moveDest 'App.exe'))) 'Relocation did not create verified live tree'
+    Assert ((Get-Content -LiteralPath (Join-Path $moveDest 'user.txt')) -eq 'preserve') 'Relocation lost user data'
+    Assert (Test-Path -LiteralPath (Join-Path $snapDir 'App.exe')) 'Relocation deleted source'
+    $newState = Run-Operation status '' '' $moveDest
+    Assert ($newState.version -eq 'v3' -and $newState.rollback -and $newState.cleanupPending -ge 1) 'Relocated rollback or protected copies not recognized'
+    $moveState = Run-Operation relocate '' '' $snapDir $false '' 'App.exe' '' 1 '' $moveDest
+    Assert ($moveState.version -eq 'v3') 'Verified relocation retry failed'
+    Set-Content -LiteralPath (Join-Path $snapDir 'user.txt') -Value 'changed after copy'
+    Run-Operation relocate '' '' $snapDir $true '' 'App.exe' 'Relocation plan changed' 1 '' $moveDest
+    Assert ((Get-Content -LiteralPath (Join-Path $moveDest 'user.txt')) -eq 'preserve') 'Changed-source retry overwrote destination'
+    $collision = Join-Path $root 'Collision'
+    [IO.Directory]::CreateDirectory($collision) | Out-Null
+    Set-Content -LiteralPath (Join-Path $collision 'unrelated.txt') -Value 'do not touch'
+    Run-Operation relocate '' '' $snapDir $true '' 'App.exe' 'Destination or recovery path already exists' 1 '' $collision
+    Assert ((Get-Content -LiteralPath (Join-Path $collision 'unrelated.txt')) -eq 'do not touch') 'Relocation overwrote unrelated destination'
+    }
+    # Reclamation is an explicit, journal-bound action. Unique data is never removed.
+    $sourceUrl='https://github.com/example/reclaim-test';$sourceId='reclaim-test'
+    $oldClean=Join-Path $root 'CleanOld';$newClean=Join-Path $root 'CleanNew'
+    $null=Install-ReclaimFixture $v2 'v2' $oldClean
+    $null=Run-Operation relocate '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean
+    $catalogPath=Join-Path $root 'settings.json'
+    @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newClean})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
+    Initialize-ReclaimFixtureAcl @($oldClean,$newClean)
+    # An explicit ACE must block deletion even when all bytes are identical.
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $output=& $icacls (Join-Path $oldClean 'App.exe') /grant ('*'+$sid.Value+':(R)') /Q
+    Assert ($LASTEXITCODE -eq 0) "Explicit ACL fixture failed: $output"
+    Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'Explicit, shared or protected ownership metadata' 1 '' $newClean $false $catalogPath
+    Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Explicit ACL protection lost source'
+    Initialize-ReclaimFixtureAcl @($oldClean,$newClean)
+    $review=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
+    Assert ($review.files -ge 2 -and $review.bytes -gt 0) 'Exact original recovery review failed'
+    Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Recovery review changed' 1 '' $newClean $false $catalogPath ('A'*64)
+    Assert (Test-Path -LiteralPath $oldClean) 'Stale review deleted original'
+    $null=Run-Operation reclaim-commit '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath $review.revision
+    Assert (!(Test-Path -LiteralPath $oldClean)) 'Verified original was not reclaimed'
+    Assert ((Run-Operation status '' '' $newClean).version -eq 'v2') 'Reclamation modified current installation'
+    Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'already reclaimed' 1 '' $newClean $false $catalogPath
+    # A new installation at the original path must never be treated as an interrupted duplicate.
+    $destManifest=Get-Content -LiteralPath (Join-Path $newClean '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $stage=Join-Path $root ('.updainium-move-'+$destManifest.directoryKey)
+    Remove-Item -LiteralPath (Join-Path $stage 'reclaim.done')
+    # A missing completion receipt must be recoverable from the unchanged,
+    # persisted one-tree plan; no JSON round-trip may change its revision.
+    $recovery=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
+    Assert ($recovery.recovering -and $recovery.revision -ceq $review.revision -and $recovery.files -eq 0) 'Completed deletion receipts did not recover'
+    $null=Run-Operation reclaim-commit '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath $review.revision
+    Assert (Test-Path -LiteralPath (Join-Path $stage 'reclaim.done')) 'Completion receipt not restored'
+    Remove-Item -LiteralPath (Join-Path $stage 'reclaim.done')
+    $null=Install-ReclaimFixture $v2 'v2' $oldClean
+    # Even a harmless change to serialized bytes must invalidate the journal.
+    $pendingPath=Join-Path $stage 'reclaim.pending'
+    $pendingBytes=[IO.File]::ReadAllBytes($pendingPath)
+    try {
+        [IO.File]::AppendAllText($pendingPath,' ')
+        Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Original relocation plan changed' 1 '' $newClean $false $catalogPath $review.revision
+        Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Modified journal authorized deletion'
+    } finally {[IO.File]::WriteAllBytes($pendingPath,$pendingBytes)}
+    Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'reappeared' 1 '' $newClean $false $catalogPath $review.revision
+    Assert ((Run-Operation status '' '' $oldClean).version -eq 'v2') 'Stale recovery authorization deleted a new installation'
+    # The pending plan must also round-trip multiple independent owned trees.
+    $sourceUrl='https://github.com/example/reclaim-multiple';$sourceId='reclaim-multiple'
+    $oldMulti=Join-Path $root 'MultiOld';$newMulti=Join-Path $root 'MultiNew'
+    $null=Install-ReclaimFixture $v1 'v1' $oldMulti
+    $null=Install-ReclaimFixture $v2 'v2' $oldMulti
+    $null=Run-Operation relocate '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti
+    @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newMulti})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
+    $oldManifest=Get-Content -LiteralPath (Join-Path $oldMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $newManifest=Get-Content -LiteralPath (Join-Path $newMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
+    $oldPrevious=Join-Path $root ('.updainium-previous-'+$oldManifest.directoryKey)
+    $newPrevious=Join-Path $root ('.updainium-previous-'+$newManifest.directoryKey)
+    Initialize-ReclaimFixtureAcl @($oldMulti,$newMulti,$oldPrevious,$newPrevious)
+    $multiReview=Run-Operation reclaim-preview '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath
+    if ($ReclaimOnly) { Assert ($multiReview.files -eq 4) 'Both standalone ownership trees must be reviewed' }
+    else { Assert ($multiReview.files -ge 5) 'Multiple original trees were not reviewed' }
+    $null=Run-Operation reclaim-commit '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath $multiReview.revision
+    Assert (!(Test-Path -LiteralPath $oldMulti) -and !(Test-Path -LiteralPath $oldPrevious)) 'Multi-tree reclamation left originals'
+    $multiStage=Join-Path $root ('.updainium-move-'+$newManifest.directoryKey)
+    Remove-Item -LiteralPath (Join-Path $multiStage 'reclaim.done')
+    $multiRecovery=Run-Operation reclaim-preview '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath
+    Assert ($multiRecovery.recovering -and $multiRecovery.revision -ceq $multiReview.revision -and $multiRecovery.files -eq 0) 'Multi-tree receipts did not recover'
+    $null=Run-Operation reclaim-commit '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath $multiReview.revision
+    $multiState=Run-Operation status '' '' $newMulti
+    Assert ($multiState.version -eq 'v2' -and $multiState.rollback) 'Reclamation lost relocated rollback'
+    Assert ((Run-Operation rollback '' '' $newMulti).version -eq 'v1') 'Relocated rollback did not survive reclamation'
+    if ($ReclaimOnly) { Write-Output 'Portable reclamation checks passed.' }
+    else { Write-Output 'Portable integration checks passed.' }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
     Remove-Item Env:UPDAINIUM_PORTABLE_INPUT -ErrorAction SilentlyContinue
-    Remove-Item Env:UPDAINIUM_PORTABLE_SCRIPT -ErrorAction SilentlyContinue
 }
 exit 0

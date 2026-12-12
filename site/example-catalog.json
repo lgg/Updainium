@@ -1,0 +1,92 @@
+{
+  "format": "updainium-catalog",
+  "version": 1,
+  "id": "demo",
+  "name": "Example developer catalog",
+  "description": "Synthetic multi-platform fixture; no installation occurs.",
+  "author": "Updainium examples",
+  "apps": [
+    {
+      "id": "editor",
+      "name": "Code editor",
+      "description": "Example logical application with alternatives.",
+      "tags": [
+        "developer"
+      ],
+      "variants": [
+        {
+          "id": "win",
+          "platform": "windows",
+          "arch": "x86_64",
+          "provider": "github",
+          "url": "https://github.com/notepad-plus-plus/notepad-plus-plus",
+          "extension": ".zip"
+        },
+        {
+          "id": "mac",
+          "platform": "macos",
+          "arch": "aarch64",
+          "provider": "github",
+          "url": "https://github.com/zed-industries/zed"
+        },
+        {
+          "id": "linux",
+          "platform": "linux",
+          "arch": "x86_64",
+          "provider": "github",
+          "url": "https://github.com/zed-industries/zed"
+        }
+      ]
+    },
+    {
+      "id": "network",
+      "name": "Network client",
+      "description": "Platform-specific metadata and desktop source.",
+      "tags": [
+        "network"
+      ],
+      "variants": [
+        {
+          "id": "win",
+          "platform": "windows",
+          "arch": "x86_64",
+          "provider": "github",
+          "url": "https://github.com/2dust/v2rayN"
+        },
+        {
+          "id": "android",
+          "platform": "android",
+          "arch": "any",
+          "provider": "metadata",
+          "url": "https://github.com/2dust/v2rayNG"
+        },
+        {
+          "id": "ios",
+          "platform": "ios",
+          "arch": "any",
+          "provider": "metadata",
+          "url": "https://github.com/"
+        }
+      ]
+    }
+  ],
+  "collections": [
+    {
+      "id": "recommended",
+      "name": "Recommended Apps",
+      "apps": [
+        "editor",
+        "network"
+      ],
+      "groups": []
+    },
+    {
+      "id": "vpn",
+      "name": "VPN Ultimate",
+      "apps": [
+        "network"
+      ],
+      "groups": []
+    }
+  ]
+}

@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for the main window",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:app:allow-set-dock-visibility",
@@ -87,9 +89,6 @@
           "path": "$APPCONFIG/styles.css"
         },
         {
-          "path": "$APPCONFIG/init.js"
-        },
-        {
           "path": "$APPCONFIG/theme"
         },
         {
@@ -100,12 +99,6 @@
         },
         {
           "path": "./styles.css"
-        },
-        {
-          "path": "init.js"
-        },
-        {
-          "path": "./init.js"
         },
         {
           "path": "theme"
@@ -125,22 +118,10 @@
       "identifier": "fs:allow-write-text-file",
       "allow": [
         {
-          "path": "$APPCONFIG/settings.json"
-        },
-        {
           "path": "$APPCONFIG/keymap.json"
         },
         {
           "path": "$APPCONFIG/styles.css"
-        },
-        {
-          "path": "$APPCONFIG/init.js"
-        },
-        {
-          "path": "$APPCONFIG/theme"
-        },
-        {
-          "path": "$APPCONFIG/themes/**"
         }
       ]
     },
@@ -181,9 +162,6 @@
           "path": "$APPCONFIG/styles.css"
         },
         {
-          "path": "$APPCONFIG/init.js"
-        },
-        {
           "path": "$APPCONFIG/theme"
         },
         {
@@ -197,12 +175,6 @@
         },
         {
           "path": "./styles.css"
-        },
-        {
-          "path": "init.js"
-        },
-        {
-          "path": "./init.js"
         },
         {
           "path": "theme"
@@ -232,20 +204,6 @@
         },
         {
           "path": "$APPCONFIG/plugins/**"
-        },
-        {
-          "path": "$APPCONFIG/themes/**"
-        },
-        {
-          "path": "$APPCONFIG/themes/*.css"
-        }
-      ]
-    },
-    {
-      "identifier": "fs:allow-copy-file",
-      "allow": [
-        {
-          "path": "**"
         }
       ]
     },
@@ -294,9 +252,6 @@
         },
         {
           "path": "$APPCONFIG/styles.css"
-        },
-        {
-          "path": "$APPCONFIG/init.js"
         },
         {
           "path": "$APPCONFIG/theme"

@@ -1,7 +1,7 @@
 import { init, Translator } from "./fxtranslateWasm.js";
-import { cleanTranslationText } from "./translationEngine";
+import { cleanTranslationText } from "./translationMetadata.ts";
 
-type ModelLeg = { model: Uint8Array; srcVocab: Uint8Array; trgVocab: Uint8Array };
+type ModelLeg = { model: Uint8Array; srcVocab: Uint8Array; trgVocab: Uint8Array; lex?: Uint8Array };
 type WorkerRequest =
   | { type: "load"; id: number; key: string; legs: ModelLeg[] }
   | { type: "translate"; id: number; key: string; text: string };
@@ -20,10 +20,12 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     await ensureWasm();
     if (request.type === "load") {
       if (!pipelines.has(request.key)) {
-        pipelines.set(
-          request.key,
-          request.legs.map((leg) => new Translator(leg.model, leg.srcVocab, leg.trgVocab)),
-        );
+        if(request.legs.length<1||request.legs.length>2||pipelines.size)throw Error("Invalid translation pipeline request.");
+        const translators:InstanceType<typeof Translator>[]=[];
+        try{
+          for(const leg of request.legs)translators.push(new Translator(leg.model,leg.srcVocab,leg.trgVocab,leg.lex));
+          pipelines.set(request.key,translators);
+        }catch(error){for(const translator of translators)translator.free();throw error;}
       }
       self.postMessage({ id: request.id, ok: true });
       return;

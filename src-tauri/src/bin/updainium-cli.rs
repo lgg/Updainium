@@ -1,12 +1,35 @@
 use std::{path::{Path,PathBuf}, process::{Command,Stdio,ExitCode}};
-use updainium_lib::{external::{self,Cli}, external_store};
+use updainium_lib::{external::{self,Cli}, external_store, package_managers, headless_check, automation_runner};
 
-const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  capabilities [--json]\n  open|library|settings\n  add|install [HTTPS_REPO]\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
+const HELP: &str = "Updainium CLI\n  list|updates|status [--json]\n  history [--id ID] [--json]\n  local-inventory [--json]\n  check --all|--favorites|--id ID [--json] (built-in direct and native sources, GUI closed)\n  automation-tick [--json] (owned scheduler only)\n  capabilities [--json]\n  managers [--json]\n  manager-version MANAGER\n  manager-installed MANAGER\n  manager-updates MANAGER\n  manager-search MANAGER QUERY\n  manager-resolve MANAGER SOURCE ID\n  open|library|settings|queue-review\n  queue-pause|queue-resume|queue-cancel\n  queue-skip|migration-review --id ID\n  add|install [HTTPS_REPO]\n  catalog|subscribe-catalog HTTPS_JSON_URL (review in GUI)\n  search [QUERY]\n  refresh|review [--all|--id ID]\n  launch|remove|update|rollback|open-folder --id ID\n  install-tracked|uninstall|repair --id ID\n  release-history --id ID\n  release-review --id ID --tag TAG\n  pin|skip|unskip --id ID --version VERSION\n  unpin --id ID\n  native-track PACKAGE_IDENTITY_JSON\n  native-install|native-update|native-uninstall --id ID\n  protocol-status [--json] | register-protocol (Windows)\n  --version | --help\nEnvironment: UPDAINIUM_CONFIG_DIR (read-only config override), UPDAINIUM_GUI (absolute GUI executable override).";
 
+fn distinct_gui(path: &Path, current: &Path) -> bool {
+    if !path.is_absolute() || !path.is_file() { return false; }
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        // A symlink or hard link to this CLI must not recursively dispatch itself.
+        let (Ok(candidate),Ok(ours))=(path.metadata(),current.metadata()) else {return false;};
+        use std::os::unix::fs::PermissionsExt;
+        candidate.permissions().mode() & 0o111 != 0 && (candidate.dev(),candidate.ino()) != (ours.dev(),ours.ino())
+    }
+    #[cfg(windows)] {
+        use std::{fs::File,os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION};
+        fn identity(path:&Path)->Option<(u32,u32,u32)>{
+            let file=File::open(path).ok()?;
+            let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+            if unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut info)}==0{return None;}
+            Some((info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow))
+        }
+        let (Some(candidate),Some(ours))=(identity(path),identity(current))else{return false;};
+        candidate!=ours
+    }
+    #[cfg(not(any(unix,windows)))] { path != current }
+}
 fn gui_path(current: &Path) -> Result<PathBuf,String> {
     if let Some(override_path) = std::env::var_os("UPDAINIUM_GUI") {
         let path = PathBuf::from(override_path);
-        if path.is_absolute() && path.is_file() && path != current { return Ok(path); }
+        if distinct_gui(&path,current) { return Ok(path); }
         return Err("UPDAINIUM_GUI must point to an existing absolute GUI executable.".into());
     }
     let parent = current.parent().ok_or("Cannot locate CLI directory.")?;
@@ -14,7 +37,7 @@ fn gui_path(current: &Path) -> Result<PathBuf,String> {
     let names = ["updainium.exe","Updainium.exe"];
     #[cfg(not(windows))]
     let names = ["updainium","Updainium"];
-    names.iter().map(|name|parent.join(name)).find(|path|path.is_file())
+    names.iter().map(|name|parent.join(name)).find(|path|distinct_gui(path,current))
         .ok_or_else(|| "Updainium GUI not found beside CLI. Set UPDAINIUM_GUI to its executable.".into())
 }
 fn dispatch(action: external::Action) -> Result<(),String> {
@@ -97,6 +120,24 @@ fn protocol_command(register: bool) -> Result<serde_json::Value,String> {
     }
 }
 
+fn manager_query(manager:&str,request:package_managers::ManagerQuery)->Result<(),String>{
+    // An override is a read-only catalog snapshot, never device-local execution consent.
+    if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some() {
+        return Err("UPDAINIUM_CONFIG_DIR is read-only; native live queries require the actual device catalog.".into());
+    }
+    let directory=external_store::config_dir()?;
+    let result=if package_managers::extension::valid_id(manager){
+        package_managers::extension::query_manual(&directory,manager,request)?
+    }else{
+        package_managers::require_enabled(&directory,manager)?;
+        let result=package_managers::query(manager,request)?;
+        package_managers::require_enabled(&directory,manager)?;
+        result
+    };
+    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"result":result}));
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Result<Vec<_>,_> = std::env::args_os().skip(1).map(|a|a.into_string()).collect();
     let Ok(args) = args else { eprintln!("Arguments must be valid Unicode."); return ExitCode::from(2); };
@@ -108,12 +149,49 @@ fn main() -> ExitCode {
         Cli::Help => println!("{HELP}"),
         Cli::Version => println!("{}",env!("CARGO_PKG_VERSION")),
         Cli::Capabilities => println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"appVersion":env!("CARGO_PKG_VERSION"),
-            "scheme":"updainium","readOnly":["list","updates","status"],"interactive":["open","library","add","search","refresh","review","launch","remove","settings"],
-            "portable":cfg!(windows),"protocolRegistration":cfg!(windows),"requiresConfirmation":["launch","remove"],"directExecutable":true})),
+            "scheme":"updainium","readOnly":["list","updates","status","history","local-inventory","managers","manager-version","manager-installed","manager-updates","manager-search","manager-resolve"],"interactive":["open","library","queue-review","queue-pause","queue-resume","queue-cancel","queue-skip","migration-review","catalog","subscribe-catalog","add","search","refresh","review","launch","remove","update","rollback","open-folder","release-history","release-review","pin","unpin","skip","unskip","install-tracked","uninstall","repair","settings","native-track","native-install","native-update","native-uninstall"],
+            "liveCheck":{"command":"check","scopes":["all","favorites","id"],"sources":["native","builtin-direct"],"requiresClosedGui":true,"installs":false},"automationTick":{"command":"automation-tick","requiresOwnedScheduler":true},"portable":cfg!(any(windows,target_os="linux",target_os="macos")),"portableFormats":if cfg!(windows){vec!["zip","standalone-exe"]}else if cfg!(target_os="linux"){vec!["appimage","zip","tar.gz"]}else if cfg!(target_os="macos"){vec!["zip-app","dmg-app"]}else{vec![]},"protocolRegistration":cfg!(windows),"requiresConfirmation":["queue-pause","queue-resume","queue-cancel","queue-skip","pin","unpin","skip","unskip","launch","remove","update","rollback","open-folder","install-tracked","uninstall","repair","native-track","native-install","native-update","native-uninstall"],"directExecutable":true})),
         Cli::ProtocolStatus | Cli::RegisterProtocol => {
             match protocol_command(matches!(command,Cli::RegisterProtocol)) {
                 Ok(data) => println!("{data}"),
                 Err(err) => { eprintln!("{err}"); return ExitCode::from(3); }
+            }
+        }
+        Cli::Managers => {
+            match external_store::config_dir().and_then(|dir|{
+                let enabled=external_store::enabled_managers(&dir)?;
+                let external=if std::env::var_os("UPDAINIUM_CONFIG_DIR").is_some(){vec![]}else{package_managers::extension::public_discovery(&dir)?};
+                Ok((enabled,external))
+            }){
+                Ok((enabled,external))=>{let mut managers=serde_json::to_value(package_managers::discover()).expect("serializable manager discovery");if let Some(rows)=managers.as_array_mut(){for row in rows.iter_mut(){row["enabled"]=serde_json::json!(row["id"].as_str().is_some_and(|id|enabled.iter().any(|value|value==id)));}rows.extend(external);}
+                    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"managerContractVersion":package_managers::CONTRACT_VERSION,"managers":managers}));},
+                Err(error)=>{eprintln!("{error}");return ExitCode::from(4);}
+            }
+        },
+        Cli::ManagerVersion(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Version) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::ManagerInstalled(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Installed) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::ManagerUpdates(manager) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Updates) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::ManagerResolve(manager,source,id) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Resolve{id,source}) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::ManagerSearch(manager,query) => if let Err(error)=manager_query(&manager,package_managers::ManagerQuery::Search{query}) {eprintln!("{error}");return ExitCode::from(4);},
+        Cli::AutomationTick => {let (code,data)=automation_runner::tick();println!("{data}");return ExitCode::from(code);}
+        Cli::Check(scope) => {
+            let (code,data)=headless_check::run(scope);
+            println!("{data}");
+            return ExitCode::from(code);
+        }
+        Cli::LocalInventory => {
+            match external_store::config_dir().and_then(|dir|external_store::local_inventory(&dir)) {
+                Ok(data)=>println!("{data}"),
+                Err(err)=>{println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"state":"error","entries":[]}));eprintln!("{err}");return ExitCode::from(4);}
+            }
+        }
+        Cli::History(id) => {
+            match external_store::config_dir().and_then(|dir|external_store::history(&dir,id.as_deref())) {
+                Ok(data) => println!("{data}"),
+                Err(err) => {
+                    println!("{}",serde_json::json!({"apiVersion":external::API_VERSION,"state":"error","limit":200,"history":[]}));
+                    eprintln!("{err}"); return ExitCode::from(4);
+                }
             }
         }
         Cli::Read(verb) => {

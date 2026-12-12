@@ -1,0 +1,49 @@
+import type {ExternalAction,PendingAction} from "./externalActions.ts";
+type Handler=(action:ExternalAction)=>Promise<boolean>;
+const controls=new Set<ExternalAction["kind"]>(["queue-review","queue-pause","queue-resume","queue-cancel","queue-skip"]);
+export function createExternalConsumer(deps: {
+  peek: () => Promise<PendingAction | null>;
+  ack: (id: number) => Promise<void>;
+  dispatch: Handler;
+  onError: (error: unknown) => void;
+}) {
+  let running: Promise<void> | undefined;
+  let requested = false;
+  let stopped = false;
+  // Only the unacknowledged head of each FIFO lane can have been handled.
+  const handled=new Map<"control"|"normal",number>();
+  async function drain(): Promise<void> {
+    while (requested && !stopped) {
+      requested = false;
+      try {
+        while (!stopped) {
+          const pending = await deps.peek();
+          if (!pending || stopped) break;
+          const lane=controls.has(pending.action.kind)?"control":"normal";
+          if (handled.get(lane) !== pending.deliveryId) {
+            if (!(await deps.dispatch(pending.action))) break;
+            handled.set(lane,pending.deliveryId);
+          }
+          await deps.ack(pending.deliveryId);
+          handled.delete(lane);
+        }
+      } catch (error) {
+        // A wake received during a failed IPC must survive the error.
+        deps.onError(error);
+      }
+    }
+  }
+  function wake(): Promise<void> {
+    if (stopped) return Promise.resolve();
+    requested = true;
+    if (!running) {
+      running = Promise.resolve().then(drain).finally(() => {
+        running = undefined;
+        if (requested && !stopped) void wake();
+      });
+    }
+    return running;
+  }
+  return { wake, stop: () => { stopped = true; } };
+}
+

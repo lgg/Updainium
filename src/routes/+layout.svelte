@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { startCatalogScheduler } from "#lib/sharedCatalogStore";
+  import {isPermissionGranted as catalogNotificationPermission,sendNotification as sendCatalogNotification} from "@tauri-apps/plugin-notification";
+  import { localSubscriptions } from "#lib/sharedCatalog";
+  import { getSyncConfig, startSyncScheduler } from "#lib/gistSync.svelte";
+  import { syncIdentity } from "#lib/gistSync";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { listen } from "@tauri-apps/api/event";
@@ -7,12 +12,10 @@
   import { fly } from "svelte/transition";
   import type { Snippet } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { setDockVisibility } from "@tauri-apps/api/app";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open as openFileDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-  import { copyFile, exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
+  import { exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
   import { appConfigDir, BaseDirectory } from "@tauri-apps/api/path";
-  import { openPath } from "@tauri-apps/plugin-opener";
   import CommandPalette from "#lib/CommandPalette.svelte";
   import { registerCommand, executeCommand } from "#lib/commands";
   import { listInstalledPlugins, loadUserPlugins } from "#lib/registry";
@@ -20,10 +23,10 @@
   import {
     getActiveThemeName,
     initThemeSystem,
-    installLocalTheme,
+    chooseThemeImport,
+    installThemeCss,
     listInstalledThemes,
     setActiveTheme,
-    uninstallTheme,
   } from "#lib/themes";
   import {
     eventToCombo,
@@ -32,11 +35,17 @@
     initKeymap,
     isEditableTarget,
   } from "#lib/keymap";
-  import { getSettings, loadSettings } from "#lib/settings.svelte";
+  import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired } from "#lib/settings.svelte";
   import { t } from "#lib/i18n";
 
   let { children }: { children: Snippet } = $props();
   let copied = $state(false);
+  let syncReady=$state(false);
+  const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
+  onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
+  $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
+  const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
+  $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),async count=>{if(await catalogNotificationPermission())sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}));});
 
   async function copyErrorMessage(): Promise<void> {
     try {
@@ -45,11 +54,11 @@
       setTimeout(() => {
         copied = false;
       }, 2000);
-    } catch {}
+    } catch (error) { showSnackbar(t("errors.couldNotCopyError",{error:String(error)}),6000,"error"); }
   }
 
   onMount(() => {
-    void initThemeSystem();
+    void initThemeSystem().catch(error=>showSnackbar(String(error),6000,"error"));
   });
 
   onMount(() => {
@@ -59,6 +68,11 @@
       peek: () => invoke<PendingAction | null>("peek_pending_deep_link"),
       ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
       dispatch: async (action) => {
+        if(action.kind==="catalog"||action.kind==="subscribe-catalog"){
+          const query=new URLSearchParams({url:action.payload??"",intent:action.kind});
+          await goto("/catalogs?"+query.toString());
+          return page.url.pathname==="/catalogs"&&page.url.searchParams.get("url")===action.payload;
+        }
         if (page.url.pathname === "/settings" && action.kind === "settings") return true;
         if (page.url.pathname !== "/") await goto("/");
         return dispatchToLibrary(action);
@@ -83,49 +97,25 @@
     };
   });
 
+  // The native window event owns hide-on-close and only enables it after
+  // a successful tray operation. No macOS-only API is invoked from the UI.
   onMount(() => {
-    const window = getCurrentWindow();
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-
-    void loadSettings().then(() =>
-      invoke("set_background_mode", {
-        enabled: getSettings().backgroundEnabled,
-      }).catch((error: unknown) => {
-        showSnackbar(
-          t("errors.couldNotApplyBackgroundSettings", { error: error instanceof Error ? error.message : String(error) }),
-          6000,
-          "error",
-        );
-      }),
-    );
-
-    void window
-      .onCloseRequested((event) => {
-        if (getSettings().backgroundEnabled) {
-          event.preventDefault();
-          void setDockVisibility(false);
-          void window.hide();
-        }
-      })
-      .then((stopListening) => {
-        if (disposed) stopListening();
-        else unlisten = stopListening;
-      });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
+    let disposed=false;
+    void loadSettings().then(async()=>{
+      if(disposed)return;
+      try{await invoke("set_background_mode",{enabled:isSettingsFileValid()&&getSettings().backgroundEnabled});}
+      catch(error){if(!disposed)showSnackbar(t("errors.couldNotApplyBackgroundSettings",{error:String(error)}),6000,"error");}
+    });
+    return()=>{disposed=true;};
   });
 
   onMount(() => {
     function onWindowKeydown(event: KeyboardEvent): void {
-      if (isEditableTarget(event.target)) return;
+      if (event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||document.querySelector("dialog[open], .mdc-dialog--open")) return;
       const command = findCommandForKeymap(getActiveKeymap(), eventToCombo(event));
       if (!command) return;
       event.preventDefault();
-      void executeCommand(command).catch(() => {});
+      void executeCommand(command).catch(error=>showSnackbar(String(error),6000,"error"));
     }
     window.addEventListener("keydown", onWindowKeydown);
     void initKeymap();
@@ -155,6 +145,8 @@
         keywords: ["plugin", "remove", "delete"],
         run: uninstallPlugin,
       }),
+      registerCommand({id:"themes.manager",title:t("themes.managerTitle"),category:t("commands.themes.category"),keywords:["theme","appearance","settings"],run:async()=>{await goto("/settings#themes-heading");}}),
+      registerCommand({id:"themes.reset",title:t("themes.reset"),category:t("commands.themes.category"),keywords:["theme","default"],run:async()=>{await setActiveTheme(null);showSnackbar(t("themes.defaultTheme"));}}),
       registerCommand({
         id: "themes.installLocal",
         title: t("commands.themes.installLocal"),
@@ -220,11 +212,14 @@
   ): Promise<void> {
     const dir = await appConfigDir();
     const filePath = `${dir}/${name}`;
-    if (!(await exists(filePath))) {
+    if (name !== "init.js" && !(await exists(filePath))) {
       await mkdir(dir, { recursive: true });
       await writeTextFile(filePath, name.endsWith(".json") ? "{}" : "");
     }
-    await invoke("open_in_editor", { path: filePath }).catch(() => openPath(filePath));
+    // Opening init.js via the system file association can execute it instead
+    // of editing it. The native editor command is the only allowed route.
+    try { await invoke("open_in_editor", { path: filePath }); }
+    catch (error) { showSnackbar(String(error), 6000, "error"); }
   }
 
   async function listPlugins(): Promise<void> {
@@ -269,27 +264,21 @@
   }
 
   async function installLocalPlugin(): Promise<void> {
-    const selected = await openFileDialog({
-      multiple: false,
-      filters: [{ name: t("plugins.filters.js"), extensions: ["js"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    const name = selected.split(/[\\/]/).pop();
-    if (!name) throw new Error(t("plugins.chooseJsFile"));
-    await mkdir("plugins", { baseDir: BaseDirectory.AppConfig, recursive: true });
-    await copyFile(selected, `plugins/${name}`, { toPathBaseDir: BaseDirectory.AppConfig });
+    if (!(await confirmDialog(t("plugins.trustLocalCode")))) return;
+    const name = await invoke<string | null>("plugin_install_local");
+    if (!name) return;
     await loadUserPlugins();
-    showSnackbar(t("plugins.installedAndLoaded", { name }));
+    showSnackbar(t("plugins.installedLocal", { name }));
   }
 
   async function installThemeHandler(): Promise<void> {
-    const selected = await openFileDialog({
-      multiple: false,
-      filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    const name = await installLocalTheme(selected);
-    showSnackbar(t("themes.installedAndApplied", { name }));
+    const selected=await chooseThemeImport();
+    if(!selected||!await confirmDialog(t("themes.installConfirm",{name:selected.name})))return;
+    const state=await installThemeCss(selected.name,selected.css);
+    const saved=state.themes.find(row=>row.name===selected.name);
+    if(!saved)throw Error("Theme installation could not be verified.");
+    await setActiveTheme(saved.name,saved.revision);
+    showSnackbar(t("themes.installedAndApplied",{name:saved.name}));
   }
 
   async function listThemesHandler(): Promise<void> {
@@ -305,57 +294,8 @@
     showSnackbar(message, 10000);
   }
 
-  async function selectThemeHandler(): Promise<void> {
-    const themes = await listInstalledThemes();
-    if (!themes.length) {
-      showSnackbar(t("themes.installFirst"));
-      return;
-    }
-    const configDirectory = await appConfigDir();
-    const themeDirectory = `${configDirectory.replace(/[\\/]+$/, "")}/themes`;
-    const selected = await openFileDialog({
-      defaultPath: themeDirectory,
-      multiple: false,
-      filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    const name = selected.split(/[\\/]/).pop();
-    if (!name || !themes.includes(name)) {
-      throw new Error(t("themes.chooseFromFolder"));
-    }
-    await setActiveTheme(name);
-    showSnackbar(t("themes.activeSet", { name }));
-  }
-
-  async function uninstallThemeHandler(): Promise<void> {
-    const themes = await listInstalledThemes();
-    if (!themes.length) {
-      showSnackbar(t("themes.noneInstalled"));
-      return;
-    }
-
-    const configDirectory = await appConfigDir();
-    const themeDirectory = `${configDirectory.replace(/[\\/]+$/, "")}/themes`;
-    const selected = await openFileDialog({
-      defaultPath: themeDirectory,
-      multiple: false,
-      filters: [{ name: t("themes.filters.css"), extensions: ["css"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-
-    const selectedPath = selected.replace(/\\/g, "/");
-    const themePathPrefix = `${themeDirectory.replace(/\\/g, "/")}/`;
-    const name = selectedPath.startsWith(themePathPrefix)
-      ? selectedPath.slice(themePathPrefix.length)
-      : "";
-    if (!name || name.includes("/") || !themes.includes(name)) {
-      throw new Error(t("themes.chooseFromFolder"));
-    }
-    if (!(await confirmDialog(t("themes.uninstallConfirm", { name })))) return;
-
-    await uninstallTheme(name);
-    showSnackbar(t("themes.uninstalled", { name }));
-  }
+  async function selectThemeHandler():Promise<void>{await goto("/settings#themes-heading");}
+  async function uninstallThemeHandler():Promise<void>{await goto("/settings#themes-heading");}
 
   type TooltipState = { text: string; x: number; y: number; flipped: boolean };
   let tooltip = $state<TooltipState | null>(null);
@@ -400,7 +340,10 @@
   }
 </script>
 
-{@render children()}
+<div class="workspace-shell">
+{#if isSettingsRestartRequired()}<div class="catalog-blocked" role="alert">{t("settings.restartRequired")}</div>{/if}
+<div class="workspace-content">{@render children()}</div>
+</div>
 <svelte:window
   onmouseover={onTooltipEnter}
   onmouseout={onTooltipLeave}
@@ -440,9 +383,13 @@
 {/if}
 
 <style>
-  :global(:root) { color-scheme: light; }
+  .workspace-shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.workspace-content{flex:1;min-height:0;min-width:0;overflow:auto;--workspace-height:100%}
+  .catalog-blocked { flex:none;max-height:30dvh;overflow:auto;padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
+  :global(:root) { color-scheme:light; --page:#fff8ff; --surface:#f7f0f8; --surface-raised:#fffaff; --surface-muted:#eee7f0; --text:#24212a; --muted:#56515d; --subtle:#817b87; --border:#e9e0ec; --accent:#705394; --accent-strong:#60427f; }
+  :global(body) { margin:0; background:var(--page); color:var(--text); font:14px/1.45 "Roboto","Segoe UI",sans-serif; }
+  :global(*) { box-sizing:border-box; }
   @media (prefers-color-scheme: dark) {
-    :global(:root) { color-scheme: dark; }
+    :global(:root) { color-scheme:dark; --page:#151217; --surface:#201d23; --surface-raised:#252128; --surface-muted:#302b34; --text:#f0eaf3; --muted:#c4bbc9; --subtle:#a29aa8; --border:#39333d; --accent:#d2b7ff; --accent-strong:#c5a6fb; }
   }
   .app-tooltip {
     position: fixed;
@@ -455,7 +402,9 @@
     font-size: 12px;
     font-weight: 500;
     line-height: 1.2;
-    white-space: nowrap;
+    white-space: normal;
+    max-width:min(360px,calc(100vw - 24px));
+    overflow-wrap:anywhere;
     pointer-events: none;
     box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
     animation: app-tooltip-in 0.15s ease;
@@ -467,7 +416,7 @@
   }
   .snackbar { position: fixed; right: 0; bottom: 24px; left: 0; z-index: 60; display: flex; width: fit-content; max-width: min(560px, calc(100vw - 40px)); max-height: 60vh; align-items: center; gap: 8px; margin: 0 auto; overflow-y: auto; padding: 12px 10px 12px 18px; border-radius: 10px; background: #2f2b36; box-shadow: 0 8px 24px rgb(24 19 32 / 28%); color: #f4f1f8; font: 13px/1.45 "Roboto", "Segoe UI", sans-serif; white-space: pre-line; }
   .snackbar.error { background: #7f2c2c; color: #fff; }
-  .snackbar-label { min-width: 0; }
+  .snackbar-label { min-width: 0; overflow-wrap:anywhere; }
   .snackbar-action { flex: 0 0 auto; padding: 8px 14px; border: 0; border-radius: 7px; background: transparent; color: #d2b7ff; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
   .snackbar.error .snackbar-action { color: #ffe0e0; }
   .snackbar-action:hover { background: rgb(255 255 255 / 10%); }

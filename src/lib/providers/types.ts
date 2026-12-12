@@ -9,19 +9,25 @@ export type SourceReference = {
 
 export type Release = {
   tag_name?: string;
+  webUrl?: string;
   name?: string;
   published_at?: string | null;
   body?: string | null;
   assets: ReleaseAsset[];
+  prerelease?: boolean;
+  draft?: boolean;
 };
 
 export type Provider = {
   id: string;
+  contractVersion?: 1;
+  releasePageApiUrls?(reference: SourceReference, page: number, pageSize: number): string[];
   match(url: URL): boolean;
   reference(url: URL): SourceReference;
   repoApiUrl(reference: SourceReference): string;
   releaseApiUrls(reference: SourceReference, channel?: "stable" | "pre-release"): string[];
   releaseByTagApiUrls?(reference: SourceReference, tag: string): string[];
   normalize(payload: unknown): Release;
+  releasePageUrl?(reference: SourceReference, release: Release): string | undefined;
   assetScore?(asset: ReleaseAsset, platform: Platform): number;
 };

@@ -19,6 +19,22 @@ try {
     $cap = Read-Cli @('capabilities','--json')
     Assert ($cap.apiVersion -eq 1) 'Incorrect API version'
     Assert ((Read-Cli @('list','--json')).state -eq 'missing') 'Missing catalog not reported'
+    $aliasSource = Join-Path $dir 'alias-source.exe'
+    [IO.File]::Copy($cli,$aliasSource)
+    $alias = Join-Path $dir 'cli-alias.exe'
+    New-Item -ItemType HardLink -Path $alias -Target $aliasSource | Out-Null
+    $env:UPDAINIUM_GUI = $alias
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $null = & $aliasSource open 2>$null
+        $aliasExit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previousErrorPreference }
+    Assert ($aliasExit -eq 3) 'CLI must reject a hard-linked alias of itself'
+    $env:UPDAINIUM_GUI = $previousGui
+    $denied = & $cli check --all --json
+    Assert ($LASTEXITCODE -eq 4 -and ($denied | ConvertFrom-Json).reason -eq 'read-only-override') 'Live check accepted a read-only config override'
+    Assert (!(Test-Path -LiteralPath (Join-Path $dir 'settings.json'))) 'Denied live check created a catalog'
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $settings = @{
         version = 1; sources = @(@{

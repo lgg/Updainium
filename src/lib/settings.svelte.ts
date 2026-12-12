@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n.ts";
+import type {PortableAppearance} from "./appearanceModel.ts";
+import {revokeChangedBindings} from "./sourceAuthorization.ts";
+import {accessAfterFailedWrite,recoveryAllowed,validSettingsSnapshot,type CatalogAccess,type SettingsSnapshot} from "./catalogRevision.ts";
 
 import { createDefaultSettings, parseSettings, record, type Settings } from "./settingsModel.ts";
 export { createDefaultSettings, type Settings } from "./settingsModel.ts";
@@ -13,7 +16,9 @@ function migrateSettings(): Settings {
   const raw = localStorage.getItem(legacySourcesKey);
   if (raw !== null) {
     const parsed: unknown = JSON.parse(raw);
-    result.sources = parseSettings({ sources: parsed }).sources;
+    const migrated=parseSettings({ sources: parsed });
+    result.sources = migrated.sources;
+    result.plugins = migrated.plugins;
   }
   result.backgroundEnabled = localStorage.getItem(legacyBackgroundKey) === "true";
   const keys: string[] = [];
@@ -70,9 +75,11 @@ function setByPath(settings: Settings, path: string, value: unknown): Settings {
 
 let settings = $state<Settings>(createDefaultSettings());
 let loaded = false;
-let settingsFileValid = true;
+let catalogAccess = $state<CatalogAccess>("unloaded");
 let loadPromise: Promise<void> | undefined;
 let saveQueue: Promise<void> = Promise.resolve();
+let diskRevision:string|undefined;
+
 
 export function isSettingsLoaded(): boolean {
   return loaded;
@@ -83,7 +90,33 @@ export function getSettings(): Settings {
 }
 
 export function isSettingsFileValid(): boolean {
-  return settingsFileValid;
+  return catalogAccess==="ready";
+}
+export function isSettingsRecoveryAllowed():boolean{
+  return recoveryAllowed(catalogAccess,diskRevision);
+}
+export function isSettingsRestartRequired():boolean{
+  return catalogAccess==="blocked";
+}
+async function readSnapshot():Promise<SettingsSnapshot>{
+  const snapshot=await invoke<unknown>("read_settings_snapshot");
+  if(!validSettingsSnapshot(snapshot))throw Error("Invalid native settings snapshot.");
+  return snapshot;
+}
+async function afterFailedWrite(previous:CatalogAccess,expected:string|undefined):Promise<void>{
+  let observed:unknown;
+  try{observed=await readSnapshot();}catch{/* Unknown disk state is not recoverable in this session. */}
+  catalogAccess=accessAfterFailedWrite(previous,expected,observed);
+}
+async function writeRevision(content:string,appearance?:PortableAppearance,restoringBackup=false):Promise<string>{
+  const expected=diskRevision;
+  if(expected===undefined)throw Error(t("settings.restartRequired"));
+  const previous=catalogAccess;
+  try{
+    const revision=await invoke<string>("write_settings_atomic",{content,expectedRevision:expected,appearance,restoringBackup});
+    if(typeof revision!=="string"||!/^[a-f0-9]{64}$/.test(revision))throw Error("Invalid native write revision.");
+    return revision;
+  }catch(error){await afterFailedWrite(previous,expected);throw error;}
 }
 
 export function loadSettings(): Promise<void> {
@@ -91,18 +124,25 @@ export function loadSettings(): Promise<void> {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     try {
-      const text = await invoke<string | null>("read_settings");
-      if (text !== null) {
-        settings = parseSettings(JSON.parse(text));
-      } else {
-        const migrated = migrateSettings();
-        await invoke("write_settings_atomic", { content: JSON.stringify(migrated, null, 2) });
-        settings = migrated;
-        removeLegacyKeys();
+      const snapshot=await readSnapshot();
+      diskRevision=snapshot.revision;
+      // Only a successfully read, exact revision may be explicitly recovered.
+      catalogAccess="invalid";
+      if(snapshot.invalidUtf8)throw Error(t("settings.invalid"));
+      if(snapshot.content!==null){
+        settings=parseSettings(JSON.parse(snapshot.content));
+        catalogAccess="ready";
+      }else{
+        const migrated=migrateSettings();
+        diskRevision=await writeRevision(JSON.stringify(migrated,null,2));
+        settings=migrated;
+        catalogAccess="ready";
+        // Legacy cleanup failure must not misclassify the committed catalog.
+        try{removeLegacyKeys();}catch{/* Legacy keys are ignored on later starts. */}
       }
     } catch {
-      settingsFileValid = false;
-      settings = createDefaultSettings();
+      if(catalogAccess==="unloaded")catalogAccess="blocked";
+      settings=createDefaultSettings();
     } finally {
       loaded = true;
     }
@@ -120,25 +160,37 @@ export function saveSettings(): Promise<void> {
   return updateSettings((current) => current);
 }
 
-export async function updateSettings(updater: (current: Settings) => Settings): Promise<void> {
+export async function updateSettings(updater: (current: Settings) => Settings, appearance?:PortableAppearance,restoringBackup=false): Promise<void> {
   await loadSettings();
   return enqueueSettingsWrite(async () => {
-    if (!settingsFileValid) throw new Error(t("external.invalidCatalog"));
-    const next = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(settings)) as Settings))));
-    await invoke("write_settings_atomic", { content: JSON.stringify(next, null, 2) });
+    if (!isSettingsFileValid()||diskRevision===undefined) throw new Error(t(isSettingsRestartRequired()?"settings.restartRequired":"external.invalidCatalog"));
+    const previous = JSON.parse(JSON.stringify(settings)) as Settings;
+    const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
+    const next = revokeChangedBindings(previous,proposed);
+    diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance,restoringBackup);
     settings = next;
   });
 }
 
-export async function restoreInvalidSettings(next: Settings): Promise<string | null> {
+export async function restoreInvalidSettings(next: Settings,appearance?:PortableAppearance): Promise<string | null> {
   await loadSettings();
   let recovery: string | null = null;
   await enqueueSettingsWrite(async () => {
-    if (settingsFileValid) throw new Error(t("settings.invalid"));
-    const validated = parseSettings(JSON.parse(JSON.stringify(next)));
-    recovery = await invoke<string | null>("recover_settings", { content: JSON.stringify(validated, null, 2) });
-    settings = validated;
-    settingsFileValid = true;
+    const expected=diskRevision;
+    if(!isSettingsRecoveryAllowed()||expected===undefined)throw Error(t(isSettingsRestartRequired()?"settings.restartRequired":"settings.invalid"));
+    const validated=parseSettings(JSON.parse(JSON.stringify(next)));
+    const content=JSON.stringify(validated,null,2);
+    try{
+      recovery=await invoke<string|null>("recover_settings",{content,expectedRevision:expected,appearance});
+    }catch(error){await afterFailedWrite("invalid",expected);throw error;}
+    // A recovery command may have committed even if read-back fails.
+    // Never allow another destructive recovery until its result is known.
+    catalogAccess="blocked";
+    const snapshot=await readSnapshot();
+    if(snapshot.invalidUtf8||snapshot.content!==content||snapshot.revision==="missing")throw Error(t("settings.restartRequired"));
+    diskRevision=snapshot.revision;
+    settings=validated;
+    catalogAccess="ready";
   });
   return recovery;
 }

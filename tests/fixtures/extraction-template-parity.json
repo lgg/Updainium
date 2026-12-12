@@ -1,0 +1,37 @@
+[
+  {
+    "template": "numeric",
+    "input": "release/4.0.0.9",
+    "expected": "4.0.0.9"
+  },
+  {
+    "template": "numeric",
+    "input": "app-1.9007199254740993.zip",
+    "expected": "1.9007199254740993"
+  },
+  {
+    "template": "numeric",
+    "input": "no-version.zip",
+    "expected": null
+  },
+  {
+    "template": "semver",
+    "input": "release/v1.2.3-beta.1+build.2",
+    "expected": "v1.2.3-beta.1+build.2"
+  },
+  {
+    "template": "semver",
+    "input": "release/V7",
+    "expected": "V7"
+  },
+  {
+    "template": "semver",
+    "input": "no-version",
+    "expected": null
+  },
+  {
+    "template": "numeric",
+    "input": "browserclaw/v0.51.2.4",
+    "expected": "0.51.2.4"
+  }
+]

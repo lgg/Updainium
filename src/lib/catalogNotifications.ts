@@ -1,0 +1,22 @@
+// Notification claims are device-local. Never include a catalog URL or entry name
+// in OS notifications, and never notify for an unreviewed baseline.
+export async function catalogNotificationClaim(input:{
+  enabled:boolean;fresh:boolean;added:readonly string[];catalog:unknown;previous?:string;
+}):Promise<{revision:string;count:number}|undefined>{
+  if(!input.enabled||!input.fresh||!input.added.length)return;
+  const keys=[...new Set(input.added)].sort();
+  if(keys.length>1000||keys.some(k=>typeof k!=="string"||!k||k.length>161))return;
+  const encoded=new TextEncoder().encode(JSON.stringify([input.catalog,keys]));
+  if(encoded.length>1024*1024)return;
+  const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",encoded));
+  const revision=Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+  if(revision===input.previous)return;
+  return {revision,count:keys.length};
+}
+
+/** Claim is persisted before delivery. A failure is visible but cannot cause a
+ * duplicate notification on retry; do not leak the OS error or private feed. */
+export async function deliverCatalogNotification(claim:{count:number},notify:(count:number)=>Promise<void>):Promise<void>{
+  try{await notify(claim.count);}
+  catch{throw Error("Catalog refreshed, but notification delivery failed. Review new entries in Catalogs.");}
+}

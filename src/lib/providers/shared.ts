@@ -1,5 +1,6 @@
 import type { ReleaseAsset } from "../assets";
 import type { Release, SourceReference } from "./types";
+import {publishedIntegrity} from "../releaseAssetEvidence.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -9,15 +10,6 @@ function stringField(value: unknown, key: string): string | undefined {
   if (!isRecord(value)) return undefined;
   const field = value[key];
   return typeof field === "string" && field.length > 0 ? field : undefined;
-}
-
-function sha256Field(value: unknown): string | undefined {
-  const digest = stringField(value, "digest") ?? stringField(value, "sha256");
-  if (!digest) return undefined;
-  const normalized = digest.startsWith("sha256:") ? digest.slice("sha256:".length) : digest;
-  return normalized.length === 64 && /^[0-9a-fA-F]+$/.test(normalized)
-    ? normalized.toLowerCase()
-    : undefined;
 }
 
 export function createReference(
@@ -39,24 +31,27 @@ export function normalizeRelease(payload: unknown): Release {
   const rawAssets = value.assets;
   if (Array.isArray(rawAssets)) {
     for (const item of rawAssets) {
-      const assetName = stringField(item, "name");
-      const url = stringField(item, "browser_download_url");
-      if (assetName && url) {
-        assets.push({ name: assetName, browser_download_url: url, sha256: sha256Field(item) });
-      }
+      if(!isRecord(item))continue;
+      const assetName=stringField(item,"name")??"";
+      const url=stringField(item,"browser_download_url")??"";
+      const apiUrl=stringField(item,"url");
+      // Preserve partial identity so a malformed sibling cannot hide ambiguity.
+      assets.push({name:assetName,browser_download_url:url,...publishedIntegrity(item),...(apiUrl?{apiUrl}:{})});
     }
   } else if (isRecord(rawAssets) && Array.isArray(rawAssets.links)) {
     for (const link of rawAssets.links) {
-      const assetName = stringField(link, "name");
-      const url = stringField(link, "direct_asset_url") ?? stringField(link, "url");
-      if (assetName && url) {
-        assets.push({ name: assetName, browser_download_url: url, sha256: sha256Field(link) });
-      }
+      if(!isRecord(link))continue;
+      const assetName=stringField(link,"name")??"";
+      const url=stringField(link,"direct_asset_url")??stringField(link,"url")??"";
+      assets.push({name:assetName,browser_download_url:url,...publishedIntegrity(link)});
     }
   }
 
   return {
     tag_name: stringField(value, "tag_name"),
+    prerelease: typeof value.prerelease === "boolean" ? value.prerelease : undefined,
+    draft: typeof value.draft === "boolean" ? value.draft : undefined,
+    webUrl: stringField(value, "html_url") ?? stringField(value._links, "self"),
     name: stringField(value, "name"),
     published_at:
       stringField(value, "published_at") ??

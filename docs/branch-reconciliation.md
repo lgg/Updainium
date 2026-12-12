@@ -1,0 +1,40 @@
+# Development branch reconciliation
+
+The active integration branch is `develop/v1.8.0-core-management` (PR #20 into `master`). All new work belongs there. The branch name is historical; the release under development is 2.0.0. Do not start a parallel implementation branch for the earlier milestones.
+
+## Reference snapshot
+
+At the start of this audit the repository had exactly three branches: `master`, `develop/v1.8.0-core-management`, and `develop/v1.9.0-package-integrations`. PR #20 was the only open PR. The old v1.9.0 branch head is `6968f94813af4258fc0173aba30b45ee06fc76db`. Compared with the initial integration head `4755217a5949135e8dcc4b75e536acdbd4188426`, it has 53 commits not in the integration ancestry; the integration branch has 330 commits not in the old ancestry. A wholesale merge or replacement of the current tree would mix incompatible generations of the native adapter, catalog, and UI implementations.
+
+## Reconciled in PR #20
+
+- Retain the current shared compiled adapter contract, unified identity and review architecture rather than restoring the old parallel runtime extension layer.
+- Restore guarded exact APT initial installation and removal, native bulk/pseudo-selector exclusions, conflict checks for competing native ownership, and pin/skip protection for floating update commands.
+- Restore durable native package-operation recovery across restart, tied to the exact pending catalog attempt, with a shared installer interlock and explicit acknowledgement of uncertain outcomes.
+- Restore MacPorts exact installed/candidate preflight and guarded removal, Chocolatey explicit community initial installation, DNF initial installation with exact version and unique repository, Scoop global and Flatpak system operation plans.
+- Restore private Gitea scoped attachment metadata resolution; the binary URL is derived only after authenticated verification of the numeric asset ID, exact filename and UUID. No global attachment URL is accepted directly from the catalog. Preserve the newer 2.0.0 architecture and device-local authority/backup boundaries.
+
+- Restore exact Flatpak commit and Snap store-revision update preflight and reconciliation, guarded non-cascading RPM removal, unique repository preflight for DNF upgrades and RPM tracking-only migration with separate scoped EVR observation.
+
+- RPM repository-specific operations are restored through a separate explicit device-local repository binding on the stable RPM identity, with exact search selection, independent installed origin evidence, scoped update selection and post-operation verification. Old unbound records remain valid; no duplicate repository aliases for a single RPM slot.
+- Restore the explicit version-1 external read-only native adapter protocol with local fingerprint approval, separate enablement, bounded manual queries and GUI/CLI discovery. The compiled catalog and mutation authority remain separate; external adapter results are not silently imported, scheduled, or granted mutation capability. The user must trust the binary; the process runner is not an OS sandbox.
+- AUR read-only command review exposes exact candidates and interactive helper arguments without executing a package mutation or asserting foreign package provenance.
+- WinGet mutation reconciliation checks unscoped installation evidence and conflicting scope, and MacPorts inventory selects the active version without treating inactive-only records as absent.
+
+## Verification before retiring the reference branch
+
+Compile and run the actual test suites and review the remaining roadmap acceptance criteria. Do not delete the old reference or claim its history has merged until this is done.
+
+This document records a source audit, not a passing build or test report. CI is explicitly requested after implementation is ready; the Windows portable development workflow uses the existing self-hosted runner and must not install a toolchain there.
+
+Backup restore/recovery now acquires the shared transfer interlock and refuses a pending native journal. Catalog writes also preserve the pending exact source/history binding until explicit reconciliation, with final native journal publication serialized against settings changes. This retains operation evidence across failed installs, removal of tracked entries, and merge/replace restores.
+
+Final adapter reconciliation follow-up: all MacPorts installed versions are scanned, WinGet requires positive global source evidence, and AUR manual review excludes existing official Pacman installations using independent local evidence.
+
+The RPM repository evidence filter now has a dedicated frontend module and corresponding native validation, including malformed source/scope, newline/wildcard IDs, ambiguous version and partial inventory regressions.
+
+## Candidate audit boundary
+
+The reference branch was reviewed by its 53 unique commit subjects and changed-file set. Its backup, Gist, provider and history changes have newer equivalents in this integration architecture, while its package-manager features were individually reconciled above. The old unknown-scope WinGet and repository-specific RPM identity shapes are not reintroduced as duplicate catalog slots. The current native WinGet table parser supports recognized English and Russian output, fails closed on other unrecognized output, and does not require installing the PowerShell WinGet module. External adapters are explicitly approved manual read-only providers, not executable catalog authority. AUR remains a manual command review; unsupported or ambiguous native operations and unsafe cross-source switches remain blocked. These are deliberate compatibility/safety boundaries, not claims that all native platform combinations have been tested.
+
+The five focused TypeScript RPM repository evidence tests passed on the exact source and test Git blobs at 2ff0657a8f6d1dc3cc84536082c8240c269fe305. This is not a full frontend or Rust verification result. The old branch remains available until the candidate is verified and owner review is complete. A final explicitly requested portable CI builds the trusted integration branch on the designated self-hosted runner; it is a development candidate, not full cross-platform release authorization.

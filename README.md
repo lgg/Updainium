@@ -5,12 +5,12 @@
 
 # Updainium — lgg fork
 
-Version **1.7.0** is the first planned feature release of this fork. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP installations and external launcher integration.
+The 2.0.1 development branch combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current public version from the Releases page when available.
 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
 
-**Fork builds:** [GitHub Releases](https://github.com/lgg/Updainium/releases) · [CI artifacts](https://github.com/lgg/Updainium/actions/workflows/ci.yml) · [CLI and deep links](docs/external-integration.md). CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
+**Fork builds:** [GitHub Releases](https://github.com/lgg/Updainium/releases) · [CLI and deep links](docs/external-integration.md) · [Official website source and publication status](docs/website.md). The intended Pages address is https://lgg.github.io/Updainium/; updated publication is verified separately. CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 
 The original project and its documentation remain available at [upstream](https://github.com/livrasand/Updainium) and [upstream wiki](https://github.com/livrasand/Updainium/wiki). Thanks to the original author and contributors. Translated upstream README files may not yet describe the fork-specific features; this English README is authoritative for the fork.
 
@@ -18,21 +18,23 @@ The original project and its documentation remain available at [upstream](https:
 
 **Updainium is a free, open-source desktop application updater for Windows, macOS, and Linux.** It watches the release pages of the apps you track, tells you when a new version is available, picks the installer that matches your OS and architecture, verifies the published SHA-256 checksum when the source provides one, and opens the installer — only after you approve it.
 
-Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings the same source-based update model to the desktop. It talks to the developer's release page directly: no middleman repository, no account, no telemetry, and no silent updates.
+Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings the same source-based update model to the desktop. Direct release tracking needs no account for public sources; private repositories and optional Gist backups require your own credentials. No telemetry; automatic installation is off by default and requires explicit local opt-in for supported operations.
 
-**Updainium is not a package manager.** It does not replace apt, dnf, pacman, winget, or Homebrew. It is for apps that **aren't in your distro's repositories** — AppImages, standalone EXEs, DMGs, and other release assets published directly by developers on GitHub, GitLab, Gitea, Forgejo, or Codeberg.
+**Updainium is not a package manager.** It does not replace apt, dnf, pacman, winget, or Homebrew. It tracks direct releases (AppImages, standalone EXEs, DMGs and other assets) and can delegate supported operations to your existing package managers.
 
 ## Start in three steps
 
 1. **Add a source.** Paste an HTTPS repository URL — for example `https://github.com/webtorrent/webtorrent-desktop` — or drag an installed app, executable, or package-owned file onto the window.
 2. **Choose the asset.** Updainium detects your OS and architecture automatically, or you can set a preferred extension such as `.exe`, `.msi`, `.dmg`, `.AppImage`, `.deb`, or `.rpm`.
-3. **Review and install.** Check the release notes, download the installer, verify its SHA-256 hash when the source publishes one, and open it. Updainium never installs or updates anything without your confirmation.
+3. **Review and install.** Check the release notes, download the installer, verify its SHA-256 hash when the source publishes one, and open it. Installation requires confirmation unless you previously enabled an eligible automatic operation and its current local constraints still permit it.
 
 | 1. Add a source | 2. Review the release | 3. Update from the library |
 | :---: | :---: | :---: |
 | <picture><source srcset="./static/3-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/3.png" alt="Adding an app source in Updainium" width="300" /></picture> | <picture><source srcset="./static/2-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/2.png" alt="Reviewing a release and its assets in Updainium" width="300" /></picture> | <picture><source srcset="./static/1-dark.png" media="(prefers-color-scheme: dark)" /><img src="./static/1.png" alt="Updating a tracked app from the Updainium library" width="300" /></picture> |
 
 ## Features
+
+The library includes repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md), [native managers](docs/native-managers.md) and [verification guide](docs/verification-2.0.1.md) for supported operations and platform-specific checks.
 
 Top features:
 
@@ -74,11 +76,11 @@ We promise:
 - NO TERMS OF USE
 - NO THIRD PARTY LICENSING AGREEMENTS
 - NO SUBSCRIPTIONS
-- NO AUTOMATIC INSTALLATION OR UPDATES
+- AUTOMATIC INSTALLATION AND UPDATES ARE OFF BY DEFAULT
 
 ## Limitations
 
-- Updainium is **not a package manager** and does not compete with apt, dnf, pacman, winget, or Homebrew. It only tracks release assets from Git hosting platforms (GitHub, GitLab, Gitea, Forgejo, Codeberg).
+- Updainium is **not a package manager** and does not compete with apt, dnf, pacman, winget, or Homebrew. Native integrations are opt-in, use installed tools and differ by manager and scope; see the [capability matrix](docs/native-managers.md).
 - For some sources that lack standardized APIs, Updainium gathers data using web scraping. This means tracking can occasionally break if the source website changes its design. In these specific edge cases, more reliable methods may temporarily be unavailable. See [LEGAL.md](LEGAL.md): users are responsible for evaluating the software they choose to download and run.
 - macOS builds are not yet notarized, so macOS may show a security warning. Approve the app in **System Settings → Privacy & Security → Open Anyway**.
 - On some Linux setups, WebKitGTK's DMABUF renderer is disabled by default to avoid rendering artifacts.
@@ -122,7 +124,7 @@ Yes. Updainium can track public GitHub repositories, check their releases, and i
 <details>
 <summary>Does Updainium support AppImage updates?</summary>
 
-Yes. You can configure your preferred release asset extensions, including `.AppImage`, so Updainium can select the appropriate Linux download when one is available. It downloads the new AppImage and opens it; replacing the old file is up to you.
+Yes. Ordinary AppImage tracking downloads and opens the selected asset. The new managed Linux AppImage mode additionally stages type-2 packages in a dedicated local directory, selects the active version atomically and supports retained versions, launch and rollback. See [managed AppImages](docs/appimage-management.md) for restrictions and verification requirements.
 
 </details>
 
@@ -178,7 +180,7 @@ Yes. Set a preferred extension per app. Updainium will filter release assets by 
 <details>
 <summary>Does Updainium work with private repositories?</summary>
 
-Public release pages are the supported workflow. A GitHub token can raise API rate limits and is used for Gist backups, but private-repository access is not a documented feature.
+Public release pages are the default workflow. Private GitHub, GitLab and Gitea/Forgejo release tracking is supported with explicit repository-scoped credentials; account tokens and local permissions are never included in portable backups. See the provider documentation for supported access and restrictions.
 
 </details>
 
@@ -260,27 +262,31 @@ Release checks and downloads require network access. Your catalog, settings, and
 [codespaces-shield]: https://github.com/codespaces/badge.svg
 
 
+## Startup and application storage
+
+Use the Startup view for explicitly requested adapter inventories. Linux XDG entries and eligible reviewed user systemd services support enable/disable; unsupported sources and system services remain read-only. The Storage view measures managed application and retained package sizes, checks local file integrity and previews safe, selected cache cleanup. See [startup adapters](docs/startup-adapters.md), [storage management](docs/storage-management.md) and [2.0.1 verification](docs/verification-2.0.1.md).
+
 ## Managed Windows portable ZIP applications
 
 In Add/Edit app, choose **Portable (ZIP, managed folder)**, then pick an empty app-specific folder or use the default portable root (configurable in Settings). Select a Windows ZIP with an asset pattern if the release contains multiple archives. For example, use `^WebTorrent-v.*-win\.zip$` with the WebTorrent Desktop repository; enter `WebTorrent.exe` if needed. If multiple executables exist, automatic detection prefers a unique repository-named executable and otherwise lists candidate paths rather than guessing between them. The executable path is relative to the extracted folder (a single enclosing directory is flattened).
 
-The manager stores installed versions and file hashes in a local manifest, stages each update on the same volume, retains the last intact previous version, and preserves files that were added or modified by the user. If a new package conflicts with modified data, installation stops rather than overwriting it. Close the application before installation, update, rollback or uninstall. Uninstall preserves user files and the previous version; removing a catalog entry does not delete its installation. Non-empty unmanaged folders and reparse points are rejected. Only local Windows drive paths and ZIP archives are supported; portable ZIP does not guarantee that the upstream application stores its settings locally. The feature uses Windows PowerShell 5.1 and .NET ZIP support. Ordinary installers retain their existing behavior.
+The manager stores installed versions and file hashes in a local manifest, stages each update on the same volume, retains the last intact previous version, and preserves files that were added or modified by the user. If a new package conflicts with modified data, installation stops rather than overwriting it. Close the application before installation, update, rollback or uninstall. Uninstall preserves user files and the previous version; removing a catalog entry does not delete its installation. Non-empty unmanaged folders and reparse points are rejected. Managed Windows packages use supported local drive paths, verified ZIP extraction or an explicitly reviewed standalone EXE copied without executing it as an installer. A portable package does not guarantee that the upstream application stores its settings locally. Windows transaction helpers use Windows PowerShell 5.1 and the native bounded archive extractor. Ordinary installers retain their existing behavior.
 
-Portable source paths are included in exported catalog backups; the global default root stays local to the device. Existing unmanaged portable installations cannot be adopted automatically: choose a new empty folder. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
+Machine-specific portable source paths and the global default root stay local to the device and are not restored from portable backups. Existing unmanaged portable installations require explicit verified adoption/import against the selected release and supported package format; otherwise keep tracking-only or choose a new empty folder. No ownership is inferred from filenames. Windows integration checks: `npm run test:portable:windows` (Windows PowerShell 5.1); frontend regression checks: `npm test`.
 
 Portable ZIP management requires Windows PowerShell 5.1 and .NET Framework 4.7.2 or later. A managed directory can be reattached by adding the same repository and selecting the same folder. Source URL and directory ownership are checked, and interrupted swaps are recovered before the next operation. If the main executable is missing, the current package can be reinstalled. Portable installation cannot be paused or cancelled once the transactional file operation begins. Automatically selected ZIPs must be unambiguous; use a filename pattern for unusual releases. Bulk updates require a published checksum or already verified asset, and the downloaded archive is checked again from the same open stream before extraction.
 
 ## External launcher integration
 
-The Windows installer and portable ZIP include `updainium-cli.exe`. Keep `updainium.portable` alongside the portable executables so the CLI finds the matching local catalog. Use `list --json`, `updates --json`, `status --json` and `capabilities --json` without opening the GUI. Interactive actions use the same validated command queue and confirmation UI. See [External integration API v1](docs/external-integration.md) for the full CLI, Deep Links, schemas, protocol registration and smoke tests.
+The Windows portable ZIP includes `updainium-cli.exe`. Keep `updainium.portable` alongside the portable executables so the CLI finds the matching local catalog. Use `list --json`, `updates --json`, `status --json` and `capabilities --json` without opening the GUI. Interactive actions use the same validated command queue and confirmation UI. See [External integration API v1](docs/external-integration.md) for the full CLI, Deep Links, schemas, protocol registration and smoke tests.
 
 ### Track Updainium itself
 
-In a portable ZIP built by this repository, open Add app and choose **Track this portable Updainium**. The build marker identifies the repository, the current executable supplies its installed version, and the form selects the running folder and matching portable ZIP. This special entry is excluded from batch installation and cannot uninstall, roll back or overwrite the running program. To update, download the ZIP, fully quit Updainium (including the tray), and replace the package files while keeping `app-data`. A published GitHub Release is required for update discovery; CI artifacts alone are not releases. Use an app-specific directory outside the running Updainium folder for other managed apps.
+In a portable ZIP built by this repository, open Add app and choose **Track this portable Updainium**. The build marker identifies the repository, the current executable supplies its installed version, and the form selects the running folder and matching portable ZIP. This special entry is excluded from batch installation and cannot uninstall, roll back or overwrite the running program. For an eligible official ZIP with a published checksum, review the verified self-update and restart. Otherwise download the ZIP, fully quit Updainium (including the tray), and replace the package files while keeping `app-data`. A published GitHub Release is required for update discovery; CI artifacts alone are not releases. Use an app-specific directory outside the running Updainium folder for other managed apps.
 
 If the catalog cannot be read or validated, automatic writes are blocked. Restore a backup with Replace in Settings to recover; the original readable bytes are preserved in a separate recovery file. An unreadable filesystem path must be repaired first.
 
-Release publication requires a successful manual Verify workflow run for the exact source commit. The run ID is supplied to Publish release; screenshots or an old issue label alone are not authorization.
+The published v2.0.0 release is Windows x64 portable only. The v2.0.1 candidate uses a single explicitly authorized self-hosted Windows gate, exact merged-tree verification and publication without rebuilding. Linux and macOS binaries remain deferred until dedicated native runners are available. See [release procedure](RELEASE.md).
 
 For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
 

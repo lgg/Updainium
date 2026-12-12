@@ -1,10 +1,11 @@
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, versionsEqual, hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion } from "./versionComparison.ts";
+import { hasTrackedVersionUpdate, getVersionChannel, resolveInstalledVersion, isVersionSkipped, releaseIdentity, isReleaseBlocked, validVersionIdentity, validSkippedVersions, maxSkippedVersions } from "./versionComparison.ts";
 
-export type UpdateChannel = "stable" | "pre-release";
+import { normalizeUpdateChannel, releaseMatchesPreferences, normalizedReleaseVersion, type UpdateChannel } from "./releasePolicy.ts";
+export type { UpdateChannel } from "./releasePolicy.ts";
 
 export function normalizeChannel(value: unknown): UpdateChannel {
-  return value === "pre-release" || value === "beta" ? "pre-release" : "stable";
+  return normalizeUpdateChannel(value);
 }
 
 export function getUpdateChannel(source: TrackedSource | null | undefined): UpdateChannel {
@@ -20,29 +21,8 @@ export function isStableVersion(value: string | null | undefined): boolean {
   return !isPrereleaseVersion(value);
 }
 
-export function isIgnored(
-  source: TrackedSource | null | undefined,
-  now: Date = new Date(),
-): boolean {
-  if (!source) return false;
-  if (source.ignoreIndefinitely === true) return true;
-  if (source.ignoredUntil) {
-    const until = new Date(source.ignoredUntil);
-    if (!Number.isNaN(until.getTime()) && now < until) return true;
-  }
-  return false;
-}
-
-export function isIgnoreExpired(
-  source: TrackedSource | null | undefined,
-  now: Date = new Date(),
-): boolean {
-  if (!source || source.ignoreIndefinitely) return false;
-  if (!source.ignoredUntil) return false;
-  const until = new Date(source.ignoredUntil);
-  if (Number.isNaN(until.getTime())) return true;
-  return now >= until;
-}
+import {isIgnored,ignoreTimestamp} from "./ignorePolicy.ts";
+export {isIgnored,isIgnoreExpired} from "./ignorePolicy.ts";
 
 export function shouldConsiderRelease(
   source: TrackedSource | null | undefined,
@@ -51,27 +31,34 @@ export function shouldConsiderRelease(
 ): boolean {
   if (!source || !releaseVersion) return false;
   if (isIgnored(source, now)) return false;
-  const channel = getUpdateChannel(source);
-  if (channel === "stable" && isPrereleaseVersion(releaseVersion)) return false;
-  if (isSkippedVersion(source, releaseVersion)) return false;
-  return true;
+  const current=releaseVersion===source.version;
+  const tag=current?releaseIdentity(source):releaseVersion;
+  try { if (!releaseMatchesPreferences(source,tag,current?source.releasePrerelease:undefined)) return false; } catch { return false; }
+  return !isReleaseBlocked({...source,version:tag,releaseTag:tag});
 }
 
 export function isSkippedVersion(
   source: TrackedSource | null | undefined,
   version: string | null | undefined,
 ): boolean {
-  if (!source?.skippedVersion || !version) return false;
-  return versionsEqual(source.skippedVersion, version) || source.skippedVersion === version;
+  return Boolean(source && version && isVersionSkipped(source, version === source.version ? releaseIdentity(source) : version));
 }
 
 export function skipVersion(source: TrackedSource, version: string): TrackedSource {
-  return { ...source, skippedVersion: version };
+  if (!validVersionIdentity(version)) throw new Error("Invalid release identity.");
+  if(source.skippedVersions!==undefined&&!validSkippedVersions(source.skippedVersions))throw Error("Invalid skipped-release policy.");
+  const versions = [...new Set([...(source.skippedVersions??[]), version])];
+  if (versions.length > maxSkippedVersions) throw new Error("Skipped-release limit reached; restore a release first.");
+  // A legacy display-version skip is broader than an exact release tag.
+  // An unrelated edit must preserve its original semantics.
+  return { ...source, skippedVersions: versions };
 }
 
-export function unskipVersion(source: TrackedSource): TrackedSource {
-  const { skippedVersion: _removed, ...rest } = source;
-  return rest as TrackedSource;
+export function unskipVersion(source: TrackedSource, version?: string): TrackedSource {
+  if(version===undefined)return {...source,skippedVersion:undefined,skippedVersions:undefined};
+  if(!validVersionIdentity(version)||source.skippedVersions!==undefined&&!validSkippedVersions(source.skippedVersions))throw Error("Invalid skipped-release policy.");
+  const versions=(source.skippedVersions??[]).filter(item=>item!==version);
+  return {...source,skippedVersion:source.skippedVersion===version?undefined:source.skippedVersion,skippedVersions:versions.length?versions:undefined};
 }
 
 export const reconsiderSkippedVersion = unskipVersion;
@@ -82,6 +69,7 @@ export function ignoreAppTemporarily(
   until: string | Date,
 ): TrackedSource {
   const untilString = until instanceof Date ? until.toISOString() : String(until);
+  if(ignoreTimestamp(untilString)===undefined)throw Error("Invalid ignore deadline.");
   return { ...source, ignoredUntil: untilString, ignoreIndefinitely: false };
 }
 
@@ -126,13 +114,17 @@ export function isUpdateEligible(
   now: Date = new Date(),
 ): boolean {
   if (isIgnored(source, now)) return false;
-  if (isSkippedVersion(source, latestVersion)) return false;
-  const channel = getUpdateChannel(source);
-  if (channel === "stable" && isPrereleaseVersion(latestVersion)) return false;
+  if(!shouldConsiderRelease(source,latestVersion,now))return false;
   const detected = installedVersions?.[source.id];
   const installed = source.portableDirectory ? detected : resolveInstalledVersion(source, detected);
   if (!installed) return false;
-  return hasTrackedVersionUpdate({ ...source, version: latestVersion }, installed);
+  if(latestVersion===source.version)return hasTrackedVersionUpdate(source,installed);
+  // A tag-only candidate has no verified asset or prerelease metadata.
+  // Never reuse normalization or metadata from a different release.
+  try{
+    const normalizedVersion=source.versionExtractionSource==="asset"?undefined:normalizedReleaseVersion(source,latestVersion,"");
+    return hasTrackedVersionUpdate({...source,version:latestVersion,releaseTag:latestVersion,releasePrerelease:undefined,normalizedVersion},installed);
+  }catch{return false;}
 }
 
 export const isEligibleForUpdates = isUpdateEligible;
@@ -142,15 +134,7 @@ export function filterReleasesForChannel(
   releases: string[],
   channel: UpdateChannel,
 ): string[] {
-  return (releases ?? []).filter((release) =>
-    channel === "pre-release" ? true : isStableVersion(release),
-  );
+  return (releases ?? []).filter((release) => releaseMatchesPreferences({updateChannel:channel},release));
 }
 
-export function getIgnoredApps(sources: TrackedSource[], now?: Date): TrackedSource[] {
-  return (sources ?? []).filter((source) => isIgnored(source, now ?? new Date()));
-}
-
-export function getActiveApps(sources: TrackedSource[], now?: Date): TrackedSource[] {
-  return (sources ?? []).filter((source) => !isIgnored(source, now ?? new Date()));
-}
+export {getIgnoredApps,getActiveApps} from "./ignorePolicy.ts";

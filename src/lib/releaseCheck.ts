@@ -2,23 +2,31 @@ import {
   assetForExtension,
   assetForPattern,
   assetForPlatform,
+  assetMatchesArchitecture,
+  formats,
   isValidAssetPattern,
   normalizeAssetPatternMode,
   type Platform,
   type ReleaseAsset,
 } from "./assets.ts";
-import { giteaProvider } from "./providers/gitea.ts";
-import { githubProvider } from "./providers/github.ts";
-import { gitlabProvider } from "./providers/gitlab.ts";
+import { resolveProvider, isBuiltInProvider } from "./providers/registry.ts";
+import { privateAccess, privateAssetUrl, type PrivateAccess } from "./privateAccess.ts";
 import type { TrackedSource } from "./catalog";
 import type { Release } from "./providers/types";
 import { getUpdateChannel } from "./updateChannels.ts";
+import { legacyProviderChannel, releaseMatchesPreferences, normalizedReleaseVersion, isPreviewRelease, validReleasePreferences, type UpdateChannel } from "./releasePolicy.ts";
+import { normalizeRelease } from "./providers/shared.ts";
+import { isVersionSkipped } from "./versionComparison.ts";
 import { t } from "./i18n.ts";
+import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
+import {refreshedCache} from "./downloadCache.ts";
 
 export type ReleaseCheckDependencies = {
-  fetchReleaseMetadata: (apiUrls: string[]) => Promise<unknown>;
-  fetchRepositoryIcon?: (apiUrl: string) => Promise<string | null | undefined>;
+  fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess) => Promise<unknown>;
+  selectBuiltinRelease?: (payload:unknown,source:TrackedSource,platform:Platform)=>Promise<{release:Release;asset:ReleaseAsset|null;downloadUrl?:string}|null>;
+  fetchRepositoryIcon?: (apiUrl: string, access?:PrivateAccess) => Promise<string | null | undefined>;
   now?: () => string;
+  active?:()=>boolean;
 };
 
 export type ReleaseCheckResult = {
@@ -26,27 +34,6 @@ export type ReleaseCheckResult = {
   ok: boolean;
   error?: string;
 };
-
-const providers = [githubProvider, gitlabProvider, giteaProvider];
-
-function resolveProvider(input: string | URL): { provider: (typeof providers)[number]; reference: import("./providers/types.ts").SourceReference } {
-  let url: URL;
-  try {
-    url = typeof input === "string" ? new URL(input) : input;
-  } catch {
-    throw new Error(t("validation.enterValidUrl"));
-  }
-  if (url.protocol !== "https:" || url.username || url.password) {
-    throw new Error(t("validation.httpsUrl"));
-  }
-  const provider =
-    providers.find((candidate) => candidate.match(url)) ?? providers[providers.length - 1];
-  const reference = provider.reference(url);
-  if (reference.repositoryPath.split("/").length < 2) {
-    throw new Error(t("validation.publicRepository"));
-  }
-  return { provider, reference };
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -59,27 +46,51 @@ function publishedAt(item: Record<string, unknown>): number {
   return Number.isFinite(time) ? time : 0;
 }
 
+import {safeReleaseAssets} from "./releaseAssetEvidence.ts";
+import {publishedReleaseRows,validReleaseFlags} from "./releaseIdentityEvidence.ts";
+import {validReviewTag} from "./releaseReview.ts";
+export {safeReleaseAssets} from "./releaseAssetEvidence.ts";
+
+const managedFormats: Record<string, readonly string[]> = {
+  windows: [".zip", ".exe"], linux: [".appimage", ".zip", ".tar.gz"], macos: [".zip", ".dmg"],
+};
+const managedOsMarkers: Record<string, string> = {
+  windows: "win(?:dows|32|64)?", linux: "linux", macos: "darwin|macos|osx|mac",
+};
+function marker(expression: string): RegExp {
+  return new RegExp(`(?:^|[^a-z0-9])(?:${expression})(?:$|[^a-z0-9])`, "i");
+}
+
 export function selectReleaseAsset(
   source: TrackedSource,
   assets: ReleaseAsset[],
   platform: Platform | null | undefined,
 ): ReleaseAsset | undefined {
   if (!platform) return undefined;
+  if(source.assetPatternMode!==undefined&&source.assetPatternMode!=="exact"&&source.assetPatternMode!=="regex"||
+     source.assetPattern!==undefined&&!isValidAssetPattern(source.assetPattern,normalizeAssetPatternMode(source.assetPatternMode)))throw Error(t("errors.invalidAssetPattern"));
+  assets = safeReleaseAssets(source, assets);
   if (source.portableDirectory) {
-    if (platform.os !== "windows") return undefined;
-    assets = assets.filter((asset) => /\.zip$/i.test(asset.name));
+    const formats = managedFormats[platform.os];
+    if (!formats) return undefined;
+    const extension = source.assetExtension?.toLowerCase() || formats[0];
+    if (!formats.includes(extension)) return undefined;
+    if(platform.os==="windows"&&extension===".exe"&&!source.portableExecutable?.trim())return undefined;
+    const foreign = marker([...Object.entries(managedOsMarkers).filter(([os]) => os !== platform.os).map(([,value]) => value),
+      "android|ios|freebsd|openbsd|netbsd"].join("|"));
+    const localFormats = assets.filter(asset => asset.name.toLowerCase().endsWith(extension) && !foreign.test(asset.name) && (extension!==".exe"||!marker("setup|installer|uninstaller|unins[0-9]*").test(asset.name)));
+    assets = localFormats.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
     if (!source.assetPattern) {
-      const foreign = /(?:^|[^a-z0-9])(?:linux|darwin|macos|osx|mac|android|ios|freebsd|openbsd|netbsd)(?:$|[^a-z0-9])/i;
-      const auxiliary = /(?:^|[^a-z0-9])(?:source|sources|src|debug|symbols|pdb|sdk|checksums)(?:$|[^a-z0-9])/i;
-      const windowsMarker = /(?:^|[^a-z0-9])win(?:dows|32|64)?(?:$|[^a-z0-9])/i;
-      const candidates = assets.filter((asset) => !foreign.test(asset.name) && !auxiliary.test(asset.name));
-      const windows = candidates.filter((asset) => windowsMarker.test(asset.name));
-      if (windows.length) return assetForExtension(windows, ".zip", source.assetArchitecture ?? "auto", platform);
-      // A generic ZIP may be a binary release, but multiple unlabelled ZIPs are ambiguous.
-      const compatible = candidates.filter((asset) => assetForExtension([asset], ".zip", source.assetArchitecture ?? "auto", platform));
-      return compatible.length === 1 ? compatible[0] : undefined;
+      const auxiliary = marker("source|sources|src|debug|symbols|pdb|sdk|checksum|checksums|sha256|sha512|signature|signatures|readme|license|changelog|notice");
+      const nativeMarker = marker(managedOsMarkers[platform.os]);
+      const installerArchive = marker("setup|installer|uninstaller|unins[0-9]*");
+      const binaryCandidates = localFormats.filter(asset => !auxiliary.test(asset.name) && !(platform.os==="windows" && extension===".zip" && installerArchive.test(asset.name)));
+      const native = binaryCandidates.filter(asset => nativeMarker.test(asset.name));
+      if (native.length) return assetForExtension(native, extension, source.assetArchitecture ?? "auto", platform, true);
+      const candidates = binaryCandidates.filter(asset => assetMatchesArchitecture(asset.name, source.assetArchitecture ?? "auto", platform));
+      return candidates.length === 1 ? candidates[0] : undefined;
     }
-    source = { ...source, assetExtension: ".zip" };
+    source = {...source, assetExtension: extension};
   }
   if (source.assetPattern) {
     const mode = normalizeAssetPatternMode(source.assetPatternMode);
@@ -101,44 +112,64 @@ export function selectReleaseAsset(
       source.assetExtension,
       source.assetArchitecture ?? "auto",
       platform,
+      true,
     );
   }
-  return platform ? assetForPlatform(assets, platform) : undefined;
+  const selectedPlatform = source.assetArchitecture && source.assetArchitecture !== "auto"
+    ? {...platform,arch:source.assetArchitecture}
+    : platform;
+  return assetForPlatform(assets, selectedPlatform);
 }
 
 const isDraftRelease = (item: Record<string, unknown>) => item.draft === true;
-const isPrereleaseRelease = (item: Record<string, unknown>) => item.prerelease === true;
 
-function rankedReleases(payload: unknown, channel: "stable" | "pre-release"): Record<string, unknown>[] {
-  const candidates = (Array.isArray(payload) ? payload : [payload])
-    .filter(isRecord).filter((item) => !isDraftRelease(item));
+function rankedReleases(payload: unknown, channel: UpdateChannel, normalize: (payload: unknown) => Release,
+  preferences: Pick<TrackedSource,"releaseTagPattern"|"versionExtractionPattern"|"versionExtractionSource"> = {}) {
+  const candidates = publishedReleaseRows((Array.isArray(payload) ? payload : [payload]).filter(isRecord),normalize).filter(item=>!isDraftRelease(item.raw));
   if (!candidates.length) throw new Error(t("errors.noPublishedReleases"));
-  const newestFirst = (left: Record<string, unknown>, right: Record<string, unknown>) => publishedAt(right) - publishedAt(left);
-  const stable = candidates.filter((item) => !isPrereleaseRelease(item)).sort(newestFirst);
-  if (channel === "stable") {
-    if (!stable.length) throw new Error(t("errors.noStableRelease"));
-    return stable;
+  if (!validReleasePreferences({...preferences,updateChannel:channel})) throw new Error(t("releasePolicy.invalid"));
+  const matches = candidates.filter(({release}) => releaseMatchesPreferences({...preferences,updateChannel:channel},
+    release.tag_name || release.name || "",release.prerelease));
+  if (!matches.length) {
+    if (channel === "stable" && !preferences.releaseTagPattern) throw new Error(t("errors.noStableRelease"));
+    throw new Error(t("releasePolicy.noMatchingRelease"));
   }
-  return [...candidates.filter(isPrereleaseRelease).sort(newestFirst), ...stable];
+  const newestFirst = (left: typeof matches[number], right: typeof matches[number]) =>
+    (Date.parse(right.release.published_at ?? "") || publishedAt(right.raw)) -
+    (Date.parse(left.release.published_at ?? "") || publishedAt(left.raw));
+  matches.sort(newestFirst);
+  if (channel === "pre-release") return [
+    ...matches.filter(({release}) => isPreviewRelease(release.tag_name || release.name || "",release.prerelease)),
+    ...matches.filter(({release}) => !isPreviewRelease(release.tag_name || release.name || "",release.prerelease)),
+  ];
+  return matches;
 }
 
-export function pickRelease(payload: unknown, channel: "stable" | "pre-release"): unknown {
-  return rankedReleases(payload, channel)[0];
+export function pickRelease(payload: unknown, channel: UpdateChannel): unknown {
+  return rankedReleases(payload,channel,normalizeRelease)[0].raw;
 }
 
 export function selectCompatibleRelease(
   payload: unknown,
-  channel: "stable" | "pre-release",
+  channel: UpdateChannel,
   normalize: (payload: unknown) => Release,
   source: TrackedSource,
   platform: Platform | null | undefined,
-): { release: Release; asset: ReleaseAsset | undefined } {
-  const releases = rankedReleases(payload, channel).map((candidate) => normalize(candidate));
+): { release: Release; asset: ReleaseAsset | undefined; normalizedVersion?: string } {
+  const releases = rankedReleases(payload,channel,normalize,source).map(candidate => candidate.release);
+  let firstCompatible: { release: Release; asset: ReleaseAsset; normalizedVersion?: string } | undefined;
+  let extractionFailed = false;
   for (const release of releases) {
     const asset = selectReleaseAsset(source, release.assets ?? [], platform);
-    if (asset) return { release, asset };
+    if (!asset) continue;
+    const tag = release.tag_name || release.name || "";
+    const normalizedVersion = normalizedReleaseVersion(source,tag,asset.name);
+    if (source.versionExtractionPattern && !normalizedVersion) { extractionFailed = true; continue; }
+    firstCompatible ??= { release, asset, normalizedVersion };
+    if (!isVersionSkipped(source,tag)) return { release, asset, normalizedVersion };
   }
-  return { release: releases[0], asset: undefined };
+  if (!firstCompatible && extractionFailed) throw new Error(t("releasePolicy.noExtractedVersion"));
+  return firstCompatible ?? { release: releases[0], asset: undefined };
 }
 
 export async function fetchReleaseNotesForVersion(
@@ -146,102 +177,122 @@ export async function fetchReleaseNotesForVersion(
   version: string | undefined,
   dependencies: Pick<ReleaseCheckDependencies, "fetchReleaseMetadata">,
 ): Promise<string | undefined> {
-  if (!version?.trim()) return undefined;
-  const { provider, reference } = resolveProvider(source.url);
-  const apiUrls = provider.releaseByTagApiUrls
-    ? provider.releaseByTagApiUrls(reference, version)
-    : provider.releaseApiUrls(reference);
+  if (!validReviewTag(version)) return undefined;
   try {
-    const payload = await dependencies.fetchReleaseMetadata(apiUrls);
-    const release = provider.normalize(payload) as Release;
-    return release.body ?? undefined;
+    const { provider, reference } = resolveProvider(source.url,source.privateProvider);
+    if (!provider.releaseByTagApiUrls) return undefined;
+    const payload = await dependencies.fetchReleaseMetadata(provider.releaseByTagApiUrls(reference, version),privateAccess(source));
+    const candidates = Array.isArray(payload) ? payload : [payload];
+    const matches=publishedReleaseRows(candidates.filter(isRecord),raw=>provider.normalize(raw))
+      .filter(item=>!isDraftRelease(item.raw)&&item.release.tag_name===version);
+    return matches.length===1?matches[0].release.body??undefined:undefined;
   } catch {
     return undefined;
   }
 }
 
-export async function checkSourceFlow(
-  source: TrackedSource,
-  platform: Platform | null,
-  dependencies: ReleaseCheckDependencies,
-): Promise<ReleaseCheckResult> {
-  const now = dependencies.now ?? (() => new Date().toISOString());
-  try {
-    const { provider, reference } = resolveProvider(source.url);
-    let iconUrl = source.iconUrl;
-    if (!iconUrl && dependencies.fetchRepositoryIcon) {
-      try {
-        const fetchedIcon = await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference));
-        iconUrl = fetchedIcon ? fetchedIcon : undefined;
-      } catch {
-      }
-    }
+export function sameReleaseAsset(left:TrackedSource,right:TrackedSource):boolean{
+  return left.id===right.id&&left.url===right.url&&left.privateProvider===right.privateProvider&&
+    (left.releaseTag??left.version)===(right.releaseTag??right.version)&&left.assetName===right.assetName&&
+    left.assetUrl===right.assetUrl&&left.sha256===right.sha256;
+}
 
-    const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
-    const payload = await dependencies.fetchReleaseMetadata(apiUrls);
-    const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, platform);
-    const assets = release.assets ?? [];
-
-    if (!asset) {
-      if (source.assetPattern) {
-        throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
-      }
-      if (source.assetExtension) {
-        const architecture = source.assetArchitecture ?? "auto";
-        const availableExtensions = [
-          ...new Set(
-            assets
-              .map((item) => (item.name.match(/\.[^./]+$/)?.[0] ?? "").toLowerCase())
-              .filter(Boolean),
-          ),
-        ].sort();
-        const availableLabel = availableExtensions.length
-          ? t("errors.releaseOffers", { extensions: availableExtensions.join(", ") })
-          : "";
-        throw new Error(
-          t("errors.noAssetEndsWith", { extension: source.assetExtension, architecture, availableLabel }),
-        );
-      }
-      const supported = platform ? (assets.length ? "see release assets" : "no known formats") : "no platform";
-      throw new Error(
-        `No release asset matched ${platform?.os ?? "this system"} ${platform?.arch ?? ""} automatically. Preferred formats: ${supported}.`,
-      );
-    }
-
-    const sameAsset =
-      source.assetUrl === asset.browser_download_url &&
-      (source.sha256 ?? undefined) === (asset.sha256 ?? undefined);
-    const updated: TrackedSource = {
+export function mergeReleaseObservation(source:TrackedSource,release:Release,asset:ReleaseAsset,normalizedVersion:string|undefined,downloadUrl:string,releasePageUrl:string|undefined,iconUrl:string|undefined,checkedAt:string):TrackedSource{
+    const version = release.tag_name || release.name || t("cards.unversionedRelease");
+    const sameAsset = sameReleaseAsset(source,{...source,version,releaseTag:release.tag_name,assetName:asset.name,assetUrl:downloadUrl,sha256:asset.sha256??undefined});
+    return {
       ...source,
-      version: release.tag_name || release.name || t("cards.unversionedRelease"),
+      version,
       releaseDate: release.published_at ?? undefined,
+      releasePageUrl,
+      releaseTag: release.tag_name,
+      releasePrerelease: release.prerelease,
+      normalizedVersion,
       releaseNotes: release.body ?? undefined,
       assetName: asset.name,
-      assetUrl: asset.browser_download_url,
+      assetUrl: downloadUrl,
       sha256: asset.sha256 ?? undefined,
-      checkedAt: now(),
+      checkedAt,
       releaseCheckSucceeded: true,
       error: "",
-      iconUrl: iconUrl ?? source.iconUrl,
-      downloadPath: sameAsset ? source.downloadPath : undefined,
-      downloadedSha256: sameAsset ? source.downloadedSha256 : undefined,
-      hashVerified: sameAsset ? source.hashVerified : undefined,
-      verificationStatus: sameAsset && source.hashVerified === true
-        ? "verified"
-        : sameAsset && source.hashVerified === false
-          ? "failed"
-          : asset.sha256
-            ? "pending"
-            : "unavailable",
-      signatureStatus: source.signatureStatus ?? "unavailable",
+      iconUrl: source.privateProvider?undefined:iconUrl ?? source.iconUrl,
+      ...refreshedCache(source,sameAsset,asset.sha256??undefined),
     };
-    return { source: updated, ok: true };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      source: { ...source, checkedAt: now(), releaseCheckSucceeded: false, error: detail },
-      ok: false,
-      error: detail,
-    };
+}
+
+export type ReleaseObservation={
+  release:Release;
+  asset:ReleaseAsset;
+  normalizedVersion?:string;
+  downloadUrl:string;
+  releasePageUrl?:string;
+  iconUrl?:string;
+  checkedAt:string;
+};
+
+function noCompatibleAsset(source:TrackedSource,release:Release,platform:Platform|null):Error{
+  if(source.portableDirectory&&platform?.os==="windows"&&!source.assetPattern&&(!source.assetExtension||source.assetExtension.toLowerCase()===".zip")&&
+     (release.assets??[]).some(asset=>asset.name.toLowerCase().endsWith(".zip")&&marker("setup|installer|uninstaller|unins[0-9]*").test(asset.name)&&assetMatchesArchitecture(asset.name,source.assetArchitecture??"auto",platform)))
+    return new Error(t("errors.installerArchiveReview"));
+  if(source.assetPattern)return new Error(t("errors.noAssetMatchesPattern",{pattern:source.assetPattern}));
+  if(source.assetExtension){
+    const architecture=source.assetArchitecture??"auto";
+    const architectureLabel=t(({auto:"addApp.architectureAuto",x86_64:"addApp.architectureX86_64",aarch64:"addApp.architectureAarch64",x86:"addApp.architectureX86",arm:"addApp.architectureArm"})[architecture]);
+    const extensions=[...new Set((release.assets??[]).map(asset=>(asset.name.match(/(?:\.tar\.gz|\.[^./]+)$/i)?.[0]??"").toLowerCase()).filter(Boolean))].sort();
+    const availableLabel=extensions.length?t("errors.releaseOffers",{extensions:extensions.join(", ")}):"";
+    const os=platform?.os??"";
+    const nativeFormat=formats[os]?.find(format=>extensions.includes(format));
+    const platformHint=nativeFormat&&nativeFormat!==source.assetExtension.toLowerCase()?t("errors.platformHint",{platformHint:" "+t("errors.nativeFormatHint",{os,nativeFormat})}):"";
+    return new Error(t("errors.noAssetForExtension",{extension:source.assetExtension,architecture:architectureLabel,availableLabel,platformHint}));
+  }
+  return new Error(t("errors.noAssetMatchedAutomatically",{os:platform?.os??"",arch:platform?.arch??"",supported:formats[platform?.os??""]?.join(", ")??t("errors.noKnownFormats")}));
+}
+
+/** Shared provider request, selection, and cancellation pipeline for the GUI and
+ * the standalone release flow. No network request or result is used after a
+ * source's review binding is no longer current. */
+export async function collectReleaseObservation(source:TrackedSource,platform:Platform|null,dependencies:ReleaseCheckDependencies):Promise<ReleaseObservation|undefined>{
+  const active=dependencies.active??(()=>true);
+  if(!active())return;
+  if(!validReleasePreferences(source))throw Error(t("releasePolicy.invalid"));
+  if(source.assetPatternMode!==undefined&&source.assetPatternMode!=="exact"&&source.assetPatternMode!=="regex"||
+     source.assetPattern!==undefined&&!isValidAssetPattern(source.assetPattern,normalizeAssetPatternMode(source.assetPatternMode)))throw Error(t("errors.invalidAssetPattern"));
+  const {provider,reference}=resolveProvider(source.url,source.privateProvider);
+  const access=privateAccess(source);
+  const apiUrls=provider.releaseApiUrls(reference,legacyProviderChannel(getUpdateChannel(source)));
+  if(!active())return;
+  const payload=await dependencies.fetchReleaseMetadata(apiUrls,access);
+  if(!active())return;
+  const native=platform&&dependencies.selectBuiltinRelease&&isBuiltInProvider(provider,source.privateProvider)
+    ?await dependencies.selectBuiltinRelease(payload,source,platform):null;
+  if(!active())return;
+  const {release,asset,normalizedVersion}=native
+    ?{release:native.release,asset:native.asset??undefined,normalizedVersion:undefined}
+    :selectCompatibleRelease(payload,getUpdateChannel(source),candidate=>provider.normalize(candidate),source,platform);
+  if(!validReviewTag(release.tag_name)||release.draft===true||!validReleaseFlags(release))throw Error("Provider returned an invalid exact release identity.");
+  if(!asset)throw noCompatibleAsset(source,release,platform);
+  if(!safeReleaseAssets(source,release.assets??[]).some(candidate=>candidate.name===asset.name&&candidate.browser_download_url===asset.browser_download_url&&candidate.apiUrl===asset.apiUrl&&candidate.sha256===asset.sha256))throw Error("Provider returned ambiguous or invalid release asset evidence.");
+  const downloadUrl=privateAssetUrl(source,asset);
+  if(!downloadUrl||native&&native.downloadUrl!==downloadUrl)throw new Error(t("privateProvider.noAsset"));
+  let iconUrl=source.privateProvider?undefined:source.iconUrl;
+  if(!source.privateProvider&&!iconUrl&&dependencies.fetchRepositoryIcon){
+    if(!active())return;
+    try{iconUrl=(await dependencies.fetchRepositoryIcon(provider.repoApiUrl(reference),access))??undefined;}
+    catch{/* Optional presentation metadata must not fail the release check. */}
+  }
+  if(!active())return;
+  return {release,asset,normalizedVersion,downloadUrl,releasePageUrl:resolveReleasePageUrl(provider,reference,release),iconUrl,checkedAt:(dependencies.now??(()=>new Date().toISOString()))()};
+}
+
+export async function checkSourceFlow(source:TrackedSource,platform:Platform|null,dependencies:ReleaseCheckDependencies):Promise<ReleaseCheckResult>{
+  try{
+    const observation=await collectReleaseObservation(source,platform,dependencies);
+    if(!observation)return {source,ok:false,error:t("operations.notCompleted")};
+    const {release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt}=observation;
+    return {source:mergeReleaseObservation(source,release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt),ok:true};
+  }catch(error){
+    const detail=error instanceof Error?error.message:String(error);
+    if(dependencies.active&&!dependencies.active())return {source,ok:false,error:t("operations.notCompleted")};
+    return {source:{...source,checkedAt:(dependencies.now??(()=>new Date().toISOString()))(),releaseCheckSucceeded:false,error:detail},ok:false,error:detail};
   }
 }

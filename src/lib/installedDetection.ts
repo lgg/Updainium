@@ -1,5 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
-import { resolveInstalledVersion } from "./versionComparison.ts";
+import { resolveInstalledVersion, versionsEqual, validVersionIdentity } from "./versionComparison.ts";
 
 export type InstalledVersionOrigin = "detected" | "manual" | "upToDate" | "unknown";
 
@@ -7,12 +7,12 @@ export function getInstalledVersion(
   source: TrackedSource,
   detected: string | null | undefined,
 ): string | null {
-  return resolveInstalledVersion(source, detected ?? null);
+  return resolveInstalledVersion(source, detected);
 }
 
 export function applyDetectedVersion(source: TrackedSource, version: string | null | undefined): TrackedSource {
-  const normalized = (version ?? "").trim();
-  if (!normalized) return source;
+  if (!validVersionIdentity(version)) return source;
+  const normalized = version.trim();
   if (source.installedVersionSource === "manual") return source;
   return {
     ...source,
@@ -22,8 +22,8 @@ export function applyDetectedVersion(source: TrackedSource, version: string | nu
 }
 
 export function applyManualVersion(source: TrackedSource, version: string): TrackedSource {
+  if (!validVersionIdentity(version)) return source;
   const normalized = version.trim();
-  if (!normalized) return source;
   return {
     ...source,
     lastKnownInstalledVersion: normalized,
@@ -37,7 +37,7 @@ export function clearInstalledVersion(source: TrackedSource): TrackedSource {
 }
 
 export function markUpToDate(source: TrackedSource): TrackedSource {
-  if (!source.version || source.version === "Unversioned release") return source;
+  if (!validVersionIdentity(source.version) || source.version === "Unversioned release") return source;
   return {
     ...source,
     lastKnownInstalledVersion: source.version,
@@ -106,6 +106,7 @@ export type InstallWatchDependencies = InstalledDetectionDependencies & {
   intervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
   isCancelled?: () => boolean;
+  expectedVersion?: string;
 };
 
 export type InstallWatchResult = {
@@ -113,6 +114,7 @@ export type InstallWatchResult = {
   detected: boolean;
   installedVersion: string | null;
   identifier?: string;
+  suggestion?: {identifier:string;version:string};
   attempts: number;
   cancelled: boolean;
   error?: string;
@@ -127,78 +129,48 @@ export async function watchForInstalledVersion(
   const sleep =
     dependencies.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const appNames = dependencies.appNames ?? appNameCandidates(source);
+  // Repository-name discovery is a hint, never a new executable binding.
+  const appNames = dependencies.appNames ?? [source.repo.split("/").at(-1)??""].filter(name=>name.length>=2);
   const isCancelled = dependencies.isCancelled ?? (() => false);
-
-  let working: TrackedSource = { ...source };
-  let lastError: string | undefined;
-  let completedAttempts = 0;
-
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    if (isCancelled()) {
-      return {
-        source: working,
-        detected: false,
-        installedVersion: null,
-        identifier: working.appIdentifier,
-        attempts: completedAttempts,
-        cancelled: true,
-        error: lastError,
-      };
-    }
-
-    completedAttempts = attempt;
-
-    if (!working.appIdentifier) {
-      for (const appName of appNames) {
-        try {
-          const identifier = await dependencies.invoke<string | null>(
-            "identify_installed_app_identifier",
-            { appName },
-          );
-          if (identifier?.trim()) {
-            working = { ...working, appIdentifier: identifier.trim() };
-            break;
-          }
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
+  let lastError:string|undefined;
+  const result=(attempts:number,cancelled=false):InstallWatchResult=>({
+    source,detected:false,installedVersion:null,identifier:source.appIdentifier,attempts,cancelled,error:lastError,
+  });
+  for(let attempt=1;attempt<=attempts;attempt++){
+    if(isCancelled())return result(attempt-1,true);
+    if(source.appIdentifier){
+      try{
+        const version=await dependencies.invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
+        if(isCancelled())return result(attempt,true);
+        const normalized=(version??"").trim();
+        if(version!==null&&!validVersionIdentity(version))throw Error("Installed application returned no usable version.");
+        if(normalized&&(!dependencies.expectedVersion||versionsEqual(normalized,dependencies.expectedVersion))){
+          return {...result(attempt),source:applyDetectedVersion(source,normalized),detected:true,installedVersion:normalized};
         }
+      }catch(error){lastError=error instanceof Error?error.message:String(error);}
+    }else{
+      const candidates=new Set<string>();
+      for(const appName of appNames.slice(0,8)){
+        if(isCancelled())return result(attempt,true);
+        try{
+          const id=await dependencies.invoke<string|null>("identify_installed_app_identifier",{appName});
+          if(id?.trim())candidates.add(id.trim());
+        }catch(error){lastError=error instanceof Error?error.message:String(error);}
+      }
+      if(isCancelled())return result(attempt,true);
+      if(candidates.size===1&&dependencies.expectedVersion){
+        const identifier=[...candidates][0];
+        try{
+          const version=(await dependencies.invoke<string|null>("get_installed_app_version",{identifier}))?.trim();
+          if(isCancelled())return result(attempt,true);
+          if(version&&versionsEqual(version,dependencies.expectedVersion))return {...result(attempt),suggestion:{identifier,version}};
+        }catch(error){lastError=error instanceof Error?error.message:String(error);}
       }
     }
-
-    if (working.appIdentifier) {
-      try {
-        const version = await dependencies.invoke<string | null>("get_installed_app_version", {
-          identifier: working.appIdentifier,
-        });
-        const normalized = (version ?? "").trim();
-        if (normalized) {
-          return {
-            source: applyDetectedVersion(working, normalized),
-            detected: true,
-            installedVersion: normalized,
-            identifier: working.appIdentifier,
-            attempts: attempt,
-            cancelled: false,
-          };
-        }
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
-      }
-    }
-
-    if (attempt < attempts) await sleep(intervalMs);
+    if(isCancelled())return result(attempt,true);
+    if(attempt<attempts)await sleep(intervalMs);
   }
-
-  return {
-    source: working,
-    detected: false,
-    installedVersion: null,
-    identifier: working.appIdentifier,
-    attempts: completedAttempts,
-    cancelled: false,
-    error: lastError,
-  };
+  return result(attempts);
 }
 
 export type InstalledDetectionResult = {
@@ -220,6 +192,7 @@ export async function checkInstalledFlow(
     const installedVersion = await dependencies.invoke<string | null>("get_installed_app_version", {
       identifier: source.appIdentifier,
     });
+    if(installedVersion!==null&&!validVersionIdentity(installedVersion))throw Error("Installed application returned no usable version.");
     const nextSource =
       installedVersion && installedVersion.trim() && source.installedVersionSource !== "manual"
         ? applyDetectedVersion(source, installedVersion)
@@ -234,3 +207,7 @@ export async function checkInstalledFlow(
 export const detectInstalledApp = checkInstalledFlow;
 export const detectInstalledApplication = checkInstalledFlow;
 export const checkInstalledApp = checkInstalledFlow;
+
+export function confirmedInstallReadback(observed:string|null|undefined,target:string,observedAt:number|undefined,uncertain:boolean):boolean{
+  return !uncertain&&typeof observed==="string"&&!!observed.trim()&&typeof observedAt==="number"&&Number.isFinite(observedAt)&&observedAt>0&&versionsEqual(observed,target);
+}

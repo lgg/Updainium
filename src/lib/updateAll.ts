@@ -1,6 +1,11 @@
+import {notifyObserver} from "./progressObservers.ts";
+import {hasVerifiedCacheEvidence} from "./downloadCache.ts";
+import {lifecycleAllowed} from "./trackedAuthority.ts";
+import {BatchGate} from "./batchGate.ts";
+import {snapshotCatalog} from "./catalogSnapshot.ts";
 import type { TrackedSource } from "./catalog.ts";
-import { extractVersionNumbers, resolveInstalledVersion, hasTrackedVersionUpdate } from "./versionComparison.ts";
-import { isIgnored, isSkippedVersion, isPrereleaseVersion } from "./updateChannels.ts";
+import { isMajorVersionChange as compareMajorVersion, resolveInstalledVersion, hasTrackedVersionUpdate, isReleaseBlocked, comparableInstalledVersion } from "./versionComparison.ts";
+import { isIgnored } from "./updateChannels.ts";
 import { t } from "./i18n.ts";
 import { createDownloadManager, type DownloadDependencies, type DownloadResult } from "./downloadFlow.ts";
 
@@ -22,12 +27,15 @@ export type UpdateAllProgress = {
   currentId?: string | null;
   current?: string | null;
   statuses?: Record<string, UpdateAllStatus>;
+  paused?: boolean;
+  skipRequested?:string[];
 };
 
 export type UpdateAllItemResult = {
   source: TrackedSource;
   ok: boolean;
   error?: string;
+  reconciliationRequired?:boolean;
   cancelled?: boolean;
   skipped?: boolean;
   skipReason?: string;
@@ -47,7 +55,7 @@ export type UpdateAllResult = {
   summary: string;
 };
 
-export type UpdateAllDependencies = Partial<DownloadDependencies> & {
+export type UpdateAllDependencies = Partial<Omit<DownloadDependencies,"onProgress"|"onStatusChange"|"now">> & {
   installedVersions?: Record<string, string | null | undefined>;
   confirm?: (majorUpdates: UpdateAllMajorUpdate[]) => boolean | Promise<boolean>;
   confirmMajor?: (majorUpdates: UpdateAllMajorUpdate[]) => boolean | Promise<boolean>;
@@ -58,6 +66,7 @@ export type UpdateAllDependencies = Partial<DownloadDependencies> & {
   onProgress?: (progress: UpdateAllProgress) => void;
   onUpdateProgress?: (progress: UpdateAllProgress) => void;
   onStatusChange?: (progress: UpdateAllProgress) => void;
+  stillEligible?: (source:TrackedSource,reviewedInstalled:string|null)=>boolean;
   now?: () => number | string;
 };
 
@@ -88,10 +97,7 @@ function appNameFor(source: TrackedSource): string {
 }
 
 export function isVerifiedSource(source: TrackedSource | null | undefined): boolean {
-  if (!source) return false;
-  if (source.verificationStatus === "verified") return true;
-  if (source.hashVerified === true) return true;
-  return false;
+  return hasVerifiedCacheEvidence(source);
 }
 
 export const isVerified = isVerifiedSource;
@@ -103,12 +109,7 @@ export function isMajorVersionChange(
   installedVersion: string | null | undefined,
   latestVersion: string | null | undefined,
 ): boolean {
-  const installedParts = extractVersionNumbers(installedVersion ?? "");
-  const latestParts = extractVersionNumbers(latestVersion ?? "");
-  if (!installedParts || !latestParts) return false;
-  const installedMajor = installedParts[0] ?? 0;
-  const latestMajor = latestParts[0] ?? 0;
-  return latestMajor > installedMajor;
+  return compareMajorVersion(installedVersion,latestVersion);
 }
 
 export const isMajorUpdate = isMajorVersionChange;
@@ -136,14 +137,12 @@ export function isEligibleForUpdateAll(
   source: TrackedSource,
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
-  if (!source || !source.assetUrl || source.releaseCheckSucceeded === false) return false;
-  if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) return false;
+  if (!source || !lifecycleAllowed(source) || source.packageIdentity || source.trackingOnly || !source.assetUrl || source.releaseCheckSucceeded!==undefined&&source.releaseCheckSucceeded!==true) return false;
+  if (source.verificationStatus === "failed" || source.hashVerified === false) return false;
   const hasPublishedPortableHash = Boolean(source.portableDirectory && /^[a-f0-9]{64}$/i.test(source.sha256 ?? ""));
   if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;
   if (isIgnored(source)) return false;
-  if (source.skippedVersion && isSkippedVersion(source, source.version)) return false;
-  const channel = source.updateChannel === "pre-release" ? "pre-release" : "stable";
-  if (channel === "stable" && isPrereleaseVersion(source.version)) return false;
+  if (isReleaseBlocked(source)) return false;
   const installed = resolveInstalledForSource(source, installedVersions);
   if (!installed) return false;
   if (!hasTrackedVersionUpdate(source, installed)) return false;
@@ -171,7 +170,7 @@ export function getMajorUpdates(
   return getEligibleUpdates(sources, installedVersions)
     .map((source) => {
       const installed = resolveInstalledForSource(source, installedVersions);
-      if (!isMajorVersionChange(installed, source.version)) return null;
+      if (!isMajorVersionChange(comparableInstalledVersion(source,installed), source.normalizedVersion ?? source.version)) return null;
       return {
         source,
         id: source.id,
@@ -190,29 +189,63 @@ export function getMajorUpdates(
 
 export function createUpdateAllManager(dependencies: UpdateAllDependencies = {}) {
   const deps: UpdateAllDependencies = { ...dependencies };
-  const downloadManager = createDownloadManager(deps as DownloadDependencies);
+  // Batch progress and single-download progress are different contracts.
+  const {onProgress:_progress,onStatusChange:_status,now,...downloadDeps}=deps;
+  let activeReview:{id:string;installed:string|null}|undefined;
+  const eligibleNow=(source:TrackedSource,installed:string|null):boolean=>{
+    try{return !deps.stillEligible||deps.stillEligible(snapshotCatalog([source])[0],installed)===true;}
+    catch{return false;}
+  };
+  const requireCurrentReview=(source:TrackedSource)=>{
+    if(!activeReview||activeReview.id!==source.id||!eligibleNow(source,activeReview.installed))throw Error("Reviewed update target changed; refresh and review again.");
+  };
+  const downloadManager = createDownloadManager({
+    ...downloadDeps,
+    installedVersion:source=>activeReview?.id===source.id?activeReview.installed:deps.installedVersion?.(source),
+    validateBeforeMutation:async(source,historical)=>{
+      requireCurrentReview(source);
+      await deps.validateBeforeMutation?.(source,historical);
+      requireCurrentReview(source);
+    },
+    shouldCancel:()=>isCancelledNow(),
+    ...(now?{now:()=>{const value=now();return typeof value==="number"&&Number.isFinite(value)?value:Date.now();}}:{}),
+  } as DownloadDependencies);
   let cancelled = false;
+  let running = false;
   let currentId: string | null = null;
+  let gate=new BatchGate();
+  let lastProgress:UpdateAllProgress|undefined;
+  let runSignal:UpdateAllOptions["signal"];
 
   function isCancelledNow(): boolean {
     if (cancelled) return true;
-    if (deps.isCancelled?.()) return true;
+    try{if(deps.isCancelled?.())return true;}catch{return true;}
     if (deps.cancelled) return true;
-    if (deps.signal?.aborted) return true;
+    if (deps.signal?.aborted||runSignal?.aborted) return true;
     return false;
   }
 
   function emitProgress(progress: UpdateAllProgress): void {
-    deps.onProgress?.(progress);
-    deps.onUpdateProgress?.(progress);
-    deps.onStatusChange?.(progress);
+    const snapshot=(value:UpdateAllProgress):UpdateAllProgress=>({...value,statuses:value.statuses?{...value.statuses}:undefined,skipRequested:value.skipRequested?[...value.skipRequested]:undefined});
+    lastProgress=snapshot({...progress,paused:gate.isPaused,skipRequested:gate.skippedIds});
+    // A synchronous observer may call a queue control, which publishes newer
+    // state recursively. Do not send an older event to later observers.
+    const published=lastProgress;
+    for(const observer of [deps.onProgress,deps.onUpdateProgress,deps.onStatusChange]){
+      if(lastProgress!==published)break;
+      notifyObserver(observer,snapshot(published));
+    }
   }
 
   async function run(
     sourcesInput: TrackedSource[],
     options: UpdateAllOptions | Record<string, string | null> = {},
   ): Promise<UpdateAllResult> {
+    if (running) throw new Error("An update batch is already running.");
+    running = true;
+    try {
     cancelled = false;
+    gate=new BatchGate();lastProgress=undefined;
     let resolvedOptions: UpdateAllOptions = (options as UpdateAllOptions) ?? {};
     const optionValues = Object.values(options ?? {});
     const looksLikeInstalledVersionsMap =
@@ -226,26 +259,28 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       };
     }
     const installedVersions =
-      resolvedOptions.installedVersions ?? deps.installedVersions ?? {};
-    const allSources = [...(sourcesInput ?? [])];
+      {...(resolvedOptions.installedVersions ?? deps.installedVersions ?? {})};
+    runSignal=resolvedOptions.signal;
+    const allSources = snapshotCatalog(sourcesInput ?? []);
+    if(new Set(allSources.map(source=>source.id)).size!==allSources.length)throw Error("Duplicate applications in update batch.");
 
     const eligible = getEligibleUpdates(allSources, installedVersions);
     const majorUpdates = getMajorUpdates(allSources, installedVersions);
 
-    const statuses: Record<string, UpdateAllStatus> = {};
+    const statuses: Record<string, UpdateAllStatus> = Object.create(null);
     for (const source of allSources) {
       statuses[source.id] = eligible.includes(source) ? "pending" : "skipped";
     }
 
     let skipped = allSources.length - eligible.length;
 
-    let proceedWithMajor = true;
+    let proceedWithMajor = majorUpdates.length === 0;
     const confirmFn =
       deps.confirmMajor ?? deps.confirm ?? deps.requestConfirm;
     if (majorUpdates.length > 0 && typeof confirmFn === "function") {
       try {
-        const result = await confirmFn(majorUpdates);
-        proceedWithMajor = result !== false;
+        const result = await confirmFn(majorUpdates.map(item=>({...item,source:snapshotCatalog([item.source])[0]})));
+        proceedWithMajor = result === true;
       } catch {
         proceedWithMajor = false;
       }
@@ -267,7 +302,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     let completed = 0;
     let failed = 0;
     let cancelledCount = 0;
-    const results: UpdateAllItemResult[] = [];
+    const results: UpdateAllItemResult[] = allSources.filter(source=>!toProcess.includes(source)).map(source=>({source,ok:false,skipped:true,major:majorUpdates.some(item=>item.id===source.id),skipReason:t(eligible.includes(source)?"updateAll.queueMajorSkipped":"updateAll.queueIneligible"),installedVersion:resolveInstalledForSource(source,installedVersions)}));
 
     for (const source of eligible) {
       if (!toProcess.includes(source)) {
@@ -279,7 +314,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     }
 
     emitProgress({
-      total: eligible.length,
+      total: allSources.length,
       eligible: eligible.length,
       completed,
       failed,
@@ -290,8 +325,13 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     });
 
     for (const source of toProcess) {
-      if (isCancelledNow()) {
+      const decision=await gate.claim(source.id,
+        ()=>eligibleNow(source,resolveInstalledForSource(source,installedVersions)),
+        ()=>{statuses[source.id]="downloading";currentId=source.id;},
+        isCancelledNow);
+      if (decision==="cancel"||isCancelledNow()) {
         cancelled = true;
+        currentId=null;
         statuses[source.id] = "cancelled";
         cancelledCount += 1;
         results.push({
@@ -305,10 +345,15 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
-      statuses[source.id] = "downloading";
-      currentId = source.id;
+      if(decision==="skip"||decision==="ineligible"){
+        statuses[source.id]="skipped";skipped++;
+        results.push({source,ok:false,skipped:true,skipReason:t(decision==="skip"?"updateAll.queueSkipped":"operations.notCompleted"),installedVersion:resolveInstalledForSource(source,installedVersions)});
+        emitProgress({total:allSources.length,eligible:eligible.length,completed,failed,skipped,cancelled:cancelledCount,currentId:null,statuses:{...statuses}});
+        continue;
+      }
+
       emitProgress({
-        total: eligible.length,
+        total: allSources.length,
         eligible: eligible.length,
         completed,
         failed,
@@ -320,6 +365,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       });
 
       let result: DownloadResult;
+      activeReview={id:source.id,installed:resolveInstalledForSource(source,installedVersions)};
       try {
         result = await downloadManager.downloadAndOpen(source);
       } catch (error) {
@@ -333,9 +379,10 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
           major: majorUpdates.some((item) => item.source.id === source.id),
           installedVersion: resolveInstalledForSource(source, installedVersions),
         });
+        activeReview=undefined;
         currentId = null;
         emitProgress({
-          total: eligible.length,
+          total: allSources.length,
           eligible: eligible.length,
           completed,
           failed,
@@ -347,6 +394,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
         continue;
       }
 
+      activeReview=undefined;
       currentId = null;
 
       if (result.ok) {
@@ -359,9 +407,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
           installedVersion: resolveInstalledForSource(source, installedVersions),
         });
       } else if (
-        result.error === t("download.cancelled") ||
-        cancelled ||
-        isCancelledNow()
+        result.error === t("download.cancelled")&&!result.reconciliationRequired
       ) {
         cancelled = true;
         cancelledCount += 1;
@@ -381,13 +427,14 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
           source: result.source,
           ok: false,
           error: result.error,
+          reconciliationRequired:result.reconciliationRequired,
           major: majorUpdates.some((item) => item.source.id === source.id),
           installedVersion: resolveInstalledForSource(source, installedVersions),
         });
       }
 
       emitProgress({
-        total: eligible.length,
+        total: allSources.length,
         eligible: eligible.length,
         completed,
         failed,
@@ -417,6 +464,8 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       }
     }
 
+    // A skip may consume the last pending item while paused.
+    gate.resume();
     const finalResult: UpdateAllResult = {
       ok: failed === 0 && cancelledCount === 0,
       total: allSources.length,
@@ -425,12 +474,12 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
       failed,
       skipped,
       cancelled: cancelledCount,
-      results,
-      summary: `${completed} updated, ${failed} failed, ${skipped} skipped, ${cancelledCount} cancelled.`,
+      results:allSources.map(source=>results.find(item=>item.source.id===source.id)!).filter(Boolean),
+      summary: t("updateAll.summary",{portable:results.filter(item=>item.ok&&item.source.portableDirectory).length,opened:results.filter(item=>item.ok&&!item.source.portableDirectory).length,failed,skipped,cancelled:cancelledCount}),
     };
 
     emitProgress({
-      total: eligible.length,
+      total: allSources.length,
       eligible: eligible.length,
       completed,
       failed,
@@ -441,10 +490,25 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
     });
 
     return finalResult;
+    } finally {
+      activeReview=undefined;
+      currentId = null;
+      running = false;
+      gate.cancel();lastProgress=undefined;runSignal=undefined;
+    }
   }
 
+  function publishControl(){if(lastProgress)emitProgress(lastProgress);}
+  function pause():boolean{
+    if(!running||!lastProgress||gate.isPaused||!Object.entries(lastProgress.statuses??{}).some(([id,status])=>id!==currentId&&status==="pending")||!gate.pause())return false;
+    publishControl();return true;
+  }
+  function resume():boolean{if(!running||!gate.isPaused)return false;gate.resume();publishControl();return true;}
+  function skipPending(id:string):boolean{if(!running||lastProgress?.statuses?.[id]!=="pending"||currentId===id||!gate.skip(id))return false;publishControl();return true;}
   function cancel(): void {
+    if(cancelled)return;
     cancelled = true;
+    gate.cancel();publishControl();
     if (currentId) {
       void downloadManager.cancel(currentId);
     }
@@ -452,6 +516,7 @@ export function createUpdateAllManager(dependencies: UpdateAllDependencies = {})
 
   return {
     run,
+    pause,resume,skipPending,
     cancel,
     cancelAll: cancel,
     stop: cancel,

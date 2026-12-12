@@ -1,0 +1,532 @@
+use crate::github::{self, ApiTokenState};
+use futures_util::future::{AbortHandle,AbortRegistration,Abortable};
+use crate::private_provider::{self, PrivateAccess, Scope, Credential, Provider};
+use reqwest::{header::{HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, ETAG, LINK}, Client, Url};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{collections::{HashMap, VecDeque},sync::{Arc,Weak,OnceLock,Mutex as StdMutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use tokio::sync::Mutex;
+use tauri::Manager;
+
+const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_CACHE: usize = 32;
+const MAX_BUDGETS: usize = 128;
+const TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub payload: Value,
+    pub has_next: Option<bool>,
+    pub fetched_at: u64,
+    pub cached: bool,
+}
+#[derive(Clone)]
+struct Cached {
+    page: Page,
+    time: Instant,
+    etag: Option<reqwest::header::HeaderValue>,
+    last_modified: Option<reqwest::header::HeaderValue>,
+}
+#[derive(Default)]
+struct State {
+    pages: VecDeque<(String, Cached)>,
+}
+#[derive(Default)]
+pub struct PageCache(Mutex<State>);
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    PublicTracking,
+    History,
+    Search { allow_anonymous: bool },
+}
+
+fn now_epoch() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+fn validated_url(value: &str) -> Result<Url, String> {
+    let url = Url::parse(value).map_err(|_| "Invalid provider API URL.".to_owned())?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() ||
+        url.password().is_some() || url.fragment().is_some() {
+        return Err("Provider API URLs must use HTTPS without embedded credentials or fragments.".into());
+    }
+    // Credentials belong in the system keychain, never in URLs or cache keys.
+    if url.query_pairs().any(|(key,_)| matches!(key.to_ascii_lowercase().as_str(),
+        "token"|"access_token"|"private_token"|"api_key"|"apikey"|"password"|"auth"|"authorization")) {
+        return Err("Provider API URLs must not contain credentials.".into());
+    }
+    Ok(url)
+}
+fn client(private: bool) -> Result<Client,String> {
+    Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if !private && attempt.previous().len() < 4 && attempt.url().scheme() == "https" &&
+                attempt.url().username().is_empty() && attempt.url().password().is_none() &&
+                attempt.previous().first().is_some_and(|url| url.origin() == attempt.url().origin()) {
+                attempt.follow()
+            } else { attempt.stop() }
+        })).build().map_err(|_| "Could not initialize provider HTTP client.".into())
+}
+fn github_url(url: &Url) -> bool { url.host_str() == Some("api.github.com") && url.port().is_none() }
+fn github_credential_endpoint(url:&Url)->bool{
+    if !github_url(url){return false;}
+    if url.path()=="/search/repositories"{return true;}
+    let parts:Vec<_>=url.path().split('/').collect();
+    let name=|value:&str|!value.is_empty()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b));
+    matches!(parts.as_slice(),["","repos",owner,repo] | ["","repos",owner,repo,"releases"] if name(owner)&&name(repo))||matches!(parts.as_slice(),["","repos",owner,repo,"releases","tags",tag] if name(owner)&&name(repo)&&!tag.is_empty())
+}
+fn auth_scope(token: Option<&str>) -> String {
+    token.map(|token| format!("{:x}", Sha256::digest(token.as_bytes()))).unwrap_or_else(|| "anonymous".into())
+}
+fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+pub(crate) fn retry_seconds(headers: &HeaderMap, now: u64) -> Option<u64> {
+    let retry = headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| {
+        v.parse::<u64>().ok().or_else(|| httpdate::parse_http_date(v).ok()
+            .and_then(|date| date.duration_since(UNIX_EPOCH).ok())
+            .map(|date| date.as_secs().saturating_sub(now)))
+    });
+    let reset = if header_number(headers, "x-ratelimit-remaining") == Some(0) {
+        header_number(headers,"x-ratelimit-reset").map(|reset| reset.saturating_sub(now))
+    } else { None };
+    match (retry,reset) {
+        (Some(a),Some(b)) => Some(a.max(b).max(1)),
+        (a,b) => a.or(b).map(|seconds| seconds.max(1)),
+    }
+}
+fn has_next(headers: &HeaderMap, url: &Url) -> Option<bool> {
+    if let Some(value) = headers.get("x-next-page").and_then(|v| v.to_str().ok()) {
+        return Some(!value.trim().is_empty() && value != "0");
+    }
+    if let Some(value) = headers.get(LINK).and_then(|v| v.to_str().ok()) {
+        return Some(value.split(',').any(|entry| entry.split(';').skip(1)
+            .any(|param| param.trim() == "rel=\"next\"" || param.trim() == "rel=next")));
+    }
+    github_url(url).then_some(false)
+}
+fn rate_key(url: &Url, token: Option<&str>, search: bool) -> String {
+    format!("{}|{}|{}",url.origin().ascii_serialization(),auth_scope(token),if search {"search"} else {"core"})
+}
+pub(crate) fn github_core_budget(token:&str)->String{
+    format!("https://api.github.com|{}|core",auth_scope((!token.is_empty()).then_some(token)))
+}
+#[derive(Default)]
+struct RateBudgets{entries:HashMap<String,BudgetEntry>}
+struct BudgetEntry{gate:Weak<Mutex<()>>,blocked_until:Option<Instant>}
+impl RateBudgets{
+    fn prune(&mut self,now:Instant){
+        self.entries.retain(|_,entry|entry.gate.strong_count()>0||entry.blocked_until.is_some_and(|until|until>now));
+    }
+    fn check(&self,key:&str,now:Instant)->Result<(),String>{
+        if let Some(until)=self.entries.get(key).and_then(|entry|entry.blocked_until).filter(|until|*until>now){
+            let seconds=until.saturating_duration_since(now).as_secs().max(1);
+            return Err(format!("Provider rate limit reached. Retry in at least {seconds} seconds."));
+        }
+        Ok(())
+    }
+    fn reserve(&mut self,key:&str,now:Instant)->Result<Arc<Mutex<()>>,String>{
+        self.prune(now);
+        self.check(key,now)?;
+        if let Some(entry)=self.entries.get_mut(key){
+            if let Some(gate)=entry.gate.upgrade(){return Ok(gate);}
+            let gate=Arc::new(Mutex::new(()));entry.gate=Arc::downgrade(&gate);return Ok(gate);
+        }
+        if self.entries.len()>=MAX_BUDGETS{return Err("Provider rate-budget table is full; retry after existing requests or limits expire.".into());}
+        let gate=Arc::new(Mutex::new(()));
+        self.entries.insert(key.to_owned(),BudgetEntry{gate:Arc::downgrade(&gate),blocked_until:None});
+        Ok(gate)
+    }
+    fn block(&mut self,key:&str,now:Instant,seconds:u64)->Result<(),String>{
+        let entry=self.entries.get_mut(key).ok_or("Provider rate-budget lease is unavailable.")?;
+        let until=now+Duration::from_secs(seconds.clamp(1,31_536_000));
+        entry.blocked_until=Some(entry.blocked_until.map_or(until,|previous|previous.max(until)));
+        Ok(())
+    }
+}
+fn budgets()->&'static StdMutex<RateBudgets>{
+    static BUDGETS:OnceLock<StdMutex<RateBudgets>>=OnceLock::new();
+    BUDGETS.get_or_init(||StdMutex::new(RateBudgets::default()))
+}
+/// The same origin, credential and API resource group share one bounded lease
+/// across release/history/search and native GitHub account/Gist requests.
+pub(crate) async fn acquire_rate_budget(key:&str)->Result<tokio::sync::OwnedMutexGuard<()>,String>{
+    let gate=budgets().lock().map_err(|_|"Provider rate-budget state is unavailable.")?.reserve(key,Instant::now())?;
+    let guard=gate.lock_owned().await;
+    budgets().lock().map_err(|_|"Provider rate-budget state is unavailable.")?.check(key,Instant::now())?;
+    Ok(guard)
+}
+pub(crate) fn mark_blocked(key:&str,seconds:u64)->Result<(),String>{
+    budgets().lock().map_err(|_|"Provider rate-budget state is unavailable.")?.block(key,Instant::now(),seconds)
+}
+
+fn put_cache(state: &mut State, key: String, entry: Cached) {
+    state.pages.retain(|(old,_)| old != &key);
+    state.pages.push_back((key,entry));
+    while state.pages.len() > MAX_CACHE { state.pages.pop_front(); }
+}
+
+enum Failure { NotFound, Unauthorized, Other(String) }
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Self::NotFound => "The repository or requested page was not found or is not accessible.".into(),
+            Self::Unauthorized => "The provider rejected the configured credentials. Check the token in Settings.".into(),
+            Self::Other(message) => message,
+        }
+    }
+}
+
+// Project only confirmed public repositories before the response reaches the cache or WebView.
+fn public_search_payload(payload:Value)->Result<Value,Failure>{
+    let items=payload.get("items").and_then(Value::as_array).ok_or_else(||Failure::Other("GitHub returned an invalid repository search response.".into()))?;
+    let mut public=Vec::new();
+    let mut dropped=false;
+    for row in items{
+        if row.get("private").and_then(Value::as_bool)!=Some(false)||row.get("visibility").is_some_and(|v|v.as_str()!=Some("public")){
+            dropped=true;continue;
+        }
+        let (Some(name),Some(url))=(row.get("full_name").and_then(Value::as_str),row.get("html_url").and_then(Value::as_str))else{dropped=true;continue;};
+        let Ok(parsed)=validated_url(url)else{dropped=true;continue;};
+        let segments:Vec<_>=name.split('/').collect();
+        if parsed.origin().ascii_serialization()!="https://github.com"||parsed.query().is_some()||segments.len()!=2||
+            segments.iter().any(|part|part.is_empty()||!part.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))||
+            !parsed.path().strip_prefix('/').is_some_and(|path|path.eq_ignore_ascii_case(name)){
+            dropped=true;continue;
+        }
+        let description=row.get("description").and_then(Value::as_str).map(|value|value.chars().take(500).collect::<String>());
+        public.push(serde_json::json!({"private":false,"full_name":name,"html_url":parsed.as_str(),"description":description}));
+    }
+    Ok(serde_json::json!({"items":public,"incomplete_results":dropped||payload.get("incomplete_results").and_then(Value::as_bool)==Some(true)}))
+}
+
+async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
+    let token=credential.map(|value|value.token.as_str());
+    let key = format!("{}|{}|{}|{:?}",url.as_str(),auth_scope(token),private,credential.map(|value|value.provider));
+    let budget = rate_key(&url,token,search);
+    if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
+        if !private && entry.time.elapsed() < TTL {
+            let mut page = entry.page.clone(); page.cached = true; return Ok(page);
+        }
+    }
+    let _budget_lease=acquire_rate_budget(&budget).await.map_err(Failure::Other)?;
+    let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
+    let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
+    if let Some(credential) = credential { request = private_provider::apply(request,credential).map_err(Failure::Other)?; }
+    if let Some(entry) = &old {
+        if let Some(etag) = &entry.etag { request = request.header(IF_NONE_MATCH,etag.clone()); }
+        if let Some(modified) = &entry.last_modified { request = request.header(IF_MODIFIED_SINCE,modified.clone()); }
+    }
+    let mut response = request.send().await.map_err(|_| Failure::Other("Provider request failed or timed out.".into()))?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    if let Some(seconds) = retry_seconds(&headers,now_epoch()) { mark_blocked(&budget,seconds).map_err(Failure::Other)?; }
+    if status.as_u16() == 304 {
+        if let Some(mut entry) = old {
+            entry.time = Instant::now();
+            entry.page.fetched_at = now_epoch();
+            entry.page.cached = true;
+            if let Some(next) = has_next(&headers,&url) {
+                if headers.contains_key(LINK) || headers.contains_key("x-next-page") {
+                    entry.page.has_next = Some(next);
+                }
+            }
+            let page = entry.page.clone();
+            put_cache(state,key,entry);
+            return Ok(page);
+        }
+        return Err(Failure::Other("Provider returned an unexpected not-modified response.".into()));
+    }
+    if private&&matches!(status.as_u16(),401|403|404){
+        // Authorization may have changed across pages or repositories.
+        // Remove all private pages for this credential, not just this URL.
+        let suffix=format!("|{}|true|{:?}",auth_scope(token),credential.map(|value|value.provider));
+        state.pages.retain(|(old,_)|!old.ends_with(&suffix));
+    }
+    if status.as_u16() == 404 { return Err(Failure::NotFound); }
+    if status.as_u16() == 401 { return Err(Failure::Unauthorized); }
+    if status.as_u16() == 429 || (status.as_u16() == 403 && retry_seconds(&headers,now_epoch()).is_some()) {
+        let seconds = retry_seconds(&headers,now_epoch()).unwrap_or(60);
+        mark_blocked(&budget,seconds).map_err(Failure::Other)?;
+        return Err(Failure::Other(format!("Provider rate limit reached. Retry in {seconds} seconds.")));
+    }
+    if response.content_length().is_some_and(|size| size > MAX_BODY as u64) {
+        return Err(Failure::Other("Provider response is too large; request a smaller page.".into()));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Other("Provider response was interrupted.".into()))? {
+        if chunk.len() > MAX_BODY.saturating_sub(body.len()) {
+            return Err(Failure::Other("Provider response is too large; request a smaller page.".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        if status.as_u16() == 403 && github_url(&url) {
+            let message = serde_json::from_slice::<Value>(&body).ok()
+                .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_ascii_lowercase)).unwrap_or_default();
+            if message.contains("rate limit") || message.contains("abuse") {
+                mark_blocked(&budget,60).map_err(Failure::Other)?;
+                return Err(Failure::Other("GitHub secondary rate limit reached. Retry in at least 60 seconds.".into()));
+            }
+        }
+        return Err(Failure::Other(format!("Provider API returned HTTP {}.",status.as_u16())));
+    }
+    let payload: Value = serde_json::from_slice(&body).map_err(|_| Failure::Other("Provider returned invalid JSON.".into()))?;
+    let payload=if search{public_search_payload(payload)?}else{payload};
+    let page = Page { payload, has_next: has_next(&headers,&url), fetched_at: now_epoch(), cached:false };
+    put_cache(state,key,Cached {page:page.clone(),time:Instant::now(),etag:headers.get(ETAG).cloned(),last_modified:headers.get(LAST_MODIFIED).cloned()});
+    Ok(page)
+}
+
+pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<String>, mode: Mode, private_access: Option<PrivateAccess>) -> Result<Page,String> {
+    if urls.is_empty() || urls.len() > 5 { return Err("Invalid provider endpoint list.".into()); }
+    let urls = urls.iter().map(|value| validated_url(value)).collect::<Result<Vec<_>,_>>()?;
+    let search = matches!(mode,Mode::Search{..});
+    if search && urls.iter().any(|url| !github_url(url) || url.path() != "/search/repositories") {
+        return Err("Invalid GitHub search endpoint.".into());
+    }
+    if !search && urls.iter().any(|url| github_url(url) && url.path().to_ascii_lowercase().starts_with("/search/")) {
+        return Err("GitHub repository search requires the dedicated search command.".into());
+    }
+    let private_scope=private_access.as_ref().map(Scope::from_access).transpose()?;
+    if let Some(scope)=&private_scope {
+        if search {return Err("Private repository search is not enabled.".into());}
+        for url in &urls {scope.validate_metadata(url)?;}
+    }
+    let private_credential=if let Some(scope)=&private_scope{Some(scope.credential(tokens).await?)}else{None};
+    let token = if private_scope.is_none() && search {
+        match github::api_token(tokens.clone()).await {
+            Ok(token) => token,
+            Err(error) => return Err(error),
+        }
+    } else { None };
+    if let Mode::Search {allow_anonymous:false} = mode {
+        if token.is_none() { return Err("Configure a GitHub API token or explicitly enable anonymous search.".into()); }
+    }
+    let public_credential=token.map(|token|Credential{provider:Provider::Github,token});
+    let client = client(private_scope.is_some()||public_credential.is_some())?;
+    // One bounded request at a time: duplicate callers use the cached page, and concurrent
+    // refreshes cannot race past the provider's recorded rate-limit state.
+    let mut state = tokio::time::timeout(Duration::from_secs(30),cache.0.lock()).await.map_err(|_|"Provider request queue is busy; retry later.")?;
+    for url in urls {
+        // A public release endpoint can return private repository metadata
+        // when called with a broad GitHub token. Only explicitly private
+        // tracking or public-only projected search may carry credentials.
+        let credential = private_credential.as_ref().or_else(|| if search && github_credential_endpoint(&url) {public_credential.as_ref()} else {None});
+        if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+            if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+        }
+        if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
+        let result = fetch_one(&mut state,&client,url,credential,search,private_scope.is_some()).await;
+        if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
+        if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+            if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+        }
+        match result {
+            Ok(mut page) => {
+                if let Some(scope)=&private_scope{scope.prepare_release_payload(&mut page.payload);}
+                return Ok(page);
+            },
+            Err(Failure::NotFound) => continue,
+            Err(error) => return Err(error.message()),
+        }
+    }
+    Err(Failure::NotFound.message())
+}
+
+#[tauri::command]
+pub async fn fetch_provider_page(api_urls: Vec<String>, private_access: Option<PrivateAccess>, token_state: tauri::State<'_, ApiTokenState>,
+    cache: tauri::State<'_, PageCache>) -> Result<Page,String> {
+    fetch_page(&cache,&token_state,api_urls,Mode::History,private_access).await
+}
+
+fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>{
+    if !root.is_object() || root["version"] != 1 || !root["sources"].is_array() {
+        return Err("Invalid local settings schema.".into());
+    }
+    match root["plugins"]["repositorySearch"]["mode"].as_str() {
+        Some("disabled") => Err("GitHub repository search is disabled.".into()),
+        Some("anonymous") => Ok(requested_anonymous),
+        _ if requested_anonymous => Err("Enable anonymous GitHub repository search in Settings first.".into()),
+        _ => Ok(false),
+    }
+}
+#[derive(Default)]
+struct SearchRegistry {
+    active:HashMap<String,AbortHandle>,
+    cancelled:VecDeque<(String,Instant)>,
+}
+#[derive(Default)]
+pub struct SearchRequests(StdMutex<SearchRegistry>);
+struct SearchLease<'a>{requests:&'a SearchRequests,id:String}
+impl Drop for SearchLease<'_>{
+    fn drop(&mut self){if let Ok(mut state)=self.requests.0.lock(){state.active.remove(&self.id);}}
+}
+fn valid_search_id(id:&str)->bool{
+    !id.is_empty()&&id.len()<=100&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
+}
+impl SearchRequests{
+    fn start(&self,id:String)->Result<(SearchLease<'_>,AbortRegistration),String>{
+        if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
+        let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
+        state.cancelled.retain(|(_,at)|at.elapsed()<Duration::from_secs(60));
+        if state.cancelled.iter().any(|(cancelled,_)|cancelled==&id){return Err("Repository search cancelled.".into());}
+        if state.active.len()>=4||state.active.contains_key(&id){return Err("Too many active or duplicate repository search requests.".into());}
+        let (abort,registration)=AbortHandle::new_pair();
+        state.active.insert(id.clone(),abort);
+        Ok((SearchLease{requests:self,id},registration))
+    }
+    fn cancel(&self,id:String)->Result<(),String>{
+        if !valid_search_id(&id){return Err("Invalid repository search request ID.".into());}
+        let mut state=self.0.lock().map_err(|_|"Repository search state unavailable.")?;
+        if let Some(abort)=state.active.get(&id){abort.abort();}
+        state.cancelled.retain(|(old,at)|old!=&id&&at.elapsed()<Duration::from_secs(60));
+        if state.cancelled.len()>=64{state.cancelled.pop_front();}
+        state.cancelled.push_back((id,Instant::now()));
+        Ok(())
+    }
+}
+#[tauri::command]
+pub fn cancel_github_repository_search(request_id:String,requests:tauri::State<'_,SearchRequests>)->Result<(),String>{
+    requests.cancel(request_id)
+}
+async fn stored_search_permission(directory:std::path::PathBuf,requested_anonymous:bool)->Result<bool,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let text=crate::external_store::read_settings(&directory)?.ok_or("Local settings are not initialized.")?;
+        let root:Value=serde_json::from_str(&text).map_err(|_|"Invalid local settings JSON.")?;
+        search_permission(&root,requested_anonymous)
+    }).await.map_err(|_|"Could not read repository search preferences.".to_owned())?
+}
+#[tauri::command]
+pub async fn search_github_repositories(app:tauri::AppHandle, query: String, page: u32, allow_anonymous: bool, request_id:String,
+    token_state: tauri::State<'_, ApiTokenState>, cache: tauri::State<'_, PageCache>,requests:tauri::State<'_,SearchRequests>) -> Result<Page,String> {
+    let query = query.trim();
+    if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control) || !(1..=50).contains(&page) {
+        return Err("Enter a search query of up to 256 bytes and a valid page.".into());
+    }
+    let mut url = Url::parse("https://api.github.com/search/repositories").map_err(|_| "Invalid search URL.")?;
+    if query.split_whitespace().any(|term|{let term=term.to_ascii_lowercase();term=="is:private"||term=="visibility:private"}){return Err("Repository search is limited to public repositories.".into());}
+    let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+    let (_lease,registration)=requests.start(request_id)?;
+    Abortable::new(async{
+        let permission=stored_search_permission(directory.clone(),allow_anonymous).await?;
+        let public_query=format!("{query} is:public");
+        url.query_pairs_mut().append_pair("q",&public_query).append_pair("per_page","20").append_pair("page",&page.to_string());
+        let result=fetch_page(&cache,&token_state,vec![url.to_string()],Mode::Search{allow_anonymous:permission},None).await?;
+        if stored_search_permission(directory,allow_anonymous).await?!=permission{return Err("Repository search preference changed.".into());}
+        Ok(result)
+    },registration).await.unwrap_or_else(|_|Err("Repository search cancelled.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_registry_bounds_cancellation_and_early_cancel(){
+        let requests=SearchRequests::default();
+        requests.cancel("early".into()).unwrap();
+        assert!(requests.start("early".into()).is_err());
+        let (lease,registration)=requests.start("active".into()).unwrap();
+        assert!(requests.start("active".into()).is_err());
+        requests.cancel("active".into()).unwrap();
+        assert!(tauri::async_runtime::block_on(Abortable::new(async{42},registration)).is_err());
+        drop(lease);
+        assert!(requests.0.lock().unwrap().active.is_empty());
+        assert!(requests.start("active".into()).is_err());
+        let leases:Vec<_>=(0..4).map(|i|requests.start(format!("request-{i}")).unwrap()).collect();
+        assert!(requests.start("overflow".into()).is_err());
+        drop(leases);
+        assert!(requests.start("new".into()).is_ok());
+    }
+    #[test]
+    fn search_projection_never_exports_private_or_unconfirmed_rows(){
+        let payload=serde_json::json!({"total_count":9,"items":[
+            {"private":false,"visibility":"public","full_name":"a/b","html_url":"https://github.com/a/b","description":"visible","owner":{"email":"not-exported"}},
+            {"private":true,"full_name":"secret/private","html_url":"https://github.com/secret/private"},
+            {"full_name":"secret/unknown","html_url":"https://github.com/secret/unknown"},
+            {"private":false,"visibility":"internal","full_name":"secret/internal","html_url":"https://github.com/secret/internal"},
+            {"private":false,"full_name":"a/b","html_url":"https://github.com/other/b"}
+        ]});
+        let projected=public_search_payload(payload).ok().unwrap();
+        assert_eq!(projected["items"].as_array().unwrap().len(),1);
+        assert_eq!(projected["incomplete_results"],true);
+        let text=projected.to_string();assert!(!text.contains("secret")&&!text.contains("not-exported")&&!text.contains("total_count"));
+        assert!(public_search_payload(serde_json::json!({})).is_err());
+    }
+    #[test]
+    fn search_requires_the_persisted_device_preference() {
+        let settings=|mode:Option<&str>| serde_json::json!({"version":1,"sources":[],"plugins":{"repositorySearch":{"mode":mode}}});
+        assert_eq!(search_permission(&settings(None),false),Ok(false));
+        assert!(search_permission(&settings(None),true).is_err());
+        assert!(search_permission(&settings(Some("auto")),true).is_err());
+        assert!(search_permission(&settings(Some("disabled")),false).is_err());
+        assert!(search_permission(&settings(Some("disabled")),true).is_err());
+        assert_eq!(search_permission(&settings(Some("anonymous")),true),Ok(true));
+        assert_eq!(search_permission(&settings(Some("anonymous")),false),Ok(false));
+        assert!(search_permission(&serde_json::json!({}),false).is_err());
+    }
+    #[test]
+    fn credentials_and_non_https_urls_are_rejected() {
+        for value in ["http://api.github.com/repositories","https://user:pass@api.github.com/a",
+            "https://api.github.com/a?access_token=secret","https://api.github.com/a#secret"] {
+            assert!(validated_url(value).is_err());
+        }
+        assert!(github_url(&validated_url("https://api.github.com/repos/a/b/releases").unwrap()));
+        assert!(!github_url(&validated_url("https://api.github.com.example.org/a").unwrap()));
+        assert!(!github_url(&validated_url("https://api.github.com:8443/a").unwrap()));
+        assert!(github_credential_endpoint(&validated_url("https://api.github.com/repos/a/b/releases").unwrap()));
+        assert!(!github_credential_endpoint(&validated_url("https://api.github.com/user/repos").unwrap()));
+        assert!(!github_credential_endpoint(&validated_url("https://api.github.com/repos/a/b/contents/private").unwrap()));
+    }
+    #[test]
+    fn shared_budget_preserves_active_limits_and_never_evicts_live_leases(){
+        let mut table=RateBudgets::default();let now=Instant::now();
+        let url=Url::parse("https://api.github.com/repos/a/b/releases").unwrap();
+        let key=rate_key(&url,Some("token"),false);
+        assert_eq!(key,github_core_budget("token"));
+        assert_eq!(rate_key(&url,None,false),github_core_budget(""));
+        assert_ne!(key,rate_key(&url,Some("token"),true));
+        let one=table.reserve(&key,now).unwrap();
+        let two=table.reserve(&key,now).unwrap();
+        assert!(Arc::ptr_eq(&one,&two));
+        table.block(&key,now,120).unwrap();
+        table.block(&key,now+Duration::from_secs(10),5).unwrap();
+        assert!(table.reserve(&key,now+Duration::from_secs(119)).is_err());
+        assert!(table.reserve(&github_core_budget("other"),now).is_ok());
+        drop(one);drop(two);
+        assert!(table.reserve(&key,now+Duration::from_secs(119)).is_err());
+        assert!(table.reserve(&key,now+Duration::from_secs(120)).is_ok());
+        let leases=(0..MAX_BUDGETS).map(|i|table.reserve(&format!("scope-{i}"),now+Duration::from_secs(120)).unwrap()).collect::<Vec<_>>();
+        assert!(table.reserve("extra",now+Duration::from_secs(120)).is_err());
+        drop(leases);assert!(table.reserve("extra",now+Duration::from_secs(120)).is_ok());
+    }
+    #[tokio::test]
+    async fn waiting_request_rechecks_a_limit_recorded_by_the_other_api(){
+        let key=github_core_budget("shared-budget-test");
+        let guard=acquire_rate_budget(&key).await.unwrap();
+        let waiting=acquire_rate_budget(&key);
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(1),&mut waiting).await.is_err());
+        mark_blocked(&key,60).unwrap();
+        drop(guard);
+        assert!(waiting.await.is_err());
+    }
+    #[test]
+    fn rate_limits_and_page_headers_are_interpreted() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after","15".parse().unwrap());
+        headers.insert("x-ratelimit-remaining","0".parse().unwrap());
+        headers.insert("x-ratelimit-reset","1030".parse().unwrap());
+        assert_eq!(retry_seconds(&headers,1000),Some(30));
+        headers.insert("retry-after",httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_secs(1060)).parse().unwrap());
+        assert_eq!(retry_seconds(&headers,1000),Some(60));
+        let url = Url::parse("https://api.github.com/search/repositories").unwrap();
+        assert_eq!(has_next(&headers,&url),Some(false));
+        headers.insert(LINK,"<https://api.github.com/x?page=2>; rel=\"next\"".parse().unwrap());
+        assert_eq!(has_next(&headers,&url),Some(true));
+        headers.insert("x-next-page","".parse().unwrap());
+        assert_eq!(has_next(&headers,&url),Some(false));
+        assert_ne!(rate_key(&url,Some("secret"),true),rate_key(&url,Some("secret"),false));
+        assert!(!rate_key(&url,Some("secret"),true).contains("secret"));
+    }
+}

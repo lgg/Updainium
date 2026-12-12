@@ -1,3 +1,6 @@
+import { numericCore, compareNumericCore, compareDecimal } from "./numericVersion.ts";
+import { comparableVersion, normalizedReleaseVersion, releaseMatchesPreferences, type ReleasePreferences } from "./releasePolicy.ts";
+
 export type InstalledVersionSource = "detected" | "manual";
 
 export type ReleaseChannel = "stable" | "pre-release" | "canary";
@@ -20,12 +23,6 @@ function normalizeChannel(value: unknown): ReleaseChannel {
   if (normalized === "canary") return "canary";
   if (normalized === "pre-release" || normalized === "beta") return "pre-release";
   return "stable";
-}
-
-function channelRank(channel: ReleaseChannel): number {
-  if (channel === "canary") return 0;
-  if (channel === "pre-release") return 1;
-  return 2;
 }
 
 function versionChannel(value: string | null | undefined): ReleaseChannel {
@@ -51,21 +48,13 @@ export function isStableReleaseVersion(value: string | null | undefined): boolea
   return versionChannel(value) === "stable";
 }
 
-function parseCore(value: string | null | undefined): number[] {
-  const match = String(value ?? "").trim().match(/^v?(\d+(?:\.\d+)*)/i);
-  if (!match) return extractVersionNumbers(value) ?? [];
-  return match[1].split(".").map((part) => Number(part));
-}
-
-function splitPrerelease(value: string | null | undefined): { core: number[]; prerelease: string } {
-  const text = String(value ?? "").trim().split("+", 1)[0];
-  const match = text.match(/^v?(\d+(?:\.\d+)*)(.*)$/i);
-  if (!match) {
-    return { core: extractVersionNumbers(text) ?? [], prerelease: "" };
-  }
-  let prerelease = match[2].trim();
-  if (prerelease.startsWith("-")) prerelease = prerelease.slice(1);
-  return { core: match[1].split(".").map((part) => Number(part)), prerelease };
+function splitPrerelease(value: string | null | undefined): { core: string[]; prerelease: string } | null {
+  if(!comparableVersion(value))return null;
+  const text = value!.trim().split("+", 1)[0];
+  const match = text.match(/^([vV]?\d+(?:\.\d+)*)(?:-(.+))?$/);
+  if(!match)return null;
+  const core=numericCore(match[1]);
+  return core?{core,prerelease:match[2]??""}:null;
 }
 
 function comparePrereleaseIdentifiers(left: string, right: string): number {
@@ -80,16 +69,17 @@ function comparePrereleaseIdentifiers(left: string, right: string): number {
     const leftNumeric = /^\d+$/.test(leftPart);
     const rightNumeric = /^\d+$/.test(rightPart);
     if (leftNumeric && rightNumeric) {
-      const difference = Number(leftPart) - Number(rightPart);
-      if (difference !== 0) return difference < 0 ? -1 : 1;
+      const leftNumber = leftPart.replace(/^0+(?=\d)/, "");
+      const rightNumber = rightPart.replace(/^0+(?=\d)/, "");
+      if (leftNumber.length !== rightNumber.length) return leftNumber.length < rightNumber.length ? -1 : 1;
+      if (leftNumber !== rightNumber) return leftNumber < rightNumber ? -1 : 1;
       continue;
     }
     if (leftNumeric !== rightNumeric) {
       return leftNumeric ? -1 : 1;
     }
-    const leftRank = channelRank(normalizeChannel(leftPart));
-    const rightRank = channelRank(normalizeChannel(rightPart));
-    if (leftRank !== rightRank) return leftRank < rightRank ? -1 : 1;
+    // SemVer compares non-numeric identifiers lexically. Applying the release
+    // eligibility policy to identifier fragments would incorrectly rank alpha above beta.
     if (leftPart !== rightPart) return leftPart < rightPart ? -1 : 1;
   }
   if (leftParts.length !== rightParts.length) {
@@ -104,22 +94,16 @@ export function compareVersions(
 ): number {
   const leftParsed = splitPrerelease(left);
   const rightParsed = splitPrerelease(right);
-  const length = Math.max(leftParsed.core.length, rightParsed.core.length);
-  for (let index = 0; index < length; index += 1) {
-    const leftPart = leftParsed.core[index] ?? 0;
-    const rightPart = rightParsed.core[index] ?? 0;
-    if (leftPart !== rightPart) return leftPart < rightPart ? -1 : 1;
-  }
+  if(!leftParsed||!rightParsed)return Number.NaN;
+  const coreOrder=compareNumericCore(leftParsed.core,rightParsed.core);
+  if(coreOrder)return coreOrder;
   const leftHasPrerelease = Boolean(leftParsed.prerelease);
   const rightHasPrerelease = Boolean(rightParsed.prerelease);
   if (!leftHasPrerelease && !rightHasPrerelease) return 0;
   if (!leftHasPrerelease) return 1;
   if (!rightHasPrerelease) return -1;
-  const leftChannel = versionChannel(left);
-  const rightChannel = versionChannel(right);
-  if (channelRank(leftChannel) !== channelRank(rightChannel)) {
-    return channelRank(leftChannel) < channelRank(rightChannel) ? -1 : 1;
-  }
+  // Channel eligibility is a separate policy (hasUpdate/releaseMatchesPreferences).
+  // Semantic version precedence must compare prerelease identifiers themselves.
   return comparePrereleaseIdentifiers(leftParsed.prerelease, rightParsed.prerelease);
 }
 
@@ -147,8 +131,8 @@ export function resolveInstalledVersion(
 }
 
 export function versionsEqual(left: string | null | undefined, right: string | null | undefined): boolean {
-  if (!left?.trim() || !right?.trim()) return false;
-  if (!extractVersionNumbers(left) || !extractVersionNumbers(right)) return left.trim() === right.trim();
+  if (!validVersionIdentity(left)||!validVersionIdentity(right)) return false;
+  if (!comparableVersion(left) || !comparableVersion(right)) return left.trim() === right.trim();
   return compareVersions(left, right) === 0;
 }
 
@@ -158,7 +142,7 @@ export function hasUpdate(
   installedChannel?: ReleaseChannel | string | null,
   latestChannel?: ReleaseChannel | string | null,
 ): boolean {
-  if (!extractVersionNumbers(installedVersion) || !extractVersionNumbers(latestVersion)) return false;
+  if (!comparableVersion(installedVersion) || !comparableVersion(latestVersion)) return false;
   const installedCh = normalizeChannel(installedChannel ?? versionChannel(installedVersion));
   const latestCh = normalizeChannel(latestChannel ?? versionChannel(latestVersion));
   if (installedCh === "stable" && latestCh !== "stable") return false;
@@ -177,21 +161,76 @@ export function isMajorVersionChange(
   installedVersion: string | null | undefined,
   latestVersion: string | null | undefined,
 ): boolean {
-  const installedParts = extractVersionNumbers(installedVersion ?? "");
-  const latestParts = extractVersionNumbers(latestVersion ?? "");
+  const installedParts = splitPrerelease(installedVersion);
+  const latestParts = splitPrerelease(latestVersion);
   if (!installedParts || !latestParts) return false;
-  return (latestParts[0] ?? 0) > (installedParts[0] ?? 0);
+  return compareDecimal(latestParts.core[0],installedParts.core[0])>0;
 }
 
 export const isMajorUpdate = isMajorVersionChange;
 export const hasMajorVersionChange = isMajorVersionChange;
 
-/** A tracked source's explicit channel selection governs update eligibility. */
+export type VersionPolicy = {
+  version: string;
+  releaseTag?: string;
+  pinnedVersion?: string;
+  skippedVersion?: string;
+  skippedVersions?: string[];
+};
+
+import {validVersionIdentity,validSkippedVersions,validExactVersionPolicy} from "./versionIdentity.ts";
+export {validVersionIdentity,validSkippedVersions,maxSkippedVersions} from "./versionIdentity.ts";
+
+export function releaseIdentity(source: Pick<VersionPolicy, "version" | "releaseTag">): string {
+  return source.releaseTag===undefined?source.version:validVersionIdentity(source.releaseTag)?source.releaseTag:"";
+}
+
+export function skippedReleaseIdentities(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">): string[] {
+  const exact=validSkippedVersions(source.skippedVersions)?source.skippedVersions:[];
+  return [...new Set([...exact,...(validVersionIdentity(source.skippedVersion)?[source.skippedVersion]:[])])];
+}
+
+export function isVersionSkipped(source: Pick<VersionPolicy, "skippedVersions" | "skippedVersion">, identity: string): boolean {
+  if (!identity) return false;
+  if(source.skippedVersions!==undefined&&!validSkippedVersions(source.skippedVersions))return true;
+  if(source.skippedVersion!==undefined&&source.skippedVersion!==""&&!validVersionIdentity(source.skippedVersion))return true;
+  if (source.skippedVersions?.includes(identity)) return true;
+  // Old catalogs stored a single display version rather than an exact provider tag.
+  return Boolean(source.skippedVersion && versionsEqual(source.skippedVersion, identity));
+}
+
+export function isReleaseBlocked(source: VersionPolicy): boolean {
+  const identity = releaseIdentity(source);
+  return !validVersionIdentity(identity)||!validExactVersionPolicy(source)||
+    (source.pinnedVersion!==undefined&&source.pinnedVersion!==identity)||
+    isVersionSkipped(source, identity);
+}
+
+export type InstalledNormalization = { tag: string; version: string; pattern: string; source: "tag" | "asset" };
+export function comparableInstalledVersion(source: VersionPolicy & ReleasePreferences & {normalizedVersion?:string; installedNormalization?:InstalledNormalization}, installed:string|null|undefined): string | null {
+  if (!installed?.trim()) return null;
+  if (comparableVersion(installed)) return installed;
+  if (!source.versionExtractionPattern) return null;
+  if (installed === releaseIdentity(source) && comparableVersion(source.normalizedVersion)) return source.normalizedVersion!;
+  const known=source.installedNormalization;
+  if (known && known.tag === installed && known.pattern === source.versionExtractionPattern && known.source === (source.versionExtractionSource ?? "tag") && comparableVersion(known.version)) return known.version;
+  if (source.versionExtractionSource !== "asset") {
+    try { return normalizedReleaseVersion(source,installed,"") ?? null; } catch { return null; }
+  }
+  return null;
+}
+
+/** A tracked source's channel and version policy govern update eligibility. */
 export function hasTrackedVersionUpdate(
-  source: { version: string; updateChannel?: string; releaseCheckSucceeded?: boolean },
+  source: VersionPolicy & ReleasePreferences & { normalizedVersion?: string; installedNormalization?:InstalledNormalization; releasePrerelease?: boolean; releaseCheckSucceeded?: boolean },
   installed: string | null | undefined,
 ): boolean {
-  if (source.releaseCheckSucceeded === false || !extractVersionNumbers(installed) || !extractVersionNumbers(source.version)) return false;
-  if (source.updateChannel !== "pre-release" && versionChannel(source.version) !== "stable") return false;
-  return compareVersions(source.version, installed) > 0;
+  const version = source.normalizedVersion ?? source.version;
+  const current = comparableInstalledVersion(source,installed);
+  if (source.releaseCheckSucceeded === false || isReleaseBlocked(source) || !current || !comparableVersion(version)) return false;
+  if (source.versionExtractionPattern && !source.normalizedVersion) return false;
+  try {
+    if (!releaseMatchesPreferences(source,releaseIdentity(source),source.releasePrerelease)) return false;
+  } catch { return false; }
+  return compareVersions(version, current) > 0;
 }

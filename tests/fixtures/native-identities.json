@@ -1,0 +1,585 @@
+[
+  {
+    "identity": {
+      "manager": "winget",
+      "id": "Vendor.App",
+      "source": "winget",
+      "scope": "user"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "msstore",
+      "id": "9WZDNCRFJ3Q8",
+      "source": "msstore",
+      "scope": "user"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "scoop",
+      "id": "git",
+      "source": "main",
+      "scope": "user"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "chocolatey",
+      "id": "git",
+      "source": "local",
+      "scope": "prefix"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "homebrew",
+      "id": "homebrew/core/python@3.12",
+      "source": "formula",
+      "scope": "prefix"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "macports",
+      "id": "curl",
+      "source": "macports",
+      "scope": "prefix"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "flatpak",
+      "id": "org.example.App",
+      "source": "flathub",
+      "scope": "system",
+      "variant": "x86_64/stable"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "hello-world",
+      "source": "snap",
+      "scope": "system"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "apt",
+      "id": "curl:amd64",
+      "source": "apt",
+      "scope": "system"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "dnf",
+      "id": "curl.x86_64",
+      "source": "rpm",
+      "scope": "system"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "pacman",
+      "id": "curl",
+      "source": "pacman",
+      "scope": "system"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "example-git",
+      "source": "aur",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "winget",
+      "id": "--help",
+      "source": "winget",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "winget",
+      "id": "Vendor.App",
+      "source": "winget",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "winget",
+      "id": "Vendor.App",
+      "source": "https://bad",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "winget",
+      "id": "Vendor.App",
+      "source": "winget",
+      "scope": "user",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "msstore",
+      "id": "--help",
+      "source": "msstore",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "msstore",
+      "id": "9WZDNCRFJ3Q8",
+      "source": "msstore",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "msstore",
+      "id": "9WZDNCRFJ3Q8",
+      "source": "https://bad",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "msstore",
+      "id": "9WZDNCRFJ3Q8",
+      "source": "msstore",
+      "scope": "user",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "scoop",
+      "id": "--help",
+      "source": "main",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "scoop",
+      "id": "git",
+      "source": "main",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "scoop",
+      "id": "git",
+      "source": "https://bad",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "scoop",
+      "id": "git",
+      "source": "main",
+      "scope": "user",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "chocolatey",
+      "id": "--help",
+      "source": "local",
+      "scope": "prefix"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "chocolatey",
+      "id": "git",
+      "source": "local",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "chocolatey",
+      "id": "git",
+      "source": "https://bad",
+      "scope": "prefix"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "chocolatey",
+      "id": "git",
+      "source": "local",
+      "scope": "prefix",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "homebrew",
+      "id": "--help",
+      "source": "formula",
+      "scope": "prefix"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "homebrew",
+      "id": "homebrew/core/python@3.12",
+      "source": "formula",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "homebrew",
+      "id": "homebrew/core/python@3.12",
+      "source": "https://bad",
+      "scope": "prefix"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "homebrew",
+      "id": "homebrew/core/python@3.12",
+      "source": "formula",
+      "scope": "prefix",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "macports",
+      "id": "--help",
+      "source": "macports",
+      "scope": "prefix"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "macports",
+      "id": "curl",
+      "source": "macports",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "macports",
+      "id": "curl",
+      "source": "https://bad",
+      "scope": "prefix"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "macports",
+      "id": "curl",
+      "source": "macports",
+      "scope": "prefix",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "flatpak",
+      "id": "--help",
+      "source": "flathub",
+      "scope": "system",
+      "variant": "x86_64/stable"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "flatpak",
+      "id": "org.example.App",
+      "source": "flathub",
+      "scope": "invalid",
+      "variant": "x86_64/stable"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "flatpak",
+      "id": "org.example.App",
+      "source": "https://bad",
+      "scope": "system",
+      "variant": "x86_64/stable"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "flatpak",
+      "id": "org.example.App",
+      "source": "flathub",
+      "scope": "system",
+      "variant": "../stable"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "--help",
+      "source": "snap",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "hello-world",
+      "source": "snap",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "hello-world",
+      "source": "https://bad",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "hello-world",
+      "source": "snap",
+      "scope": "system",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "apt",
+      "id": "--help",
+      "source": "apt",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "apt",
+      "id": "curl:amd64",
+      "source": "apt",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "apt",
+      "id": "curl:amd64",
+      "source": "https://bad",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "apt",
+      "id": "curl:amd64",
+      "source": "apt",
+      "scope": "system",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "dnf",
+      "id": "--help",
+      "source": "rpm",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "dnf",
+      "id": "curl.x86_64",
+      "source": "rpm",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "dnf",
+      "id": "curl.x86_64",
+      "source": "https://bad",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "dnf",
+      "id": "curl.x86_64",
+      "source": "rpm",
+      "scope": "system",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "pacman",
+      "id": "--help",
+      "source": "pacman",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "pacman",
+      "id": "curl",
+      "source": "pacman",
+      "scope": "invalid"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "pacman",
+      "id": "curl",
+      "source": "https://bad",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "pacman",
+      "id": "curl",
+      "source": "pacman",
+      "scope": "system",
+      "variant": "unexpected"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "winget",
+      "id": "Vendor.App",
+      "source": "winget",
+      "scope": "user",
+      "token": "secret"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "123",
+      "source": "snap",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "snap",
+      "id": "foo--bar",
+      "source": "snap",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "apt",
+      "id": "curl",
+      "source": "apt",
+      "scope": "system"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "example-git",
+      "source": "foreign",
+      "scope": "system"
+    },
+    "valid": true
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "example-git",
+      "source": "foreign",
+      "scope": "user"
+    },
+    "valid": false
+  },
+  {
+    "identity": {
+      "manager": "aur",
+      "id": "--force",
+      "source": "foreign",
+      "scope": "system"
+    },
+    "valid": false
+  }
+]

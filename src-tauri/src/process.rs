@@ -190,15 +190,60 @@ pub async fn get_running_app_state(
                 is_self: true,
             });
         }
+        if let Some(id)=app_identifier.as_deref(){
+            if crate::get_installed_app_version_inner(id.to_owned(),None)?.is_none(){
+                return Ok(RunningAppState{running:false,launch_path:None,is_self:false});
+            }
+        }
         running_state(&name, app_identifier.as_deref())
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
+fn current_direct_source(app:&tauri::AppHandle,id:&str,name:&str,identifier:Option<&str>)->Result<serde_json::Value,String>{
+    use tauri::Manager;
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    let row=crate::tracked_authority::source(&config,id)?;
+    crate::tracked_authority::direct(&row)?;
+    let identifier=identifier.ok_or("An exact tracked native identifier is required.")?;
+    crate::validate_identifier(identifier)?;
+    if row["appIdentifier"].as_str()!=Some(identifier)||row["repo"].as_str().and_then(|v|v.rsplit('/').next())!=Some(name){
+        return Err("Tracked native application binding changed.".into());
+    }
+    let raw=crate::external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+    let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    crate::tracked_authority::direct_identifier(&root,identifier)?;
+    Ok(row)
+}
+#[cfg(any(windows,target_os="macos"))]
+fn exact_native_launch_path(identifier:&str)->Result<String,String>{
+    let (path,_)=crate::installed_inventory::exact_signature_target(identifier)?;
+    path.to_str().map(str::to_owned).ok_or("Native launch path is not valid Unicode.".into())
+}
+#[cfg(target_os="linux")]
+fn exact_linux_launch_path(name:&str,identifier:&str,hint:Option<&str>)->Result<String,String>{
+    use std::{fs,path::PathBuf};
+    let path=if let Some(hint)=hint{PathBuf::from(hint)}else{
+        let output=crate::package_managers::query::run(Path::new("/usr/bin/which"),&[name.to_owned()],Instant::now()+Duration::from_secs(5),false,None)?;
+        let mut lines=output.lines().filter(|v|!v.trim().is_empty());
+        let path=PathBuf::from(lines.next().ok_or("Native executable unavailable.")?.trim());
+        if lines.next().is_some(){return Err("Native launch path is ambiguous.".into());}
+        path
+    };
+    if !path.is_absolute(){return Err("Native executable must have an absolute path.".into());}
+    let path=fs::canonicalize(path).map_err(|_|"Native executable unavailable.")?;
+    crate::check_regular_file(&path)?;
+    let raw=path.to_str().ok_or("Invalid native executable path.")?.to_owned();
+    let deadline=Instant::now()+Duration::from_secs(30);
+    let canonical=crate::direct_linux::canonical_installed_id(identifier,deadline)?;
+    if crate::direct_linux::identify_path_until(&path,deadline)?!=canonical{return Err("Native executable ownership does not match the tracked identifier.".into());}
+    Ok(raw)
+}
 #[tauri::command]
 pub async fn quit_running_app(
     app: tauri::AppHandle,
+    source_id:String,
     app_name: String,
     app_identifier: Option<String>,
 ) -> Result<bool, String> {
@@ -217,6 +262,7 @@ pub async fn quit_running_app(
         ) {
             return Err("Updainium will not quit itself; close it manually instead.".into());
         }
+        let _row=current_direct_source(&app,&source_id,&name,app_identifier.as_deref())?;
         quit_app(&name, app_identifier.as_deref())
     })
     .await
@@ -226,6 +272,7 @@ pub async fn quit_running_app(
 #[tauri::command]
 pub async fn open_installed_app(
     app: tauri::AppHandle,
+    source_id:String,
     app_name: String,
     app_identifier: Option<String>,
     launch_path: Option<String>,
@@ -260,6 +307,13 @@ pub async fn open_installed_app(
         ) {
             return Err("Updainium is already running, so it will not relaunch itself.".into());
         }
+        let row=current_direct_source(&app,&source_id,&name,app_identifier.as_deref())?;
+        if row["launchArguments"].as_str()!=launch_arguments.as_deref()||row["launchEnvironment"].as_str()!=launch_environment.as_deref(){return Err("Saved launch options changed.".into());}
+        let identifier=app_identifier.as_deref().ok_or("Native identity unavailable.")?;
+        #[cfg(any(windows,target_os="macos"))]
+        let launch_path=Some(exact_native_launch_path(identifier)?);
+        #[cfg(target_os="linux")]
+        let launch_path=Some(exact_linux_launch_path(&name,identifier,launch_path.as_deref())?);
         let state = running_state(&name, app_identifier.as_deref())?;
         if state.running {
             return Ok(false);
@@ -276,35 +330,35 @@ pub async fn open_installed_app(
     .map_err(|error| error.to_string())?
 }
 
-fn running_state(app_name: &str, #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app_identifier: Option<&str>) -> Result<RunningAppState, String> {
+fn running_state(app_name: &str, app_identifier: Option<&str>) -> Result<RunningAppState, String> {
     #[cfg(target_os = "macos")]
     {
         return running_macos(app_name, app_identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return running_windows(app_name);
+        return running_windows(app_name,app_identifier);
     }
     #[cfg(target_os = "linux")]
     {
-        return running_linux(app_name);
+        return running_linux(app_name,app_identifier);
     }
     #[allow(unreachable_code)]
     Err("App state detection is not supported on this operating system.".into())
 }
 
-fn quit_app(app_name: &str, #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app_identifier: Option<&str>) -> Result<bool, String> {
+fn quit_app(#[cfg_attr(windows,allow(unused_variables))] app_name: &str, app_identifier: Option<&str>) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         return quit_macos(app_name, app_identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return quit_windows(app_name);
+        return quit_windows(app_identifier.ok_or("Native identifier unavailable.")?);
     }
     #[cfg(target_os = "linux")]
     {
-        return quit_linux(app_name);
+        return quit_linux(app_name,app_identifier.ok_or("Native identifier unavailable.")?);
     }
     #[allow(unreachable_code)]
     Err("Graceful app closing is not supported on this operating system.".into())
@@ -351,16 +405,17 @@ fn parse_ps_rows(output: &str) -> Vec<PsProcess> {
 #[cfg(any(target_os = "macos", test))]
 fn bundle_matches_command(command: &str, bundle_path: &str) -> bool {
     command
-        .to_lowercase()
-        .contains(&format!("{}/Contents/", bundle_path.trim_end_matches('/')).to_lowercase())
+        .to_ascii_lowercase()
+        .starts_with(&format!("{}/Contents/", bundle_path.trim_end_matches('/')).to_ascii_lowercase())
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn bundle_from_command(command: &str) -> Option<String> {
-    let haystack = command.to_lowercase();
-    let index = haystack.find(".app/contents")? + ".app".len();
-    let start = haystack[..index].find('/')?;
-    Some(command[start..index].to_owned())
+    if !command.starts_with('/') {return None;}
+    // ASCII folding preserves UTF-8 byte offsets when extracting the bundle.
+    let haystack = command.to_ascii_lowercase();
+    let index = haystack.find(".app/contents/")? + ".app".len();
+    Some(command[..index].to_owned())
 }
 
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -523,6 +578,8 @@ mod tests {
             Some("/Applications/Foo.app".to_owned())
         );
         assert_eq!(bundle_from_command("/usr/bin/plain"), None);
+        assert_eq!(bundle_from_command("/Applications/İ.app/Contents/MacOS/İ"),Some("/Applications/İ.app".into()));
+        assert!(!bundle_matches_command("/usr/bin/cat /Applications/Foo.app/Contents/MacOS/Foo","/Applications/Foo.app"));
     }
 
     #[test]
@@ -576,7 +633,7 @@ mod platform {
         pids: Vec<u32>,
     }
 
-    fn bundle_candidates(app_name: &str, app_identifier: Option<&str>) -> Vec<String> {
+    fn bundle_candidates(app_name: &str) -> Vec<String> {
         let mut bundles = Vec::new();
         let mut roots = vec![PathBuf::from("/Applications")];
         if let Some(home) = std::env::var_os("HOME") {
@@ -601,44 +658,29 @@ mod platform {
                 }
             }
         }
-        if let Some(identifier) = app_identifier {
-            bundles.extend(bundle_candidates_from_identifier(identifier));
-        }
         bundles
     }
 
-    fn bundle_candidates_from_identifier(identifier: &str) -> Vec<String> {
-        let Ok(output) = Command::new("mdfind")
-            .arg(format!("kMDItemCFBundleIdentifier == '{identifier}'"))
-            .output()
-        else {
-            return Vec::new();
+    fn detect(app_name: &str, app_identifier: Option<&str>) -> Result<MacosState, String> {
+        let bundles = match app_identifier {
+            Some(id) => vec![exact_native_launch_path(id)?],
+            None => bundle_candidates(app_name),
         };
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|path| path.ends_with(".app") && Path::new(path).is_dir())
-            .map(str::to_owned)
-            .collect()
+        detect_bundles(app_name, &bundles, app_identifier.is_none())
     }
 
-    fn detect(app_name: &str, app_identifier: Option<&str>) -> Result<MacosState, String> {
-        let bundles = bundle_candidates(app_name, app_identifier);
+    fn detect_bundles(app_name:&str,bundles:&[String],allow_name_fallback:bool)->Result<MacosState,String>{
         let mut running = false;
         let mut launch_path = None;
         let mut pids = Vec::new();
-        let Ok(rows) = Command::new("ps")
-            .args(["axww", "-o", "pid=,command="])
-            .output()
-            .map(|output| parse_ps_rows(&String::from_utf8_lossy(&output.stdout)))
-        else {
-            return Err("Could not list running processes with ps.".into());
-        };
+        let raw=crate::package_managers::query::run(Path::new("/bin/ps"),&["axww".into(),"-o".into(),"pid=,command=".into()],Instant::now()+Duration::from_secs(10),false,None)?;
+        let rows=parse_ps_rows(&raw);
         for (pid, command) in rows {
             let mut matched = bundles
                 .iter()
-                .find(|bundle| bundle_matches_command(&command, bundle))
+                .find(|bundle| if allow_name_fallback{bundle_matches_command(&command,bundle)}else{command.starts_with(&format!("{}/Contents/",bundle.trim_end_matches('/')))})
                 .cloned();
-            if matched.is_none() {
+            if matched.is_none() && allow_name_fallback {
                 matched = bundle_from_command(&command).filter(|bundle| {
                     bundle
                         .rsplit('/')
@@ -662,50 +704,6 @@ mod platform {
         })
     }
 
-    fn plist_value(plist: &str, key: &str) -> Option<String> {
-        let output = Command::new("defaults")
-            .args(["read", plist, key])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (!value.is_empty()).then_some(value)
-    }
-
-    fn request_quit(app_identifier: Option<&str>, state: &MacosState) {
-        let mut bundle_identifier = state
-            .launch_path
-            .as_deref()
-            .and_then(|bundle| {
-                plist_value(
-                    &format!("{bundle}/Contents/Info.plist"),
-                    "CFBundleIdentifier",
-                )
-            })
-            .or_else(|| app_identifier.map(str::to_owned));
-        if let Some(identifier) = bundle_identifier.take() {
-            if identifier.chars().all(|character| {
-                character.is_ascii_alphanumeric() || " .-_{}+~:@".contains(character)
-            }) {
-                let quit = Command::new("osascript")
-                    .arg("-e")
-                    .arg(format!("tell application id \"{identifier}\" to quit"))
-                    .output();
-                if matches!(quit, Ok(output) if output.status.success()) {
-                    return;
-                }
-            }
-        }
-        for pid in &state.pids {
-            let _ = Command::new("kill")
-                .arg("-TERM")
-                .arg(pid.to_string())
-                .status();
-        }
-    }
-
     pub(super) fn running(
         app_name: &str,
         app_identifier: Option<&str>,
@@ -719,14 +717,17 @@ mod platform {
     }
 
     pub(super) fn quit(app_name: &str, app_identifier: Option<&str>) -> Result<bool, String> {
-        let state = detect(app_name, app_identifier)?;
+        let identifier=app_identifier.ok_or("Native identifier unavailable.")?;
+        let paths=vec![exact_native_launch_path(identifier)?];
+        let state = detect_bundles(app_name,&paths,false)?;
         if !state.running {
             return Ok(true);
         }
-        request_quit(app_identifier, &state);
+        let script=format!("tell application id \"{identifier}\" to quit");
+        crate::package_managers::query::run(Path::new("/usr/bin/osascript"),&["-e".into(),script],Instant::now()+QUIT_TIMEOUT,false,None)?;
         let budget = TimeBudget::start();
         loop {
-            if !detect(app_name, app_identifier)?.running {
+            if !detect_bundles(app_name,&paths,false)?.running {
                 return Ok(true);
             }
             if budget.expired() {
@@ -737,7 +738,7 @@ mod platform {
     }
 
     pub(super) fn open(
-        app_identifier: Option<&str>,
+        _app_identifier: Option<&str>,
         launch_path: Option<&str>,
         arguments: &[String],
         environment: &[(String, String)],
@@ -745,17 +746,11 @@ mod platform {
         let bundle = launch_path
             .filter(|path| Path::new(path).join("Contents").is_dir())
             .map(str::to_owned)
-            .or_else(|| {
-                app_identifier.and_then(|identifier| {
-                    bundle_candidates_from_identifier(identifier)
-                        .into_iter()
-                        .next()
-                })
-            })
+
             .ok_or_else(|| {
                 "The app bundle could not be found, so it could not be opened.".to_owned()
             })?;
-        let mut command = Command::new("open");
+        let mut command = Command::new("/usr/bin/open");
         command.arg(&bundle);
         if !arguments.is_empty() {
             command.arg("--args").args(arguments);
@@ -783,17 +778,7 @@ use platform::{open as open_macos, quit as quit_macos, running as running_macos}
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
-    use std::io::Write;
-    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-
-    const REGISTRY_UNINSTALL_ROOTS: [&str; 3] = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn process_names(app_name: &str) -> Vec<String> {
         let mut names = vec![app_name.to_owned()];
@@ -809,34 +794,10 @@ mod platform {
     }
 
     fn run_powershell(script: &str) -> Result<String, String> {
-        let mut child = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        {
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| "PowerShell stdin is unavailable.".to_owned())?;
-            stdin
-                .write_all(script.as_bytes())
-                .map_err(|error| error.to_string())?;
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "PowerShell exited with status {}; {}",
-                output.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        let system=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).ok_or("Windows directory unavailable.")?;
+        let exe=system.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let script=format!("[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);{script}");
+        crate::package_managers::query::run(&exe,&["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-Command".into(),script],Instant::now()+Duration::from_secs(10),false,None)
     }
 
     fn running_rows(process_name: &str) -> Result<Vec<PsProcess>, String> {
@@ -857,28 +818,21 @@ mod platform {
         run_powershell(&script).map(|stdout| windows_rows_from_output(&stdout))
     }
 
-    fn close_request(process_name: &str) -> Result<(), String> {
-        let names = process_names(process_name)
-            .into_iter()
-            .map(|name| powershell_single_quoted(&name))
-            .collect::<Vec<_>>()
-            .join(",");
-        let script = format!(
-            concat!(
-                "$ErrorActionPreference = 'SilentlyContinue'\n",
-                "$procs = Get-Process -Name @({NAMES})\n",
-                "if ($procs) {{\n",
-                "  [void]($procs | ForEach-Object {{ $_.CloseMainWindow(); }})\n",
-                "}}\n",
-                "exit 0\n",
-            ),
-            NAMES = names
-        );
-        run_powershell(&script).map(|_| ())
+    fn exact_processes(path:&str,close:bool)->Result<Vec<PsProcess>,String>{
+        let path=powershell_single_quoted(path);
+        let action=if close{"[void]$p.CloseMainWindow();"}else{""};
+        let script=format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);$expected={path}; Get-Process | ForEach-Object {{ $p=$_; try {{ if($p.Path -and [string]::Equals($p.Path,$expected,[StringComparison]::OrdinalIgnoreCase)){{ {action} \"$($p.Id)|$($p.Path)\" }} }} catch {{}} }}");
+        let system=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).ok_or("Windows directory unavailable.")?;
+        let exe=system.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let output=crate::package_managers::query::run(&exe,&["-NoLogo".into(),"-NoProfile".into(),"-NonInteractive".into(),"-Command".into(),script],Instant::now()+Duration::from_secs(10),false,None)?;
+        Ok(windows_rows_from_output(&output))
     }
 
-    pub(super) fn running(process_name: &str) -> Result<RunningAppState, String> {
-        let rows = running_rows(process_name)?;
+    pub(super) fn running(process_name: &str,identifier:Option<&str>) -> Result<RunningAppState, String> {
+        let rows = match identifier{
+            Some(id)=>exact_processes(&exact_native_launch_path(id)?,false)?,
+            None=>running_rows(process_name)?,
+        };
         let launch_path = rows
             .iter()
             .find_map(|(_, path)| (!path.is_empty()).then(|| path.clone()));
@@ -889,14 +843,13 @@ mod platform {
         })
     }
 
-    pub(super) fn quit(process_name: &str) -> Result<bool, String> {
-        if running_rows(process_name)?.is_empty() {
-            return Ok(true);
-        }
-        close_request(process_name)?;
+    pub(super) fn quit(identifier: &str) -> Result<bool, String> {
+        let path=exact_native_launch_path(identifier)?;
+        if exact_processes(&path,false)?.is_empty(){return Ok(true);}
+        exact_processes(&path,true)?;
         let budget = TimeBudget::start();
         loop {
-            if running_rows(process_name)?.is_empty() {
+            if exact_processes(&path,false)?.is_empty() {
                 return Ok(true);
             }
             if budget.expired() {
@@ -906,43 +859,8 @@ mod platform {
         }
     }
 
-    fn registry_launch_path(app_identifier: Option<&str>) -> Option<String> {
-        let identifier = app_identifier?;
-        for root in REGISTRY_UNINSTALL_ROOTS {
-            let output = Command::new("reg")
-                .args([
-                    "query",
-                    &format!(r"{root}\{identifier}"),
-                    "/v",
-                    "DisplayIcon",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                continue;
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let Some(line) = stdout.lines().find(|line| line.contains("DisplayIcon")) else {
-                continue;
-            };
-            let Some(value) = line.splitn(2, "REG_SZ").nth(1) else {
-                continue;
-            };
-            let value = value.trim();
-            let candidate = match value.rsplit_once(',') {
-                Some((path, parameter)) if !parameter.trim().is_empty() => path,
-                _ => value,
-            };
-            if Path::new(candidate.trim()).is_file() {
-                return Some(candidate.trim().to_owned());
-            }
-        }
-        None
-    }
-
     pub(super) fn open(
-        app_identifier: Option<&str>,
+        _app_identifier: Option<&str>,
         launch_path: Option<&str>,
         arguments: &[String],
         environment: &[(String, String)],
@@ -950,28 +868,24 @@ mod platform {
         let executable = launch_path
             .filter(|path| Path::new(path).is_file())
             .map(str::to_owned)
-            .or_else(|| registry_launch_path(app_identifier))
+
             .ok_or_else(|| {
                 "The app executable could not be found, so it could not be opened.".to_owned()
             })?;
-        let mut command = Command::new("cmd");
-        command
-            .args(["/C", "start", "", &executable])
-            .args(arguments);
+        // Spawn the exact executable directly. Shell metacharacters in saved
+        // user arguments must remain arguments, not cmd.exe syntax.
+        let mut command = Command::new(&executable);
+        if let Some(parent)=Path::new(&executable).parent(){command.current_dir(parent);}
+        command.args(arguments);
         command.envs(
             environment
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         );
-        let status = command
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
-            Ok(true)
-        } else {
-            Err(format!("Opening the app failed with status {status}."))
-        }
+        let mut child=command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().map_err(|error|error.to_string())?;
+        std::thread::spawn(move||{let _=child.wait();});
+        Ok(true)
     }
 }
 
@@ -1005,7 +919,10 @@ mod platform {
         let mut pids = Vec::new();
         let entries = std::fs::read_dir("/proc")
             .map_err(|error| format!("Could not read /proc to find running apps: {error}"))?;
-        for entry in entries.flatten() {
+        let deadline=Instant::now()+Duration::from_secs(5);
+        for (index,entry) in entries.enumerate() {
+            if index>=65536||Instant::now()>=deadline{return Err("Process inventory exceeded its budget.".into());}
+            let entry=entry.map_err(|_|"Process inventory incomplete.")?;
             let file_name = entry.file_name();
             let Ok(pid) = file_name.to_string_lossy().parse::<u32>() else {
                 continue;
@@ -1013,9 +930,14 @@ mod platform {
             if pid == own_pid || pid <= 1 {
                 continue;
             }
-            let argv0 = std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
-                .ok()
-                .and_then(|cmdline| cmdline.split('\0').next().map(|command| command.to_owned()));
+            let argv0 = (||{
+                use std::io::Read;
+                let file=std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+                let mut raw=Vec::new();
+                file.take(4097).read_to_end(&mut raw).ok()?;
+                let end=raw.iter().position(|v|*v==0)?;
+                String::from_utf8(raw[..end].to_vec()).ok()
+            })();
             let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
             let mut candidates: Vec<String> = argv0
                 .as_deref()
@@ -1051,20 +973,47 @@ mod platform {
         })
     }
 
-    fn terminate(state: &LinuxState) {
-        let pids = state
-            .pids
-            .iter()
-            .map(|pid| pid.to_string())
-            .collect::<Vec<_>>();
-        if pids.is_empty() {
-            return;
+    fn terminate(state: &LinuxState,identifier:&str)->Result<(),String>{
+        use std::{fs,os::{fd::{FromRawFd,AsRawFd,OwnedFd},unix::fs::MetadataExt}};
+        // Open pidfds before checking exact current executable ownership.
+        // No basename-only signals or PID-reuse races on supported kernels.
+        let mut handles=Vec::new();
+        let deadline=Instant::now()+QUIT_TIMEOUT;
+        let canonical=crate::direct_linux::canonical_installed_id(identifier,deadline)?;
+        if state.pids.len()>128{return Err("Too many matching processes; close the application manually.".into());}
+        for pid in &state.pids{
+            if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget; close the application manually.".into());}
+            let fd=unsafe{libc::syscall(libc::SYS_pidfd_open,*pid as libc::pid_t,0)};
+            if fd<0{return Err("Exact process signaling unavailable; close the application manually.".into());}
+            let fd=unsafe{OwnedFd::from_raw_fd(fd as i32)};
+            let root=format!("/proc/{pid}");
+            if fs::metadata(&root).map_err(|_|"Process changed.")?.uid()!=unsafe{libc::geteuid()}{return Err("Matching process belongs to another user.".into());}
+            let path=fs::read_link(format!("{root}/exe")).map_err(|_|"Process executable unavailable.")?;
+            if !path.is_absolute()||crate::direct_linux::identify_path_until(&path,deadline)?!=canonical{return Err("Matching process ownership is not exact; close the application manually.".into());}
+            handles.push(fd);
         }
-        let _ = Command::new("kill").arg("-TERM").args(pids).status();
+        if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget; close the application manually.".into());}
+        for fd in handles{
+            if unsafe{libc::syscall(libc::SYS_pidfd_send_signal,fd.as_raw_fd(),libc::SIGTERM,std::ptr::null::<libc::siginfo_t>(),0)}<0{return Err("Graceful signal request failed; review running state.".into());}
+        }
+        Ok(())
     }
 
-    pub(super) fn running(process_name: &str) -> Result<RunningAppState, String> {
+    pub(super) fn running(process_name: &str,identifier:Option<&str>) -> Result<RunningAppState, String> {
         let state = detect(process_name)?;
+        if let Some(id)=identifier.filter(|_|state.running){
+            use std::{fs,os::unix::fs::MetadataExt};
+            let deadline=Instant::now()+QUIT_TIMEOUT;
+            let canonical=crate::direct_linux::canonical_installed_id(id,deadline)?;
+            if state.pids.len()>128{return Err("Matching process inventory is ambiguous.".into());}
+            for pid in &state.pids{
+                if Instant::now()>=deadline{return Err("Process ownership review exceeded its budget.".into());}
+                let root=format!("/proc/{pid}");
+                if fs::metadata(&root).map_err(|_|"Process changed.")?.uid()!=unsafe{libc::geteuid()}{return Err("Matching process belongs to another user.".into());}
+                let path=fs::read_link(format!("{root}/exe")).map_err(|_|"Process executable unavailable.")?;
+                if crate::direct_linux::identify_path_until(&path,deadline)?!=canonical{return Err("Matching process does not belong to the tracked package.".into());}
+            }
+        }
         Ok(RunningAppState {
             running: state.running,
             launch_path: state.launch_path,
@@ -1072,12 +1021,12 @@ mod platform {
         })
     }
 
-    pub(super) fn quit(process_name: &str) -> Result<bool, String> {
+    pub(super) fn quit(process_name: &str,identifier:&str) -> Result<bool, String> {
         let state = detect(process_name)?;
         if !state.running {
             return Ok(true);
         }
-        terminate(&state);
+        terminate(&state,identifier)?;
         let budget = TimeBudget::start();
         loop {
             if !detect(process_name)?.running {
@@ -1088,15 +1037,6 @@ mod platform {
             }
             std::thread::sleep(next_poll_sleep(&budget));
         }
-    }
-
-    fn which_launch_path(process_name: &str) -> Option<String> {
-        let output = Command::new("which").arg(process_name).output().ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (!path.is_empty()).then_some(path)
     }
 
     fn spawn_detached(
@@ -1124,15 +1064,14 @@ mod platform {
     }
 
     pub(super) fn open(
-        process_name: &str,
+        _process_name: &str,
         launch_path: Option<&str>,
         arguments: &[String],
         environment: &[(String, String)],
     ) -> Result<bool, String> {
         let path = launch_path
-            .filter(|path| Path::new(path).exists())
+            .filter(|path| Path::new(path).is_file())
             .map(str::to_owned)
-            .or_else(|| which_launch_path(process_name))
             .ok_or_else(|| {
                 "The app executable could not be found, so it could not be opened. If this is an AppImage, make sure it is on PATH.".to_owned()
             })?;

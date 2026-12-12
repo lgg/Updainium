@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "maxRows": 4096,
+  "adapters": {
+    "xdg": {
+      "platform": "linux",
+      "toggle": true,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": "Updainium-",
+      "scopeTransitions": [
+        {
+          "kind": "application",
+          "trigger": "login",
+          "fromScope": "system",
+          "fromConfigured": "enabled",
+          "toScope": "user",
+          "toConfigured": "disabled"
+        },
+        {
+          "kind": "application",
+          "trigger": "login",
+          "fromScope": "user",
+          "fromConfigured": "disabled",
+          "toScope": "system",
+          "toConfigured": "enabled"
+        }
+      ]
+    },
+    "systemd-user": {
+      "platform": "linux",
+      "toggle": true,
+      "review": true,
+      "runtime": true,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "systemd-system": {
+      "platform": "linux",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "openrc": {
+      "platform": "linux",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "windows-startup-folder": {
+      "platform": "windows",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": "user/Updainium-",
+      "scopeTransitions": []
+    },
+    "windows-registry": {
+      "platform": "windows",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "windows-tasks": {
+      "platform": "windows",
+      "toggle": true,
+      "review": true,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "windows-services": {
+      "platform": "windows",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "macos-launchagents": {
+      "platform": "macos",
+      "toggle": true,
+      "review": true,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": "user/com.updainium.managed.",
+      "scopeTransitions": []
+    },
+    "macos-launchdaemons": {
+      "platform": "macos",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": false,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "windows-packaged-startup": {
+      "platform": "windows",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": true,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    },
+    "macos-background-items": {
+      "platform": "macos",
+      "toggle": false,
+      "review": false,
+      "runtime": false,
+      "diagnostic": true,
+      "associationPrefix": null,
+      "scopeTransitions": []
+    }
+  }
+}

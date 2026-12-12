@@ -1,7 +1,9 @@
+import { compileSafePattern, validSafePattern, boundedPatternText } from "./safePatterns.ts";
+
 export type Platform = { os: string; arch: string };
 export type Architecture = "auto" | "x86_64" | "aarch64" | "x86" | "arm";
 export type AssetPatternMode = "exact" | "regex";
-export type ReleaseAsset = { name: string; browser_download_url: string; sha256?: string | null };
+export type ReleaseAsset = { name: string; browser_download_url: string; sha256?: string | null; apiUrl?: string; integrityInvalid?: boolean };
 
 export const formats: Record<string, string[]> = {
   windows: [".msi", ".exe", ".zip"],
@@ -54,29 +56,22 @@ function architectureMatches(name: string, aliases: string[]): boolean {
   );
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function normalizeAssetPatternMode(input: unknown): AssetPatternMode {
   return input === "exact" ? "exact" : "regex";
 }
 
 export function isValidAssetPattern(pattern: string, mode: AssetPatternMode): boolean {
-  const value = pattern.trim();
-  if (!value || mode === "exact") return true;
-  try {
-    new RegExp(value, "i");
-    return true;
-  } catch {
-    return false;
-  }
+  if(!["exact","regex"].includes(mode)||!boundedPatternText(pattern,mode==="exact"?1024:256))return false;
+  return mode==="exact"||validSafePattern(pattern);
 }
 
-export function buildAssetPattern(pattern: string, mode: AssetPatternMode): RegExp | undefined {
+export function buildAssetPattern(pattern: string, mode: AssetPatternMode): { test(value: string): boolean } | undefined {
+  if (!isValidAssetPattern(pattern,mode)) throw new Error("Invalid or unsupported filename pattern.");
   const value = pattern.trim();
   if (!value) return undefined;
-  return mode === "exact" ? new RegExp(`^${escapeRegExp(value)}$`, "i") : new RegExp(value, "i");
+  if (mode === "exact") return {test: candidate => boundedPatternText(candidate,1024) && candidate.toLowerCase() === value.toLowerCase()};
+  const expression = compileSafePattern(value);
+  return {test: candidate => boundedPatternText(candidate,1024) && expression.test(candidate)};
 }
 
 export function assetMatchesPattern(
@@ -112,50 +107,39 @@ export function assetForPlatform(assets: ReleaseAsset[], platform: Platform): Re
   const extensions = formats[platform.os];
   if (!extensions) return undefined;
   const aliases = archAliases[platform.arch] ?? [platform.arch];
-  const foreignKeyword = wordBoundaryRegExp(
-    Object.entries(osKeywordSets)
-      .filter(([os]) => os !== platform.os)
-      .flatMap(([, fragments]) => fragments),
-  );
-
-  const extensionCandidates = assets.flatMap((asset) => {
+  const foreignKeyword = wordBoundaryRegExp([
+    ...Object.entries(osKeywordSets).filter(([os]) => os !== platform.os).flatMap(([, fragments]) => fragments),
+    "android", "ios", "freebsd", "openbsd", "netbsd",
+  ]);
+  const auxiliary = /(?:^|[^a-z0-9])(?:source|sources|src|debug|symbols|pdb|sdk|checksums?|sha(?:256|512)|signature|signatures|readme|license|changelog|notice)(?:$|[^a-z0-9])/i;
+  const candidates = assets.filter(({name}) => !foreignKeyword.test(name) && !auxiliary.test(name) &&
+    architectureMatches(name.toLowerCase(), aliases));
+  const specificity = (name: string) => mentions(name, aliases).length ? 0 : universalPattern.test(name) ? 1 : 2;
+  const extensionCandidates = candidates.flatMap(asset => {
     const name = asset.name.toLowerCase();
-    const extensionRank = extensions.findIndex((extension) => name.endsWith(extension));
-    if (extensionRank < 0 || foreignKeyword.test(name)) return [];
-    return architectureMatches(name, aliases)
-      ? [{ asset, extensionRank, specificity: mentions(name, allArchitectureAliases).length ? 0 : 1 }]
-      : [];
+    const extensionRank = extensions.findIndex(extension => name.endsWith(extension));
+    return extensionRank < 0 ? [] : [{asset, extensionRank, specificity: specificity(name)}];
   });
+  extensionCandidates.sort((left,right) => left.extensionRank-right.extensionRank || left.specificity-right.specificity);
   if (extensionCandidates.length) {
-    extensionCandidates.sort(
-      (left, right) =>
-        left.extensionRank - right.extensionRank || left.specificity - right.specificity,
-    );
-    return extensionCandidates[0].asset;
+    const [first, second] = extensionCandidates;
+    if (second && first.extensionRank === second.extensionRank && first.specificity === second.specificity) return undefined;
+    return first.asset;
   }
 
+  // This fallback is for binaries without an extension, not arbitrary archives,
+  // checksums, foreign installers, documents or other OS-labelled downloads.
+  const extensionless = candidates.filter(asset => !/\.[^./]+$/.test(asset.name));
   const platformKeyword = wordBoundaryRegExp(osKeywordSets[platform.os] ?? []);
-  const keywordCandidates = assets.flatMap((asset) => {
-    const name = asset.name.toLowerCase();
-    if (!platformKeyword.test(name) || foreignKeyword.test(name)) return [];
-    if (!architectureMatches(name, aliases)) return [];
-    return [{ asset, specificity: mentions(name, allArchitectureAliases).length ? 0 : 1 }];
-  });
+  const keywordCandidates = extensionless.filter(asset => platformKeyword.test(asset.name))
+    .map(asset => ({asset, specificity: specificity(asset.name.toLowerCase())}))
+    .sort((left,right) => left.specificity-right.specificity);
   if (keywordCandidates.length) {
-    keywordCandidates.sort((left, right) => left.specificity - right.specificity);
-    return keywordCandidates[0].asset;
+    const [first, second] = keywordCandidates;
+    return second && first.specificity === second.specificity ? undefined : first.asset;
   }
 
-  const loneAsset = assets.length === 1 ? assets[0] : undefined;
-  if (
-    loneAsset &&
-    !/\.[^./]+$/.test(loneAsset.name) &&
-    architectureMatches(loneAsset.name.toLowerCase(), aliases) &&
-    !foreignKeyword.test(loneAsset.name.toLowerCase())
-  ) {
-    return loneAsset;
-  }
-  return undefined;
+  return assets.length === 1 && extensionless.length === 1 ? extensionless[0] : undefined;
 }
 
 /**
@@ -168,6 +152,7 @@ export function assetForExtension(
   extension: string,
   architecture: Architecture,
   platform?: Platform | null,
+  requireUnique = false,
 ): ReleaseAsset | undefined {
   const normalizedExtension = extension.toLowerCase();
   const selectedArchitecture = architecture === "auto" ? platform?.arch : architecture;
@@ -184,6 +169,7 @@ export function assetForExtension(
     return [{ asset, specificity: matchesArchitecture ? 0 : universal ? 1 : 2 }];
   });
   candidates.sort((left, right) => left.specificity - right.specificity);
+  if (requireUnique && candidates.length > 1 && candidates[0].specificity === candidates[1].specificity) return undefined;
   return candidates[0]?.asset;
 }
 
@@ -198,9 +184,10 @@ export function assetForPattern(
   const expression = buildAssetPattern(pattern, mode);
   if (!expression) return undefined;
   const normalizedExtension = extension?.toLowerCase();
-  return assets.find((asset) => {
+  const matches = assets.filter((asset) => {
     const name = asset.name.toLowerCase();
     if (normalizedExtension && !name.endsWith(normalizedExtension)) return false;
     return expression.test(asset.name) && assetMatchesArchitecture(asset.name, architecture, platform);
   });
+  return matches.length === 1 ? matches[0] : undefined;
 }

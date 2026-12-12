@@ -1,23 +1,59 @@
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
     path::Path,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::Arc,
     time::Duration,
 };
+pub mod archive;
+mod provider_http;
+mod shared_catalog;
+mod private_provider;
 mod backup;
 mod cache_permissions;
+mod download_control;
+use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
+mod appearance;
+mod theme_manager;
+mod plugin_import;
+mod theme_package;
 mod deep_link;
 pub mod external;
 pub mod external_store;
+pub mod headless_check;
+pub mod automation_runner;
+mod automation_schedule;
+mod automation_policy;
+mod os_scheduler;
+mod version_semantics;
+mod release_native;
+pub mod package_managers;
 mod github;
+mod gist_git;
 mod process;
 mod portable;
+mod installer_location;
+mod installation_link;
+mod installed_inventory;
+mod tracked_authority;
+mod store_inventory;
+#[cfg(windows)]
+mod direct_windows;
+#[cfg(target_os="macos")]
+mod direct_macos;
+#[cfg(target_os="linux")]
+mod direct_linux;
+mod adoption;
+mod shortcuts;
+pub fn launch_managed_startup(id:&str)->Result<(),String>{shortcuts::launch_managed_startup(id)}
+mod startup;
+mod storage;
+mod signature;
+mod automatic_updates;
+pub mod self_update;
 #[cfg(windows)]
 mod window_focus;
 use sha2::{Digest, Sha256};
@@ -64,13 +100,6 @@ struct InstallerCacheInfo {
 
 #[derive(serde::Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct InstallerCacheCleanup {
-    removed_count: usize,
-    freed_bytes: u64,
-}
-
-#[derive(serde::Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
 struct DownloadProgress {
     download_id: String,
     phase: &'static str,
@@ -82,11 +111,13 @@ struct DownloadProgress {
 struct DownloadControl {
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    sequence:Arc<AtomicU64>,
 }
 
 #[derive(Default)]
 struct DownloadsState {
     downloads: Mutex<HashMap<String, DownloadControl>>,
+    transfer: Mutex<()>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -97,6 +128,8 @@ struct DownloadMeta {
     received: u64,
     #[serde(default)]
     source_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    sha256:Option<String>,
 }
 
 fn emit_download_progress(
@@ -127,39 +160,77 @@ fn prepare_linux_rendering() {
 #[cfg(not(target_os = "linux"))]
 fn prepare_linux_rendering() {}
 
+const MODEL_COMPRESSED_LIMIT:u64=128*1024*1024;
+const MODEL_DECOMPRESSED_LIMIT:u64=256*1024*1024;
+static MODEL_TRANSFER:std::sync::LazyLock<Arc<Mutex<()>>>=std::sync::LazyLock::new(||Arc::new(Mutex::new(())));
+fn model_url_allowed(url:&reqwest::Url)->bool{
+    url.scheme()=="https"&&url.host_str()==Some("firefox-settings-attachments.cdn.mozilla.net")&&url.port().is_none()&&url.username().is_empty()&&url.password().is_none()
+}
+fn decode_translation_model(compressed:&[u8],expected:Option<&str>,compressed_hash:Option<&str>,limit:u64)->Result<Vec<u8>,String>{
+    let deadline=std::time::Instant::now()+Duration::from_secs(60);
+    if compressed_hash.is_some_and(|hash|format!("{:x}",Sha256::digest(compressed))!=hash){return Err("Translation model compressed checksum mismatch.".into());}
+    let mut decoder=zstd::stream::read::Decoder::new(compressed).map_err(|e|e.to_string())?;
+    // Constrain the decompressor's window as well as output size.
+    decoder.window_log_max(27).map_err(|e|e.to_string())?;
+    let mut result=Vec::new();let mut buffer=[0u8;65536];let mut digest=Sha256::new();
+    loop{
+        if std::time::Instant::now()>=deadline{return Err("Translation model decompression timed out.".into());}
+        let n=decoder.read(&mut buffer).map_err(|e|e.to_string())?;
+        if n==0{break;}
+        if result.len() as u64+n as u64>limit{return Err("Translation model exceeds decompression budget.".into());}
+        digest.update(&buffer[..n]);result.extend_from_slice(&buffer[..n]);
+    }
+    if expected.is_some_and(|hash|format!("{:x}",digest.finalize())!=hash){return Err("Translation model checksum mismatch.".into());}
+    Ok(result)
+}
 #[tauri::command]
 async fn download_and_decompress_model(
-    _app: tauri::AppHandle,
-    url: String,
-    expected_hash: Option<String>,
-) -> Result<tauri::ipc::Response, String> {
-    let client = reqwest::Client::new();
-    let response = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
+    url:String,expected_hash:Option<String>,expected_compressed_hash:Option<String>
+)->Result<tauri::ipc::Response,String>{
+    let transfer=Arc::clone(&MODEL_TRANSFER).try_lock_owned().map_err(|_|"Another translation model is being downloaded.")?;
+    let url=parse_https_url(&url,"Invalid translation model URL.")?;
+    if !model_url_allowed(&url){return Err("Only the configured Mozilla model CDN is supported.".into());}
+    let expected=normalize_expected_sha256(expected_hash)?;
+    let compressed_hash=normalize_expected_sha256(expected_compressed_hash)?;
+    if expected.is_none()&&compressed_hash.is_none(){return Err("A published translation model checksum is required.".into());}
+    let client=reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::custom(|attempt|{
+            if attempt.previous().len()<5&&model_url_allowed(attempt.url()){attempt.follow()}else{attempt.stop()}
+        })).build().map_err(|e|e.to_string())?;
+    let mut response=client.get(url).send().await.map_err(|e|e.without_url().to_string())?;
+    if !response.status().is_success(){return Err(format!("Model download HTTP {}",response.status()));}
+    if response.content_length().is_some_and(|n|n>MODEL_COMPRESSED_LIMIT){return Err("Translation model exceeds download budget.".into());}
+    let mut compressed=Vec::new();
+    while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
+        if compressed.len() as u64+chunk.len() as u64>MODEL_COMPRESSED_LIMIT{return Err("Translation model exceeds download budget.".into());}
+        compressed.extend_from_slice(&chunk);
     }
-    let compressed = response.bytes().await.map_err(|e| e.to_string())?;
-    eprintln!("Downloaded {} bytes from {}", compressed.len(), url);
+    // Move the lease into the worker: dropping the IPC future must not allow
+    // overlapping decompression after the previous worker has already started.
+    let bytes=tauri::async_runtime::spawn_blocking(move||{
+        let _transfer=transfer;
+        decode_translation_model(&compressed,expected.as_deref(),compressed_hash.as_deref(),MODEL_DECOMPRESSED_LIMIT)
+    }).await.map_err(|_|"Translation model worker failed.".to_owned())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
 
-    let decompressed = zstd::stream::decode_all(&compressed[..])
-        .map_err(|e| format!("zstd decompression failed: {}", e))?;
-    eprintln!(
-        "Decompressed {} -> {} bytes",
-        compressed.len(),
-        decompressed.len()
-    );
-
-    if let Some(hash) = expected_hash {
-        let mut hasher = Sha256::new();
-        hasher.update(&decompressed);
-        let result = hasher.finalize();
-        let hex = format!("{:x}", result);
-        if hex != hash {
-            return Err(format!("SHA-256 mismatch: expected {}, got {}", hash, hex));
+#[cfg(test)]
+mod translation_model_tests{
+    use super::*;
+    #[test]fn model_download_origin_and_decode_are_bounded(){
+        assert!(model_url_allowed(&reqwest::Url::parse("https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/model").unwrap()));
+        for url in ["http://firefox-settings-attachments.cdn.mozilla.net/model","https://firefox-settings-attachments.cdn.mozilla.net.evil.example/model","https://firefox-settings-attachments.cdn.mozilla.net:444/model","https://user@firefox-settings-attachments.cdn.mozilla.net/model"]{
+            assert!(!model_url_allowed(&reqwest::Url::parse(url).unwrap()));
         }
+        let plain=b"test model bytes";
+        let packed=zstd::stream::encode_all(&plain[..],1).unwrap();
+        let plain_hash=format!("{:x}",Sha256::digest(plain));
+        let packed_hash=format!("{:x}",Sha256::digest(&packed));
+        assert_eq!(decode_translation_model(&packed,Some(&plain_hash),Some(&packed_hash),64).unwrap().as_slice(),&plain[..]);
+        assert!(decode_translation_model(&packed,Some(&plain_hash),None,2).is_err());
+        assert!(decode_translation_model(&packed,Some(&packed_hash),None,64).is_err());
+        assert!(decode_translation_model(&packed,None,Some(&plain_hash),64).is_err());
     }
-
-    Ok(tauri::ipc::Response::new(decompressed))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -167,8 +238,13 @@ pub fn run() {
     prepare_linux_rendering();
     tauri::Builder::default()
         .manage(github::GithubState::default())
+        .manage(github::GistSyncRequest::default())
         .manage(github::ApiTokenState::default())
+        .manage(provider_http::PageCache::default())
+        .manage(provider_http::SearchRequests::default())
+        .manage(shared_catalog::CatalogFetch::default())
         .manage(deep_link::PendingDeepLinks::default())
+        .manage(WindowLifecycle::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // Raw process arguments are the sole delivery path for secondary instances.
             // OS URL events are consumed separately on macOS, where the plugin does
@@ -189,14 +265,33 @@ pub fn run() {
             if webview.label() != "main" || !matches!(payload.event(), PageLoadEvent::Finished) {
                 return;
             }
-            let window = webview.window();
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            #[cfg(target_os = "macos")]
-            let _ = webview.app_handle().set_dock_visibility(true);
+            // SPA reloads and background refreshes must not bring a hidden
+            // window to the foreground. Show only on the initial page load.
+            let state=webview.app_handle().state::<WindowLifecycle>();
+            if !state.shown.swap(true,Ordering::AcqRel){
+                show_main_window(webview.app_handle());
+            }
+        })
+        .on_window_event(|window,event|{
+            if window.label()!="main"{return;}
+            if let tauri::WindowEvent::CloseRequested{api,..}=event{
+                let app=window.app_handle();
+                let state=app.state::<WindowLifecycle>();
+                if !state.background.load(Ordering::Acquire){return;}
+                // Do not trap the main window when a tray cannot be shown.
+                let available=app.tray_by_id("main").is_some_and(|tray|tray.set_visible(true).is_ok());
+                if !available{state.background.store(false,Ordering::Release);return;}
+                if window.hide().is_ok(){
+                    api.prevent_close();
+                    #[cfg(target_os="macos")]
+                    let _=app.set_dock_visibility(false);
+                }
+            }
         })
         .setup(|app| {
+            let dir=app.path().app_config_dir()?;
+            let lease=external_store::CatalogLease::acquire(&dir).map_err(std::io::Error::other)?;
+            app.manage(lease);
             #[cfg(target_os = "macos")]
             {
                 let menu = Menu::default(app.handle())?;
@@ -219,6 +314,8 @@ pub fn run() {
             }
             deep_link::handle_urls(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
 
+            // A missing tray host is not a reason to crash the desktop app.
+            let tray_result=(||->Result<(),Box<dyn std::error::Error>>{
             let status = MenuItem::with_id(
                 app,
                 "update-status",
@@ -247,13 +344,10 @@ pub fn run() {
                 app,
                 &[&status, &show_updates, &check_now, &separator, &open, &quit],
             )?;
-            app.manage(TrayStatusItem(status));
-            let icon = app
-                .default_window_icon()
-                .cloned()
-                .expect("default window icon is configured");
+            let icon = app.default_window_icon().cloned()
+                .ok_or_else(||std::io::Error::other("Default tray icon is unavailable."))?;
 
-            TrayIconBuilder::with_id("main")
+            let tray=TrayIconBuilder::with_id("main")
                 .icon(icon)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -281,19 +375,48 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
-            app.tray_by_id("main")
-                .expect("tray icon was just created")
-                .set_visible(false)?;
+            app.manage(TrayStatusItem(status));
+            tray.set_visible(false)?;
+            Ok(())
+            })();
+            if let Err(error)=tray_result{eprintln!("System tray unavailable: {error}");}
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            package_managers::discover_package_managers,
+            package_managers::query_package_manager,
+            package_managers::review_aur_package,
+            package_managers::cancel_package_query,
+            package_managers::execute_package_action,
+            package_managers::pending_package_action,
+            package_managers::acknowledge_package_action,
+            package_managers::extension::package_adapter_preview,
+            package_managers::extension::package_adapter_register,
+            package_managers::extension::package_adapter_list,
+            package_managers::extension::package_adapter_enable,
+            package_managers::extension::package_adapter_remove,
+            package_managers::extension::package_adapter_query,
+            package_managers::extension::package_adapter_cancel,
             deep_link::peek_pending_deep_link,
             deep_link::ack_pending_deep_link,
             read_settings,
+            read_settings_snapshot,
+            appearance::read_appearance_files,
+            plugin_import::plugin_install_local,
+            theme_manager::theme_state,
+            theme_manager::theme_pick_import,
+            theme_manager::theme_install_css,
+            theme_manager::theme_apply,
+            theme_manager::theme_uninstall,
+            theme_manager::theme_custom_css,
+            theme_package::theme_discover,
+            theme_package::theme_preview_remote,
+            theme_package::theme_install_remote,
             recover_settings,
             write_settings_atomic,
             download_and_decompress_model,
             backup::export_settings_file,
+            backup::export_catalog_file,
             backup::import_settings_file,
             github::github_status,
             github::github_disconnect,
@@ -301,6 +424,10 @@ pub fn run() {
             github::github_cancel_request,
             github::github_list_backups,
             github::github_backup_info,
+            github::github_atomic_backup_available,
+            github::github_sync_snapshot,
+            github::github_sync_upload,
+            github::github_cancel_sync,
             github::github_backup_history,
             github::github_read_backup,
             github::github_write_backup,
@@ -308,8 +435,12 @@ pub fn run() {
             github::github_api_token_save,
             github::github_api_token_clear,
             github::github_api_token_validate,
+            private_provider::private_provider_save,
+            private_provider::private_provider_status,
+            private_provider::private_provider_clear,
             get_platform,
             set_background_mode,
+            get_background_mode,
             set_tray_update_status,
             process::get_running_app_state,
             process::quit_running_app,
@@ -320,41 +451,254 @@ pub fn run() {
             uninstall_app,
             download_release_asset,
             download_release_asset_resilient,
+            prefetch_release_asset,
             cancel_download,
             pause_download,
             resume_download,
+            download_control_state,
             hash_file,
+            hash_cached_release_asset,
+            verify_cached_release_signature,
+            signature::verify_installed_signature,
             fetch_release_metadata,
+            release_native::select_builtin_release,
+            automation_schedule::plan_weekly_job,
+            automation_policy::check_automatic_constraints,
+            os_scheduler::os_scheduler_status,
+            os_scheduler::os_scheduler_set,
+            provider_http::fetch_provider_page,
+            shared_catalog::fetch_shared_catalog,
+            shared_catalog::cancel_shared_catalog,
+            shared_catalog::save_catalog_credential,
+            shared_catalog::clear_catalog_credential,
+            shared_catalog::accept_shared_catalog,
+            provider_http::search_github_repositories,
+            provider_http::cancel_github_repository_search,
             fetch_repository_icon,
             open_cached_installer,
+            review_historical_release,
+            installation_link::inspect_existing_installation,
+            store_inventory::inspect_store_inventory,
+            store_inventory::cancel_store_inventory,
+            installed_inventory::installed_inventory,
+            installed_inventory::cancel_installed_inventory,
+            adoption::portable_discovery,
+            adoption::portable_adoption_preview,
+            adoption::portable_adoption_commit,
+            adoption::portable_import_preview,
+            adoption::portable_import_commit,
+            adoption::cancel_portable_adoption,
+            shortcuts::shortcut_locations,
+            shortcuts::shortcut_status,
+            shortcuts::shortcut_apply,
+            shortcuts::leftover_scan,
+            shortcuts::leftover_remove,
+            installer_location::inspect_installer_location,
+            installer_location::open_installer_with_location,
+            startup::startup_inventory,
+            startup::cancel_startup_inventory,
+            startup::startup_review_entry,
+            startup::startup_set_enabled,
+            startup::startup_runtime_action,
+            startup::startup_open_native_settings,
+            startup::startup_history,
+            startup::startup_acknowledge_history,
             portable::portable_default_root,
+            portable::portable_validate_root,
             portable::portable_self_info,
+            self_update::start_portable_self_update,
             portable::portable_state,
             portable::portable_install,
             portable::portable_rollback,
+            portable::portable_open_folder,
+            portable::portable_relocate,
+            portable::portable_reclaim_preview,
+            portable::portable_reclaim_commit,
             portable::portable_uninstall,
             portable::portable_launch,
             open_in_editor,
             get_installer_cache_info,
-            clear_installer_cache
+            storage::storage_inventory,
+            storage::cancel_storage_inventory,
+            storage::cache_cleanup_preview,
+            storage::cache_cleanup_selected
         ])
         .manage(DownloadsState::default())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
 
-#[tauri::command]
-fn open_cached_installer(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let cache = fs::canonicalize(
-        app.path()
-            .app_cache_dir()
-            .map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let installer = fs::canonicalize(&path).map_err(|error| error.to_string())?;
-    if !installer.starts_with(&cache) {
-        return Err("The installer is not in the download cache.".into());
+// Keep the verified file handle alive through the open request. On Windows it denies
+// writes and deletion while the system receives the installer path.
+fn cached_installer_path(directory: &Path, path: &Path) -> Result<std::path::PathBuf,String>{
+    let cache = fs::canonicalize(directory).map_err(|e| e.to_string())?;
+    check_regular_file(path)?;
+    let installer = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if installer.parent() != Some(cache.as_path()) || !is_cached_installer(&installer) {
+        return Err("The installer is not a regular file in the download cache.".into());
     }
+    Ok(installer)
+}
+
+#[tauri::command]
+async fn hash_cached_release_asset(app:tauri::AppHandle,path:String,url:String,file_name:String,source_id:String,expected_sha256:Option<String>)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another download or cache operation is active.")?;
+        let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let expected=normalize_expected_sha256(expected_sha256)?;
+        let name=verified_cache_name(&url,&file_name,expected.as_deref().unwrap_or("unverified"),Some(&source_id))?;
+        let installer=cached_installer_path(&directory,Path::new(&path))?;
+        if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){
+            return Err("Cached installer belongs to a different release asset. Download it again.".into());
+        }
+        let actual=file_digest(&installer)?;
+        // Return a published mismatch for explicit failed evidence in the UI.
+        // A matching hash still requires the source-bound cache metadata.
+        if expected.as_ref().is_none_or(|value|value==&actual){
+            require_cached_asset_binding(&directory,&name,&source_id,&url,&file_name,expected.as_deref(),&actual)?;
+        }
+        Ok(actual)
+    }).await.map_err(|_|"Could not verify the cached installer.".to_owned())?
+}
+
+fn verify_cached_installer(directory: &Path, path: &Path, sha256: &str) -> Result<(std::path::PathBuf, fs::File), String> {
+    let digest = normalize_expected_sha256(Some(sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+    let installer=cached_installer_path(directory,path)?;
+    let mut file = open_regular_file(&installer)?;
+    if digest_reader(&mut file)? != digest {
+        return Err("Cached installer failed SHA-256 verification. Download it again.".into());
+    }
+    Ok((installer, file))
+}
+
+#[tauri::command]
+async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:String,file_name:String,source_id:String,source_url:String,reviewed_version:String,expected_sha256:Option<String>,sha256:String)->Result<signature::Report,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
+        let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let expected=normalize_expected_sha256(expected_sha256)?;
+        let digest=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?;
+        if expected.as_ref().is_some_and(|value|value!=&digest){return Err("Published SHA-256 verification failed.".into());}
+        let name=verified_cache_name(&url,&file_name,expected.as_deref().unwrap_or("unverified"),Some(&source_id))?;
+        let (installer,_handle)=verify_cached_installer(&directory,Path::new(&path),&digest)?;
+        if installer.file_name().and_then(|v|v.to_str())!=Some(name.as_str()){return Err("Cached installer belongs to a different release asset.".into());}
+        require_cached_asset_binding(&directory,&name,&source_id,&url,&file_name,expected.as_deref(),&digest)?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let row=tracked_authority::catalog_source(&config,&source_id)?;
+        if row["url"].as_str()!=Some(source_url.as_str()){return Err("Signature source binding changed.".into());}
+        let (evidence,_)=signature::inspect_release(&config,&source_id,&source_url,&reviewed_version,&url,&file_name,expected.as_deref(),&installer)?;
+        if file_digest(&installer)?!=digest{return Err("Package changed during signature verification.".into());}
+        Ok(evidence)
+    }).await.map_err(|_|"Signature verification worker failed.".to_owned())?
+}
+
+#[tauri::command]
+async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String, source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical.unwrap_or(false)))
+        .await.map_err(|_|"Installer launch worker failed.".to_owned())?
+}
+
+// Every install route uses the same reviewed release and cache identity contract.
+fn historical_proof(app:&tauri::AppHandle,config:&Path,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected:Option<String>,historical:bool)->Result<Option<release_native::HistoricalProof>,String>{
+    if !historical{return Ok(None);}
+    let row=tracked_authority::source(config,source_id)?;
+    if row["url"].as_str()!=Some(source_url)||row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null(){return Err("Historical source binding changed.".into());}
+    let expected=normalize_expected_sha256(expected)?;
+    let cache=app.state::<provider_http::PageCache>();
+    let tokens=app.state::<github::ApiTokenState>();
+    let proof=tauri::async_runtime::block_on(async{
+        tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,asset_url,file_name,expected.as_deref(),cache.inner(),tokens.inner())).await
+    }).map_err(|_|"Historical release verification timed out.")??;
+    Ok(Some(proof))
+}
+#[tauri::command]
+async fn review_historical_release(app:tauri::AppHandle,source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let proof=historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),true)?;
+        let row=tracked_authority::source(&config,&source_id)?;
+        let expected=normalize_expected_sha256(expected_sha256)?;
+        require_reviewed_release(&row,&version,&asset_url,&file_name,expected.as_deref(),proof.as_ref())
+    }).await.map_err(|_|"Historical release review worker failed.".to_owned())?
+}
+// A malformed persisted checksum is not an absent published checksum.
+fn stored_release_checksum(row:&serde_json::Value)->Result<Option<String>,String>{
+    match &row["sha256"]{
+        serde_json::Value::Null=>Ok(None),
+        serde_json::Value::String(value)=>normalize_expected_sha256(Some(value.clone())),
+        _=>Err("The stored published SHA-256 checksum is invalid.".into()),
+    }
+}
+fn release_observation_allows_download(row:&serde_json::Value)->bool{
+    matches!(&row["releaseCheckSucceeded"],serde_json::Value::Null|serde_json::Value::Bool(true))
+}
+fn release_integrity_allows_mutation(row:&serde_json::Value)->bool{
+    matches!(&row["hashVerified"],serde_json::Value::Null|serde_json::Value::Bool(true))&&
+        match &row["verificationStatus"]{
+            serde_json::Value::Null=>true,
+            serde_json::Value::String(status)=>matches!(status.as_str(),"verified"|"pending"|"unverified"|"unavailable"),
+            _=>false,
+        }
+}
+fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
+    let tag=version;
+    if version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control)||
+        !version_semantics::policy_allows(row,Some(tag),false){
+        return Err("The reviewed release is blocked by the current version policy.".into());
+    }
+    parse_https_url(asset_url,"The reviewed asset requires HTTPS.")?;
+    if let Some(proof)=historical{
+        if !proof.matches(row,version,asset_url,file_name,expected){return Err("Historical asset proof expired or the source binding changed.".into());}
+        if row["version"].as_str()==Some(version)&&row["assetUrl"].as_str()==Some(asset_url)&&
+            (!release_integrity_allows_mutation(row)||stored_release_checksum(row)?.as_deref()!=expected){
+            return Err("The selected historical asset has invalid or changed verification evidence.".into());
+        }
+    }else{
+        if !release_observation_allows_download(row)||row["version"].as_str()!=Some(version)||
+            row["assetUrl"].as_str()!=Some(asset_url)||row["assetName"].as_str()!=Some(file_name)||
+            stored_release_checksum(row)?.as_deref()!=expected||!release_integrity_allows_mutation(row){
+            return Err("Reviewed release asset changed or failed verification.".into());
+        }
+    }
+    Ok(())
+}
+fn require_cached_asset_binding(cache:&Path,name:&str,source_id:&str,asset_url:&str,file_name:&str,expected:Option<&str>,actual_sha256:&str)->Result<(),String>{
+    let actual=normalize_expected_sha256(Some(actual_sha256.to_owned()))?.ok_or("Missing installer checksum.")?;
+    if expected.is_some_and(|digest|digest!=actual.as_str()){return Err("Published SHA-256 verification failed.".into());}
+    let key=verified_cache_name(asset_url,file_name,expected.unwrap_or("unverified"),Some(source_id))?;
+    if key!=name{return Err("Cached installer belongs to a different release asset.".into());}
+    let size=open_regular_file(&cache.join(name))?.metadata().map_err(|e|e.to_string())?.len();
+    if !load_download_meta(cache,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==size&&m.sha256.as_deref().is_none_or(|v|v==actual.as_str())){
+        return Err("Cached installer belongs to a different or unbound release asset. Download it again.".into());
+    }
+    Ok(())
+}
+fn require_cached_direct_binding(config:&Path,cache:&Path,name:&str,source_id:&str,source_url:&str,version:&str,asset_url:&str,file_name:&str,expected_sha256:Option<String>,actual_sha256:&str,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
+    package_managers::require_native_idle(config)?;
+    let row=tracked_authority::source(config,source_id)?;
+    tracked_authority::direct(&row)?;
+    if row["url"].as_str()!=Some(source_url){return Err("Reviewed repository binding changed.".into());}
+    let expected=normalize_expected_sha256(expected_sha256)?;
+    require_reviewed_release(&row,version,asset_url,file_name,expected.as_deref(),historical)?;
+    require_cached_asset_binding(cache,name,source_id,asset_url,file_name,expected.as_deref(),actual_sha256)
+}
+fn open_cached_installer_inner(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:bool)->Result<(),String>{
+    let state = app.state::<DownloadsState>();
+    let _transfer = state.transfer.try_lock().map_err(|_| "Another download or cache operation is active.")?;
+    let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let (installer, _verified_file) = verify_cached_installer(&directory, Path::new(&path), &sha256)?;
+    let name=installer.file_name().and_then(|v|v.to_str()).ok_or("Invalid cached installer name.")?;
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    let proof=historical_proof(&app,&config,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),historical)?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256.clone(),&sha256,proof.as_ref())?;
+    let published=normalize_expected_sha256(expected_sha256.clone())?;
+    let (_,signature_policy)=signature::require_release(&config,&source_id,&source_url,&version,&asset_url,&file_name,published.as_deref(),&installer)?;
+    require_cached_direct_binding(&config,&directory,name,&source_id,&source_url,&version,&asset_url,&file_name,expected_sha256,&sha256,proof.as_ref())?;
+    #[cfg(unix)]
+    if file_digest(&installer)?!=normalize_expected_sha256(Some(sha256))?.ok_or("Missing installer checksum.")?{return Err("Package changed during signature verification.".into());}
+    signature::require_same_policy(&config,&source_id,&signature_policy)?;
     #[cfg(target_os = "linux")]
     {
         if has_appimage_extension(&installer) || is_executable(&installer) {
@@ -362,10 +706,14 @@ fn open_cached_installer(app: tauri::AppHandle, path: String) -> Result<(), Stri
             return launch_executable(&installer);
         }
         if running_as_appimage() {
-            return open_with_host_environment(&path);
+            return open_with_host_environment(installer.to_str().ok_or("Invalid installer path.")?);
         }
     }
-    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
+    // Windows shell handlers expect ordinary DOS paths rather than verbatim paths.
+    let verified_path = installer.to_str().ok_or("Invalid installer path.")?;
+    #[cfg(windows)]
+    let verified_path = verified_path.strip_prefix(r"\\?\").filter(|p| p.as_bytes().get(1) == Some(&b':')).ok_or("Installer is not on a local Windows drive.")?;
+    tauri_plugin_opener::open_path(verified_path, None::<&str>).map_err(|error| error.to_string())
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -386,11 +734,14 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ensure_executable(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if is_executable(path) {
-        return Ok(());
-    }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let file=open_regular_file(path)?;
+    let meta=file.metadata().map_err(|e|e.to_string())?;
+    if meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1{return Err("Executable ownership or links are unsafe.".into());}
+    let mode=meta.permissions().mode();
+    if mode&0o7000!=0{return Err("Special executable permission bits are not supported.".into());}
+    if mode&0o100==0{file.set_permissions(fs::Permissions::from_mode((mode&0o777)|0o100)).map_err(|e|e.to_string())?;}
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -474,54 +825,68 @@ fn strip_appdir_environment(command: &mut Command) {
 }
 
 #[tauri::command]
-fn open_in_editor(path: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let status = Command::new("open")
-            .arg("-t")
-            .arg(&path)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
+async fn open_in_editor(app:tauri::AppHandle,path:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let requested=Path::new(&path);
+        let name=requested.file_name().and_then(|v|v.to_str()).ok_or("Invalid editor file.")?;
+        if !matches!(name,"settings.json"|"keymap.json"|"styles.css"|"init.js"|"theme"){return Err("Only Updainium configuration files can be opened in the editor.".into());}
+        let directory=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let expected=directory.join(name);
+        if name=="init.js" && requested==expected {
+            fs::create_dir_all(&directory).map_err(|e|e.to_string())?;
+            crate::appearance::checked_dir(&directory)?;
+            if let Err(error)=fs::symlink_metadata(&expected){
+                if error.kind()!=std::io::ErrorKind::NotFound{return Err(error.to_string());}
+                fs::OpenOptions::new().write(true).create_new(true).open(&expected).map_err(|e|e.to_string())?;
+            }
+        }
+        check_regular_file(&expected)?;
+        let canonical=fs::canonicalize(&expected).map_err(|e|e.to_string())?;
+        if fs::canonicalize(requested).map_err(|e|e.to_string())?!=canonical{return Err("The requested file is outside the application configuration.".into());}
+        #[cfg(windows)]{
+            let system=std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|p|p.is_absolute()).ok_or("Windows system directory unavailable.")?;
+            let editor=system.join("System32").join("notepad.exe");
+            check_regular_file(&editor)?;
+            // Pass the path as one native argument. Never use cmd/start, file
+            // associations or a shell: configuration names include init.js.
+            Command::new(editor).arg(&expected).spawn().map_err(|e|e.to_string())?;
             return Ok(());
         }
-        Command::new("open")
-            .arg("-e")
-            .arg(&path)
-            .status()
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/c", "start", "notepad", &path])
-            .status()
-            .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(editor) = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")) {
-            if Command::new(editor).arg(&path).spawn().is_ok() {
-                return Ok(());
-            }
+        #[cfg(unix)]{
+            use std::sync::atomic::AtomicUsize;
+            static EDITORS:AtomicUsize=AtomicUsize::new(0);
+            struct EditorLease;
+            impl Drop for EditorLease{fn drop(&mut self){EDITORS.fetch_sub(1,Ordering::AcqRel);}}
+            EDITORS.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<8).then_some(n+1)).map_err(|_|"Too many editor launches are active.")?;
+            let lease=EditorLease;
+            #[cfg(target_os="macos")]
+            let mut command={let mut c=Command::new("/usr/bin/open");c.arg("-t").arg(&expected);c};
+            #[cfg(target_os="linux")]
+            let mut command={
+                let editor=std::env::var_os("VISUAL").or_else(||std::env::var_os("EDITOR"))
+                    .filter(|p|Path::new(p).is_absolute()&&Path::new(p).is_file())
+                    .or_else(||["/usr/bin/gnome-text-editor","/usr/bin/gedit","/usr/bin/kate","/usr/bin/kwrite","/usr/bin/xed","/usr/bin/mousepad","/usr/bin/leafpad"].iter().find(|p|Path::new(p).is_file()).map(|p|std::ffi::OsString::from(*p)))
+                    .ok_or("No supported text editor found. Configure an absolute VISUAL or EDITOR executable.")?;
+                let mut c=Command::new(editor);c.arg(&expected);strip_appdir_environment(&mut c);c
+            };
+            #[cfg(not(any(target_os="linux",target_os="macos")))]
+            let mut command:Command=return Err("Opening the configuration editor is unavailable on this platform.".into());
+            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            // Start the process on a bounded reaper thread; do not keep an IPC
+            // request or the main event loop waiting for the editor to exit.
+            let (send,receive)=std::sync::mpsc::sync_channel(1);
+            std::thread::Builder::new().name("config-editor".into()).spawn(move||{
+                let _lease=lease;
+                match command.spawn(){
+                    Ok(mut child)=>{let _=send.send(Ok(()));let _=child.wait();}
+                    Err(error)=>{let _=send.send(Err(error.to_string()));}
+                }
+            }).map_err(|e|e.to_string())?;
+            return receive.recv_timeout(Duration::from_secs(5)).map_err(|_|"Editor launch acknowledgement unavailable.".to_owned())?;
         }
-        for editor in [
-            "xdg-open",
-            "gnome-text-editor",
-            "gedit",
-            "kate",
-            "xed",
-            "mousepad",
-            "nano",
-        ] {
-            if Command::new(editor).arg(&path).spawn().is_ok() {
-                return Ok(());
-            }
-        }
-        Ok(())
-    }
+        #[allow(unreachable_code)]
+        Err("Opening the configuration editor is unavailable on this platform.".into())
+    }).await.map_err(|_|"Configuration editor worker failed.".to_owned())?
 }
 
 fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -542,47 +907,82 @@ async fn read_settings(app: tauri::AppHandle) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
-async fn recover_settings(app: tauri::AppHandle, content: String) -> Result<Option<String>, String> {
+async fn read_settings_snapshot(app:tauri::AppHandle)->Result<external_store::SettingsSnapshot,String>{
+    let dir=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move||external_store::settings_snapshot(&dir)).await.map_err(|e|e.to_string())?
+}
+static SETTINGS_TRANSACTION:std::sync::Mutex<()>=std::sync::Mutex::new(());
+
+#[tauri::command]
+async fn recover_settings(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || external_store::recover_settings(&dir, &content))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"An installation or transfer is active; recovery is blocked.")?;
+        let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        package_managers::require_native_idle(&dir)?;
+        external_store::require_revision(&dir,&expected_revision)?;
+        let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
+        if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
+        result
+    })
         .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn write_settings_atomic(app: tauri::AppHandle, content: String) -> Result<(), String> {
+async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || external_store::write_settings_atomic(&dir, &content))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state=app.state::<DownloadsState>();
+        let _transfer=if restoring_backup==Some(true){Some(state.transfer.try_lock().map_err(|_|"An installation or transfer is active; backup restore is blocked.")?)}else{None};
+        let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
+        external_store::require_revision(&dir,&expected_revision)?;
+        let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
+        result
+    })
         .await.map_err(|e| e.to_string())?
 }
 
 struct TrayStatusItem(MenuItem<tauri::Wry>);
+#[derive(Default)]
+struct WindowLifecycle{background:AtomicBool,shown:AtomicBool}
 
 #[tauri::command]
-fn set_tray_update_status(
-    status: tauri::State<'_, TrayStatusItem>,
-    count: usize,
-) -> Result<(), String> {
-    let text = match count {
-        0 => "Everything is up to date".to_string(),
-        1 => "1 update available".to_string(),
-        n => format!("{n} updates available"),
-    };
-    status.0.set_text(text).map_err(|error| error.to_string())
+fn set_tray_update_status(app:tauri::AppHandle,count:usize)->Result<(),String>{
+    let Some(status)=app.try_state::<TrayStatusItem>() else{return Ok(());};
+    let text=match count{0=>"Everything is up to date".to_string(),1=>"1 update available".to_string(),n=>format!("{n} updates available")};
+    status.0.set_text(text).map_err(|e|e.to_string())
 }
 
 #[tauri::command]
-fn set_background_mode(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    app.tray_by_id("main")
-        .ok_or_else(|| "The system tray is unavailable.".to_string())?
-        .set_visible(enabled)
-        .map_err(|error| error.to_string())
+fn get_background_mode(app:tauri::AppHandle)->bool{
+    app.state::<WindowLifecycle>().background.load(Ordering::Acquire)
+}
+
+#[tauri::command]
+fn set_background_mode(app:tauri::AppHandle,enabled:bool)->Result<(),String>{
+    let state=app.state::<WindowLifecycle>();
+    // Disable the hide-on-close policy immediately, even if the tray backend
+    // fails to remove its icon. Enabling requires positive tray evidence.
+    if !enabled{state.background.store(false,Ordering::Release);}
+    let Some(tray)=app.tray_by_id("main") else{
+        return if enabled{Err("The system tray is unavailable.".into())}else{Ok(())};
+    };
+    match tray.set_visible(enabled){
+        Ok(())=>{state.background.store(enabled,Ordering::Release);Ok(())}
+        Err(error)=>{state.background.store(false,Ordering::Release);Err(error.to_string())}
+    }
 }
 
 fn https_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let url = attempt.url();
-            if url.scheme() == "https" && url.host_str().is_some() {
+            if attempt.previous().len() < 10 && url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none() {
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -594,141 +994,41 @@ fn https_client() -> Result<reqwest::Client, String> {
 
 fn parse_https_url(url: &str, rejection: &'static str) -> Result<reqwest::Url, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+    if parsed.scheme() != "https" || parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(rejection.into());
     }
     Ok(parsed)
 }
 
-async fn github_api_token_or_anonymous(state: &github::ApiTokenState) -> Option<String> {
-    github::api_token(state.clone()).await.ok().flatten()
-}
-
+#[cfg(test)]
 fn token_for_host<'a>(url: &reqwest::Url, token: Option<&'a str>) -> Option<&'a str> {
-    (url.host_str() == Some("api.github.com"))
-        .then_some(token)
-        .flatten()
-}
-
-async fn api_get(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: Option<&str>,
-) -> Result<reqwest::Response, String> {
-    let mut request = client
-        .get(url)
-        .header(reqwest::header::USER_AGENT, "Updainium")
-        .header(reqwest::header::ACCEPT, "application/json");
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    request.send().await.map_err(|error| error.to_string())
-}
-
-async fn api_get_with_anonymous_fallback(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: Option<&str>,
-) -> Result<reqwest::Response, String> {
-    let response = api_get(client, url.clone(), token).await?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED && token.is_some() {
-        api_get(client, url, None).await
-    } else {
-        Ok(response)
-    }
+    (url.host_str() == Some("api.github.com")).then_some(token).flatten()
 }
 
 #[tauri::command]
 async fn fetch_release_metadata(
     api_urls: Vec<String>,
+    private_access: Option<private_provider::PrivateAccess>,
     token_state: tauri::State<'_, github::ApiTokenState>,
+    cache: tauri::State<'_, provider_http::PageCache>,
 ) -> Result<serde_json::Value, String> {
-    if api_urls.is_empty() {
-        return Err("No release API endpoint could be derived from the URL.".into());
-    }
-
-    let client = https_client()?;
-    let api_token = github_api_token_or_anonymous(&token_state).await;
-    let mut not_found = false;
-    let mut last_error: Option<String> = None;
-
-    for api_url in api_urls {
-        let parsed_url =
-            match parse_https_url(&api_url, "The release API must be reached over HTTPS.") {
-                Ok(parsed_url) => parsed_url,
-                Err(error) => {
-                    last_error = last_error.or(Some(error));
-                    continue;
-                }
-            };
-
-        let token = token_for_host(&parsed_url, api_token.as_deref());
-        let response =
-            match api_get_with_anonymous_fallback(&client, parsed_url.clone(), token).await {
-                Ok(response) => response,
-                Err(error) => {
-                    last_error = last_error.or(Some(error));
-                    continue;
-                }
-            };
-
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            not_found = true;
-            continue;
-        }
-        if !status.is_success() {
-            last_error = last_error
-                .or_else(|| Some(format!("The release API responded with status {status}.")));
-            continue;
-        }
-
-        let payload: serde_json::Value = response
-            .json()
-            .await
-            .map_err(|error| format!("The release API returned unreadable data: {error}"))?;
-        return Ok(payload);
-    }
-
-    if not_found && last_error.is_none() {
-        return Err("The repository has no published releases or is not accessible.".into());
-    }
-    Err(last_error.unwrap_or_else(|| "The release API could not be reached.".into()))
+    provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access)
+        .await.map(|page| page.payload)
 }
 
 #[tauri::command]
 async fn fetch_repository_icon(
     api_url: String,
+    private_access: Option<private_provider::PrivateAccess>,
     token_state: tauri::State<'_, github::ApiTokenState>,
+    cache: tauri::State<'_, provider_http::PageCache>,
 ) -> Result<Option<String>, String> {
-    let parsed_url = parse_https_url(&api_url, "The repository API must be reached over HTTPS.")?;
-    let api_token = github_api_token_or_anonymous(&token_state).await;
-    let client = https_client()?;
-    let response = api_get_with_anonymous_fallback(
-        &client,
-        parsed_url.clone(),
-        token_for_host(&parsed_url, api_token.as_deref()),
-    )
-    .await?;
-    let payload: serde_json::Value = response
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .await
-        .map_err(|error| format!("The repository API returned unreadable data: {error}"))?;
-
-    let icon_url = payload
-        .get("avatar_url")
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            payload
-                .get("owner")
-                .and_then(|owner| owner.get("avatar_url"))
-                .and_then(serde_json::Value::as_str)
-        });
+    let payload = provider_http::fetch_page(&cache, &token_state, vec![api_url], provider_http::Mode::PublicTracking,private_access)
+        .await?.payload;
+    let icon_url = payload.get("avatar_url").and_then(serde_json::Value::as_str)
+        .or_else(|| payload.get("owner").and_then(|owner| owner.get("avatar_url")).and_then(serde_json::Value::as_str));
     match icon_url {
-        Some(url) => parse_https_url(url, "The repository icon must come from an HTTPS source.")
-            .map(|url| Some(url.to_string())),
+        Some(url) => parse_https_url(url, "The repository icon must come from an HTTPS source.").map(|url| Some(url.to_string())),
         None => Ok(None),
     }
 }
@@ -742,30 +1042,23 @@ fn get_platform() -> Platform {
 }
 
 #[tauri::command]
-fn identify_installed_app_identifier(app_name: String) -> Result<Option<String>, String> {
-    let normalized_name = normalized_app_name(&app_name);
-    if normalized_name.is_empty() {
-        return Err("Enter a repository name to identify the installed app.".into());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        return identify_macos_app_identifier(&app_name, &normalized_name);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return identify_windows_app_identifier(&normalized_name);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return identify_linux_app_identifier(&normalized_name);
-    }
-    #[allow(unreachable_code)]
-    Err("Installed app identification is not supported on this operating system.".into())
+async fn identify_installed_app_identifier(app_name:String)->Result<Option<String>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        if app_name.len()>256||app_name.chars().any(char::is_control)||normalized_app_name(&app_name).is_empty(){return Err("Enter a valid repository name to identify the installed app.".into());}
+        #[cfg(any(windows,target_os="macos"))]
+        {return installed_inventory::suggest_by_name(&app_name);}
+        #[cfg(target_os="linux")]
+        {return direct_linux::suggest_by_name(&app_name);}
+        #[allow(unreachable_code)]
+        Err("Installed app identification is unavailable on this platform.".into())
+    }).await.map_err(|_|"Native identification worker failed.".to_owned())?
 }
 
 #[tauri::command]
-fn identify_app_identifier_from_path(path: String) -> Result<String, String> {
+async fn identify_app_identifier_from_path(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move||identify_app_identifier_from_path_inner(path)).await.map_err(|_|"Native identification worker failed.".to_owned())?
+}
+fn identify_app_identifier_from_path_inner(path:String)->Result<String,String>{
     let path = std::path::Path::new(&path);
     if !path.exists() {
         return Err("The selected app file does not exist.".into());
@@ -794,332 +1087,55 @@ fn normalized_app_name(name: &str) -> String {
         .collect()
 }
 
-fn unique_identifier(mut identifiers: Vec<String>) -> Option<String> {
-    identifiers.sort();
-    identifiers.dedup();
-    (identifiers.len() == 1).then(|| identifiers.remove(0))
-}
-
 #[cfg(target_os = "macos")]
-fn identify_macos_app_identifier_from_path(path: &std::path::Path) -> Result<String, String> {
-    let app_path = path
-        .ancestors()
-        .find(|ancestor| {
-            ancestor
-                .extension()
-                .is_some_and(|extension| extension == "app")
-        })
-        .ok_or_else(|| "Select an installed .app bundle or a file inside it.".to_owned())?;
-    let info = app_path.join("Contents/Info.plist");
-    read_macos_plist_value(
-        info.to_str()
-            .ok_or_else(|| "The selected app path is not valid.".to_owned())?,
-        "CFBundleIdentifier",
-    )
-    .ok_or_else(|| "The selected app does not contain a bundle identifier.".to_owned())
+fn identify_macos_app_identifier_from_path(path:&Path)->Result<String,String>{
+    let (id,_,unique)=installed_inventory::resolve_macos_path(path)?;
+    if !unique{return Err("The selected bundle has no unique supported installed identity.".into());}
+    Ok(id)
 }
 
 #[cfg(target_os = "windows")]
-fn identify_windows_app_identifier_from_path(path: &std::path::Path) -> Result<String, String> {
-    let selected_path = normalized_windows_path(path.to_string_lossy().as_ref());
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    let mut identifiers = Vec::new();
-    for root in roots {
-        let output = Command::new("reg")
-            .args(["query", root, "/s"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let mut key = String::new();
-        let mut install_location = String::new();
-        let mut display_icon = String::new();
-        let mut matches_path = false;
-        let mut collect_entry = |key: &str, matches_path: bool| {
-            if matches_path {
-                if let Some(identifier) = key.rsplit('\\').next() {
-                    identifiers.push(identifier.to_owned());
-                }
-            }
-        };
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("HKEY_") {
-                collect_entry(&key, matches_path);
-                key = trimmed.to_owned();
-                install_location.clear();
-                display_icon.clear();
-                matches_path = false;
-                continue;
-            }
-            let fields: Vec<&str> = trimmed.split_whitespace().collect();
-            if fields.len() < 3 || !fields[1].starts_with("REG_") {
-                continue;
-            }
-            let value = fields[2..].join(" ");
-            match fields[0] {
-                "InstallLocation" => {
-                    install_location = value;
-                    let candidate = normalized_windows_path(&install_location);
-                    matches_path |= !candidate.is_empty()
-                        && (selected_path == candidate
-                            || selected_path.starts_with(&format!("{candidate}\\")));
-                }
-                "DisplayIcon" => {
-                    display_icon = value;
-                    let candidate = normalized_windows_path(&display_icon);
-                    matches_path |= selected_path == candidate;
-                }
-                _ => {}
-            }
-        }
-        collect_entry(&key, matches_path);
-        drop(collect_entry);
-    }
-    unique_identifier(identifiers)
-        .ok_or_else(|| "The selected executable did not match a unique installed app entry.".into())
-}
-
-#[cfg(target_os = "windows")]
-fn normalized_windows_path(path: &str) -> String {
-    let path = path.trim().trim_matches('"');
-    let path = path
-        .rsplit_once(',')
-        .filter(|(_, suffix)| suffix.trim().parse::<u32>().is_ok())
-        .map_or(path, |(path, _)| path);
-    path.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .to_lowercase()
+fn identify_windows_app_identifier_from_path(path:&Path)->Result<String,String>{
+    installed_inventory::resolve_windows_path(path).map(|(id,_)|id)
 }
 
 #[cfg(target_os = "linux")]
-fn identify_linux_app_identifier_from_path(path: &std::path::Path) -> Result<String, String> {
-    let path = path
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve the selected app file: {error}"))?;
-    let path = path
-        .to_str()
-        .ok_or_else(|| "The selected app path is not valid.".to_owned())?;
-
-    let mut identifiers = Vec::new();
-    match Command::new("dpkg-query")
-        .args(["--search", "--", path])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            identifiers.extend(
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter_map(|line| line.split_once(": ").map(|(package, _)| package))
-                    .map(|package| package.split(':').next().unwrap_or(package).to_owned()),
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    match Command::new("rpm")
-        .args(["-qf", "--qf", "%{NAME}\n", "--", path])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            identifiers.extend(
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(str::to_owned),
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    unique_identifier(identifiers)
-        .ok_or_else(|| "The selected file is not owned by a unique installed package.".into())
-}
-
-#[cfg(target_os = "macos")]
-fn identify_macos_app_identifier(
-    app_name: &str,
-    normalized_name: &str,
-) -> Result<Option<String>, String> {
-    let mut app_directories = vec!["/Applications".to_owned()];
-    if let Some(home) = std::env::var_os("HOME") {
-        app_directories.push(
-            std::path::PathBuf::from(home)
-                .join("Applications")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-
-    let mut identifiers = Vec::new();
-    for directory in app_directories {
-        let matches = Command::new("mdfind")
-            .args(["-onlyin", &directory, "-name", app_name])
-            .output()
-            .map_err(|error| error.to_string())?;
-        for path in String::from_utf8_lossy(&matches.stdout).lines() {
-            if !path.ends_with(".app") || !std::path::Path::new(path).is_dir() {
-                continue;
-            }
-            let info = format!("{path}/Contents/Info.plist");
-            let names = [
-                path.rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches(".app")
-                    .to_owned(),
-                read_macos_plist_value(&info, "CFBundleDisplayName").unwrap_or_default(),
-                read_macos_plist_value(&info, "CFBundleName").unwrap_or_default(),
-            ];
-            if names
-                .iter()
-                .any(|name| normalized_app_name(name) == normalized_name)
-            {
-                if let Some(identifier) = read_macos_plist_value(&info, "CFBundleIdentifier") {
-                    identifiers.push(identifier);
-                }
-            }
-        }
-    }
-
-    if let Ok(packages) = Command::new("pkgutil").arg("--pkgs").output() {
-        for identifier in String::from_utf8_lossy(&packages.stdout).lines() {
-            if normalized_app_name(identifier).ends_with(normalized_name) {
-                identifiers.push(identifier.to_owned());
-            }
-        }
-    }
-    Ok(unique_identifier(identifiers))
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_plist_value(info: &str, key: &str) -> Option<String> {
-    let output = Command::new("defaults")
-        .args(["read", info, key])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!value.is_empty()).then_some(value)
-}
-
-#[cfg(target_os = "windows")]
-fn identify_windows_app_identifier(app_name: &str) -> Result<Option<String>, String> {
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    let mut identifiers = Vec::new();
-    for root in roots {
-        let output = Command::new("reg")
-            .args(["query", root, "/s", "/v", "DisplayName"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let mut key = String::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("HKEY_") {
-                key = trimmed.to_owned();
-            } else {
-                let fields: Vec<&str> = trimmed.split_whitespace().collect();
-                if fields.len() >= 3
-                    && fields[1].starts_with("REG_")
-                    && normalized_app_name(&fields[2..].join(" ")) == app_name
-                {
-                    if let Some(identifier) = key.rsplit('\\').next() {
-                        identifiers.push(identifier.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    Ok(unique_identifier(identifiers))
-}
-
-#[cfg(target_os = "linux")]
-fn identify_linux_app_identifier(app_name: &str) -> Result<Option<String>, String> {
-    let mut package_manager_found = false;
-    let mut identifiers = Vec::new();
-
-    let dpkg = Command::new("dpkg-query")
-        .args([
-            "--show",
-            "--showformat=${binary:Package}\t${db:Status-Status}\n",
-        ])
-        .output();
-    match dpkg {
-        Ok(output) => {
-            package_manager_found = true;
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let Some((package, status)) = line.split_once('\t') else {
-                    continue;
-                };
-                let package_name = package.split(':').next().unwrap_or(package);
-                if status == "installed" && normalized_app_name(package_name) == app_name {
-                    identifiers.push(package_name.to_owned());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    let rpm = Command::new("rpm")
-        .args(["-qa", "--qf", "%{NAME}\n"])
-        .output();
-    match rpm {
-        Ok(output) => {
-            package_manager_found = true;
-            for package in String::from_utf8_lossy(&output.stdout).lines() {
-                if normalized_app_name(package) == app_name {
-                    identifiers.push(package.to_owned());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-
-    if package_manager_found {
-        Ok(unique_identifier(identifiers))
-    } else {
-        Err("No supported package manager is available for app identification.".into())
-    }
-}
+fn identify_linux_app_identifier_from_path(path:&Path)->Result<String,String>{direct_linux::identify_path(path)}
 
 #[tauri::command]
-fn get_installed_app_version(identifier: String) -> Result<Option<String>, String> {
+async fn get_installed_app_version(identifier: String, expected_scope: Option<String>, expected_manager: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move||{
+        if let Some(manager)=expected_manager.as_deref(){
+            if manager!="dnf"||expected_scope.as_deref()!=Some("system"){return Err("Unsupported scoped RPM migration request.".into());}
+            #[cfg(target_os="linux")] {return direct_linux::rpm_migration_version(&identifier);}
+            #[cfg(not(target_os="linux"))] {return Err("RPM migration is unavailable on this operating system.".into());}
+        }
+        get_installed_app_version_inner(identifier,expected_scope)
+    }).await.map_err(|_|"Native version worker failed.".to_owned())?
+}
+fn get_installed_app_version_inner(identifier:String,expected_scope:Option<String>)->Result<Option<String>,String>{
     validate_identifier(&identifier)?;
 
     #[cfg(target_os = "macos")]
     {
+        if expected_scope.is_some() { return Err("Scoped direct migration is unavailable on macOS.".into()); }
         return installed_macos_version(&identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return installed_windows_version(&identifier);
+        return installed_windows_version(&identifier, expected_scope.as_deref());
     }
     #[cfg(target_os = "linux")]
     {
-        return installed_linux_version(&identifier);
+        if expected_scope.as_deref().is_some_and(|scope| scope != "system") { return Err("Invalid direct package installation scope.".into()); }
+        return installed_linux_version(&identifier, expected_scope.is_some());
     }
     #[allow(unreachable_code)]
     Err("Installed app detection is not supported on this operating system.".into())
 }
 
 pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
-    if identifier.is_empty()
+    if identifier.is_empty() || identifier.len()>256 || identifier.starts_with('-') || identifier.trim()!=identifier
         || !identifier
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || " .-_{}+~:@".contains(character))
@@ -1130,278 +1146,48 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn uninstall_app(identifier: String) -> Result<(), String> {
+async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
     validate_identifier(&identifier)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        package_managers::require_native_idle(&config)?;
+        let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+        let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+        tracked_authority::direct_identifier(&root,&identifier)?;
+        uninstall_app_inner(&identifier)
+    }).await.map_err(|_|"Native uninstall worker failed; refresh installation state.".to_owned())?
+}
+fn uninstall_app_inner(identifier:&str)->Result<(),String>{
 
     #[cfg(target_os = "macos")]
     {
-        return uninstall_macos_app(&identifier);
+        return direct_macos::uninstall(identifier);
     }
     #[cfg(target_os = "windows")]
     {
-        return uninstall_windows_app(&identifier);
+        return direct_windows::uninstall(identifier);
     }
     #[cfg(target_os = "linux")]
     {
-        return uninstall_linux_app(&identifier);
+        return uninstall_linux_app(identifier);
     }
     #[allow(unreachable_code)]
     Err("Uninstalling apps is not supported on this operating system.".into())
 }
 
-#[cfg(target_os = "macos")]
-fn uninstall_macos_app(identifier: &str) -> Result<(), String> {
-    let query = format!("kMDItemCFBundleIdentifier == '{identifier}'");
-    let mut app_directories = vec!["/Applications".to_owned()];
-    if let Some(home) = std::env::var_os("HOME") {
-        app_directories.push(
-            std::path::PathBuf::from(home)
-                .join("Applications")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    let mut app_path: Option<String> = None;
-    for directory in app_directories {
-        let matches = Command::new("mdfind")
-            .args(["-onlyin", &directory, &query])
-            .output()
-            .map_err(|error| error.to_string())?;
-        for path in String::from_utf8_lossy(&matches.stdout).lines() {
-            if path.ends_with(".app") && std::path::Path::new(path).is_dir() {
-                app_path = Some(path.to_owned());
-                break;
-            }
-        }
-        if app_path.is_some() {
-            break;
-        }
-    }
-    let app_path = app_path.ok_or_else(|| {
-        "No installed app bundle matched this identifier, so it could not be uninstalled."
-            .to_owned()
-    })?;
-
-    let script = format!("tell application \"Finder\" to delete POSIX file \"{app_path}\"");
-    let output = Command::new("osascript")
-        .args(["-e", &script])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Could not move the app to the Trash: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn uninstall_windows_app(identifier: &str) -> Result<(), String> {
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    for root in roots {
-        let key = format!(r"{root}\{identifier}");
-        let value = Command::new("reg")
-            .args(["query", &key, "/v", "UninstallString"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !value.status.success() {
-            continue;
-        }
-        let uninstall_string = String::from_utf8_lossy(&value.stdout)
-            .lines()
-            .find(|line| line.contains("UninstallString"))
-            .and_then(|line| line.splitn(2, "REG_SZ").nth(1))
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        if uninstall_string.is_empty() {
-            continue;
-        }
-        let status = Command::new("cmd")
-            .args(["/C", &uninstall_string])
-            .creation_flags(0x08000000)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
-            return Ok(());
-        }
-        return Err(format!(
-            "The app's uninstaller exited with status {status}."
-        ));
-    }
-    Err("No installed app matched this identifier in the Windows uninstall registry.".into())
-}
-
 #[cfg(target_os = "linux")]
-fn uninstall_linux_app(identifier: &str) -> Result<(), String> {
-    let dpkg = Command::new("dpkg-query")
-        .args([
-            "--show",
-            "--showformat=${db:Status-Status}",
-            "--",
-            identifier,
-        ])
-        .output();
-    if let Ok(output) = dpkg {
-        if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "installed"
-        {
-            let status = Command::new("pkexec")
-                .args(["apt-get", "remove", "-y", "--", identifier])
-                .status()
-                .map_err(|error| error.to_string())?;
-            if status.success() {
-                return Ok(());
-            }
-            return Err(format!("The package manager exited with status {status}."));
-        }
-    }
-    let rpm = Command::new("rpm").args(["-q", "--", identifier]).output();
-    if let Ok(output) = rpm {
-        if output.status.success() {
-            let status = Command::new("pkexec")
-                .args(["rpm", "-e", "--", identifier])
-                .status()
-                .map_err(|error| error.to_string())?;
-            if status.success() {
-                return Ok(());
-            }
-            return Err(format!("The package manager exited with status {status}."));
-        }
-    }
-    Err("No installed package matched this identifier, so it could not be uninstalled.".into())
-}
+fn uninstall_linux_app(identifier:&str)->Result<(),String>{direct_linux::uninstall(identifier)}
 
 #[cfg(target_os = "macos")]
-fn installed_macos_version(identifier: &str) -> Result<Option<String>, String> {
-    let query = format!("kMDItemCFBundleIdentifier == '{identifier}'");
-    let mut app_directories = vec!["/Applications".to_owned()];
-    if let Some(home) = std::env::var_os("HOME") {
-        app_directories.push(
-            std::path::PathBuf::from(home)
-                .join("Applications")
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    for directory in app_directories {
-        let matches = Command::new("mdfind")
-            .args(["-onlyin", &directory, &query])
-            .output()
-            .map_err(|error| error.to_string())?;
-        for path in String::from_utf8_lossy(&matches.stdout).lines() {
-            if !path.ends_with(".app") || !std::path::Path::new(path).is_dir() {
-                continue;
-            }
-            let info = format!("{path}/Contents/Info.plist");
-            for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
-                if let Ok(output) = Command::new("defaults").args(["read", &info, key]).output() {
-                    if output.status.success() {
-                        let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                        if !version.is_empty() {
-                            return Ok(Some(version));
-                        }
-                    }
-                }
-            }
-            return Ok(Some(String::new()));
-        }
-    }
-
-    let package = Command::new("pkgutil")
-        .args(["--pkg-info", identifier])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if package.status.success() {
-        let version = String::from_utf8_lossy(&package.stdout)
-            .lines()
-            .find_map(|line| line.strip_prefix("version:"))
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        return Ok(Some(version));
-    }
-    Ok(None)
-}
+fn installed_macos_version(identifier:&str)->Result<Option<String>,String>{direct_macos::version(identifier)}
 
 #[cfg(target_os = "windows")]
-fn installed_windows_version(identifier: &str) -> Result<Option<String>, String> {
-    let roots = [
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-    ];
-    for root in roots {
-        let key = format!(r"{root}\{identifier}");
-        let entry = Command::new("reg")
-            .args(["query", &key])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !entry.status.success() {
-            continue;
-        }
-        let version = Command::new("reg")
-            .args(["query", &key, "/v", "DisplayVersion"])
-            .creation_flags(0x08000000)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let value = String::from_utf8_lossy(&version.stdout)
-            .lines()
-            .find(|line| line.contains("DisplayVersion"))
-            .and_then(|line| line.split_whitespace().last())
-            .unwrap_or("")
-            .to_owned();
-        return Ok(Some(value));
-    }
-    Ok(None)
-}
+fn installed_windows_version(identifier:&str,expected_scope:Option<&str>)->Result<Option<String>,String>{direct_windows::version(identifier,expected_scope)}
 
 #[cfg(target_os = "linux")]
-fn installed_linux_version(identifier: &str) -> Result<Option<String>, String> {
-    let mut package_manager_found = false;
-    let dpkg = Command::new("dpkg-query")
-        .args(["--show", "--showformat=${Version}", "--", identifier])
-        .output();
-    match dpkg {
-        Ok(output) => {
-            package_manager_found = true;
-            if output.status.success() {
-                return Ok(Some(
-                    String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-                ));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    let rpm = Command::new("rpm")
-        .args(["-q", "--qf", "%{VERSION}", "--", identifier])
-        .output();
-    match rpm {
-        Ok(output) => {
-            package_manager_found = true;
-            if output.status.success() {
-                return Ok(Some(
-                    String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-                ));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    if package_manager_found {
-        Ok(None)
-    } else {
-        Err("No supported package manager is available for app detection.".into())
-    }
-}
+fn installed_linux_version(identifier:&str,debian_only:bool)->Result<Option<String>,String>{direct_linux::version(identifier,debian_only)}
 
 fn sanitize_download_file_name(file_name: &str) -> Result<String, String> {
     let safe_name: String = file_name
@@ -1439,9 +1225,227 @@ fn cache_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
         .app_cache_dir()
         .map_err(|error| error.to_string())?;
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    cache_permissions::validate_directory(&directory)?;
     #[cfg(unix)]
     cache_permissions::tighten_private_directory(&directory)?;
     Ok(directory)
+}
+
+fn verified_cache_name(url: &str, file_name: &str, digest: &str, source: Option<&str>) -> Result<String, String> {
+    let name = sanitize_download_file_name(file_name)?;
+    if name.len() > 160 || name.ends_with('.') || is_installer_sidecar(Path::new(&name)) { return Err("Invalid installer file name or extension.".into()); }
+    let key = format!("{:x}", Sha256::digest(format!("{}\0{}\0{}\0{}",source.unwrap_or(""),url,digest,name).as_bytes()));
+    Ok(format!("asset-{key}-{name}"))
+}
+
+fn check_regular_file(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() { return Err("Invalid cached or package file.".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return Err("Reparse points are not supported for package files.".into()); }
+    }
+    Ok(())
+}
+
+fn open_regular_file(path: &Path) -> Result<fs::File, String> {
+    check_regular_file(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    let opened = file.metadata().map_err(|e|e.to_string())?;
+    if !opened.is_file() || opened.file_type().is_symlink() { return Err("Invalid package file.".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if opened.file_attributes() & 0x400 != 0 { return Err("Reparse points are not supported for package files.".into()); }
+    }
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let observed=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !observed.is_file()||observed.dev()!=opened.dev()||observed.ino()!=opened.ino(){return Err("Package file changed during open.".into());}
+    }
+    Ok(file)
+}
+
+fn digest_reader(reader: &mut impl Read) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hash.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}",hash.finalize()))
+}
+
+pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
+    digest_reader(&mut open_regular_file(path)?)
+}
+
+const PREFETCH_ASSET_LIMIT:u64=256*1024*1024;
+const PREFETCH_CACHE_LIMIT:u64=1024*1024*1024;
+fn prefetch_deadline(deadline:std::time::Instant)->Result<(),String>{
+    if std::time::Instant::now()>=deadline{return Err("Automatic download deadline exceeded.".into());}Ok(())
+}
+fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::time::Instant)->Result<(Option<DigestReview>,u64),String>{
+    prefetch_deadline(deadline)?;
+    cache_permissions::validate_directory(directory)?;
+    let path=directory.join(name);
+    match fs::symlink_metadata(&path){
+        Ok(_)=>{
+            let review=reviewed_digest(&path,None,Some(PREFETCH_ASSET_LIMIT),||prefetch_deadline(deadline))?;
+            if review.digest==expected{return Ok((Some(review),0));}
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+        Err(e)=>return Err(e.to_string()),
+    }
+    let mut used=0u64;
+    for (index,entry) in fs::read_dir(directory).map_err(|e|e.to_string())?.enumerate(){
+        prefetch_deadline(deadline)?;
+        if index>=100_000{return Err("Automatic download cache inventory exceeds limit.".into());}
+        let entry=entry.map_err(|e|e.to_string())?;
+        let meta=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+        if meta.is_file(){used=used.saturating_add(meta.len());}
+        if used>=PREFETCH_CACHE_LIMIT{return Ok((None,0));}
+    }
+    Ok((None,PREFETCH_CACHE_LIMIT.saturating_sub(used).min(PREFETCH_ASSET_LIMIT)))
+}
+
+#[tauri::command]
+async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
+    let state = app.state::<DownloadsState>();
+    let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
+    let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+    let raw=external_store::read_settings(&config)?.ok_or("Catalog unavailable.")?;
+    let root:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
+    let access=authorize_prefetch(&root,&source_id,&url,&file_name,&expected_sha256,private_access.as_ref(),external_store::now_ms())?;
+    let directory=cache_directory(&app)?;
+    prefetch_verified(&directory,app.state::<github::ApiTokenState>().inner(),url,file_name,expected_sha256,source_id,access).await
+}
+
+/// Background transfer authorization is derived from the durable catalog, not
+/// from the caller's URL, checksum or credential scope.
+fn authorize_prefetch(root:&serde_json::Value,id:&str,url:&str,file_name:&str,digest:&str,provided:Option<&private_provider::PrivateAccess>,now:u64)->Result<Option<private_provider::PrivateAccess>,String>{
+    let refuse=||"Background download authorization or reviewed asset changed.".to_owned();
+    if root["version"]!=1||!external::valid_id(id){return Err(refuse());}
+    let sources=root["sources"].as_array().filter(|v|v.len()<=1000).ok_or_else(refuse)?;
+    let mut matched=sources.iter().filter(|row|row["id"].as_str()==Some(id));
+    let row=matched.next().ok_or_else(refuse)?;
+    if matched.next().is_some(){return Err(refuse());}
+    tracked_authority::require(row)?;
+    if row["trackingOnly"].as_bool()==Some(true)||!row["packageIdentity"].is_null()||row["releaseCheckSucceeded"].as_bool()!=Some(true)||
+        version_semantics::policy_ignored(row,now){
+        return Err(refuse());
+    }
+    let checks=&root["plugins"]["updateChecks"];
+    let apps=&checks["apps"];
+    if !checks.is_object()||(!apps.is_null()&&!apps.is_object()){return Err(refuse());}
+    let app=&apps[id];
+    if !app.is_null()&&!app.is_object(){return Err(refuse());}
+    let local=&app["prefetch"];
+    let enabled=if local.is_null(){checks["prefetch"].as_bool()==Some(true)}else{local.as_bool()==Some(true)};
+    if !enabled{return Err(refuse());}
+    let checked=row["checkedAt"].as_str().and_then(version_semantics::timestamp_ms).ok_or_else(refuse)?;
+    if now.checked_sub(checked).is_none_or(|age|age>30*60*1000){return Err(refuse());}
+    let version=row["version"].as_str().ok_or_else(refuse)?;
+    if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err(refuse());}
+    let expected=normalize_expected_sha256(Some(digest.to_owned()))?.ok_or_else(refuse)?;
+    require_reviewed_release(row,version,url,file_name,Some(&expected),None)?;
+    let expected_access=release_native::access(row)?;
+    match (&expected_access,provided){
+        (None,None)=>(),
+        (Some(a),Some(b)) if a.provider==b.provider&&a.repository_url==b.repository_url=>(),
+        _=>return Err(refuse()),
+    }
+    Ok(expected_access)
+}
+// Own only a temporary file successfully created by this transfer. Dropping
+// the async future on timeout must not leave a partial installer in the cache.
+struct PrefetchTemporary {path:std::path::PathBuf,owned:bool}
+impl Drop for PrefetchTemporary{
+    fn drop(&mut self){if self.owned{let _=fs::remove_file(&self.path);}}
+}
+async fn prefetch_verified(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>)->Result<DownloadedAsset,String>{
+    let deadline=std::time::Instant::now()+Duration::from_secs(180);
+    tokio::time::timeout(Duration::from_secs(180),prefetch_verified_inner(directory,tokens,url,file_name,expected_sha256,source_id,private_access,deadline)).await.map_err(|_|"Automatic download deadline exceeded.")?
+}
+async fn prefetch_verified_inner(directory:&Path,tokens:&github::ApiTokenState,url:String,file_name:String,expected_sha256:String,source_id:String,private_access:Option<private_provider::PrivateAccess>,deadline:std::time::Instant)->Result<DownloadedAsset,String>{
+    cache_permissions::validate_directory(directory)?;
+    let parsed = parse_https_url(&url, "The download must come from an HTTPS source.")?;
+    let private_scope=private_access.as_ref().map(private_provider::Scope::from_access).transpose()?;
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed)?;Some(scope.credential(tokens).await?)}else{None};
+    let digest=normalize_expected_sha256(Some(expected_sha256))?.ok_or("Published checksum required.")?;
+    let name=verified_cache_name(&url,&file_name,&digest,Some(&source_id))?;
+    let destination=directory.join(&name);
+    let temporary=directory.join(format!(".{name}.download"));
+    for path in [&destination,&temporary,&meta_path_for(directory,&name)] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => check_regular_file(path)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    // A previous process may have crashed. This exact key is exclusively
+    // reserved by the catalog/transfer lock; never delete other partials.
+    if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
+    let (review_dir,review_name,review_expected)=(directory.to_path_buf(),name.clone(),digest.clone());
+    // Read-only worker; a dropped future cannot publish or change the cache.
+    let (cached,limit)=tauri::async_runtime::spawn_blocking(move||review_prefetch_cache(&review_dir,&review_name,&review_expected,deadline)).await.map_err(|_|"Automatic cache review worker failed.")??;
+    prefetch_deadline(deadline)?;
+    if let Some(review)=cached{
+        review.recheck(&destination)?;
+        ensure_verified_cache_binding(directory,&name,Some(&source_id),&digest)?;
+        return Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true});
+    }
+    if limit==0{return Err("Automatic download cache budget is exhausted.".into());}
+    let mut response=if let (Some(scope),Some(credential))=(&private_scope,&credential){
+        private_provider::download(scope,credential,parsed,&file_name,None,None).await?
+    }else{https_client()?.get(parsed).header(reqwest::header::USER_AGENT,"Updainium").send().await.map_err(|e|e.without_url().to_string())?}.error_for_status().map_err(|e|e.without_url().to_string())?;
+    if response.status()!=reqwest::StatusCode::OK{return Err("Automatic download requires a complete response.".into());}
+    let expected_len=response.content_length();
+    if expected_len.is_some_and(|size|size>limit){return Err("Automatic download exceeds the cache budget.".into());}
+    let mut cleanup=PrefetchTemporary{path:temporary,owned:false};
+    let mut options=fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(&cleanup.path).map_err(|e|e.to_string())?;
+    cleanup.owned=true;
+    let mut hash=Sha256::new();
+    let mut size=0u64;
+    while let Some(chunk)=response.chunk().await.map_err(|e|e.without_url().to_string())?{
+        prefetch_deadline(deadline)?;
+        size=size.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
+        if size>limit||expected_len.is_some_and(|len|size>len){return Err("Automatic download exceeds the reviewed size.".into());}
+        file.write_all(&chunk).map_err(|e|e.to_string())?;
+        hash.update(&chunk);
+    }
+    if expected_len.is_some_and(|len|size!=len)||format!("{:x}",hash.finalize())!=digest{return Err("Automatic download failed published SHA-256 or length verification.".into());}
+    prefetch_deadline(deadline)?;
+    file.sync_all().map_err(|e|e.to_string())?;
+    drop(file);
+    let review_path=cleanup.path.clone();
+    let review=tauri::async_runtime::spawn_blocking(move||reviewed_digest(&review_path,Some(size),Some(limit),||prefetch_deadline(deadline))).await.map_err(|_|"Automatic verification worker failed.")??;
+    prefetch_deadline(deadline)?;
+    if review.digest!=digest{return Err("Automatic download changed before publication.".into());}
+    review.recheck(&cleanup.path)?;
+    cache_permissions::validate_directory(directory)?;
+    external_store::replace_file(&cleanup.path,&destination).map_err(|e|e.to_string())?;
+    cleanup.owned=false;
+    save_download_meta(directory,&name,&DownloadMeta{etag:None,last_modified:None,received:size,source_id:Some(source_id),sha256:Some(digest.clone())})?;
+    Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:digest,verified:true})
 }
 
 #[tauri::command]
@@ -1453,135 +1457,123 @@ async fn download_release_asset(
     download_id: String,
     source_id: Option<String>,
     previous_path: Option<String>,
+    private_access: Option<private_provider::PrivateAccess>,
 ) -> Result<DownloadedAsset, String> {
-    let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
-    let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
-
-    let safe_name = sanitize_download_file_name(&file_name)?;
-
-    let client = https_client()?;
-    let mut response = client
-        .get(parsed_url)
-        .header(reqwest::header::USER_AGENT, "Updainium")
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
-
-    let directory = cache_directory(&app)?;
-    let destination = directory.join(&safe_name);
-    let temporary = destination.with_extension("download");
-    let mut file = fs::File::create(&temporary).map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    let total = response.content_length();
-    let mut received: u64 = 0;
-    let mut last_emit = std::time::Instant::now();
-    emit_download_progress(&app, &download_id, "downloading", received, total);
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|error| error.to_string())?;
-        received += chunk.len() as u64;
-        if last_emit.elapsed() >= std::time::Duration::from_millis(100) {
-            emit_download_progress(&app, &download_id, "downloading", received, total);
-            last_emit = std::time::Instant::now();
-        }
-    }
-    emit_download_progress(&app, &download_id, "downloading", received, total);
-    file.sync_all().map_err(|error| error.to_string())?;
-    emit_download_progress(&app, &download_id, "verifying", received, total);
-    let sha256 = format!("{:x}", hasher.finalize());
-    if let Some(expected_sha256) = expected_sha256.as_deref() {
-        if sha256 != expected_sha256 {
-            let _ = fs::remove_file(&temporary);
-            return Err(format!(
-                "The downloaded file failed SHA-256 verification. Expected {expected_sha256}, got {sha256}."
-            ));
-        }
-    }
-    if destination.exists() {
-        fs::remove_file(&destination).map_err(|error| error.to_string())?;
-    }
-    fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
-
-    #[cfg(unix)]
-    if has_appimage_extension(&destination) {
-        ensure_executable(&destination)?;
-    }
-
-    if let Some(previous_path) = previous_path.as_deref() {
-        cleanup_previous_installer_path(&directory, previous_path, &safe_name);
-    }
-    if let Some(source_id) = source_id.as_deref() {
-        cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
-    }
-
-    let path = destination
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "The local installer path is not valid.".to_owned())?;
-    Ok(DownloadedAsset {
-        path,
-        sha256,
-        verified: expected_sha256.is_some(),
-    })
-}
-
-fn backoff_delay(attempt: u32) -> Duration {
-    let delay_ms = (2u64.pow(attempt.min(6)) * 500).min(30_000);
-    Duration::from_millis(delay_ms)
+    download_release_asset_resilient(app,url,file_name,expected_sha256,download_id,Some(3),source_id,previous_path,private_access,None,None,None).await
 }
 
 fn meta_path_for(directory: &std::path::Path, safe_name: &str) -> std::path::PathBuf {
     directory.join(format!("{safe_name}.meta"))
 }
 
+fn partial_meta_path(directory:&Path,name:&str)->std::path::PathBuf{
+    directory.join(format!("{name}.download.meta"))
+}
+fn missing(path:&Path)->bool{
+    matches!(fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+}
 fn load_download_meta(directory: &std::path::Path, safe_name: &str) -> Option<DownloadMeta> {
-    let path = meta_path_for(directory, safe_name);
-    let content = fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&content).ok()
+    read_download_meta(&meta_path_for(directory,safe_name))
+}
+fn read_download_meta(path:&Path)->Option<DownloadMeta>{
+    let file=open_regular_file(path).ok()?;
+    const MAX_META:u64=64*1024;
+    if file.metadata().ok()?.len()>MAX_META{return None;}
+    let mut bytes=Vec::new();
+    file.take(MAX_META+1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64>MAX_META{return None;}
+    serde_json::from_slice(&bytes).ok()
 }
 
+// A matching cache name is derived from the exact URL, checksum and source ID.
+// Recreate missing sidecar metadata only after the caller verifies that cache key and content.
+fn ensure_verified_cache_binding(directory:&Path,name:&str,source_id:Option<&str>,digest:&str)->Result<(),String>{
+    let Some(source_id)=source_id else{return Ok(());};
+    let received=open_regular_file(&directory.join(name))?.metadata().map_err(|e|e.to_string())?.len();
+    if load_download_meta(directory,name).is_some_and(|m|m.source_id.as_deref()==Some(source_id)&&m.received==received&&m.sha256.as_deref()==Some(digest)){return Ok(());}
+    save_download_meta(directory,name,&DownloadMeta{etag:None,last_modified:None,received,source_id:Some(source_id.to_owned()),sha256:Some(digest.to_owned())})
+}
+fn load_partial_meta(directory:&Path,name:&str,source:Option<&str>)->Option<DownloadMeta>{
+    // Legacy metadata was shared. Migrate only if no completed file exists
+    // and no new (possibly malformed) partial metadata has been published.
+    if missing(&partial_path(directory,name)){return None;}
+    let path=partial_meta_path(directory,name);
+    let meta=if missing(&path)&&missing(&directory.join(name)){load_download_meta(directory,name)}else{read_download_meta(&path)}?;
+    (meta.source_id.as_deref()==source&&meta.sha256.is_none()).then_some(meta)
+}
+fn save_partial_meta(directory:&Path,name:&str,meta:&DownloadMeta)->Result<(),String>{
+    write_download_meta_file(&partial_meta_path(directory,name),meta)
+}
+fn remove_partial_meta(directory:&Path,name:&str){
+    let path=partial_meta_path(directory,name);
+    if check_regular_file(&path).is_ok(){let _=fs::remove_file(path);}
+}
+/// Invalidate an old validator/offset before truncating a partial. A crash
+/// between truncation and the first checkpoint cannot resurrect an old ETag.
+fn restart_partial(directory:&Path,name:&str,source:Option<&str>,etag:Option<String>,last_modified:Option<String>)->Result<fs::File,String>{
+    save_partial_meta(directory,name,&DownloadMeta{etag,last_modified,received:0,source_id:source.map(str::to_owned),sha256:None})?;
+    open_partial(&partial_path(directory,name),0,true)
+}
 fn save_download_meta(
     directory: &std::path::Path,
     safe_name: &str,
     meta: &DownloadMeta,
 ) -> Result<(), String> {
-    let path = meta_path_for(directory, safe_name);
-    let content = serde_json::to_string(meta).map_err(|error| error.to_string())?;
-    fs::write(&path, content).map_err(|error| error.to_string())?;
-    Ok(())
+    write_download_meta_file(&meta_path_for(directory,safe_name),meta)
+}
+fn write_download_meta_file(path:&Path,meta:&DownloadMeta)->Result<(),String>{
+    let content = serde_json::to_vec(meta).map_err(|error| error.to_string())?;
+    if content.len()>64*1024{return Err("Download metadata exceeds its size limit.".into());}
+    match fs::symlink_metadata(&path){
+        Ok(_)=>check_regular_file(&path)?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.to_string()),
+    }
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"System clock unavailable.")?.as_nanos();
+    let tmp=path.with_extension(format!("meta-{}-{nonce}.tmp",std::process::id()));
+    let mut options=fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file=options.open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->Result<(),String>{
+        file.write_all(&content).map_err(|e|e.to_string())?;
+        file.sync_all().map_err(|e|e.to_string())?;
+        drop(file);
+        external_store::replace_file(&tmp,&path).map_err(|e|e.to_string())
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}
+    result
 }
 
-#[tauri::command]
-async fn cancel_download(app: tauri::AppHandle, download_id: String) -> Result<(), String> {
-    let state = app.state::<DownloadsState>();
-    let downloads = state.downloads.lock().await;
-    if let Some(control) = downloads.get(&download_id) {
-        control.cancelled.store(true, Ordering::SeqCst);
-        control.paused.store(false, Ordering::SeqCst);
-    }
-    Ok(())
+// All sequenced state changes and read-back fences run under the registry lock.
+async fn set_download_control(app:&tauri::AppHandle,id:&str,sequence:Option<u64>,action:download_control::ControlAction)->Result<bool,String>{
+    let state=app.state::<DownloadsState>();
+    let downloads=state.downloads.lock().await;
+    if let Some(control)=downloads.get(id){control.apply(sequence,action)}else{Ok(false)}
 }
-
 #[tauri::command]
-async fn pause_download(app: tauri::AppHandle, download_id: String) -> Result<(), String> {
-    let state = app.state::<DownloadsState>();
-    let downloads = state.downloads.lock().await;
-    if let Some(control) = downloads.get(&download_id) {
-        control.paused.store(true, Ordering::SeqCst);
-    }
-    Ok(())
+async fn cancel_download(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<bool,String>{
+    set_download_control(&app,&download_id,sequence,download_control::ControlAction::Cancel).await
 }
-
 #[tauri::command]
-async fn resume_download(app: tauri::AppHandle, download_id: String) -> Result<(), String> {
-    let state = app.state::<DownloadsState>();
-    let downloads = state.downloads.lock().await;
-    if let Some(control) = downloads.get(&download_id) {
-        control.paused.store(false, Ordering::SeqCst);
-    }
-    Ok(())
+async fn pause_download(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<bool,String>{
+    set_download_control(&app,&download_id,sequence,download_control::ControlAction::Pause).await
+}
+#[tauri::command]
+async fn resume_download(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<bool,String>{
+    set_download_control(&app,&download_id,sequence,download_control::ControlAction::Resume).await
+}
+#[tauri::command]
+async fn download_control_state(app:tauri::AppHandle,download_id:String,sequence:Option<u64>)->Result<&'static str,String>{
+    let state=app.state::<DownloadsState>();
+    let downloads=state.downloads.lock().await;
+    if let Some(control)=downloads.get(&download_id){
+        control.fence(sequence)?;
+        Ok(control.observed())
+    }else{Ok("missing")}
 }
 
 #[tauri::command]
@@ -1597,53 +1589,131 @@ async fn download_release_asset_resilient(
     max_retries: Option<u32>,
     source_id: Option<String>,
     previous_path: Option<String>,
+    private_access: Option<private_provider::PrivateAccess>,
+    automatic_from:Option<String>,
+    historical:Option<bool>,
+    reviewed_version:Option<String>,
 ) -> Result<DownloadedAsset, String> {
-    let max_retries = max_retries.unwrap_or(5);
+    let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;
-    let safe_name = sanitize_download_file_name(&file_name)?;
-
+    let safe_name = verified_cache_name(&url,&file_name,expected_sha256.as_deref().unwrap_or("unverified"),source_id.as_deref())?;
     let state = app.state::<DownloadsState>();
-
+    let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
+    let directory = cache_directory(&app)?;
+    // Register the controls before credentials, provider review and cache hashing.
+    // These can await network/keychain work and must not lose cancellation.
     let control = {
         let mut downloads = state.downloads.lock().await;
         let new_control = DownloadControl {
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+            sequence:Arc::new(AtomicU64::new(0)),
         };
+        downloads.clear();
         downloads.insert(download_id.clone(), new_control.clone());
         new_control
     };
-
-    let directory = cache_directory(&app)?;
+    let result = async {
+    let historical=historical.unwrap_or(false);
+    if historical&&automatic_from.is_some(){return Err("Historical downloads cannot authorize automatic installation.".into());}
+    let access=if let Some(id)=source_id.as_deref(){
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        let row=tracked_authority::source(&config,id)?;
+        if !row["packageIdentity"].is_null(){return Err("Native packages do not use direct release downloads.".into());}
+        let access=release_native::access(&row)?;
+        match (&access,&private_access){
+            (None,None)=>(),
+            (Some(a),Some(b)) if a.provider==b.provider&&a.repository_url==b.repository_url=>(),
+            _=>return Err("Download credential scope does not match the tracked repository.".into()),
+        }
+        if historical{
+            let version=reviewed_version.as_deref().ok_or("Missing exact historical tag.")?;
+            let proof=transfer_or_cancel(&control,tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner()))).await.ok_or("Download cancelled")?.map_err(|_|"Historical release verification timed out.")??;
+            let latest=tracked_authority::source(&config,id)?;
+            require_reviewed_release(&latest,version,&url,&file_name,expected_sha256.as_deref(),Some(&proof))?;
+        }else{
+            // Verification may deliberately retry a failed checksum. It still
+            // must refer to the current release and never substitute an endpoint.
+            if row["assetUrl"].as_str()!=Some(url.as_str())||row["assetName"].as_str()!=Some(file_name.as_str())||
+                !release_observation_allows_download(&row)||
+                stored_release_checksum(&row)?!=expected_sha256||
+                reviewed_version.as_deref().is_some_and(|version|row["version"].as_str()!=Some(version)){
+                return Err("Download no longer matches the tracked release.".into());
+            }
+        }
+        if let Some(from)=automatic_from.as_deref(){
+            let digest=expected_sha256.as_deref().ok_or("Automatic transfer requires a published checksum.")?;
+            let (config,cache,id,from,url,name,digest)=(config.clone(),directory.clone(),id.to_owned(),from.to_owned(),url.clone(),file_name.clone(),digest.to_owned());
+            tauri::async_runtime::spawn_blocking(move||automatic_updates::authorize_transfer(&config,&cache,&id,&from,&url,&name,&digest)).await.map_err(|_|"Automatic transfer review failed.")??;
+        }
+        access
+    }else{
+        if private_access.is_some()||historical||automatic_from.is_some(){return Err("A tracked source is required for private or reviewed downloads.".into());}
+        None
+    };
+    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+    let private_scope=access.as_ref().map(private_provider::Scope::from_access).transpose()?;
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(transfer_or_cancel(&control,scope.credential(app.state::<github::ApiTokenState>().inner())).await.ok_or("Download cancelled")??)}else{None};
+    while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(200)).await;}
+    if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+    if let Some(expected) = expected_sha256.as_deref() {
+        let cached_path=directory.join(&safe_name);
+        let (hash_path,hash_control)=(cached_path.clone(),control.clone());
+        let observed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,None,&hash_control)).await.map_err(|_|"Cache verification worker failed.")?;
+        if !transfer_ready(&control).await{return Err("Download cancelled".into());}
+        if let Ok(review)=observed{if review.digest==expected{
+            review.recheck(&cached_path)?;
+            let asset=DownloadedAsset{path:cached_path.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:expected.to_owned(),verified:true};
+            ensure_verified_cache_binding(&directory,&safe_name,source_id.as_deref(),expected)?;
+            #[cfg(unix)]
+            if has_appimage_extension(Path::new(&asset.path)) { ensure_executable(Path::new(&asset.path))?; }
+            if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
+            // History may be reviewed without replacing the current cached release.
+            if !historical{
+                if let Ok(config)=app.path().app_config_dir(){
+                    if let Ok(_transaction)=SETTINGS_TRANSACTION.try_lock(){
+                        let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
+                        if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
+                        if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                    }
+                }
+            }
+            return Ok(asset);
+        }}
+    }
 
     let destination = directory.join(&safe_name);
-    let temporary = destination.with_extension("download");
+    let temporary = partial_path(&directory,&safe_name);
 
+    for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name),&partial_meta_path(&directory,&safe_name)] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => check_regular_file(path)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
     let mut received: u64 = 0;
     let mut etag: Option<String> = None;
     let mut last_modified: Option<String> = None;
 
-    if let Some(meta) = load_download_meta(&directory, &safe_name) {
+    if let Some(meta) = load_partial_meta(&directory,&safe_name,source_id.as_deref()) {
         if meta.received > 0 && temporary.exists() {
-            received = fs::metadata(&temporary)
-                .map_err(|error| error.to_string())?
-                .len();
-            if received != meta.received {
-                received = received.min(meta.received);
-            }
+            received = open_regular_file(&temporary)?.metadata().map_err(|e|e.to_string())?.len();
+            // Extra bytes may be from an uncommitted checkpoint. A shorter
+            // file cannot prove that the saved prefix survived intact.
+            received=if received>=meta.received{meta.received}else{0};
         }
-        etag = meta.etag;
-        last_modified = meta.last_modified;
-    } else if temporary.exists() {
-        received = fs::metadata(&temporary)
-            .map_err(|error| error.to_string())?
-            .len();
+        etag = meta.etag.filter(|v|is_strong_etag(v));
+        last_modified = meta.last_modified.filter(|v|httpdate::parse_http_date(v).is_ok());
     }
+    if received > 0 && etag.is_none() && last_modified.is_none() { received = 0; }
+    if received > 0 { drop(open_partial(&temporary,received,true)?); }
 
     let mut attempt = 0;
 
     loop {
+        if attempt >= max_retries { return Err("Download retry budget exhausted.".into()); }
         if control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
             return Err("Download cancelled".into());
@@ -1673,17 +1743,31 @@ async fn download_release_asset_resilient(
             }
         }
 
-        let mut response = match request.send().await {
+        let response_result=if let (Some(scope),Some(credential))=(&private_scope,&credential){
+            // Authentication failures or ambiguous redirects are never retried anonymously.
+            let range=(received>0).then(||format!("bytes={received}-"));
+            let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
+            match transfer_or_cancel(&control,private_provider::download(scope,credential,parsed_url.clone(),&file_name,range,validator)).await{
+                Some(Ok(response))=>Ok(response),
+                Some(Err(private_provider::DownloadError::Transient(message)))=>Err(message),
+                Some(Err(private_provider::DownloadError::Rejected(message)))=>return Err(message),
+                None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+            }
+        }else{match transfer_or_cancel(&control,request.send()).await{
+            Some(result)=>result.map_err(|error|error.without_url().to_string()),
+            None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        }};
+        let mut response = match response_result {
             Ok(resp) => resp,
             Err(error) => {
                 if attempt >= max_retries {
                     return Err(format!(
-                        "Download failed after {max_retries} attempts: {error}"
+                        "Download failed after {max_retries} attempts: {}", error
                     ));
                 }
                 let delay = backoff_delay(attempt);
                 emit_download_progress(&app, &download_id, "downloading", received, None);
-                tokio::time::sleep(delay).await;
+                if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                 continue;
             }
         };
@@ -1700,21 +1784,20 @@ async fn download_release_asset_resilient(
             match status {
                 reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
                     received = 0;
-                    let _ = fs::File::create(&temporary).map_err(|error| error.to_string())?;
+                    drop(restart_partial(&directory,&safe_name,source_id.as_deref(),None,None)?);
                     etag = None;
                     last_modified = None;
-                    let _ = fs::remove_file(&meta_path_for(&directory, &safe_name));
                     continue;
                 }
                 _ => {
-                    if attempt >= max_retries {
+                    if !status.is_server_error() || attempt >= max_retries {
                         return Err(format!(
                             "Download failed with status {status} after {max_retries} attempts"
                         ));
                     }
                     let delay = backoff_delay(attempt);
                     emit_download_progress(&app, &download_id, "downloading", received, total);
-                    tokio::time::sleep(delay).await;
+                    if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                     continue;
                 }
             }
@@ -1723,32 +1806,49 @@ async fn download_release_asset_resilient(
         let response_etag = response
             .headers()
             .get(reqwest::header::ETAG)
-            .and_then(|v| v.to_str().ok().map(|s| s.to_owned()));
+            .and_then(|v| v.to_str().ok().filter(|s|is_strong_etag(s)).map(str::to_owned));
         let response_last_modified = response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)
-            .and_then(|v| v.to_str().ok().map(|s| s.to_owned()));
+            .and_then(|v| v.to_str().ok().filter(|s|httpdate::parse_http_date(s).is_ok()).map(str::to_owned));
 
+        let expected_total = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let range = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok()).unwrap_or("");
+            let Some((end,full_size)) = parse_resume_range(range,received,total) else {
+                cleanup_partial(&directory,&safe_name);
+                return Err("Server returned an invalid resume range.".into());
+            };
+            let validator_changed = if let Some(old)=etag.as_deref() { response_etag.as_deref()!=Some(old) } else { response_last_modified.as_deref()!=last_modified.as_deref() };
+            if validator_changed || end.checked_add(1)!=Some(full_size) {
+                received=0; etag=None; last_modified=None;
+                cleanup_partial(&directory,&safe_name);
+                continue;
+            }
+            Some(full_size)
+        } else {total};
         let mut file: fs::File = if status == reqwest::StatusCode::PARTIAL_CONTENT {
-            fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&temporary)
-                .map_err(|error| error.to_string())?
+            open_partial(&temporary,received,false)?
         } else {
             received = 0;
-            fs::File::create(&temporary).map_err(|error| error.to_string())?
+            restart_partial(&directory,&safe_name,source_id.as_deref(),response_etag.clone(),response_last_modified.clone())?
         };
 
         let start_received = received;
 
-        let mut hasher = Sha256::new();
         let mut chunk_received: u64 = 0;
         let mut last_emit = std::time::Instant::now();
-        emit_download_progress(&app, &download_id, "downloading", start_received, total);
+        let mut last_checkpoint=last_emit;
+        let mut checkpoint_received=start_received;
+        emit_download_progress(&app, &download_id, "downloading", start_received, expected_total);
 
         let mut download_cancelled = false;
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        let mut interrupted = false;
+        loop {
+            if !transfer_ready(&control).await{download_cancelled=true;break;}
+            let chunk = match transfer_or_cancel(&control,response.chunk()).await {
+                Some(Ok(Some(chunk)))=>chunk,Some(Ok(None))=>break,Some(Err(_))=>{interrupted=true;break;},
+                None=>{download_cancelled=true;break;}
+            };
             if control.cancelled.load(Ordering::SeqCst) {
                 download_cancelled = true;
                 break;
@@ -1764,54 +1864,64 @@ async fn download_release_asset_resilient(
                 download_cancelled = true;
                 break;
             }
-            hasher.update(&chunk);
+            chunk_received=chunk_received.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
+            if start_received.checked_add(chunk_received).is_none_or(|bytes|expected_total.is_some_and(|total|bytes>total)){drop(file);cleanup_partial(&directory,&safe_name);return Err("Server exceeded its declared download size.".into());}
             file.write_all(&chunk).map_err(|error| error.to_string())?;
-            chunk_received += chunk.len() as u64;
+            let current=start_received+chunk_received;
+            if (response_etag.is_some()||response_last_modified.is_some())&&
+                (current-checkpoint_received>=8*1024*1024||last_checkpoint.elapsed()>=Duration::from_secs(5)){
+                // Flush actual bytes before committing the exact durable offset.
+                file.sync_data().map_err(|e|e.to_string())?;
+                save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:response_etag.clone(),last_modified:response_last_modified.clone(),received:current,source_id:source_id.clone(),sha256:None})?;
+                checkpoint_received=current;last_checkpoint=std::time::Instant::now();
+            }
             if last_emit.elapsed() >= Duration::from_millis(100) {
                 emit_download_progress(
                     &app,
                     &download_id,
                     "downloading",
                     start_received + chunk_received,
-                    total,
+                    expected_total,
                 );
                 last_emit = std::time::Instant::now();
             }
         }
 
         file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
 
-        if download_cancelled {
+        if download_cancelled || control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
             return Err("Download cancelled".into());
         }
 
         let final_received = start_received + chunk_received;
-
-        let mut file_hasher = Sha256::new();
-        let mut hash_file = fs::File::open(&temporary).map_err(|error| error.to_string())?;
-        let mut buffer = [0u8; 8192];
-        loop {
-            let read = hash_file
-                .read(&mut buffer)
-                .map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
-            }
-            file_hasher.update(&buffer[..read]);
+        if interrupted || expected_total.is_some_and(|size|size!=final_received) {
+            received = final_received;
+            etag = response_etag;
+            last_modified = response_last_modified;
+            if etag.is_none() && last_modified.is_none() { received = 0; }
+            save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone(),sha256:None})?;
+            if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
+            if transfer_or_cancel(&control,tokio::time::sleep(backoff_delay(attempt))).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+            continue;
         }
-        let sha256 = format!("{:x}", file_hasher.finalize());
+        while control.paused.load(Ordering::SeqCst) && !control.cancelled.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; }
+        if control.cancelled.load(Ordering::SeqCst) { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
+        emit_download_progress(&app,&download_id,"verifying",final_received,expected_total);
+        let (hash_path,hash_control)=(temporary.clone(),control.clone());
+        let hashed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(final_received),&hash_control)).await.map_err(|_|"Download verification worker failed.")?;
+        if !transfer_ready(&control).await{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        let review=hashed?;
+        let sha256=review.digest.clone();
 
         let meta = DownloadMeta {
             etag: response_etag.clone(),
             last_modified: response_last_modified.clone(),
             received: final_received,
             source_id: source_id.clone(),
+            sha256:Some(sha256.clone()),
         };
-        save_download_meta(&directory, &safe_name, &meta)?;
-
-        emit_download_progress(&app, &download_id, "verifying", final_received, total);
-
         if let Some(expected_sha256) = expected_sha256.as_deref() {
             if sha256 != expected_sha256 {
                 cleanup_partial(&directory, &safe_name);
@@ -1821,21 +1931,26 @@ async fn download_release_asset_resilient(
             }
         }
 
-        if destination.exists() {
-            fs::remove_file(&destination).map_err(|error| error.to_string())?;
-        }
-        fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
+        if !transfer_ready(&control).await { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
+        review.recheck(&temporary)?;
+        cache_permissions::validate_directory(&directory)?;
+        external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
+        save_download_meta(&directory, &safe_name, &meta)?;
+        remove_partial_meta(&directory,&safe_name);
 
         #[cfg(unix)]
         if has_appimage_extension(&destination) {
             ensure_executable(&destination)?;
         }
 
-        if let Some(previous_path) = previous_path.as_deref() {
-            cleanup_previous_installer_path(&directory, previous_path, &safe_name);
-        }
-        if let Some(source_id) = source_id.as_deref() {
-            cleanup_previous_installers_for_source(&directory, &safe_name, source_id);
+        if !historical{
+            if let Ok(config)=app.path().app_config_dir(){
+                if let Ok(_transaction)=SETTINGS_TRANSACTION.try_lock(){
+                    let allowed=|name:&str|storage::automatic_cleanup_allowed(&config,name);
+                    if let Some(previous_path)=previous_path.as_deref(){cleanup_previous_installer_path(&directory,previous_path,&safe_name,source_id.as_deref(),&allowed);}
+                    if let Some(id)=source_id.as_deref(){cleanup_previous_installers_for_source(&directory,&safe_name,id,&allowed);}
+                }
+            }
         }
 
         let path = destination
@@ -1848,11 +1963,26 @@ async fn download_release_asset_resilient(
             verified: expected_sha256.is_some(),
         });
     }
+    }.await;
+    state.downloads.lock().await.remove(&download_id);
+    result
+}
+
+fn partial_path(directory: &Path, safe_name: &str) -> std::path::PathBuf {
+    directory.join(format!("{safe_name}.download"))
 }
 
 fn cleanup_partial(directory: &std::path::Path, safe_name: &str) {
-    let _ = fs::remove_file(directory.join(safe_name).with_extension("download"));
-    let _ = fs::remove_file(meta_path_for(directory, safe_name));
+    let path=partial_path(directory,safe_name);
+    if check_regular_file(&path).is_ok(){let _=fs::remove_file(path);}
+    if missing(&partial_path(directory,safe_name)){remove_partial_meta(directory,safe_name);}
+    // The completed asset may predate a cancelled retry of the same key.
+    // Never strip its source-bound evidence on cancellation.
+    if matches!(fs::symlink_metadata(directory.join(safe_name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound)&&
+       matches!(fs::symlink_metadata(partial_path(directory,safe_name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+        let meta=meta_path_for(directory,safe_name);
+        if check_regular_file(&meta).is_ok(){let _=fs::remove_file(meta);}
+    }
 }
 
 fn is_installer_sidecar(path: &Path) -> bool {
@@ -1889,35 +2019,35 @@ struct RemovedInstaller {
     bytes: u64,
 }
 
-fn remove_cached_installer(directory: &Path, file_name: &str) -> RemovedInstaller {
+fn remove_cached_installer(directory: &Path, file_name: &str,source_id:&str,allowed:&impl Fn(&str)->bool) -> RemovedInstaller {
+    if !storage::owned_cache_name(file_name){return RemovedInstaller{installer:false,bytes:0};}
     let installer_path = directory.join(file_name);
+    if check_regular_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
     let installer_size = file_size(&installer_path);
-    let installer = fs::remove_file(&installer_path).is_ok();
-    let mut bytes = if installer { installer_size } else { 0 };
-
-    for sidecar in [
-        directory.join(file_name).with_extension("download"),
-        meta_path_for(directory, file_name),
-    ] {
-        let size = file_size(&sidecar);
-        if fs::remove_file(&sidecar).is_ok() {
-            bytes += size;
-        }
+    let Some(review)=storage::completed_sidecar_revision_for_source(directory,file_name,installer_size,Some(source_id))else{return RemovedInstaller{installer:false,bytes:0};};
+    if !allowed(file_name)||storage::completed_sidecar_revision_for_source(directory,file_name,installer_size,Some(source_id)).as_deref()!=Some(review.as_str())||fs::remove_file(&installer_path).is_err(){return RemovedInstaller{installer:false,bytes:0};}
+    let mut bytes=installer_size;
+    let sidecar=meta_path_for(directory,file_name);
+    if storage::completed_sidecar_revision_for_source(directory,file_name,installer_size,Some(source_id)).as_deref()==Some(review.as_str()){
+        let size=file_size(&sidecar);
+        if check_regular_file(&sidecar).is_ok()&&fs::remove_file(sidecar).is_ok(){bytes=bytes.saturating_add(size);}
     }
-
-    RemovedInstaller { installer, bytes }
+    RemovedInstaller { installer:true, bytes }
 }
 
 fn cleanup_previous_installer_path(
     directory: &Path,
     previous_path: &str,
     current_name: &str,
+    source_id:Option<&str>,
+    allowed:&impl Fn(&str)->bool,
 ) -> u64 {
+    let Some(source_id)=source_id.filter(|id|crate::external::valid_id(id))else{return 0;};
     let previous = Path::new(previous_path);
     let Some(file_name) = previous.file_name().and_then(|name| name.to_str()) else {
         return 0;
     };
-    if file_name == current_name {
+    if file_name == current_name||!storage::owned_cache_name(file_name) {
         return 0;
     }
     let Some(parent) = previous.parent() else {
@@ -1927,16 +2057,17 @@ fn cleanup_previous_installer_path(
         (Ok(parent), Ok(directory)) => parent == directory,
         _ => false,
     };
-    if !parent_is_cache {
+    if !parent_is_cache||load_download_meta(directory,file_name).and_then(|m|m.source_id).as_deref()!=Some(source_id) {
         return 0;
     }
-    remove_cached_installer(directory, file_name).bytes
+    remove_cached_installer(directory, file_name,source_id,allowed).bytes
 }
 
 fn cleanup_previous_installers_for_source(
     directory: &Path,
     current_name: &str,
     source_id: &str,
+    allowed:&impl Fn(&str)->bool,
 ) -> u64 {
     if source_id.is_empty() {
         return 0;
@@ -1944,149 +2075,151 @@ fn cleanup_previous_installers_for_source(
     let Ok(entries) = fs::read_dir(directory) else {
         return 0;
     };
-    let mut freed_bytes = 0;
-    for entry in entries.flatten() {
+    let mut freed_bytes=0u64;let mut reviewed=0usize;
+    let deadline=std::time::Instant::now()+Duration::from_secs(5);
+    for entry in entries.take(100_000).flatten() {
+        if reviewed>=256||std::time::Instant::now()>=deadline{break;}
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(file_name) = name.strip_suffix(".meta") else {
             continue;
         };
-        if file_name == current_name {
+        if file_name == current_name||!storage::owned_cache_name(file_name) {
             continue;
         }
-        let Some(meta) = fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|content| serde_json::from_str::<DownloadMeta>(&content).ok())
-        else {
+        let Some(meta) = load_download_meta(directory,file_name) else {
             continue;
         };
         if meta.source_id.as_deref() != Some(source_id) {
             continue;
         }
-        freed_bytes += remove_cached_installer(directory, file_name).bytes;
+        reviewed+=1;
+        freed_bytes=freed_bytes.saturating_add(remove_cached_installer(directory,file_name,source_id,allowed).bytes);
     }
     freed_bytes
 }
 
 #[tauri::command]
-fn get_installer_cache_info(app: tauri::AppHandle) -> Result<InstallerCacheInfo, String> {
-    let directory = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-
-    let mut installers = Vec::new();
-    let mut total_size = 0;
-    if directory.is_dir() {
-        for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let path = entry.path();
-            if !is_cached_installer(&path) {
-                continue;
+async fn get_installer_cache_info(app:tauri::AppHandle)->Result<InstallerCacheInfo,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Cache is busy.")?;
+        let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
+        let mut installers=Vec::new();let mut total_size=0u64;
+        if directory.is_dir(){
+            for (index,entry) in fs::read_dir(&directory).map_err(|e|e.to_string())?.enumerate(){
+                if index>=100_000{return Err("Cache inventory exceeds limit.".into());}
+                let entry=entry.map_err(|e|e.to_string())?;let path=entry.path();
+                let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};
+                if !storage::owned_cache_name(&name)||check_regular_file(&path).is_err(){continue;}
+                let size=fs::symlink_metadata(&path).map_err(|e|e.to_string())?.len();
+                total_size=total_size.saturating_add(size);
+                installers.push(CachedInstaller{file_name:name,path:path.to_string_lossy().into_owned(),size,source_id:None});
             }
-            let Some(file_name) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            let source_id =
-                load_download_meta(&directory, &file_name).and_then(|meta| meta.source_id);
-            total_size += size;
-            installers.push(CachedInstaller {
-                file_name,
-                path: path.to_string_lossy().to_string(),
-                size,
-                source_id,
-            });
         }
-    }
-
-    installers.sort_by(|left, right| {
-        right
-            .size
-            .cmp(&left.size)
-            .then_with(|| left.file_name.cmp(&right.file_name))
-    });
-
-    Ok(InstallerCacheInfo {
-        directory: directory.to_string_lossy().to_string(),
-        installers,
-        total_size,
-    })
+        installers.sort_by(|a,b|b.size.cmp(&a.size).then(a.file_name.cmp(&b.file_name)));
+        Ok(InstallerCacheInfo{directory:directory.to_string_lossy().into_owned(),installers,total_size})
+    }).await.map_err(|_|"Cache inventory worker failed.".to_owned())?
 }
 
 #[tauri::command]
-fn clear_installer_cache(app: tauri::AppHandle) -> Result<InstallerCacheCleanup, String> {
-    let directory = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-    if !directory.is_dir() {
-        return Ok(InstallerCacheCleanup {
-            removed_count: 0,
-            freed_bytes: 0,
-        });
-    }
-
-    let mut installer_names = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        if is_cached_installer(&path) {
-            if let Some(file_name) = path.file_name().and_then(|name| name.to_str()) {
-                installer_names.push(file_name.to_owned());
-            }
-        }
-    }
-
-    let mut removed_count = 0;
-    let mut freed_bytes = 0;
-    for file_name in installer_names {
-        let removed = remove_cached_installer(&directory, &file_name);
-        if removed.installer {
-            removed_count += 1;
-        }
-        freed_bytes += removed.bytes;
-    }
-
-    // Remove partial downloads and orphaned metadata left behind by interrupted downloads.
-    for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        if path.is_file() && is_installer_sidecar(&path) {
-            let size = file_size(&path);
-            if fs::remove_file(&path).is_ok() {
-                freed_bytes += size;
-            }
-        }
-    }
-
-    Ok(InstallerCacheCleanup {
-        removed_count,
-        freed_bytes,
-    })
-}
-
-#[tauri::command]
-fn hash_file(path: String) -> Result<String, String> {
-    let mut file = fs::File::open(&path).map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+async fn hash_file(path:String)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let deadline=std::time::Instant::now()+Duration::from_secs(120);
+        reviewed_digest(Path::new(&path),None,Some(16*1024*1024*1024),||{
+            if std::time::Instant::now()>=deadline{return Err("File verification timed out.".into());}
+            Ok(())
+        }).map(|review|review.digest)
+    }).await.map_err(|_|"File verification worker failed.".to_owned())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_cancellation_preserves_completed_asset_binding(){
+        let dir=std::env::temp_dir().join(format!("updainium-cache-cancel-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let name=verified_cache_name("https://example.com/app.zip","app.zip",&"a".repeat(64),Some("app")).unwrap();
+        fs::write(dir.join(&name),b"finished").unwrap();
+        fs::write(partial_path(&dir,&name),b"partial").unwrap();
+        save_download_meta(&dir,&name,&DownloadMeta{etag:None,last_modified:None,received:8,source_id:Some("app".into()),sha256:Some("a".repeat(64))}).unwrap();
+        save_partial_meta(&dir,&name,&DownloadMeta{etag:Some("\"etag\"".into()),last_modified:None,received:7,source_id:Some("app".into()),sha256:None}).unwrap();
+        assert_eq!(load_partial_meta(&dir,&name,Some("app")).unwrap().received,7);
+        assert!(load_partial_meta(&dir,&name,Some("different")).is_none());
+        assert_eq!(load_download_meta(&dir,&name).unwrap().received,8);
+        cleanup_partial(&dir,&name);
+        assert!(dir.join(&name).is_file());assert!(load_download_meta(&dir,&name).is_some());
+        assert!(!partial_path(&dir,&name).exists());assert!(!partial_meta_path(&dir,&name).exists());
+        fs::remove_file(dir.join(&name)).unwrap();cleanup_partial(&dir,&name);
+        assert!(load_download_meta(&dir,&name).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn legacy_partial_metadata_is_used_only_when_unambiguous(){
+        let dir=temporary_cache_directory("legacy-partial");
+        let name=verified_cache_name("https://example.com/app.zip","app.zip","unverified",Some("app")).unwrap();
+        let meta=DownloadMeta{etag:Some("\"v1\"".into()),last_modified:None,received:4,source_id:Some("app".into()),sha256:None};
+        fs::write(partial_path(&dir,&name),b"data").unwrap();
+        save_download_meta(&dir,&name,&meta).unwrap();
+        assert_eq!(load_partial_meta(&dir,&name,Some("app")).unwrap().received,4);
+        fs::write(dir.join(&name),b"old").unwrap();
+        assert!(load_partial_meta(&dir,&name,Some("app")).is_none());
+        save_partial_meta(&dir,&name,&meta).unwrap();
+        assert_eq!(load_partial_meta(&dir,&name,Some("app")).unwrap().received,4);
+        fs::remove_file(dir.join(&name)).unwrap();
+        fs::write(partial_meta_path(&dir,&name),b"invalid").unwrap();
+        assert!(load_partial_meta(&dir,&name,Some("app")).is_none());
+        // Old legacy metadata may still exist: an explicit restart journal
+        // invalidates it before any bytes are overwritten.
+        drop(restart_partial(&dir,&name,Some("app"),Some("\"v2\"".into()),None).unwrap());
+        let next=load_partial_meta(&dir,&name,Some("app")).unwrap();
+        assert_eq!(next.received,0);assert_eq!(next.etag.as_deref(),Some("\"v2\""));
+        assert_eq!(fs::metadata(partial_path(&dir,&name)).unwrap().len(),0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn prefetch_cache_review_has_a_fixed_deadline_and_asset_budget(){
+        let dir=std::env::temp_dir().join(format!("updainium-prefetch-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let name=verified_cache_name("https://example.com/app.zip","app.zip",&"a".repeat(64),Some("app")).unwrap();
+        let deadline=std::time::Instant::now()+Duration::from_secs(10);
+        assert!(review_prefetch_cache(&dir,&name,&"a".repeat(64),std::time::Instant::now()).is_err());
+        assert_eq!(review_prefetch_cache(&dir,&name,&"a".repeat(64),deadline).unwrap().1,PREFETCH_ASSET_LIMIT);
+        fs::write(dir.join(&name),b"payload").unwrap();
+        let digest=file_digest(&dir.join(&name)).unwrap();
+        assert!(review_prefetch_cache(&dir,&name,&digest,deadline).unwrap().0.is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn background_prefetch_requires_current_asset_scope_and_device_consent(){
+        let now=version_semantics::timestamp_ms("2026-12-10T00:01:00Z").unwrap();
+        let digest="a".repeat(64);
+        let url="https://github.com/a/b/releases/download/v1/app.zip";
+        let row=serde_json::json!({"id":"app","url":"https://github.com/a/b","version":"v1","assetName":"app.zip","assetUrl":url,"sha256":digest,"releaseCheckSucceeded":true,"checkedAt":"2026-12-10T00:00:00Z"});
+        let root=serde_json::json!({"version":1,"sources":[row],"plugins":{"updateChecks":{"prefetch":true}}});
+        let allowed=|value:&serde_json::Value|authorize_prefetch(value,"app",url,"app.zip",&digest,None,now).is_ok();
+        assert!(allowed(&root));
+        for (key,value) in [("trackingOnly",serde_json::json!(true)),("updateAuthority",serde_json::json!("vendor")),("packageIdentity",serde_json::json!({"manager":"winget"})),("checkedAt",serde_json::json!("2026-12-09T23:00:00Z")),("ignoreIndefinitely",serde_json::json!(true)),("ignoredUntil",serde_json::json!("invalid")),("pinnedVersion",serde_json::json!("v0")),("assetName",serde_json::json!("different.zip")),("privateProvider",serde_json::json!("github"))]{
+            let mut denied=root.clone();denied["sources"][0][key]=value;assert!(!allowed(&denied),"{key}");
+        }
+        let mut denied=root.clone();denied["plugins"]["updateChecks"]["apps"]=serde_json::json!({"app":{"prefetch":false}});assert!(!allowed(&denied));
+        let mut local=root.clone();local["plugins"]["updateChecks"]=serde_json::json!({"prefetch":false,"apps":{"app":{"prefetch":true}}});assert!(allowed(&local));
+        for malformed in [serde_json::json!([]),serde_json::json!("invalid"),serde_json::json!({"app":false}),serde_json::json!({"app":[]}),serde_json::json!({"app":{"prefetch":"true"}})]{
+            let mut denied=root.clone();denied["plugins"]["updateChecks"]["apps"]=malformed;assert!(!allowed(&denied));
+        }
+        for (key,value) in [("hashVerified",serde_json::json!(false)),("verificationStatus",serde_json::json!("failed"))]{
+            let mut denied=root.clone();denied["sources"][0][key]=value;assert!(!allowed(&denied),"{key}");
+        }
+        assert!(authorize_prefetch(&root,"app","https://example.com/other.zip","app.zip",&digest,None,now).is_err());
+        let access=private_provider::PrivateAccess{provider:private_provider::Provider::Github,repository_url:"https://github.com/a/b".into()};
+        assert!(authorize_prefetch(&root,"app",url,"app.zip",&digest,Some(&access),now).is_err());
+        let mut private=root.clone();private["sources"][0]["privateProvider"]=serde_json::json!("github");
+        let private_url="https://api.github.com/repos/a/b/releases/assets/123";
+        private["sources"][0]["assetUrl"]=serde_json::json!(private_url);
+        assert!(authorize_prefetch(&private,"app",private_url,"app.zip",&digest,Some(&access),now).is_ok());
+        let other=private_provider::PrivateAccess{provider:private_provider::Provider::Github,repository_url:"https://github.com/a/other".into()};
+        assert!(authorize_prefetch(&private,"app",private_url,"app.zip",&digest,Some(&other),now).is_err());
+    }
 
     #[test]
     fn calculates_sha256() {
@@ -2109,18 +2242,6 @@ mod tests {
     fn normalizes_app_names_for_matching() {
         assert_eq!(normalized_app_name("Signal-Desktop"), "signaldesktop");
         assert_eq!(normalized_app_name("  VS Code  "), "vscode");
-    }
-
-    #[test]
-    fn returns_only_a_unique_identifier() {
-        assert_eq!(
-            unique_identifier(vec!["app.id".into(), "app.id".into()]),
-            Some("app.id".into())
-        );
-        assert_eq!(
-            unique_identifier(vec!["first".into(), "second".into()]),
-            None
-        );
     }
 
     #[test]
@@ -2168,6 +2289,17 @@ mod tests {
         assert_eq!(token_for_host(&github_url, None), None);
     }
 
+    #[test]
+    fn prefetch_cleanup_owns_only_its_created_partial(){
+        let dir=temporary_cache_directory("prefetch-drop");
+        let path=dir.join("partial");
+        fs::write(&path,b"existing").unwrap();
+        drop(PrefetchTemporary{path:path.clone(),owned:false});
+        assert_eq!(fs::read(&path).unwrap(),b"existing");
+        drop(PrefetchTemporary{path:path.clone(),owned:true});
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn temporary_cache_directory(label: &str) -> std::path::PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2183,8 +2315,9 @@ mod tests {
         let meta = DownloadMeta {
             etag: None,
             last_modified: None,
-            received: 0,
+            received: file_size(&directory.join(file_name)),
             source_id: Some(source_id.to_owned()),
+            sha256:None,
         };
         fs::write(
             meta_path_for(directory, file_name),
@@ -2230,6 +2363,51 @@ mod tests {
     }
 
     #[test]
+    fn verified_open_rejects_modified_and_outside_files() {
+        let directory = temporary_cache_directory("verified-open");
+        let path = directory.join("asset.exe");
+        fs::write(&path,b"original").unwrap();
+        let digest = file_digest(&path).unwrap();
+        assert!(verify_cached_installer(&directory,&path,&digest).is_ok());
+        fs::write(&path,b"changed").unwrap();
+        assert!(verify_cached_installer(&directory,&path,&digest).is_err());
+        let sub = directory.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let nested = sub.join("asset.exe");
+        fs::write(&nested,b"original").unwrap();
+        assert!(verify_cached_installer(&directory,&nested,&digest).is_err());
+        let partial = directory.join("asset.download");
+        fs::write(&partial,b"original").unwrap();
+        assert!(verify_cached_installer(&directory,&partial,&digest).is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn cache_metadata_is_bounded_and_verified_binding_can_be_restored(){
+        let dir=std::env::temp_dir().join(format!("updainium-cache-meta-{}-{}",std::process::id(),external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let name=verified_cache_name("https://example.com/a","a.exe","unverified",Some("app")).unwrap();
+        fs::write(dir.join(&name),b"fixture").unwrap();
+        ensure_verified_cache_binding(&dir,&name,Some("app"),&"a".repeat(64)).unwrap();
+        assert_eq!(load_download_meta(&dir,&name).unwrap().source_id.as_deref(),Some("app"));
+        fs::write(meta_path_for(&dir,&name),vec![b'x';65537]).unwrap();
+        assert!(load_download_meta(&dir,&name).is_none());
+        ensure_verified_cache_binding(&dir,&name,Some("app"),&"a".repeat(64)).unwrap();
+        assert_eq!(load_download_meta(&dir,&name).unwrap().received,7);
+    }
+
+    #[test]
+    fn installer_identity_and_partial_names_do_not_collide() {
+        assert_ne!(verified_cache_name("https://example.com/a","a.zip","unverified",Some("id")).unwrap(),verified_cache_name("https://example.com/a","a.exe","unverified",Some("id")).unwrap());
+        assert_ne!(partial_path(Path::new("cache"),"a.exe"),partial_path(Path::new("cache"),"a.zip"));
+        assert!(!is_strong_etag("W/\"weak\""));
+        assert!(is_strong_etag("\"strong\""));
+        assert!(verified_cache_name("https://example.com/a","a.meta","unverified",None).is_err());
+    }
+
+    #[test]
     fn identifies_installer_files_and_sidecars() {
         let directory = temporary_cache_directory("cache-filter");
         fs::write(directory.join("app.msi"), b"installer").unwrap();
@@ -2252,22 +2430,96 @@ mod tests {
     }
 
     #[test]
+    fn malformed_catalog_integrity_cannot_be_downgraded_to_unsigned_or_success(){
+        use serde_json::json;
+        let url="https://example.com/app.zip";
+        let row=json!({"id":"app","version":"2","assetUrl":url,"assetName":"app.zip"});
+        assert!(require_reviewed_release(&row,"2",url,"app.zip",None,None).is_ok());
+        for malformed in [json!(false),json!(42),json!([]),json!({}),json!(""),json!("bad")]{
+            let mut denied=row.clone();denied["sha256"]=malformed;
+            assert!(stored_release_checksum(&denied).is_err());
+            assert!(require_reviewed_release(&denied,"2",url,"app.zip",None,None).is_err());
+        }
+        for malformed in [json!(false),json!("true"),json!(1),json!({})]{
+            let mut denied=row.clone();denied["releaseCheckSucceeded"]=malformed;
+            assert!(!release_observation_allows_download(&denied));
+            assert!(require_reviewed_release(&denied,"2",url,"app.zip",None,None).is_err());
+        }
+        for patch in [json!({"hashVerified":false}),json!({"hashVerified":"true"}),json!({"verificationStatus":"failed"}),json!({"verificationStatus":"unexpected"}),json!({"verificationStatus":true})]{
+            let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(!release_integrity_allows_mutation(&denied));
+            assert!(require_reviewed_release(&denied,"2",url,"app.zip",None,None).is_err());
+        }
+        let digest="a".repeat(64);
+        let mut verified=row.clone();verified["sha256"]=json!(format!("sha256:{digest}"));
+        verified["releaseCheckSucceeded"]=json!(true);verified["hashVerified"]=json!(true);verified["verificationStatus"]=json!("verified");
+        assert!(require_reviewed_release(&verified,"2",url,"app.zip",Some(&digest),None).is_ok());
+        // Retrying a failed verification is distinct from authorization to mutate.
+        verified["hashVerified"]=json!(false);verified["verificationStatus"]=json!("failed");
+        assert!(release_observation_allows_download(&verified));
+        assert_eq!(stored_release_checksum(&verified).unwrap().as_deref(),Some(digest.as_str()));
+        assert!(!release_integrity_allows_mutation(&verified));
+    }
+    #[test]
+    fn current_and_historical_assets_require_current_version_policy_and_exact_cache_binding(){
+        let digest="a".repeat(64);
+        let row=serde_json::json!({"id":"source-1","url":"https://github.com/a/b","version":"2","assetUrl":"https://example.com/app.zip","assetName":"app.zip","sha256":digest,"releaseCheckSucceeded":true});
+        let proof=release_native::prove_historical_payload(&row,&serde_json::json!({"tag_name":"1","assets":[{"name":"old.zip","browser_download_url":"https://example.com/old.zip"}]}),"1","https://example.com/old.zip","old.zip",None).unwrap();
+        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",Some(&digest),None).is_ok());
+        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,None).is_err());
+        assert!(require_reviewed_release(&row,"1","https://example.com/old.zip","old.zip",None,Some(&proof)).is_ok());
+        assert!(require_reviewed_release(&row,"2","https://example.com/other.zip","app.zip",Some(&digest),None).is_err());
+        assert!(require_reviewed_release(&row,"2","https://example.com/app.zip","app.zip",None,None).is_err());
+        assert!(require_reviewed_release(&row,"1","https://evil.example/old.zip","old.zip",None,Some(&proof)).is_err());
+        for patch in [serde_json::json!({"pinnedVersion":"3"}),serde_json::json!({"skippedVersions":["1"]}),serde_json::json!({"skippedVersion":"v1.0"})]{
+            let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(require_reviewed_release(&denied,"1","https://example.com/old.zip","old.zip",None,Some(&proof)).is_err());
+        }
+        let directory=temporary_cache_directory("binding");
+        let name=verified_cache_name("https://example.com/app.zip","app.zip",&digest,Some("source-1")).unwrap();
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
+        fs::write(directory.join(&name),b"fixture").unwrap();
+        write_download_meta(&directory,&name,"source-1");
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_ok());
+        assert!(require_cached_asset_binding(&directory,&name,"source-2","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&"b".repeat(64)).is_err());
+        save_download_meta(&directory,&name,&DownloadMeta{etag:None,last_modified:None,received:7,source_id:Some("source-1".into()),sha256:Some("b".repeat(64))}).unwrap();
+        assert!(require_cached_asset_binding(&directory,&name,"source-1","https://example.com/app.zip","app.zip",Some(&digest),&digest).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
     fn removes_the_previous_installer_of_the_same_source() {
         let directory = temporary_cache_directory("cache-source");
-        fs::write(directory.join("app-1.msi"), b"old").unwrap();
-        write_download_meta(&directory, "app-1.msi", "source-1");
-        fs::write(directory.join("app-2.msi"), b"new").unwrap();
-        write_download_meta(&directory, "app-2.msi", "source-1");
-        fs::write(directory.join("other.msi"), b"other").unwrap();
-        write_download_meta(&directory, "other.msi", "source-2");
+        let old=verified_cache_name("https://example.com/1","app.msi","unverified",Some("source-1")).unwrap();
+        let current=verified_cache_name("https://example.com/2","app.msi","unverified",Some("source-1")).unwrap();
+        let other=verified_cache_name("https://example.com/3","app.msi","unverified",Some("source-2")).unwrap();
+        fs::write(directory.join(&old), b"old").unwrap();
+        write_download_meta(&directory, &old, "source-1");
+        fs::write(directory.join(&current), b"new").unwrap();
+        write_download_meta(&directory, &current, "source-1");
+        fs::write(directory.join(&other), b"other").unwrap();
+        write_download_meta(&directory, &other, "source-2");
 
-        let freed = cleanup_previous_installers_for_source(&directory, "app-2.msi", "source-1");
+        assert_eq!(cleanup_previous_installer_path(&directory,directory.join(&other).to_str().unwrap(),&current,Some("source-1"),&|_|true),0);
+        fs::write(directory.join("unrelated.txt"),b"keep").unwrap();
+        write_download_meta(&directory,"unrelated.txt","source-1");
+        let resumable=verified_cache_name("https://example.com/4","app.msi","unverified",Some("source-1")).unwrap();
+        fs::write(directory.join(&resumable),b"old").unwrap();
+        write_download_meta(&directory,&resumable,"source-1");
+        fs::write(partial_path(&directory,&resumable),b"partial").unwrap();
+        assert_eq!(cleanup_previous_installers_for_source(&directory,&current,"source-1",&|_|false),0);
+        assert!(directory.join(&old).exists());
+        let freed = cleanup_previous_installers_for_source(&directory, &current, "source-1",&|_|true);
+        assert!(directory.join(&resumable).exists());
+        assert!(partial_path(&directory,&resumable).exists());
+        assert!(meta_path_for(&directory,&resumable).exists());
 
         assert!(freed >= 3);
-        assert!(!directory.join("app-1.msi").exists());
-        assert!(!directory.join("app-1.msi.meta").exists());
-        assert!(directory.join("app-2.msi").exists());
-        assert!(directory.join("other.msi").exists());
+        assert!(!directory.join(&old).exists());
+        assert!(!directory.join(format!("{old}.meta")).exists());
+        assert!(directory.join(&current).exists());
+        assert!(directory.join(&other).exists());
+        assert!(directory.join("unrelated.txt").exists());
 
         let _ = fs::remove_dir_all(&directory);
     }
@@ -2282,7 +2534,7 @@ mod tests {
         fs::write(&outside, b"keep").unwrap();
 
         let freed =
-            cleanup_previous_installer_path(&directory, outside.to_str().unwrap(), "app.msi");
+            cleanup_previous_installer_path(&directory, outside.to_str().unwrap(), "app.msi",Some("source-1"),&|_|true);
 
         assert_eq!(freed, 0);
         assert!(outside.exists());

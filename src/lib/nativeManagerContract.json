@@ -1,0 +1,562 @@
+{
+  "version": 1,
+  "managers": {
+    "winget": {
+      "platform": "windows",
+      "executables": [
+        "winget.exe"
+      ],
+      "scopes": [
+        "user",
+        "machine"
+      ],
+      "sources": [
+        "winget"
+      ],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ],
+        "machine": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "architecture",
+        "interactive",
+        "installVersion",
+        "installLocation"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "dot-suffix",
+        "osIdentifierHint": false,
+        "migrationBinding": "windows-registry"
+      },
+      "exactQuery": true,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
+    },
+    "msstore": {
+      "platform": "windows",
+      "executables": [
+        "winget.exe"
+      ],
+      "scopes": [
+        "user",
+        "machine"
+      ],
+      "sources": [
+        "msstore"
+      ],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": true,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
+    },
+    "scoop": {
+      "platform": "windows",
+      "executables": [
+        "scoop.ps1",
+        "scoop.exe"
+      ],
+      "scopes": [
+        "user",
+        "machine"
+      ],
+      "sources": [],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ],
+        "machine": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [
+          "scoop"
+        ],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": []
+    },
+    "chocolatey": {
+      "platform": "windows",
+      "executables": [
+        "choco.exe"
+      ],
+      "scopes": [
+        "prefix"
+      ],
+      "sources": [
+        "local"
+      ],
+      "operations": {
+        "prefix": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "installVersion"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": true,
+        "blockedIds": [
+          "all",
+          "chocolatey"
+        ],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
+    },
+    "homebrew": {
+      "platform": "macos",
+      "executables": [
+        "brew"
+      ],
+      "scopes": [
+        "prefix"
+      ],
+      "sources": [
+        "formula",
+        "cask"
+      ],
+      "operations": {
+        "prefix": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search",
+        "resolve"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*/[A-Za-z0-9][A-Za-z0-9._+@-]*/[A-Za-z0-9][A-Za-z0-9._+@-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": []
+    },
+    "macports": {
+      "platform": "macos",
+      "executables": [
+        "port"
+      ],
+      "scopes": [
+        "prefix"
+      ],
+      "sources": [
+        "macports"
+      ],
+      "operations": {
+        "prefix": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [
+          "all",
+          "current",
+          "active",
+          "inactive",
+          "installed",
+          "uninstalled",
+          "outdated",
+          "obsolete",
+          "requested",
+          "unrequested",
+          "leaves",
+          "rleaves",
+          "and",
+          "or",
+          "not",
+          "macports"
+        ],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": [
+        "uninstallInstalled"
+      ]
+    },
+    "flatpak": {
+      "platform": "linux",
+      "executables": [
+        "flatpak"
+      ],
+      "scopes": [
+        "user",
+        "system"
+      ],
+      "sources": [],
+      "operations": {
+        "user": [
+          "install",
+          "update",
+          "uninstall"
+        ],
+        "system": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^([A-Za-z0-9][A-Za-z0-9_-]*\\.)+[A-Za-z0-9][A-Za-z0-9_-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "dot-suffix",
+        "osIdentifierHint": true,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": []
+    },
+    "snap": {
+      "platform": "linux",
+      "executables": [
+        "snap"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "snap"
+      ],
+      "operations": {
+        "system": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "channel"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 40,
+        "requiresLetter": true,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": []
+    },
+    "apt": {
+      "platform": "linux",
+      "executables": [
+        "apt-get"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "apt"
+      ],
+      "operations": {
+        "system": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "installVersion"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search",
+        "resolve"
+      ],
+      "identity": {
+        "idPattern": "^[a-z0-9][a-z0-9+.-]*:[a-z0-9][a-z0-9-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "colon-prefix",
+        "osIdentifierHint": true,
+        "migrationBinding": "debian"
+      },
+      "exactQuery": false,
+      "versionArguments": [
+        "updateTarget"
+      ]
+    },
+    "dnf": {
+      "platform": "linux",
+      "executables": [
+        "dnf5",
+        "dnf"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "rpm"
+      ],
+      "operations": {
+        "system": [
+          "install",
+          "update",
+          "uninstall"
+        ]
+      },
+      "options": [
+        "installVersion",
+        "rpmRepository"
+      ],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*\\.[A-Za-z0-9_]+$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "dot-prefix",
+        "osIdentifierHint": true,
+        "migrationBinding": "rpm"
+      },
+      "exactQuery": false,
+      "versionArguments": [
+        "updateTarget",
+        "uninstallInstalled"
+      ]
+    },
+    "pacman": {
+      "platform": "linux",
+      "executables": [
+        "pacman"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "pacman"
+      ],
+      "operations": {
+        "system": [
+          "uninstall"
+        ]
+      },
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": []
+    },
+    "aur": {
+      "platform": "linux",
+      "executables": [
+        "paru",
+        "yay"
+      ],
+      "scopes": [
+        "system"
+      ],
+      "sources": [
+        "foreign"
+      ],
+      "operations": {},
+      "options": [],
+      "queries": [
+        "version",
+        "installed",
+        "updates",
+        "search"
+      ],
+      "identity": {
+        "idPattern": "^[A-Za-z0-9][A-Za-z0-9._+@-]*$",
+        "sourcePattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "variantPattern": null,
+        "trackable": true,
+        "caseInsensitive": false,
+        "blockedIds": [],
+        "maxIdLength": 256,
+        "requiresLetter": false,
+        "nameStrategy": "leaf",
+        "osIdentifierHint": false,
+        "migrationBinding": null
+      },
+      "exactQuery": false,
+      "versionArguments": []
+    }
+  }
+}

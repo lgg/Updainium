@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://lgg.github.io/Updainium/sitemap.xml

@@ -1,0 +1,101 @@
+import {invoke} from "@tauri-apps/api/core";
+import {catalogNotificationClaim,deliverCatalogNotification} from "./catalogNotifications.ts";
+import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
+import {catalogLocation,diffCatalog,localSubscriptions,locationKey,nextRefresh,parseCatalog,MAX_SUBSCRIPTIONS,type Location,type Catalog,type Subscription,type CatalogCredentialRef} from "./sharedCatalog.ts";
+
+let active:string|null=null,cancelled=false;
+const recentDiffs=new Map<string,ReturnType<typeof diffCatalog>>();
+function diffKey(location:Location,scope?:string){return JSON.stringify([locationKey(location),scope??"public"]);}
+export function forgetCatalogDiff(location:Location){for(const key of recentDiffs.keys()){if(JSON.parse(key)[0]===locationKey(location))recentDiffs.delete(key);}}
+function rememberDiff(location:Location,scope:string|undefined,diff:ReturnType<typeof diffCatalog>){const key=diffKey(location,scope);recentDiffs.delete(key);recentDiffs.set(key,diff);while(recentDiffs.size>MAX_SUBSCRIPTIONS)recentDiffs.delete(recentDiffs.keys().next().value!);}
+export type CatalogPreview={catalog:Catalog;stale:boolean;warning?:string;credentialScope?:string;credentialRef?:CatalogCredentialRef;allowOffline?:boolean;diff?:ReturnType<typeof diffCatalog>;newDiff?:ReturnType<typeof diffCatalog>};
+export async function fetchCatalog(location:Location,requestId:string,expectedScope?:string,credentialRef?:CatalogCredentialRef,allowOffline=false,expectedCatalogId?:string):Promise<CatalogPreview>{
+  if(active)throw Error("Another catalog refresh is active.");
+  active=requestId;cancelled=false;
+  try{
+    const reply=await invoke<{body:string;notModified:boolean;stale:boolean;warning?:string|null;credentialScope?:string|null;previousBody?:string|null;needsAcceptance?:boolean}>("fetch_shared_catalog",{location:catalogLocation(location),requestId,expectedScope,credentialRef,allowOffline});
+    const catalog=parseCatalog(reply.body),scope=reply.credentialScope??undefined;
+    if(expectedCatalogId&&catalog.id!==expectedCatalogId)throw Error("Publisher changed catalog identity; review a new subscription.");
+    if(cancelled)throw Error("Catalog refresh cancelled.");
+    let diff=recentDiffs.get(diffKey(location,scope)),newDiff:ReturnType<typeof diffCatalog>|undefined;
+    if(reply.previousBody){const previous=parseCatalog(reply.previousBody);if(previous.id===catalog.id){const change=diffCatalog(previous,catalog);if(change.metadata){diff=change;newDiff=change;}}else{forgetCatalogDiff(location);diff=undefined;}}
+    if(reply.needsAcceptance)await invoke("accept_shared_catalog",{requestId});
+    if(cancelled)throw Error("Catalog refresh cancelled.");
+    if(newDiff)rememberDiff(location,scope,newDiff);
+    return {catalog,diff,newDiff,stale:reply.stale===true,warning:reply.warning??undefined,credentialScope:reply.credentialScope??undefined,credentialRef:location.kind==="github"&&credentialRef==="dedicated"?credentialRef:undefined,allowOffline:location.kind==="github"&&allowOffline};
+  }catch(e){if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);throw e;}finally{if(active===requestId)active=null;}
+}
+export async function cancelCatalog(requestId:string):Promise<void>{if(active===requestId){cancelled=true;await invoke("cancel_shared_catalog",{requestId});}}
+export async function saveSubscription(location:Location,preview:CatalogPreview,intervalHours=24){
+  const key=locationKey(location),catalog=preview.catalog;
+  if(!Number.isInteger(intervalHours)||intervalHours<1||intervalHours>720)throw Error("Use an interval of 1–720 hours.");
+  if(preview.stale||location.kind==="github"&&!preview.credentialScope)throw Error("A fresh authorized preview is required.");
+  await updateSettings(current=>{
+    const rows=localSubscriptions(current.plugins.sharedCatalogs);
+    const old=rows.find(r=>locationKey(r.location)===key);
+    if(!old&&rows.length>=MAX_SUBSCRIPTIONS)throw Error("Subscription limit reached.");
+    if(old?.catalogId&&old.catalogId!==catalog.id)throw Error("Catalog identity changed; unsubscribe and review a new subscription.");
+    const row:Subscription={location,notifyNew:old?.notifyNew,notifiedRevision:old?.credentialScope===preview.credentialScope?old?.notifiedRevision:undefined,credentialRef:preview.credentialRef,allowOffline:preview.allowOffline,catalogId:catalog.id,credentialScope:location.kind==="github"?preview.credentialScope:undefined,paused:old?.credentialScope!==preview.credentialScope?true:old?.paused??true,intervalHours:old?.intervalHours??intervalHours,checkedAt:Date.now(),attemptAt:Date.now(),catalog:location.kind==="public"?catalog:undefined};
+    return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions([...rows.filter(r=>locationKey(r.location)!==key),row])}};
+  });
+}
+export async function changeSubscription(location:Location,change:{paused:boolean;intervalHours:number;notifyNew?:boolean}|null){
+  const key=locationKey(location);
+  await updateSettings(current=>{
+    const rows=localSubscriptions(current.plugins.sharedCatalogs);
+    if(!rows.some(r=>locationKey(r.location)===key))throw Error("Subscription no longer exists.");
+    if(change&&(!Number.isInteger(change.intervalHours)||change.intervalHours<1||change.intervalHours>720))throw Error("Use an interval of 1–720 hours.");
+    const next=change?rows.map(r=>locationKey(r.location)===key?{...r,notifyNew:change.notifyNew??r.notifyNew,paused:change.paused||r.location.kind==="github"&&!r.credentialScope,intervalHours:change.intervalHours,attemptAt:Date.now()}:r):rows.filter(r=>locationKey(r.location)!==key);
+    return {...current,plugins:{...current.plugins,sharedCatalogs:next}};
+  });
+}
+export async function refreshSubscription(reviewed:Subscription,requestId:string,valid:()=>boolean=()=>true,notify?:(count:number)=>Promise<void>):Promise<CatalogPreview>{
+  const key=locationKey(reviewed.location);
+  const original=JSON.stringify(reviewed);
+  let result:CatalogPreview|undefined,problem:string|undefined;
+  try{
+    if(reviewed.location.kind==="github"&&!reviewed.credentialScope)throw Error("Preview and reauthorize the private subscription.");
+    result=await fetchCatalog(reviewed.location,requestId,reviewed.credentialScope,reviewed.credentialRef,reviewed.allowOffline===true,reviewed.catalogId);
+    if(reviewed.catalogId&&result.catalog.id!==reviewed.catalogId)throw Error("Publisher changed catalog identity; review a new subscription.");
+    if(result.stale)problem=result.warning??"Showing cached catalog.";
+  }catch(error){problem=String(error).slice(0,250);result=undefined;}
+  if(!valid())throw Error("Catalog refresh cancelled.");
+  const now=Date.now();
+  const fresh=result&&!result.stale?result.catalog:undefined;
+  const actualDiff=fresh&&reviewed.catalog&&reviewed.catalog.id===fresh.id?diffCatalog(reviewed.catalog,fresh):result?.newDiff;
+  const claim=notify&&fresh?await catalogNotificationClaim({enabled:reviewed.notifyNew===true,fresh:true,added:actualDiff?.added??[],catalog:fresh,previous:reviewed.notifiedRevision}):undefined;
+  await updateSettings(current=>{
+    if(!valid())throw Error("Catalog refresh cancelled.");
+    const rows=localSubscriptions(current.plugins.sharedCatalogs);
+    const row=rows.find(r=>locationKey(r.location)===key);
+    if(!row||JSON.stringify(row)!==original)throw Error("Subscription changed during refresh.");
+    const fresh=result&&!result.stale?result.catalog:undefined;
+    const diff=fresh&&row.catalog?diffCatalog(row.catalog,fresh):fresh?result?.newDiff:undefined;
+    if(result&&diff?.metadata){result.diff=diff;rememberDiff(reviewed.location,reviewed.credentialScope,diff);}
+    const identityChanged=!!problem&&/Publisher changed catalog identity/.test(problem);
+    const authorizationLost=row.location.kind==="github"&&!!problem&&/credential changed|reauthorize|access denied|Configure an authorized GitHub API token/i.test(problem);
+    const updated:Subscription={...row,notifiedRevision:claim?.revision??row.notifiedRevision,paused:identityChanged||authorizationLost||row.paused,credentialScope:authorizationLost?undefined:row.credentialScope,attemptAt:now,error:problem,
+      ...(fresh?{checkedAt:now,catalogId:fresh.id,catalog:row.location.kind==="public"?fresh:undefined,changes:diff?.metadata?{added:diff.added.length,removed:diff.removed.length,changed:diff.changed.length}:row.changes}:{}),
+    };
+    return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(rows.map(r=>locationKey(r.location)===key?updated:r))}};
+  });
+  if(claim&&valid()&&notify)await deliverCatalogNotification(claim,notify);
+  if(!result)throw Error(problem??"Catalog refresh failed.");
+  return result;
+}
+export function startCatalogScheduler(onError:(error:unknown)=>void,notify?:(count:number)=>Promise<void>):()=>void{
+  let disposed=false,requestId:string|null=null,timer:ReturnType<typeof setTimeout>|undefined;
+  const tick=async()=>{
+    if(disposed)return;
+    try{
+      if(!active&&isSettingsFileValid()){
+        const now=Date.now();
+        const due=localSubscriptions(getSettings().plugins.sharedCatalogs).filter(r=>nextRefresh(r,now)<=now).sort((a,b)=>nextRefresh(a,now)-nextRefresh(b,now))[0];
+        if(due){requestId=crypto.randomUUID();try{await refreshSubscription(due,requestId,()=>!disposed,notify);}catch(error){if(!disposed)onError(error);}finally{requestId=null;}}
+      }
+    }finally{if(!disposed)timer=setTimeout(()=>void tick(),60000);}
+  };
+  // No startup network fan-out. Check at most one explicitly enabled feed per minute.
+  timer=setTimeout(()=>void tick(),60000);
+  return()=>{disposed=true;if(timer)clearTimeout(timer);if(requestId)void cancelCatalog(requestId).catch(()=>{});};
+}

@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { goto } from "$app/navigation";
+  import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
+  import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired, automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
+  import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
+  import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
+  import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
+  import { onMount,tick } from "svelte";
+  import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
+  import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
+  import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -8,26 +15,77 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { marked } from "marked";
   import DOMPurify from "dompurify";
+  import {githubReleaseImageBase,privateReleaseNotesHtml} from "#lib/releaseNotesPresentation";
   import "github-markdown-css";
   import { assetMatchesArchitecture, assetMatchesPattern, formats, isValidAssetPattern, type AssetPatternMode, type Platform } from "#lib/assets";
   import { type TrackedSource } from "#lib/catalog";
-  import { hasTrackedVersionUpdate, isInstalledVersionCurrent } from "#lib/versionComparison";
+  import {advanceCatalogBaseline,mergeCatalogSnapshot,snapshotCatalog} from "#lib/catalogSnapshot";
+  import { comparableInstalledVersion, compareVersions, hasTrackedVersionUpdate, isInstalledVersionCurrent, isReleaseBlocked, releaseIdentity, skippedReleaseIdentities, validVersionIdentity, isVersionSkipped, maxSkippedVersions, versionsEqual } from "#lib/versionComparison";
 import { translateReleaseNotes } from "#lib/releaseNotes";
-  import { isIgnored, getUpdateChannel } from "#lib/updateChannels";
-  import { selectCompatibleRelease } from "#lib/releaseCheck";
-  import { watchForInstalledVersion } from "#lib/installedDetection";
-  import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isFavorite as isFavoriteSource, isRecent as isRecentSource } from "#lib/applicationFilters";
+  import { isIgnored, getUpdateChannel, skipVersion, unskipVersion } from "#lib/updateChannels";
+  import { collectReleaseObservation, selectCompatibleRelease, mergeReleaseObservation, sameReleaseAsset, safeReleaseAssets, selectReleaseAsset } from "#lib/releaseCheck";
+  import { NativeInventoryBatch } from "#lib/nativeInventoryBatch";
+  import LibraryFilterSheet from "#lib/LibraryFilterSheet.svelte";
+  import LibraryActionsSheet from "#lib/LibraryActionsSheet.svelte";
+  import TrackedClassification from "#lib/TrackedClassification.svelte";
+  import {classifyTracked,lifecycleAllowed,type ClassificationPatch} from "#lib/trackedAuthority";
+  import {originName,parseLocalInventory,type LocalEntry} from "#lib/localInventory";
+  import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview,nativeBindingConflict} from "#lib/inventoryLink";
+  import {executionBinding} from "#lib/sourceAuthorization";
+  import DetachedSignaturePanel from "#lib/DetachedSignaturePanel.svelte";
+  import {detachedRule,withDetachedRule,detachedRuleMatches,type DetachedSignatureRule} from "#lib/detachedSignaturePolicy";
+  import NativePackagePanel from "#lib/NativePackagePanel.svelte";
+  import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
+  import {parseResumeSessions,resumeMatches, type ResumeSession} from "#lib/resumeSessions";
+  import {observeNativePackage} from "#lib/nativeObservation";
+  import {reviewNativeAction,reviewNativeInstallOrUpdate,type NativeActionReview,type NativeObservationState} from "#lib/nativeActionReview";
+  import {SourceChecks} from "#lib/sourceChecks";
+  import { historicalSource, canRepairHistorical } from "#lib/releaseHistory";
+  import { comparableVersion, updateChannels, legacyProviderChannel, validReleasePreferences, extractionTemplates, type UpdateChannel, type VersionExtractionSource } from "#lib/releasePolicy";
+  import RepositorySearch from "#lib/RepositorySearch.svelte";
+  import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
+  import {previewNativeMigration,migrationSourceSignature} from "#lib/nativeMigration";
+  import { packageIdentity, packageUrl, packageIdentityKey, packageDuplicateMatches, managerEnabled, installedPackageVersion, nativeUpdateManagers, nativeActionSupported, validNativeOptions, nativeVersionState, type NativeOptions, type NativeActionKind, type PackageIdentity, type NativeQueryResult } from "#lib/packageIdentity";
+  import ReleaseHistory from "#lib/ReleaseHistory.svelte";
+  import ExistingLink from "#lib/ExistingLink.svelte";
+  import PortableAdoption from "#lib/PortableAdoption.svelte";
+  import PortableImport from "#lib/PortableImport.svelte";
+  import PortableMove from "#lib/PortableMove.svelte";
+  import {releaseReviewKey,verifiedImportFormat,type AdoptionPreview,type ImportPreview} from "#lib/portableAdoption";
+  import ShortcutManager from "#lib/ShortcutManager.svelte";
+  import {startupSourceUrl} from "#lib/startupContract";
+  import LeftoverManager from "#lib/LeftoverManager.svelte";
+  import {sameInstallationReview,reviewedInstalledVersion,type ExistingInstallation} from "#lib/installationLink";
+  import type { Release } from "#lib/providers/types";
+  import type { ReleaseAsset } from "#lib/assets";
+  import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
+  import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
+  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
+  import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
+  import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
+  import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
-  import { registerExternalHandler, notifyExternalReady, externalImportUrls, type ExternalAction } from "#lib/externalActions";
+  import { registerExternalHandler, notifyExternalReady, externalImportUrls, externalReleaseReview,externalVersionPolicy,applyExactVersionPolicy,versionPolicySignature, type ExternalAction } from "#lib/externalActions";
   import { externalStatusFor } from "#lib/externalStatus";
   import { showSnackbar } from "#lib/snackbar.svelte";
-  import { createDownloadManager } from "#lib/downloadFlow";
+  import { createDownloadManager, type DownloadResult, type DownloadStatus } from "#lib/downloadFlow";
+  import {mergeDownloadCache,downloadedCache,recheckedCache,uncheckedCache,downloadVerificationFailure,cacheFields,type CacheFields} from "#lib/downloadCache";
+  import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
+  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, directInstallationBinding, pendingInstaller, type OperationOutcome } from "#lib/operationHistory";
+  import {finishHistoryAttempt} from "#lib/historyJournal";
+  import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
+  import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
+  import { configuredGroups, systemCategories, validSystemCategory, localObservationGroups } from "#lib/systemCategories";
+  import {reconcileInventory} from "#lib/inventoryReconciliation";
+  import { filterLocalLibrary } from "#lib/localLibraryView";
+  import LocalLibraryObservations from "#lib/LocalLibraryObservations.svelte";
+  import { appUpdatePreference, patchAppUpdatePreference, scheduledSourceDue, newNotificationOffers, needsVerifiedPrefetch, mergeScheduleRecords, freshScheduledObservation, freshScheduledComparison, sameNotificationOffer, updateCheckIntervals, type AppUpdatePreference } from "#lib/updateSchedule";
   import { normalizeLaunchArguments, normalizeLaunchEnvironment } from "#lib/sourceValidation";
-import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
-  import { availableUpdateSignature, isUpdateCheckDue, normalizeUpdateCheckInterval } from "#lib/updateSchedule";
+import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } from "#lib/updateAll";
+  import { normalizeUpdateCheckInterval } from "#lib/updateSchedule";
   import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
   import Button from "@smui/button";
   import Card from "@smui/card";
@@ -41,19 +99,6 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     received: number;
     total: number | null;
   };
-  type RunningAppStateEvent = {
-    running: boolean;
-    launchPath?: string | null;
-    isSelf: boolean;
-  };
-  type ResumeSession = {
-    wasRunning: boolean;
-    targetVersion: string;
-    launchPath?: string;
-    savedAt: number;
-  };
-
-  const resumeStorageKey = "updainium.resume.v1";
   const architectures: { value: Architecture; label: string }[] = [
     { value: "auto", label: t("addApp.architectureAuto") },
     { value: "x86_64", label: t("addApp.architectureX86_64") },
@@ -61,31 +106,38 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     { value: "x86", label: t("addApp.architectureX86") },
     { value: "arm", label: t("addApp.architectureArm") },
   ];
-  const osLabels: Record<string, string> = {
-    windows: t("os.windows"),
-    macos: t("os.macos"),
-    linux: t("os.linux"),
-  };
-
   let sources = $state<TrackedSource[]>([]);
+  let committedSources:TrackedSource[]=[];
+  let sourceSaveQueue:Promise<void>=Promise.resolve();
+  let catalogMutationInProgress = $state(false);
   let platform = $state<Platform | null>(null);
   let ready = $state(false);
   let pageDisposed = false;
   let installedObservedAt = $state<Record<string, number | undefined>>({});
   let statusSaveTimer: ReturnType<typeof setTimeout> | undefined;
-  const installedChecks = new Map<string, { signature: string; promise: Promise<void> }>();
-  const releaseChecks = new Map<string, { signature: string; promise: Promise<void> }>();
-  let filter = $state("");
+  const installedChecks = new SourceChecks();
+  const releaseChecks = new SourceChecks();
+  let checkingInstalledIds=$state<string[]>([]);
+  const cachedLibraryView=libraryViewCache.read();
+  let filter = $state(cachedLibraryView?.filter??"");
   let showAddSection = $state(false);
   let selectedSourceId = $state<string | null>(null);
+  let historyRequest=$state<{id:string;tag?:string;nonce:number;binding:string}|null>(null);
+  let historyNonce=0;
+  $effect(()=>{if(historyRequest&&selectedSourceId!==historyRequest.id)historyRequest=null;});
+  function requestedHistory(source:TrackedSource){return historyRequest?.id===source.id&&historyRequest.binding===executionBinding(source)?historyRequest:undefined;}
+  let inventoryReview=$state<{sourceId:string;observation:LocalEntry}|null>(null);
   let editingSourceId = $state<string | null>(null);
   let sourceUrl = $state("");
+  let sourcePrivateProvider=$state<PrivateProvider|"">("");
   let sourceAppIdentifier = $state("");
+  let sourceInstallerDirectory=$state("");
+  let sourceTrackingOnly=$state(false);
   let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
-  type PortableState = { version: string | null; executable: string | null; rollback: boolean; isSelf?: boolean };
-  type SelfPortableInfo = { directory: string; sourceUrl: string; version: string; executable: string };
+  type PortableState = { version: string | null; executable: string | null; rollback: boolean; snapshots?: {id:string;version:string}[]; isSelf?: boolean; cleanupPending?:number };
+  type SelfPortableInfo = { directory: string; sourceUrl: string; version: string; executable: string; supportsSelfUpdate?:boolean };
   let selfPortable = $state<SelfPortableInfo | null>(null);
   let portableStates = $state<Record<string, PortableState>>({});
   let sourceLaunchArguments = $state("");
@@ -97,8 +149,23 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let patternPreviewAssets = $state<string[] | null>(null);
   let patternPreviewError = $state("");
   let patternPreviewLoading = $state(false);
-  let editUpdateChannel = $state<"stable" | "pre-release">("stable");
-  let editSkippedVersion = $state("");
+  let editUpdateChannel = $state<UpdateChannel>("stable");
+  let releaseTagPattern = $state("");
+  let versionExtractionPattern = $state("");
+  let versionExtractionSource = $state<VersionExtractionSource>("tag");
+  let policyPreview = $state("");
+  let previewGeneration=0;
+  function previewBinding(){
+    return JSON.stringify([showAddSection,editingSourceId,sourceUrl,sourcePrivateProvider,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,platform?.os,platform?.arch]);
+  }
+  $effect(()=>{
+    previewBinding();
+    previewGeneration++;
+    patternPreviewAssets=null;
+    patternPreviewError="";
+    policyPreview="";
+    patternPreviewLoading=false;
+  });
   let editIgnoredUntil = $state("");
   let editIgnoreDays = $state("");
   let editIgnoreIndefinitely = $state(false);
@@ -108,17 +175,177 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let checking = $state<string[]>([]);
   let downloading = $state<string | null>(null);
   let updateAllInProgress = $state(false);
-  let updateAllProgress = $state<any>(null);
+  let updateAllProgress = $state<UpdateAllProgress|null>(null);
+  let updateAllCancelling=$state(false);
+  let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
+  function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
+  let queueExpanded=$state(false);
+  let migrationReviewId=$state<string|null>(null);
+  let migrationRoot:HTMLDetailsElement|undefined=$state();
+  let queueRoot:HTMLElement|undefined=$state();
+  function revealQueue(){showLibrary("",true);queueExpanded=true;void tick().then(()=>queueRoot?.scrollIntoView({block:"start"}));}
   let verifying = $state<string | null>(null);
+  type SignatureReport={status:"trusted"|"untrusted"|"trust-unknown"|"unsigned"|"unsupported"|"unavailable"|"invalid";method:string;signer?:string|null;detail:string};
+  let signatureReports=$state<Record<string,{source:TrackedSource;path:string;digest:string;report:SignatureReport;policy:string}>>({});
+  const signaturePolicy=(source:TrackedSource)=>JSON.stringify(detachedRule(getSettings().plugins,source.id))??"";
+  type InstalledSignatureReport={version:string;scope:"bundle"|"executable"|"registered-executable";report:SignatureReport};
+  let installedSignatureReports=$state<Record<string,{binding:string;observed:string|null;result:InstalledSignatureReport}>>({});
+  let checkingInstalledSignature=$state<string|null>(null);
+  function currentInstalledSignature(source:TrackedSource):InstalledSignatureReport|undefined{
+    const evidence=installedSignatureReports[source.id];
+    return evidence&&evidence.binding===installedSignature(source)&&evidence.observed===installedVersionForComparison(source)?evidence.result:undefined;
+  }
+  async function verifyInstalledSignature(source:TrackedSource):Promise<void>{
+    if(anyOperationInFlight()||scheduledCheckRunning||checkingInstalledSignature||!installedSourceIsCurrent(source))return;
+    const binding=installedSignature(source),observed=installedVersionForComparison(source);
+    if(!observed)return;
+    checkingInstalledSignature=source.id;
+    delete installedSignatureReports[source.id];
+    try{
+      await persistSources(true);
+      if(!installedSourceIsCurrent(source))return;
+      const result=await invoke<InstalledSignatureReport>("verify_installed_signature",{sourceId:source.id});
+      if(!installedSourceIsCurrent(source)||installedVersionForComparison(source)!==observed)return;
+      installedSignatureReports[source.id]={binding,observed,result};
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{checkingInstalledSignature=null;}
+  }
+  async function saveDetachedSignature(source:TrackedSource,rule:DetachedSignatureRule|undefined):Promise<void>{
+    if(platform?.os!=="linux"||!ready||pageDisposed||anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning)return;
+    const binding=executionBinding(source);
+    if(rule&&!detachedRuleMatches(rule,source))throw Error(t("operations.notCompleted"));
+    const existing=JSON.stringify(detachedRule(getSettings().plugins,source.id));
+    if(!await requestConfirm(rule?t("signature.detached.confirm",{fingerprint:rule.fingerprint,asset:source.assetName,version:source.version}):t("signature.detached.removeConfirm"),{title:t("signature.detached.title"),actionLabel:rule?t("signature.detached.save"):t("actions.remove")}))return;
+    await withCatalogMutation(()=>updateSettings(current=>{
+      const row=current.sources.find(item=>item.id===source.id);
+      if(!row||executionBinding(row)!==binding||JSON.stringify(detachedRule(current.plugins,source.id))!==existing||rule&&(!sameReleaseAsset(row,source)||!detachedRuleMatches(rule,row)||row.releaseCheckSucceeded!==true))throw Error(t("operations.notCompleted"));
+      return {...current,plugins:withDetachedRule(current.plugins,source.id,rule)};
+    }));
+    delete signatureReports[source.id];
+  }
+  function currentSignature(source:TrackedSource):SignatureReport|undefined{
+    const evidence=signatureReports[source.id];
+    return evidence&&sameReleaseAsset(evidence.source,source)&&evidence.path===source.downloadPath&&evidence.digest===source.downloadedSha256&&evidence.policy===signaturePolicy(source)?evidence.report:undefined;
+  }
   let uninstalling = $state<string | null>(null);
   let downloadProgress = $state<DownloadProgressEvent | null>(null);
-  let downloadPaused = $state(false);
-  let downloadCancelling = $state(false);
-  const openInstaller = (path: string) => invoke<void>("open_cached_installer", { path });
+  let downloadStatus = $state<DownloadStatus>("idle");
+  async function validateDownloadMutation(source:TrackedSource,historical=false):Promise<void>{
+    const matches=(row:TrackedSource|undefined)=>!!row&&lifecycleAllowed(row)&&executionBinding(row)===executionBinding(source)&&releaseSignature(row)===releaseSignature(source)&&(!historical?sameReleaseAsset(row,source)&&row.releaseCheckSucceeded===true&&!isReleaseBlocked(row):!isReleaseBlocked(source));
+    if(pageDisposed||!matches(sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+    await persistSources(true);
+    if(pageDisposed||!matches(sources.find(item=>item.id===source.id))||!matches(getSettings().sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+    if(historical){
+      await invoke("review_historical_release",{sourceId:source.id,sourceUrl:source.url,version:source.version,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null});
+      if(pageDisposed||!matches(sources.find(item=>item.id===source.id))||!matches(getSettings().sources.find(item=>item.id===source.id)))throw Error(t("operations.notCompleted"));
+    }
+  }
+  async function openInstaller(path:string,sha256:string,source?:TrackedSource,historical=false):Promise<void>{
+    if(!source||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("trackedAuthority.blocked"));
+    await validateDownloadMutation(source,historical);
+    const binding={sourceId:source.id,sourceUrl:source.url,version:source.version,assetUrl:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256??null,historical};
+    if(source?.installerDirectory&&!source.portableDirectory&&platform?.os==="windows"){
+      const location=source.installerDirectory;
+      const confirmedAbsent=Boolean(source.appIdentifier)&&installedSourceIsCurrent(source)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id)&&!checkingInstalledIds.includes(source.id);
+      let reason="";
+      if(confirmedAbsent){
+        let capability:{kind:string;properties:string[];reason?:string}|undefined;
+        try{capability=await invoke<{kind:string;properties:string[];reason?:string}>("inspect_installer_location",{path,sha256});}
+        catch(error){reason=messageOf(error);}
+        if(capability?.properties.length===1){
+          const property=capability.properties[0];
+          if(!await requestConfirm(t("installerLocation.confirm",{kind:capability.kind.toUpperCase(),property,location}),{title:t("installerLocation.title"),actionLabel:t("actions.install")}))throw new Error(t("download.cancelled"));
+          await validateDownloadMutation(source,historical);
+          await invoke("open_installer_with_location",{path,sha256,...binding,property,location});
+          return;
+        }
+        reason=reason||capability?.reason||"";
+      }
+      if(!await requestConfirm(reason?t("installerLocation.launchFailed",{location,detail:reason}):t("installerLocation.fallback",{location}),{title:t("installerLocation.title"),actionLabel:t("installerLocation.interactive")}))throw new Error(t("download.cancelled"));
+    }
+    await validateDownloadMutation(source,historical);
+    await invoke("open_cached_installer",{path,sha256,...binding});
+  }
+  async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
+    try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
+    catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
+  }
+  async function beginOperationAttempt(source:TrackedSource,kind:OperationKind,from?:string|null,to?:string|null,automaticFrom?:string):Promise<string>{
+    const entry=historyEntry(source,kind,"reconciliation-required",from,to);
+    await updateSettings(current=>{
+      const row=current.sources.find(item=>item.id===source.id);
+      if(!row||executionBinding(row)!==executionBinding(source))throw Error(t("operations.notCompleted"));
+      if(automaticFrom&&(kind!=="update"||from!==automaticFrom||!sameReleaseAsset(row,source)||!automaticCandidate(current.plugins.automaticUpdates,row,automaticFrom,platform?.os)))throw Error(t("operations.notCompleted"));
+      const plugins=automaticFrom?{...current.plugins,automaticUpdates:beginAutomaticAttempt(current.plugins.automaticUpdates,row,entry.id,automaticFrom)}:current.plugins;
+      return {...current,plugins,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)};
+    });
+    return entry.id;
+  }
+  async function finalizeOperationAttempt(attemptId:string|undefined,source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown){
+    if(!attemptId){await recordOperation(source,kind,outcome,from,to,error);return;}
+    try{
+      const entry=historyEntry(source,kind,outcome,from,to,error);
+      await updateSettings(current=>{
+        const history=finishHistoryAttempt(normalizeHistory(current.operationHistory),attemptId,entry);
+        const automaticUpdates=finishAutomaticAttempt(current.plugins.automaticUpdates,source,attemptId,from,outcome==="completed");
+        return {...current,operationHistory:history,plugins:{...current.plugins,automaticUpdates}};
+      });
+    }catch{showSnackbar(t("operations.historyError"),6000,"error");}
+  }
+  function beginDownloadMutation(source:TrackedSource,kind:OperationKind,from?:string|null,automaticFrom?:string):Promise<string>{
+    return beginOperationAttempt(source,kind,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,automaticFrom);
+  }
+  async function verifyManagedInstallOutcome(source:TrackedSource):Promise<boolean>{
+    const began=Date.now();
+    // Query the managed installation after the worker returned, rather than
+    // reporting completion solely from its response or an old observation.
+    await checkInstalled(source,true);
+    return installedSourceIsCurrent(source)&&managedReadbackMatches(portableStates[source.id],installedVersions[source.id],source.version)&&
+      !installedCheckErrors.includes(source.id)&&(installedObservedAt[source.id]??0)>=began;
+  }
+  async function recordDownloadOutcome(source:TrackedSource,kind:OperationKind,from:string|null|undefined,result:DownloadResult,attemptId?:string) {
+    const outcome:OperationOutcome=result.reconciliationRequired?"reconciliation-required":result.ok ? source.trackingOnly||kind==="self-update"?"downloaded":source.portableDirectory?"completed":"installer-opened":historyError(result.error)==="cancelled"?"cancelled":"failed";
+    if(result.ok && !result.reconciliationRequired && source.portableDirectory && kind!=="self-update" && installedSourceIsCurrent(source)){
+      sources=sources.map(item=>item.id===source.id&&executionBinding(item)===executionBinding(source)?{...item,installedNormalization:source.normalizedVersion&&source.versionExtractionPattern?{tag:source.version,version:source.normalizedVersion,pattern:source.versionExtractionPattern,source:source.versionExtractionSource??"tag"}:undefined}:item);
+    }
+    await finalizeOperationAttempt(attemptId,source,kind,outcome,from,source.portableDirectory?source.version:source.normalizedVersion??source.version,result.error);
+  }
+  async function reconcileDetected(source:TrackedSource,detected:string) {
+    const reference=historySource(source);
+    if(!reference||!installedSourceIsCurrent(source))return;
+    const before=normalizeHistory(getSettings().operationHistory);
+    if(reconcileHistory(before,source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory),directInstallationBinding(source))===before)return;
+    try{await updateSettings(current=>{
+      const row=current.sources.find(item=>item.id===source.id);
+      if(!row||executionBinding(row)!==executionBinding(source)||!installedSourceIsCurrent(source))return current;
+      return {...current,operationHistory:reconcileHistory(normalizeHistory(current.operationHistory),source.id,detected,reference,Boolean(source.packageIdentity||source.portableDirectory),directInstallationBinding(source))};
+    });}
+    catch{showSnackbar(t("operations.historyError"),6000,"error");}
+  }
+  async function verifyDownloadArtifact(source:TrackedSource,path:string,digest:string,historical:boolean):Promise<void>{
+      const policy=signaturePolicy(source);
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:digest});
+      if(policy!==signaturePolicy(source))throw Error(t("operations.notCompleted"));
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||pageDisposed||installedSignature(current)!==installedSignature(source)||releaseSignature(current)!==releaseSignature(source)||(!historical&&!sameReleaseAsset(current,source)))throw new Error("Release or installation changed during verification. Review it again.");
+      if(!historical)signatureReports[source.id]={source:{...source},path,digest,report,policy};
+      if(report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted")throw new Error(report.detail);
+      }
   const downloadManager = createDownloadManager({
+    installedVersion:operationVersion,
+    beginMutation:beginDownloadMutation,
+    verifyManagedOutcome:verifyManagedInstallOutcome,
+    onOutcome:recordDownloadOutcome,
+    portableRetention: () => getSettings().portableRollbackRetention ?? 1,
+    portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
     invoke,
     openPath: openInstaller,
+    verifyArtifact:verifyDownloadArtifact,
+    validateBeforeMutation:validateDownloadMutation,
+    confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
+    onStatusChange:(id,status)=>{if(!pageDisposed&&downloading===id)downloadStatus=status;},
     onProgress: (progress) => {
+      if(pageDisposed||downloading!==progress.downloadId)return;
       downloadProgress = {
         downloadId: progress.downloadId,
         phase: progress.phase as DownloadProgressEvent["phase"],
@@ -127,49 +354,223 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
       };
     },
     saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
-    deleteResumeSession,
+    deleteResumeSession:revokeResumeSession,
   });
   let installedVersions = $state<Record<string, string | null | undefined>>({});
-  const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter((source) => !isSelfPortable(source)), installedVersions).length);
+  let nativeInstalledComplete=$state<Record<string,boolean>>({});
+  let nativeUpdatesComplete=$state<Record<string,boolean>>({});
+  const installWatches = new Map<string, symbol>();
+  const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter(batchUpdateCandidate), installedVersions).length);
   let installedCheckErrors = $state<string[]>([]);
   let installedVersionEditorOpenFor = $state<string | null>(null);
   let installedVersionDraft = $state("");
-  let resumeSessions = $state<Record<string, ResumeSession | undefined>>({});
+  const resumeSessions = $derived(parseResumeSessions(JSON.stringify(getSettings().plugins.resumeSessions??{})));
   let resumeLaunching = $state(false);
   let launchingApp = $state<string | null>(null);
-  let scheduledCheckRunning = false;
+  let scheduledCheckRunning = $state(false);
+  let weeklyRunning=$state<string|null>(null);
+  let weeklyCancelled=false;
+  let jobTime=$state("23:00"),jobWeekday=$state(1),jobMissed=$state<"skip"|"within-day">("skip"),jobInstall=$state(false),jobEnabled=$state(true);
+  let jobEditorSource=$state("");
+  let jobClock=$state(Date.now());
+  function weeklyJob(source:TrackedSource):WeeklyJob|undefined{return normalizeJobs(getSettings().plugins.automationJobs).find(j=>j.sourceId===source.id&&j.url===source.url);}
+  function hasScheduledInstall(source:TrackedSource):boolean{const job=weeklyJob(source);return job?.enabled===true&&job.install===true;}
+  function openJobEditor(source:TrackedSource){
+    const job=weeklyJob(source);
+    jobEditorSource=source.id;jobWeekday=job?.weekday??1;jobTime=[job?.hour??23,job?.minute??0].map(n=>String(n).padStart(2,"0")).join(":");
+    jobMissed=job?.missed??"skip";jobInstall=job?.install??false;jobEnabled=job?.enabled??true;
+  }
+  async function saveWeeklyJob(source:TrackedSource){
+    if(weeklyRunning||scheduledCheckRunning||anyOperationInFlight()||!/^\d{2}:\d{2}$/.test(jobTime))return;
+    const [hour,minute]=jobTime.split(":").map(Number);
+    try{
+      await updateSettings(current=>{
+        const item=current.sources.find(item=>item.id===source.id&&item.url===source.url);
+        if(!item)throw Error(t("operations.notCompleted"));
+        if(jobInstall&&!automaticConsent(current.plugins.automaticUpdates,item))throw Error(t("jobs.needsConsent"));
+        return {...current,plugins:{...current.plugins,automationJobs:editJob(current.plugins.automationJobs,item,{enabled:jobEnabled,weekday:jobWeekday,hour,minute,missed:jobMissed,install:jobInstall},Date.now(),crypto.randomUUID())}};
+      });
+      jobEditorSource="";jobClock=Date.now();
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  async function removeWeeklyJob(id:string){
+    if(weeklyRunning||scheduledCheckRunning||anyOperationInFlight())return;
+    if(!await requestConfirm(t("jobs.deleteConfirm")))return;
+    try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:deleteJob(current.plugins.automationJobs,id)}}));}
+    catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  async function runWeeklyJob(id:string,manual=false){
+    if(!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
+    const runId=crypto.randomUUID(),release=acquireJobExecution(runId);
+    if(!release)return;
+    weeklyRunning=id;weeklyCancelled=false;
+    const claimHolder:{job?:WeeklyJob}={};
+    let outcome:Exclude<JobOutcome,"running">="interrupted";
+    try{
+      const rawJobs=JSON.parse(JSON.stringify(getSettings().plugins.automationJobs??[]));
+      const claim=await invoke<{jobs:WeeklyJob[];job:WeeklyJob|null}>("plan_weekly_job",{raw:rawJobs,id,runId,now:Date.now(),manual});
+      await updateSettings(current=>{
+        if(JSON.stringify(current.plugins.automationJobs??[])!==JSON.stringify(rawJobs))throw Error("Weekly schedule changed; retry.");
+        const planned=claim.job;
+        if(!planned)return current;
+        if(!current.sources.some(s=>s.id===planned.sourceId&&s.url===planned.url))return current;
+        claimHolder.job=planned;
+        return {...current,plugins:{...current.plugins,automationJobs:claim.jobs}};
+      });
+      const job=claimHolder.job;
+      if(!job)return;
+      const source=sources.find(s=>s.id===job.sourceId&&s.url===job.url);
+      if(!source||pageDisposed||weeklyCancelled){outcome="cancelled";return;}
+      outcome=await runUpdateCheck({notify:false,ids:[source.id],allowAutomatic:job.install,jobId:job.id,cancelled:()=>weeklyCancelled});
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{
+      try{if(claimHolder.job)await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:finishJob(current.plugins.automationJobs,id,runId,outcome)}}));}
+      catch(error){showSnackbar(messageOf(error),6000,"error");}
+      finally{release();weeklyRunning=null;jobClock=Date.now();}
+    }
+  }
+  async function schedulerTick(){
+    if(!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
+    jobClock=Date.now();
+    const raw=getSettings().plugins.automationJobs;
+    let jobs:WeeklyJob[];
+    try{jobs=recoverJobClaims(raw);}catch{return;}
+    if(jobs.some(job=>job.lastRun?.outcome==="interrupted")&&JSON.stringify(jobs)!==JSON.stringify(raw)){
+      try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
+      catch(error){showSnackbar(messageOf(error),6000,"error");return;}
+    }
+    const due=nextDueJob(jobs.filter(job=>sources.some(source=>source.id===job.sourceId&&source.url===job.url)),jobClock);
+    if(due)await runWeeklyJob(due.id);
+    else if(dueSources().length)await runUpdateCheck({notify:false});
+  }
+  let prefetching = $state(false);
+  function automaticPreference(source:TrackedSource){return automaticConsent(getSettings().plugins.automaticUpdates,source);}
+  async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
+    if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
+    const binding=executionBinding(source);
+    const reviewToken=enabled?automaticReviewToken(getSettings().plugins.automaticUpdates,source.id):undefined;
+    const interrupted=reviewToken!==undefined;
+    let reviewedInstalled:string|undefined;
+    let reviewedAt:number|undefined;
+    if(interrupted){
+      const began=Date.now();
+      await checkInstalled(source,true);
+      const detected=installedVersions[source.id];
+      if(typeof detected!=="string"||!installedSourceIsCurrent(source)||installedCheckErrors.includes(source.id)||(installedObservedAt[source.id]??0)<began||!managedReadbackMatches(portableStates[source.id],detected,detected)){
+        showSnackbar(t("automatic.reviewUnavailable"),6000,"error");return;
+      }
+      reviewedInstalled=detected;
+      reviewedAt=installedObservedAt[source.id];
+    }
+    const confirmation=interrupted?t("automatic.reviewConfirm",{version:reviewedInstalled??""}):t(allowUnsigned?"automatic.unsignedConfirm":"automatic.confirm");
+    if(enabled&&!await requestConfirm(confirmation,{title:t("automatic.title"),actionLabel:t("automation.enabled")}))return;
+    if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))return;
+    try{
+      await updateSettings(current=>{
+        const item=current.sources.find(item=>item.id===source.id);
+        if(!item||executionBinding(item)!==binding||releaseSignature(item)!==releaseSignature(source))throw Error(t("operations.notCompleted"));
+        if(enabled&&(automaticReviewToken(current.plugins.automaticUpdates,item.id)!==reviewToken||
+          interrupted&&(!reviewedInstalled||reviewedAt===undefined||installedObservedAt[item.id]!==reviewedAt||Date.now()<reviewedAt||Date.now()-reviewedAt>300_000||installedCheckErrors.includes(item.id)||installedVersions[item.id]!==reviewedInstalled||!managedReadbackMatches(portableStates[item.id],reviewedInstalled,reviewedInstalled))))throw Error(t("automatic.reviewUnavailable"));
+        return {...current,plugins:{...current.plugins,automaticUpdates:setAutomaticConsent(current.plugins.automaticUpdates,item,enabled,interrupted?false:allowUnsigned)}};
+      });
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  async function changeAutomaticPolicy(source:TrackedSource,patch:AutomationOverride){
+    if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||!installedSourceIsCurrent(source))throw Error(t("operations.notCompleted"));
+    const binding=executionBinding(source);
+    await updateSettings(current=>{
+      const item=current.sources.find(item=>item.id===source.id);
+      if(!item||executionBinding(item)!==binding||!item.portableDirectory||!lifecycleAllowed(item))throw Error(t("operations.notCompleted"));
+      return {...current,plugins:{...current.plugins,automaticUpdates:patchAutomationPolicy(current.plugins.automaticUpdates,item.id,patch)}};
+    });
+  }
+  function appPreference(id:string): AppUpdatePreference {
+    const apps=getSetting("plugins.updateChecks.apps");
+    if(apps!=null&&(typeof apps!=="object"||Array.isArray(apps)))return appUpdatePreference("invalid");
+    return apps&&typeof apps==="object"&&Object.hasOwn(apps,id)?appUpdatePreference((apps as Record<string,unknown>)[id]):{};
+  }
+  async function saveAppPreference(id:string,patch:AppUpdatePreference) {
+    try{await updateSettings(current=>{
+      if(!current.sources.some(source=>source.id===id))return current;
+      return {...current,plugins:{...current.plugins,updateChecks:patchAppUpdatePreference(current.plugins.updateChecks,id,patch)}};
+    });}catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  // Only a positively observed running application earns an extra discovery retry.
+  // Unknown process/signature/consent errors stay on the ordinary check cadence.
+  const deferredAutomatic=new Map<string,{binding:string;offer:string;at:number}>();
+  function automaticOffer(source:TrackedSource){return JSON.stringify([source.version,source.releaseTag,source.assetUrl,source.assetName,source.sha256]);}
+  function dueSources(): TrackedSource[] {
+    const global=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
+    const attempts=getSetting("plugins.updateChecks.attempts") as Record<string,number> | undefined;
+    const now=Date.now(),automatic=getSettings().plugins.automaticUpdates;
+    const ids=new Set(sources.map(source=>source.id));
+    for(const id of deferredAutomatic.keys())if(!ids.has(id))deferredAutomatic.delete(id);
+    return sources.filter(source=>{
+      if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||isIgnored(source))return false;
+      const pref=appPreference(source.id),last=attempts?.[source.id];
+      const deferred=deferredAutomatic.get(source.id);
+      if(deferred&&(deferred.binding!==executionBinding(source)||deferred.offer!==automaticOffer(source)))deferredAutomatic.delete(source.id);
+      const retry=deferred&&deferred.binding===executionBinding(source)&&deferred.offer===automaticOffer(source)&&deferredRetryDue(deferred.at,last,now);
+      return scheduledSourceDue(source,pref,global,last,now)||
+        (pref.interval??global)!=="disabled"&&!hasScheduledInstall(source)&&!isSelfPortable(source)&&
+        (windowRetryDue(automatic,source.id,last,now)||retry===true)&&automaticCandidate(automatic,source,installedVersions[source.id],platform?.os,now);
+    });
+  }
+  async function checkInBatches(targets:TrackedSource[], action:(source:TrackedSource)=>Promise<void>) {
+    await nativeInventoryBatch.withBatch(async()=>{
+      for(let i=0;i<targets.length;i+=3){if(pageDisposed)break;await Promise.allSettled(targets.slice(i,i+3).map(action));}
+    });
+  }
 
   let showFilterSheet = $state(false);
-  let filterName = $state("");
-  let filterAuthor = $state("");
-  let filterAppId = $state("");
-  let filterUpdatedOnly = $state(false);
-  let filterNotInstalledOnly = $state(false);
-  let filterSource = $state("");
-  let filterCategory = $state("");
-  let primaryView = $state<"all" | "ignored">("all");
+  let filterName = $state(cachedLibraryView?.filterName??"");
+  let filterAuthor = $state(cachedLibraryView?.filterAuthor??"");
+  let filterAppId = $state(cachedLibraryView?.filterAppId??"");
+  let filterUpdatedOnly = $state(cachedLibraryView?.filterUpdatedOnly??false);
+  let filterNotInstalledOnly = $state(cachedLibraryView?.filterNotInstalledOnly??false);
+  let filterSource = $state(cachedLibraryView?.filterSource??"");
+  let filterCategory = $state(cachedLibraryView?.filterCategory??"");
+  let filterSystemCategory = $state(cachedLibraryView?.filterSystemCategory??"");
+  const localLibrary=$derived.by(()=>{try{return {entries:parseLocalInventory(getSetting("plugins.localInventory")).entries,error:""};}catch(error){return {entries:[] as LocalEntry[],error:messageOf(error)};}});
+  let observationReviewTime=$state(Date.now());
+  onMount(()=>{const refresh=()=>{observationReviewTime=Date.now();};window.addEventListener("focus",refresh);return()=>window.removeEventListener("focus",refresh);});
+  const localReviews=$derived(reconcileInventory(localLibrary.entries,observationReviewTime).byId);
+  const systemCategoryOptions = $derived(systemCategories(sources,localLibrary.entries,localReviews));
+  let primaryView = $state<"all" | "ignored">(cachedLibraryView?.primaryView??"all");
   let showViewsMenu = $state(false);
   let showSortMenu = $state(false);
-  let filterIntelOnly = $state(false);
-  let filterDiscontinued = $state(false);
-  let filterCheckFailures = $state(false);
-  let filterFavorites = $state(false);
-  let filterRecent = $state(false);
+  let filterIntelOnly = $state(cachedLibraryView?.filterIntelOnly??false);
+  let filterDiscontinued = $state(cachedLibraryView?.filterDiscontinued??false);
+  let filterCheckFailures = $state(cachedLibraryView?.filterCheckFailures??false);
+  let filterFavorites = $state(cachedLibraryView?.filterFavorites??false);
+  let filterRecent = $state(cachedLibraryView?.filterRecent??false);
   let favoriteIds = $state<Set<string>>(new Set());
-  let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" = $state("name");
-  let sortDirection: "asc" | "desc" = $state("asc");
+  let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider" = $state("name");
+  let sortDirection = $state<"asc" | "desc">("asc");
   let selectionMode = $state(false);
   let selectedAppIds = $state<Set<string>>(new Set());
   let showActionsSheet = $state(false);
+  let batchBusy=$state(false);
+  async function runSelectedBatch(action:()=>Promise<void>):Promise<void>{
+    if(batchBusy||weeklyRunning||anyOperationInFlight()||scheduledCheckRunning)return;
+    showActionsSheet=false;
+    batchBusy=true;
+    try{await action();}
+    catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{batchBusy=false;}
+  }
 
   let removeConfirmOpen = $state(false);
   let removeConfirmTitle = $state(t("dialogs.confirm"));
   let removeConfirmMessage = $state("");
   let removeConfirmActionLabel = $state(t("actions.remove"));
   let removeConfirmResolver = $state<((value: boolean) => void) | null>(null);
+  let removeConfirmDecision = false;
 
   function requestConfirm(message: string, options?: { title?: string; actionLabel?: string }): Promise<boolean> {
-    if (removeConfirmResolver) return Promise.resolve(false);
+    if (pageDisposed || removeConfirmResolver) return Promise.resolve(false);
+    showActionsSheet=false;
+    removeConfirmDecision = false;
     removeConfirmTitle = options?.title ?? t("dialogs.confirm");
     removeConfirmMessage = message;
     removeConfirmActionLabel = options?.actionLabel ?? t("actions.remove");
@@ -180,14 +581,109 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
 
   function resolveConfirm(result: boolean): void {
+    if (!removeConfirmResolver || !removeConfirmOpen) return;
+    removeConfirmDecision = result;
     removeConfirmOpen = false;
-    removeConfirmResolver?.(result);
-    removeConfirmResolver = null;
   }
 
-  let appCategories = $state<Record<string, string[]>>({});
+  // Do not wait forever for a transition event on a hidden/minimized
+  // window. The resolver is bound to this exact closed dialog instance.
+  $effect(()=>{
+    const resolver=removeConfirmResolver;
+    if(!resolver||removeConfirmOpen)return;
+    const timer=setTimeout(()=>{if(removeConfirmResolver===resolver&&!removeConfirmOpen)finishConfirm();},1000);
+    return()=>clearTimeout(timer);
+  });
+
+  function finishConfirm(force=false): void {
+    if(!force&&removeConfirmOpen)return;
+    const resolve = removeConfirmResolver;
+    const decision = removeConfirmDecision;
+    removeConfirmResolver = null;
+    removeConfirmDecision = false;
+    removeConfirmOpen = false;
+    resolve?.(decision);
+    notifyExternalReady();
+  }
+
+  let organization = $state<Organization>({categories:[],assignments:{},tags:{}});
+  const appCategories = $derived(organization.assignments);
+  let filterTag = $state(cachedLibraryView?.filterTag??"");
+  let categoryDraft = $state("");
+  let categoryEditing = $state("");
+  let tagDraft = $state("");
+  let tagDraftSource = $state("");
+  let organizationBusy = $state(false);
+  $effect(() => {
+    const id = selectedSourceId ?? "";
+    if (id !== tagDraftSource) { tagDraftSource = id; tagDraft = (organization.tags[id] ?? []).join(", "); }
+  });
+  async function saveOrganization(next: Organization) {
+    if (catalogMutationInProgress || organizationBusy || !ready) throw new Error(t("operations.notCompleted"));
+    organizationBusy = true;
+    const expected=JSON.stringify(organization);
+    try {
+      await updateSettings(current=>{
+        const ids=current.sources.map(source=>source.id);
+        const actual=normalizeOrganization(current.plugins.libraryOrganization,ids);
+        if(JSON.stringify(actual)!==expected)throw Error(t("operations.notCompleted"));
+        return {...current,plugins:{...current.plugins,libraryOrganization:normalizeOrganization(next,ids)}};
+      });
+      organization=normalizeOrganization(getSetting("plugins.libraryOrganization"),getSettings().sources.map(source=>source.id));
+      if(filterTag&&!matchesLabel(tagOptions(organization),filterTag))filterTag="";
+      if(filterCategory&&!organization.categories.includes(filterCategory))filterCategory="";
+    } finally { organizationBusy = false; }
+  }
+  async function editCategory(remove = false) {
+    const old = categoryEditing || null;
+    if (remove && (!old || !(await requestConfirm(t("organization.deleteConfirm",{name:old}))))) return;
+    try {
+      const previousFilter=filterCategory;
+      const next = changeCategory(organization,old,remove ? null : categoryDraft);
+      await saveOrganization(next);
+      if (old!==null && previousFilter===old) filterCategory = remove ? "" : categoryDraft.trim();
+      categoryDraft = ""; categoryEditing = "";
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
+  async function classifyTrackedSources(ids:string[],patch:ClassificationPatch):Promise<void>{
+    if(!ids.length||ids.length>100||anyOperationInFlight()||scheduledCheckRunning)throw Error(t("operations.notCompleted"));
+    const selected=new Set(ids);
+    const reviewed=sources.filter(row=>selected.has(row.id));
+    if(reviewed.length!==selected.size)throw Error(t("operations.notCompleted"));
+    const binding=new Map(reviewed.map(row=>[row.id,JSON.stringify([executionBinding(row),row.installationOrigin])]));
+    if(!await requestConfirm(t("trackedAuthority.confirm",{count:ids.length}),{actionLabel:t("actions.save")}))return;
+    await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
+        if(reviewed.some(row=>!current.sources.some(item=>item.id===row.id&&JSON.stringify([executionBinding(item),item.installationOrigin])===binding.get(row.id))))throw Error(t("operations.notCompleted"));
+        return {...current,sources:current.sources.map(row=>selected.has(row.id)?classifyTracked(row,patch):row)};
+      });
+      sources=getSettings().sources.slice();
+      for(const row of reviewed){deleteResumeSession(row.id);installWatches.delete(row.id);}
+    });
+    showSnackbar(t("trackedAuthority.saved"));
+  }
+  function toggleCategory(id: string,name: string) {
+    const current = organization.assignments[id] ?? [];
+    try {
+      void saveOrganization(setAppLabels(organization,id,current.includes(name) ? current.filter(item=>item!==name) : [...current,name],organization.tags[id] ?? [])).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
+  function saveTags(id: string) {
+    try {
+      void saveOrganization(setAppLabels(organization,id,organization.assignments[id] ?? [],parseTagDraft(tagDraft))).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    } catch (error) { showSnackbar(messageOf(error),6000,"error"); }
+  }
   let appPinned = $state<Set<string>>(new Set());
 
+  const visibleLocalObservations=$derived(filterLocalLibrary(localLibrary.entries,{
+    search:filter,name:filterName,appId:filterAppId,systemCategory:filterSystemCategory,
+    trackedOnly:primaryView!=="all"||!!(filterAuthor||filterSource||filterCategory||filterTag||filterUpdatedOnly||filterNotInstalledOnly||filterIntelOnly||filterDiscontinued||filterCheckFailures||filterFavorites||filterRecent),
+    descending:sortBy==="name"&&sortDirection==="desc"
+  },row=>localObservationGroups(row,localReviews.get(row.id))));
+  async function openLocalInventory(){
+    if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;
+    try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
   const visibleSources = $derived(
     sources
       .filter((source) => {
@@ -201,29 +697,36 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         if (filterAuthor && !author.toLowerCase().includes(filterAuthor.toLowerCase())) {
           return false;
         }
-        if (filterAppId && source.appIdentifier && !source.appIdentifier.toLowerCase().includes(filterAppId.toLowerCase())) {
+        if (filterAppId && !(source.packageIdentity?.id ?? source.appIdentifier ?? "").toLowerCase().includes(filterAppId.trim().toLowerCase())) {
           return false;
         }
         if (filterUpdatedOnly && !hasUpdate(source)) {
           return false;
         }
-        if (filterNotInstalledOnly && isInstalled(source)) {
+        if (filterNotInstalledOnly && !confirmedAbsent({
+          installed:installedVersions[source.id],
+          bound:!!(source.packageIdentity||source.portableDirectory||source.appIdentifier),
+          checking:checkingInstalledIds.includes(source.id),
+          failed:installedCheckErrors.includes(source.id),
+          manual:!source.packageIdentity&&!source.portableDirectory&&source.installedVersionSource==="manual"&&!!source.lastKnownInstalledVersion,
+          complete:source.packageIdentity ? managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&nativeInstalledComplete[source.id]===true : source.portableDirectory ? managedObservationComplete(portableStates[source.id]) : true,
+        })) {
           return false;
         }
-        if (filterSource && !source.url.toLowerCase().includes(filterSource.toLowerCase())) {
+        if (filterSource && (()=>{try{return new URL(source.url).hostname!==filterSource;}catch{return true;}})()) {
           return false;
         }
+        if (filterSystemCategory && !configuredGroups(source).includes(filterSystemCategory)) return false;
         if (filterCategory && (!appCategories[source.id] || !appCategories[source.id].includes(filterCategory))) {
           return false;
         }
+        if (filterTag && !matchesLabel(organization.tags[source.id] ?? [],filterTag)) return false;
         const ignored = isIgnored(source);
         if (primaryView === "ignored" && !ignored) return false;
-        if (primaryView === "all") {
-        }
         if (filterIntelOnly && !isIntelOnlySource(source)) return false;
         if (filterDiscontinued && !isDiscontinuedSource(source)) return false;
         if (filterCheckFailures && !hasCheckFailure(source)) return false;
-        if (filterFavorites && !isFavoriteSource(source, favoriteIds)) return false;
+        if (filterFavorites && !favoriteIds.has(source.id)) return false;
         if (filterRecent && !isRecentSource(source, { now: new Date() })) return false;
         return true;
       })
@@ -235,15 +738,22 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
 
         const aHasUpdate = hasUpdate(a);
         const bHasUpdate = hasUpdate(b);
+        if (sortBy === "favorites" && isFavorite(a.id) !== isFavorite(b.id)) return (isFavorite(a.id) ? -1 : 1) * (sortDirection === "asc" ? 1 : -1);
+        if (sortBy === "provider") {
+          const provider = (source:TrackedSource) => {try{return new URL(source.url).hostname;}catch{return "";}};
+          const order = provider(a).localeCompare(provider(b));
+          if (order) return sortDirection === "asc" ? order : -order;
+        }
         if (sortBy === "updateStatus") {
           if (aHasUpdate && !bHasUpdate) return sortDirection === "asc" ? -1 : 1;
           if (!aHasUpdate && bHasUpdate) return sortDirection === "asc" ? 1 : -1;
         }
 
         if (sortBy === "lastUpdated") {
-          const aDate = a.releaseDate ? new Date(a.releaseDate).getTime() : 0;
-          const bDate = b.releaseDate ? new Date(b.releaseDate).getTime() : 0;
-          if (aDate !== bDate) return sortDirection === "asc" ? aDate - bDate : bDate - aDate;
+          const aDate = Date.parse(a.releaseDate??"");
+          const bDate = Date.parse(b.releaseDate??"");
+          if(Number.isFinite(aDate)!==Number.isFinite(bDate))return Number.isFinite(aDate)?-1:1;
+          if(Number.isFinite(aDate)&&Number.isFinite(bDate)&&aDate!==bDate)return sortDirection==="asc"?aDate-bDate:bDate-aDate;
         }
 
         if (sortBy === "name") {
@@ -262,6 +772,11 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
       }),
   );
   const selectedSource = $derived(sources.find((source) => source.id === selectedSourceId));
+  let contentScroll=$state<HTMLElement>();
+  const scrollState=createLibraryScrollState(cachedLibraryView?.scrollTop);
+  const screen=$derived(libraryScreen(showAddSection,editingSourceId,selectedSourceId));
+  let scrollGeneration=0;
+  $effect(()=>{const area=contentScroll,current=screen;if(!area)return;const next=scrollState.change(current);if(next===undefined)return;const generation=++scrollGeneration;void tick().then(()=>{if(!pageDisposed&&generation===scrollGeneration&&screen===current)area.scrollTop=next;});});
 
   function formatSha256(value: string): string {
     return value.toUpperCase().replace(/(..)/g, "$1:").replace(/:$/, "");
@@ -272,15 +787,16 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   let translationBusyKey = $state<string | null>(null);
   let translationProgress = $state<string | null>(null);
   let translationError = $state<{ key: string; message: string } | null>(null);
-  const releaseNotesTranslationEnabled = true;
+  const releaseNotesTranslationEnabled = $derived(getSetting("plugins.releaseNotes.enabled")===true);
+  const translationLanguage=$derived(String(getSetting("plugins.releaseNotes.language")||"en"));
 
-  const translationKey = $derived(selectedSource ? `${selectedSource.id}@${selectedSource.version ?? ""}` : "");
-  const translationIsShown = $derived(translatedNotesShown !== null && translatedNotesShown === translationKey);
+  const translationKey = $derived(selectedSource ? JSON.stringify([selectedSource.id,selectedSource.releaseTag??selectedSource.version,selectedSource.releaseNotes??"",translationLanguage]) : "");
+  const translationIsShown = $derived(releaseNotesTranslationEnabled && translatedNotesShown !== null && translatedNotesShown === translationKey);
 
   async function toggleLatestReleaseNotesTranslation(): Promise<void> {
     const source = selectedSource;
     const key = translationKey;
-    if (!source || !key) return;
+    if (!source || !key || !releaseNotesTranslationEnabled || translationBusyKey!==null) return;
     if (translationIsShown) {
       translatedNotesShown = null;
       return;
@@ -291,7 +807,7 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     }
     const notes = source.releaseNotes?.trim();
     if (!notes) return;
-    const target = navigator.language.split("-")[0] || "es";
+    const target = translationLanguage;
     if (target === "en") {
       translationError = { key, message: t("errors.nothingToTranslate") };
       return;
@@ -307,8 +823,8 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
         translationError = { key, message: t("errors.translationFailed", { error: result.error }) };
         return;
       }
-      translatedNotes = { ...translatedNotes, [key]: result.translated };
-      translatedNotesShown = key;
+      translatedNotes = Object.fromEntries([...Object.entries(translatedNotes).filter(([id])=>id!==key),[key,result.translated]].slice(-8));
+      if(translationKey===key&&releaseNotesTranslationEnabled)translatedNotesShown = key;
     } catch (e) {
       console.error("Translation failed:", e);
       translationError = { key, message: t("errors.translationFailedGeneric") };
@@ -319,13 +835,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
   }
 
   function renderReleaseMarkdown(notes: string): string {
+    if(selectedSource?.privateProvider)return privateReleaseNotesHtml(notes);
     const html = marked.parse(notes, { async: false }) as string;
-    const repoPath = selectedSource?.repo?.replace(/^github\.com\//i, "") ?? "";
-    const tag = selectedSource?.version;
-    const base =
-      repoPath && tag
-        ? `https://raw.githubusercontent.com/${repoPath}/${encodeURIComponent(tag).replace(/%2F/g, "/")}/`
-        : null;
+    const base=githubReleaseImageBase(selectedSource);
     const rewritten = base
       ? html.replace(/src=(["'])\.\/([^"']+)\1/g, (_match, quote, path) => `src=${quote}${base}${path}${quote}`)
       : html.replace(/<img\b[^>]*src=(["'])\.\/[^"']*\1[^>]*>/gi, "");
@@ -370,6 +882,9 @@ import { createUpdateAllManager, getEligibleUpdates } from "#lib/updateAll";
     return null;
   });
 const downloadStatusLabel = $derived(
+    downloadStatus==="control-unknown"?t("download.controlUnknown"):
+    downloadStatus==="cancelling"?t("download.cancelling"):
+    downloadStatus==="paused"?t("download.paused"):
     downloadProgress?.phase === "closing"
       ? t("detail.downloadStatusClosing")
       : downloadProgress?.phase === "verifying"
@@ -429,15 +944,6 @@ const downloadStatusLabel = $derived(
     return t("status.neverChecked");
   });
 
-  $effect(() => {
-    if (!ready) return;
-    try {
-      localStorage.setItem(resumeStorageKey, JSON.stringify(resumeSessions));
-    } catch (error) {
-      showSnackbar(t("errors.couldNotSaveResume", { error: messageOf(error) }), 6000, "error");
-    }
-  });
-
   onMount(async () => {
     try {
       await loadUserPlugins();
@@ -447,27 +953,34 @@ const downloadStatusLabel = $derived(
     try {
       await loadSettings();
       sources = [...getSettings().sources];
+      committedSources=snapshotCatalog(getSettings().sources);
+      await refreshNativeRecovery();
+      organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
+       const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
+      const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
+      const bool = (key:string) => saved?.[key] === true;
+      filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
+      filterCategory=str("category"); if(!organization.categories.includes(filterCategory))filterCategory="";
+      const savedSystemCategory=str("systemCategory"); filterSystemCategory=validSystemCategory(savedSystemCategory)?savedSystemCategory:""; filterTag=str("tag"); filterUpdatedOnly=bool("updated"); filterNotInstalledOnly=bool("notInstalled");
+      filterIntelOnly=bool("intel"); filterDiscontinued=bool("discontinued"); filterCheckFailures=bool("failures"); filterFavorites=bool("favorites"); filterRecent=bool("recent");
       if (!isSettingsFileValid()) showSnackbar(t("external.invalidCatalog"), 10000, "error");
       const savedSort = getSetting("plugins.sort") as { sortBy?: string; sortDirection?: string } | undefined;
-      if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned"].includes(savedSort.sortBy)) {
+      if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned", "favorites", "provider"].includes(savedSort.sortBy)) {
         sortBy = savedSort.sortBy as typeof sortBy;
       }
       if (savedSort?.sortDirection === "asc" || savedSort?.sortDirection === "desc") {
         sortDirection = savedSort.sortDirection as "asc" | "desc";
       }
       const savedPinned = getSetting("plugins.pinned");
-      if (Array.isArray(savedPinned)) {
-        appPinned = new Set(savedPinned.filter((id): id is string => typeof id === "string"));
-      }
+      appPinned = new Set(normalizePreferenceIds(savedPinned,sources.map(source=>source.id)));
       const savedView = getSetting("plugins.applicationView");
-      if (savedView === "all" || savedView === "ignored") {
+      if (!cachedLibraryView && (savedView === "all" || savedView === "ignored")) {
         primaryView = savedView;
       }
       const savedFavorites = getSetting("plugins.favorites");
-      if (Array.isArray(savedFavorites)) {
-        favoriteIds = new Set(savedFavorites.filter((id): id is string => typeof id === "string"));
-      }
-      resumeSessions = parseResumeSessions(localStorage.getItem(resumeStorageKey));
+      favoriteIds = new Set(normalizePreferenceIds(savedFavorites,sources.map(source=>source.id)));
+      // Legacy localStorage records were not bound to a source route; never execute them.
+      try{localStorage.removeItem("updainium.resume.v1");}catch{/* No legacy migration needed. */}
     } catch (error) {
       showSnackbar(t("errors.couldNotLoadCatalog", { error: messageOf(error) }), 6000, "error");
     }
@@ -482,19 +995,262 @@ const downloadStatusLabel = $derived(
       showSnackbar(t("errors.couldNotDetectSystem", { error: messageOf(error) }), 6000, "error");
     }
     if (pageDisposed) return;
+    if(isSettingsFileValid()){
+      const parameters=new URLSearchParams(window.location.search);
+      const reviewApp=parameters.get("reviewApp"),reviewObservation=parameters.get("reviewObservation");
+      if(reviewApp){
+        const source=sources.find(item=>item.id===reviewApp);
+        if(source){
+          selectedSourceId=source.id;
+          if(reviewObservation){
+            try{
+              const observation=parseLocalInventory(getSetting("plugins.localInventory")).entries.find(item=>item.id===reviewObservation);
+              if(!observation||!eligibleInventoryTarget(observation,source,platform?.os))throw Error(t("installationLink.changed"));
+              inventoryReview={sourceId:source.id,observation};
+            }catch(error){showSnackbar(messageOf(error),6000,"error");}
+          }
+        }
+        // A review deep link carries no path or action. Consume it once.
+        parameters.delete("reviewApp");parameters.delete("reviewObservation");
+        const query=parameters.toString();
+        window.history.replaceState(window.history.state,"",window.location.pathname+(query?"?"+query:"")+window.location.hash);
+      }
+    }
     ready = true;
+    void tick().then(()=>{if(!pageDisposed&&screen==="library"&&contentScroll)contentScroll.scrollTop=cachedLibraryView?.scrollTop??scrollState.libraryOffset();});
     if (platform && isSettingsFileValid()) {
-      await Promise.all([
-        ...sources.map((source) => checkSource(source.id)),
-        ...sources.map((source) => checkInstalled(source)),
-      ]);
+      await checkInBatches(sources.filter(source=>!source.packageIdentity),source=>checkInstalled(source));
       await persistSources();
     }
   });
 
+  async function migrateToNative(source:TrackedSource,items:PackageIdentity[]):Promise<void>{
+    if(!lifecycleAllowed(source)||items.length!==1||anyOperationInFlight()||checking.includes(source.id)||!isSettingsFileValid())throw new Error(t("nativeManagers.migrationBlocked"));
+    const identity=packageIdentity(items[0]);
+    if(!identity||!managerEnabled(getSettings().plugins.nativeManagers,identity.manager)||!source.appIdentifier||source.portableDirectory||source.packageIdentity)throw new Error(t("nativeManagers.migrationBlocked"));
+    const signature=migrationSourceSignature(source);
+    const observe=async()=>{
+      const [oldVersion,inventory]=await Promise.all([invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier,expectedScope:identity.scope,...(identity.manager==="dnf"?{expectedManager:"dnf"}:{})}),invoke<NativeQueryResult>("query_package_manager",{manager:identity.manager,request:{kind:"installed"}})]);
+      return previewNativeMigration(source,identity,oldVersion,installedPackageVersion(inventory,identity),sources,inventory);
+    };
+    const preview=await observe();
+    if(!await requestConfirm(t("nativeManagers.migrationConfirm",{from:preview.from,to:preview.to,version:preview.installed}),{actionLabel:t("nativeManagers.migrationTitle")}))return;
+    if(pageDisposed||anyOperationInFlight()||checking.includes(source.id)||!installedSourceIsCurrent(source))throw new Error(t("nativeManagers.migrationBlocked"));
+    await withCatalogMutation(async()=>{
+      const verified=await observe();
+      if(verified.installed!==preview.installed||verified.to!==preview.to||!installedSourceIsCurrent(source))throw new Error(t("nativeManagers.migrationBlocked"));
+      await updateSettings(current=>{
+      const original=current.sources.find(item=>item.id===source.id);
+      if(!original||migrationSourceSignature(original)!==signature||!managerEnabled(current.plugins.nativeManagers,identity.manager)||current.sources.some(item=>item.id!==source.id&&item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity)))throw new Error(t("nativeManagers.migrationBlocked"));
+      const replacement={...verified.replacement,ignoredUntil:original.ignoredUntil,ignoreIndefinitely:original.ignoreIndefinitely};
+      return {...current,sources:current.sources.map(item=>item.id===source.id?replacement:item)};
+    });
+      const replacement=getSettings().sources.find(item=>item.id===source.id);
+      if(!replacement)throw new Error(t("nativeManagers.migrationBlocked"));
+      sources=sources.map(item=>item.id===source.id?replacement:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];installWatches.delete(source.id);deleteResumeSession(source.id);
+    });
+    await checkSource(source.id);
+    showSnackbar(t("nativeManagers.migrationDone"));
+  }
+
+  async function importNativePackages(items:PackageIdentity[],options?:NativeOptions):Promise<void>{
+    if(!ready||adding||anyOperationInFlight()||!isSettingsFileValid())throw new Error(t("external.invalidCatalog"));
+    const existing=new Set(sources.flatMap(source=>source.packageIdentity?[packageIdentityKey(source.packageIdentity)]:[]));
+    const additions:TrackedSource[]=[];
+    const possible:string[]=[];
+    for(const input of items){
+      const identity=packageIdentity(input);
+      if(!identity)throw new Error(t("nativeManagers.invalidIdentity"));
+      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
+      const url=packageUrl(identity);
+      const key=packageIdentityKey(identity);
+      if(existing.has(key))continue;
+      existing.add(key);
+      possible.push(...packageDuplicateMatches([...sources,...additions],identity).map(match=>match.repo+" ("+t("nativeManagers.duplicate."+match.kind)+")"));
+      if(options&&(!validNativeOptions(options,identity)||items.length!==1))throw Error(t("nativeManagers.invalidOptions"));
+      additions.push({id:crypto.randomUUID(),repo:identity.manager+"/"+identity.id,url,packageIdentity:identity,...(options?{nativeOptions:options}:{}),version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",addedAt:new Date().toISOString()});
+    }
+    if(!additions.length)return;
+    if(sources.length+additions.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
+    if(!await requestConfirm(t("nativeManagers.confirmImport",{count:additions.length,duplicates:[...new Set(possible)].join(", ")||"—"}),{actionLabel:t("nativeManagers.importSelected",{count:additions.length})}))return;
+    if(pageDisposed||anyOperationInFlight())return;
+    let committed:TrackedSource[]=[];
+    await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
+      const urls=new Set(current.sources.flatMap(source=>source.packageIdentity?[packageIdentityKey(source.packageIdentity)]:[]));
+      if(additions.some(source=>source.packageIdentity&&!managerEnabled(current.plugins.nativeManagers,source.packageIdentity.manager)))throw new Error(t("nativeManagers.disabled"));
+      const next=additions.filter(source=>source.packageIdentity&&!urls.has(packageIdentityKey(source.packageIdentity)));
+      committed=next;
+      if(current.sources.length+next.length>1000)throw new Error(t("backup.tooManyApps",{max:1000}));
+      return {...current,sources:[...current.sources,...next]};
+    });
+      sources=[...sources,...committed];
+    });
+    if(!committed.length)return;
+    showAddSection=false;
+    showSnackbar(t("nativeManagers.imported"));
+  }
+
+  const nativeInventoryBatch=new NativeInventoryBatch<NativeQueryResult>();
+  function queryNative(manager:string,kind:"installed"|"updates"):Promise<NativeQueryResult>{
+    return nativeInventoryBatch.read(manager,kind,async()=>{
+      if(!managerEnabled(getSettings().plugins.nativeManagers,manager))throw new Error(t("nativeManagers.disabled"));
+      const result=await invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind}});
+      if(!managerEnabled(getSettings().plugins.nativeManagers,manager))throw new Error(t("nativeManagers.disabled"));
+      return result;
+    });
+  }
+  function observeNative(identity:PackageIdentity,kind:"installed"|"updates",active:()=>boolean,rpmRepository?:string){
+    return observeNativePackage(identity,kind,{
+      query:queryNative,
+      exact:({manager,id,scope},updates)=>invoke<NativeQueryResult>("query_package_manager",{manager,request:{kind:"exact",id,scope,updates}}),
+      active,rpmRepository,
+      enabled:()=>managerEnabled(getSettings().plugins.nativeManagers,identity.manager),
+    });
+  }
+  let nativeActionId=$state<string|null>(null);
+  type NativePendingReview={token:string;record:{attemptId:string;sourceId:string;identity:PackageIdentity;kind:NativeActionKind;from?:string;to?:string}};
+  let nativePending=$state<NativePendingReview|null>(null);
+  let nativeRecoveryError=$state("");
+  let nativeRecoveryBusy=$state(false);
+  async function refreshNativeRecovery(){
+    try{nativePending=await invoke<NativePendingReview|null>("pending_package_action");nativeRecoveryError="";}
+    catch(error){nativeRecoveryError=messageOf(error);}
+  }
+  async function acknowledgeNativeRecovery(){
+    if(nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress||!nativePending)return;
+    const review=nativePending;
+    nativeRecoveryBusy=true;
+    try{
+      if(!await requestConfirm(t("nativeManagers.recoveryConfirm",{manager:review.record.identity.manager,package:review.record.identity.id}),{actionLabel:t("nativeManagers.recoveryAcknowledge")}))return;
+      if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress)return;
+      await invoke("acknowledge_package_action",{token:review.token});
+      nativeInventoryBatch.invalidate(review.record.identity.manager);
+      for(const row of sources.filter(row=>row.packageIdentity?.manager===review.record.identity.manager)){
+        nativeInstalledComplete[row.id]=false;nativeUpdatesComplete[row.id]=false;
+      }
+      showSnackbar(t("nativeManagers.recoveryAcknowledged"),6000);
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+    finally{await refreshNativeRecovery();nativeRecoveryBusy=false;}
+  }
+  async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
+    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||checkingInstalledIds.includes(source.id))return;
+    if(!validNativeOptions(options,source.packageIdentity)){showSnackbar(t("nativeManagers.invalidOptions"),6000,"error");return;}
+    const changedRepository=source.nativeOptions?.rpmRepository!==options.rpmRepository;
+    const nextOptions=JSON.parse(JSON.stringify(options)) as NativeOptions;
+    const patch=(item:TrackedSource):TrackedSource=>({...item,nativeOptions:nextOptions,...(changedRepository?{releaseCheckSucceeded:false,version:"",lastKnownInstalledVersion:undefined,installedVersionSource:undefined}: {})});
+    try{await withCatalogMutation(async()=>{
+      await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&executionBinding(item)===executionBinding(source)))throw new Error(t("external.unknownApp"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?patch(item):item)};
+      });
+      sources=sources.map(item=>item.id===source.id?patch(item):item);
+      if(changedRepository){
+        nativeInstalledComplete[source.id]=false;nativeUpdatesComplete[source.id]=false;
+        installedVersions[source.id]=undefined;delete installedObservedAt[source.id];
+        nativeInventoryBatch.invalidate(source.packageIdentity!.manager);
+      }
+    });
+    if(changedRepository){const current=sources.find(item=>item.id===source.id);if(current)await checkNativeUpdates(current);}
+    }
+    catch(error){showSnackbar(messageOf(error),6000,"error");}
+  }
+  function nativeObservationState(source:TrackedSource):NativeObservationState{
+    return {enabled:!!source.packageIdentity&&managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager),
+      installed:installedVersions[source.id],installedComplete:nativeInstalledComplete[source.id]===true,updatesComplete:nativeUpdatesComplete[source.id]===true};
+  }
+  function canReviewNativeAction(source:TrackedSource):boolean{
+    return !pageDisposed&&isSettingsFileValid()&&!nativePending&&!nativeRecoveryError&&!nativeRecoveryBusy&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
+  }
+  function nativeReviewMessage(plan:NativeActionReview):string{
+    const {identity,kind,expectedInstalled:installed,target,options}=plan;
+    return t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,source:identity.source,scope:identity.scope,variant:identity.variant??"—",operation:t("actions."+kind),version:target??(kind==="install"?options?.installVersion:installed)??"—"})+
+      (options&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:options.architecture??"auto",mode:options.interactive?"interactive":"noninteractive"}):"")+
+      (kind==="install"&&options?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+options.installLocation:"")+
+      (kind==="install"&&options?.channel?"\n"+t("nativeManagers.channel")+": "+options.channel:"")+
+      (identity.manager==="msstore"?"\n"+t("nativeManagers.storeReview"):"")+
+      (identity.manager==="chocolatey"&&kind==="install"?"\n"+t("nativeManagers.chocolateyInstallReview"):"")+
+      (identity.manager==="dnf"&&kind==="install"?"\n"+t("nativeManagers.rpmInstallReview"):"")+
+      (options?.rpmRepository?"\n"+t("nativeManagers.rpmRepository")+": "+options.rpmRepository:"");
+  }
+  type NativeActionOutcome="completed"|"cancelled"|"blocked"|"failed"|"reconciliation-required";
+  async function performNativeAction(source:TrackedSource,kind:NativeActionKind,reviewed?:NativeActionReview):Promise<NativeActionOutcome>{
+    if(!canReviewNativeAction(source))return "blocked";
+    const plan=reviewNativeAction(source,nativeObservationState(source),kind);
+    if(!plan||reviewed&&reviewed.key!==plan.key)return "blocked";
+    if(!reviewed&&!await requestConfirm(nativeReviewMessage(plan),{actionLabel:t("actions."+kind)}))return "cancelled";
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!canReviewNativeAction(current)||reviewNativeAction(current,nativeObservationState(current),kind)?.key!==plan.key)return "blocked";
+    const {identity,expectedInstalled:installed,target,options}=plan;
+    nativeActionId=current.id;
+    let attemptId:string|undefined;
+    const plannedTarget=kind==="update"?target:kind==="install"?options?.installVersion:undefined;
+    try{
+      await persistSources(true);
+      const result=await operationCoordinator.run(current.id,kind,async()=>{
+        attemptId=await beginOperationAttempt(current,kind,installed,plannedTarget);
+        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}});
+      });
+      await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??(result.outcome==="completed"?result.installedVersion:null):plannedTarget,result.outcome==="completed"?undefined:result.message);
+      nativeInventoryBatch.invalidate(identity.manager);
+      await checkNativeUpdates(current);
+      showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
+      return result.outcome;
+    }catch(error){
+      nativeInstalledComplete[current.id]=false;
+      nativeUpdatesComplete[current.id]=false;
+      nativeInventoryBatch.invalidate(identity.manager);
+      await finalizeOperationAttempt(attemptId,current,kind,attemptId?"reconciliation-required":"failed",installed,plannedTarget,error);
+      setSourceError(current.id,messageOf(error));
+      if(attemptId){await checkNativeUpdates(current);return "reconciliation-required";}
+      return "failed";
+    }finally{
+      nativeActionId=null;
+      await refreshNativeRecovery();
+      await persistSources();
+    }
+  }
+
+  function checkNativeUpdates(source:TrackedSource):Promise<void>{
+    return runReleaseCheck(source,current=>checkNativeUpdatesImpl(source,current));
+  }
+  async function checkNativeUpdatesImpl(source:TrackedSource,isCurrent:()=>boolean):Promise<void>{
+    const identity=source.packageIdentity;
+    if(!identity)return;
+    const id=source.id;
+    nativeUpdatesComplete[id]=false;
+    sources=sources.map(item=>item.id===id?{...item,releaseCheckSucceeded:false}:item);
+    try{
+      await checkInstalled(source);
+      if(!isCurrent())return;
+      if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw new Error(t("nativeManagers.disabled"));
+      const installed=installedVersions[id];
+      if(installed===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
+      if(installed===null || !nativeUpdateManagers.has(identity.manager)){
+        sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:installed===null&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:""}:item);
+        return;
+      }
+      const observation=await observeNative(identity,"updates",isCurrent,source.nativeOptions?.rpmRepository);
+      if(!observation){
+        if(isCurrent())sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false}:item);
+        return;
+      }
+      const {version,complete}=observation;
+      if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
+      nativeUpdatesComplete[id]=complete;
+      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseTag:undefined,releaseCheckSucceeded:complete&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:""}:item);
+    }catch(error){
+      if(isCurrent())sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
+    }
+  }
+
   function startAdd(url = ""): void {
+    if(batchBusy)return;
     editingSourceId = null;
     sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
+    sourceTrackingOnly=false;
     sourcePortable = false;
     sourcePortableDirectory = "";
     sourcePortableExecutable = "";
@@ -507,11 +1263,15 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     editUpdateChannel = "stable";
-    editSkippedVersion = "";
+    releaseTagPattern = "";
+    versionExtractionPattern = "";
+    versionExtractionSource = "tag";
+    policyPreview = "";
     editIgnoredUntil = "";
     editIgnoreIndefinitely = false;
     editIgnoreDays = "";
     sourceUrl = url;
+    sourcePrivateProvider="";
     showAddSection = true;
   }
 
@@ -519,7 +1279,9 @@ const downloadStatusLabel = $derived(
     showAddSection = false;
     editingSourceId = null;
     selectedSourceId = null;
-    clearFilters();
+    historyRequest=null;
+    migrationReviewId=null;
+    clearFilters(false); closeFilterSheet();
     filter = query;
     primaryView = "all";
     filterIntelOnly = false;
@@ -533,7 +1295,31 @@ const downloadStatusLabel = $derived(
   }
 
   async function applyExternalAction(action: ExternalAction): Promise<boolean> {
-    if (!ready || pageDisposed || adding || removeConfirmOpen || anyOperationInFlight() || launchingApp) return false;
+    if (!ready || pageDisposed || removeConfirmOpen || removeConfirmResolver) return false;
+    if(action.kind==="queue-review"&&updateAllInProgress){revealQueue();return true;}
+    if(action.kind==="queue-pause"||action.kind==="queue-resume"||action.kind==="queue-cancel"||action.kind==="queue-skip"){
+      const manager=activeUpdateAll,progress=updateAllProgress;
+      if(!manager||!progress||updateAllCancelling){showSnackbar(t("updateAll.queueInactive"));return true;}
+      const id=action.payload??"";
+      const available=()=>manager===activeUpdateAll&&!updateAllCancelling&&!!updateAllProgress&&(
+        action.kind==="queue-pause"?!updateAllProgress.paused:
+        action.kind==="queue-resume"?!!updateAllProgress.paused:
+        action.kind==="queue-skip"?updateAllProgress.statuses?.[id]==="pending"&&!updateAllProgress.skipRequested?.includes(id):
+        Object.values(updateAllProgress.statuses??{}).some(status=>status==="pending"||status==="downloading")
+      );
+      if(!available()){showSnackbar(t("operations.notCompleted"));return true;}
+      revealQueue();
+      const label=action.kind==="queue-pause"?t("updateAll.queuePause"):action.kind==="queue-resume"?t("updateAll.queueResume"):action.kind==="queue-skip"?t("updateAll.queueSkip"):t("actions.cancel");
+      const name=action.kind==="queue-skip"?(sources.find(row=>row.id===id)?.repo??id):t("updateAll.queueDetails");
+      if(!await requestConfirm(t("updateAll.externalQueueConfirm",{action:label,name}),{title:t("updateAll.queueDetails"),actionLabel:label}))return true;
+      if(!available()){showSnackbar(t("operations.notCompleted"));return true;}
+      if(action.kind==="queue-pause")manager.pause();
+      else if(action.kind==="queue-resume")manager.resume();
+      else if(action.kind==="queue-skip")manager.skipPending(id);
+      else cancelUpdateAll();
+      return true;
+    }
+    if (adding || batchBusy || weeklyRunning || scheduledCheckRunning || anyOperationInFlight() || launchingApp) return false;
     if (action.kind === "open") return true;
     if (!isSettingsFileValid()) {
       showSnackbar(t("external.invalidCatalog"), 6000, "error");
@@ -546,12 +1332,20 @@ const downloadStatusLabel = $derived(
         case "add":
           if (action.payload) {
             const reference = resolveProvider(action.payload).reference;
-            const existing = sources.find((item) => item.url.toLowerCase() === reference.url.toLowerCase());
+            const existing = sources.find((item) => sameSourceUrl(item.url,reference.url));
             if (existing) { showLibrary(); selectedSourceId = existing.id; break; }
             startAdd(reference.url);
           } else startAdd();
           break;
         case "library": showLibrary(); break;
+        case "queue-review": revealQueue();showSnackbar(t("updateAll.queueInactive"));break;
+        case "migration-review":{
+          if(!source?.appIdentifier||source.portableDirectory||source.packageIdentity||source.trackingOnly||!lifecycleAllowed(source))throw Error(t("nativeManagers.migrationBlocked"));
+          showLibrary();selectedSourceId=source.id;migrationReviewId=source.id;
+          await tick();
+          if(migrationRoot){migrationRoot.open=true;migrationRoot.scrollIntoView({block:"start"});}
+          break;
+        }
         case "search": showLibrary(action.payload ?? ""); break;
         case "settings": await persistSources(); await goto("/settings"); break;
         case "refresh":
@@ -565,6 +1359,32 @@ const downloadStatusLabel = $derived(
           if (source) selectedSourceId = source.id;
           else if (!sources.some(hasUpdate)) showSnackbar(t("external.noConfirmedUpdates"), 5000);
           break;
+        case "version-policy":{
+          const request=externalVersionPolicy(action.payload);
+          const target=sources.find(item=>item.id===request.id);
+          if(!target||operationInFlight(target)||checking.includes(target.id)||checkingInstalledIds.includes(target.id))throw Error(t("external.rejected"));
+          const binding=executionBinding(target),policy=versionPolicySignature(target);
+          showLibrary();selectedSourceId=target.id;
+          const prompt=t("external.policyConfirm",{name:appNameFor(target),operation:t("external.policy."+request.operation),version:request.version??target.pinnedVersion??"—"});
+          if(!await requestConfirm(prompt))break;
+          await withCatalogMutation(async()=>{
+            await updateSettings(current=>{
+              const latest=current.sources.find(item=>item.id===request.id);
+              if(!latest||executionBinding(latest)!==binding||versionPolicySignature(latest)!==policy)throw Error(t("operations.notCompleted"));
+              return {...current,sources:current.sources.map(item=>item.id===request.id?applyExactVersionPolicy(item,request):item)};
+            });
+          });
+          break;
+        }
+        case "release-history":
+        case "release-review": {
+          const requested=action.kind==="release-review"?externalReleaseReview(action.payload):{id:action.payload??"",tag:undefined};
+          const target=sources.find(item=>item.id===requested.id);
+          if(!target||target.packageIdentity||!platform||!lifecycleAllowed(target)||target.trackingOnly||isSelfPortable(target))throw Error(t("external.rejected"));
+          showLibrary();selectedSourceId=target.id;
+          historyRequest={id:target.id,tag:requested.tag,nonce:++historyNonce,binding:executionBinding(target)};
+          break;
+        }
         case "launch":
           if (!source) throw Error(t("external.unknownApp"));
           showLibrary(); selectedSourceId = source.id;
@@ -573,25 +1393,126 @@ const downloadStatusLabel = $derived(
             if (sources.some((item) => item.id === source.id)) await launchInstalledApp(source);
           }
           break;
+        case "update":
+        case "rollback":
+        case "open-folder": {
+          if(!source)throw Error(t("external.unknownApp"));
+          showLibrary();selectedSourceId=source.id;
+          const binding=installedSignature(source);
+          if(action.kind==="open-folder"){
+            if(!source.portableDirectory)throw Error(t("external.rejected"));
+            if(await requestConfirm(t("external.folderConfirm",{name:appNameFor(source)}))){
+              const current=sources.find(item=>item.id===source.id&&installedSignature(item)===binding);
+              if(current)await openPortableFolder(current);
+            }
+            break;
+          }
+          await refreshSource(source);
+          const current=sources.find(item=>item.id===source.id&&installedSignature(item)===binding);
+          if(!current||anyOperationInFlight())throw Error(t("external.rejected"));
+          if(action.kind==="rollback"){
+            const snapshot=portableStates[current.id]?.snapshots?.[0];
+            if(!snapshot||!current.portableDirectory)throw Error(t("external.rejected"));
+            await rollbackPortable(current,snapshot.id);
+            break;
+          }
+          if(current.packageIdentity){
+            if(!canReviewNativeAction(current)||!reviewNativeAction(current,nativeObservationState(current),"update"))throw Error(t("external.rejected"));
+            await performNativeAction(current,"update");
+          }else{
+            if(!hasUpdate(current)||!canInstallOrUpdate(current))throw Error(t("external.rejected"));
+            if(await requestConfirm(t("external.updateConfirm",{name:appNameFor(current),version:current.version}))){
+              await downloadAndOpen(current);
+            }
+          }
+          break;
+        }
+        case "install-tracked":
+        case "uninstall":
+        case "repair": {
+          if(!source)throw Error(t("external.unknownApp"));
+          if(source.trackingOnly||!lifecycleAllowed(source)||isSelfPortable(source))throw Error(t("external.rejected"));
+          showLibrary();selectedSourceId=source.id;
+          const binding=executionBinding(source),began=Date.now();
+          if(action.kind==="install-tracked"||action.kind==="repair"||source.packageIdentity)await refreshSource(source);
+          else await checkInstalled(source);
+          const current=sources.find(item=>item.id===source.id&&executionBinding(item)===binding);
+          if(!current||anyOperationInFlight()||scheduledCheckRunning||installedCheckErrors.includes(current.id)||(installedObservedAt[current.id]??0)<began)throw Error(t("external.rejected"));
+          if(current.packageIdentity){
+            if(action.kind==="repair")throw Error(t("external.rejected"));
+            const kind=action.kind==="install-tracked"?"install":"uninstall";
+            if(!canReviewNativeAction(current)||!reviewNativeAction(current,nativeObservationState(current),kind))throw Error(t("external.rejected"));
+            await performNativeAction(current,kind);
+          }else if(action.kind==="repair"){
+            if(!canRepairPortable(current)||!freshScheduledObservation(source,current,began))throw Error(t("external.rejected"));
+            await repairPortable(current);
+          }else if(action.kind==="uninstall"){
+            if(!canUninstall(current))throw Error(t("external.rejected"));
+            await uninstallApp(current);
+          }else{
+            // A missing installation identity is not evidence that an app is absent.
+            if(!current.portableDirectory&&!current.appIdentifier||installedVersions[current.id]!==null||!canInstallOrUpdate(current)||!freshScheduledObservation(source,current,began))throw Error(t("external.rejected"));
+            if(await requestConfirm(t("external.installConfirm",{name:appNameFor(current),version:current.version}))){
+              const latest=sources.find(item=>item.id===current.id&&executionBinding(item)===binding);
+              if(!latest||installedVersions[latest.id]!==null||!sameReleaseAsset(latest,current)||!canInstallOrUpdate(latest))throw Error(t("external.rejected"));
+              await downloadAndOpen(latest);
+            }
+          }
+          break;
+        }
         case "remove":
           if (!source) throw Error(t("external.unknownApp"));
           showLibrary(); selectedSourceId = source.id;
           await removeSource(source);
           break;
+        case "native-track": {
+          const identity=packageIdentity(JSON.parse(action.payload??"null"));
+          if(!identity)throw Error(t("nativeManagers.invalidIdentity"));
+          if(!managerEnabled(getSettings().plugins.nativeManagers,identity.manager))throw Error(t("nativeManagers.disabled"));
+          const existing=sources.find(item=>item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity));
+          showLibrary();
+          if(existing){selectedSourceId=existing.id;break;}
+          await importNativePackages([identity]);
+          const tracked=sources.find(item=>item.packageIdentity&&packageIdentityKey(item.packageIdentity)===packageIdentityKey(identity));
+          if(tracked)selectedSourceId=tracked.id;
+          break;
+        }
+        case "native-install":
+        case "native-update":
+        case "native-uninstall": {
+          if(!source?.packageIdentity)throw Error(t("nativeManagers.invalidIdentity"));
+          const kind=action.kind==="native-install"?"install":action.kind==="native-update"?"update":"uninstall";
+          if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))throw Error(t("nativeManagers.disabled"));
+          if(!nativeActionSupported(source.packageIdentity,kind))throw Error(t("nativeManagers.unsupportedAction"));
+          showLibrary();selectedSourceId=source.id;
+          if(checking.includes(source.id))throw Error(t("nativeManagers.operationUnavailable"));
+          await installedChecks.pending(source.id);
+          await checkNativeUpdates(source);
+          const current=sources.find(item=>item.id===source.id&&item.url===source.url);
+          if(!current||!canReviewNativeAction(current)||!reviewNativeAction(current,nativeObservationState(current),kind))throw Error(t("nativeManagers.operationUnavailable"));
+          const outcome=await performNativeAction(current,kind);
+          if(outcome==="blocked")showSnackbar(t("nativeManagers.operationUnavailable"),6000,"error");
+          break;
+        }
         case "app":
         case "apps": {
           const references = externalImportUrls(action).map((url) => resolveProvider(url).reference);
-          const unique = [...new Map(references.map((ref) => [ref.url.toLowerCase(), ref])).values()]
-            .filter((ref) => !sources.some((item) => item.url.toLowerCase() === ref.url.toLowerCase()));
+          const unique = [...new Map(references.map((ref) => [sourceKey(ref.url), ref])).values()]
+            .filter((ref) => !sources.some((item) => sameSourceUrl(item.url,ref.url)));
           if (!unique.length) { showSnackbar(t("external.noNewApps")); break; }
           if (!(await requestConfirm(t("external.importConfirm", { count: unique.length }), { actionLabel: t("external.import") }))) break;
-          const imported: TrackedSource[] = unique.filter((ref) => !sources.some((item) => item.url.toLowerCase() === ref.url.toLowerCase()))
-            .map((ref) => ({ id: crypto.randomUUID(), repo: ref.repo, url: ref.url, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" }));
-          sources = [...imported, ...sources];
+          const candidates:TrackedSource[]=unique.map(ref=>({id:crypto.randomUUID(),repo:ref.repo,url:ref.url,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""}));
+          let imported:TrackedSource[]=[];
+          await withCatalogMutation(async()=>{
+            await updateSettings(current=>{
+              const result=appendRepositorySources(current,candidates);
+              imported=result.added;
+              return result.settings;
+            });
+            sources=[...imported,...sources];
+          });
           showLibrary();
-          await persistSources();
-          // Import adds catalog entries only; users configure installation in the existing form.
-          await Promise.all(imported.map((item) => refreshSource(item)));
+          await checkInBatches(imported,refreshSource);
           break;
         }
       }
@@ -603,22 +1524,34 @@ const downloadStatusLabel = $derived(
     return true;
   }
 
+  beforeNavigate(navigation=>{
+    // A read-only release/inventory sweep can be abandoned on navigation.
+    // Actual catalog mutations, transfers and weekly claims still protect
+    // their durable operation state until the current step settles.
+    if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)return;
+    navigation.cancel();
+    if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
+  });
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     return () => {
+      libraryViewCache.save({filter,filterName,filterAuthor,filterAppId,filterSource,filterCategory,filterSystemCategory,filterTag,filterUpdatedOnly,filterNotInstalledOnly,filterIntelOnly,filterDiscontinued,filterCheckFailures,filterFavorites,filterRecent,primaryView,scrollTop:scrollState.libraryOffset()});
       unregister();
-      if (removeConfirmResolver) resolveConfirm(false);
+      activeUpdateAll?.cancel();
+      // Flush the currently observed rows before disposal, never the late
+      // results of a cancelled background observation.
       if (statusSaveTimer) {
         clearTimeout(statusSaveTimer);
         statusSaveTimer = undefined;
         void persistSources();
       }
       pageDisposed = true;
+      if (removeConfirmResolver) {removeConfirmDecision=false;finishConfirm(true);}
     };
   });
 
   $effect(() => {
-    if (ready && !adding && !removeConfirmOpen && !anyOperationInFlight() && !launchingApp) notifyExternalReady();
+    if (ready && !removeConfirmOpen && (updateAllInProgress&&updateAllProgress || !adding && !batchBusy && !weeklyRunning && !scheduledCheckRunning && !anyOperationInFlight() && !launchingApp)) notifyExternalReady();
   });
 
   onMount(() => {
@@ -652,8 +1585,9 @@ const downloadStatusLabel = $derived(
     let disposed = false;
     void listen("download-progress", (event) => {
       const progress = event.payload as DownloadProgressEvent;
-      if (progress.downloadId !== downloading || downloadManager.getState(progress.downloadId).status === "installing") return;
-      downloadProgress = progress;
+      const sourceId=downloadManager.acceptNativeProgress(progress);
+      if (disposed||!sourceId||sourceId !== downloading) return;
+      downloadProgress = {...progress,downloadId:sourceId};
     }).then((stopListening) => {
       if (disposed) stopListening();
       else unlisten = stopListening;
@@ -667,12 +1601,7 @@ const downloadStatusLabel = $derived(
 
 
   onMount(() => {
-    const timer = setInterval(() => {
-      if (!ready) return;
-      const interval = normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
-      const lastCheckedAt = getSetting("plugins.updateChecks.lastCheckedAt") as number | undefined;
-      if (isUpdateCheckDue(interval, lastCheckedAt, Date.now())) void runUpdateCheck({ notify: false });
-    }, 60_000);
+    const timer = setInterval(() => {void schedulerTick();}, 60_000);
     return () => clearInterval(timer);
   });
 
@@ -748,8 +1677,8 @@ const downloadStatusLabel = $derived(
         id: "source.primary",
         title: t("tray.primaryAction", { action: installActionLabel(source), repo: source.repo }),
         category: t("tray.categorySource"),
-        keywords: ["install", "update", "uninstall"],
-        when: () => canInstallOrUpdate(source) || canUninstall(source),
+        keywords: ["install", "update"],
+        when: () => canInstallOrUpdate(source),
         run: () => runPrimaryAction(source),
       }),
       registerCommand({
@@ -785,7 +1714,7 @@ const downloadStatusLabel = $derived(
   }
 
   function scheduleStatusSave(): void {
-    if (!ready || pageDisposed || !isSettingsFileValid()) return;
+    if (!ready || pageDisposed || catalogMutationInProgress || !isSettingsFileValid()) return;
     if (statusSaveTimer) clearTimeout(statusSaveTimer);
     statusSaveTimer = setTimeout(() => {
       statusSaveTimer = undefined;
@@ -793,18 +1722,38 @@ const downloadStatusLabel = $derived(
     }, 250);
   }
 
-  async function persistSources(): Promise<void> {
-    if (pageDisposed || !isSettingsFileValid()) return;
+  async function persistSources(required=false): Promise<void> {
+    if(catalogMutationInProgress&&!required)return;
+    if (pageDisposed || !isSettingsFileValid()) {
+      if(required)throw new Error(t("external.invalidCatalog"));
+      return;
+    }
     if (statusSaveTimer) { clearTimeout(statusSaveTimer); statusSaveTimer = undefined; }
     try {
-      const currentSources = sources.map((source) => ({
-        ...source,
-        externalStatus: externalStatusFor(source, installedObservedAt[source.id], installedVersions[source.id]),
-      }));
-      await updateSettings((current) => ({ ...current, sources: currentSources }));
+      const proposed=snapshotCatalog(sources.map((source)=>({
+        ...source,externalStatus:externalStatusFor(source,installedObservedAt[source.id],installedVersions[source.id]),
+      })));
+      const save=sourceSaveQueue.then(async()=>{
+        await updateSettings(current=>({...current,sources:mergeCatalogSnapshot(committedSources,proposed,current.sources)}));
+        committedSources=advanceCatalogBaseline(committedSources,proposed);
+      });
+      sourceSaveQueue=save.catch(()=>{});
+      await save;
     } catch (error) {
+      if(required)throw error;
       showSnackbar(t("errors.couldNotSaveCatalog", { error: messageOf(error) }), 6000, "error");
     }
+  }
+
+  async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
+    if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
+    catalogMutationInProgress=true;
+    try{await persistSources(true);if(pageDisposed)throw Error(t("operations.notCompleted"));const result=await mutate();
+      // Structural commits are authoritative. Rehydrate the visible catalog
+      // before advancing its baseline; in-flight observations must revalidate.
+      committedSources=snapshotCatalog(getSettings().sources);sources=snapshotCatalog(committedSources);return result;
+    }
+    finally{catalogMutationInProgress=false;scheduleStatusSave();}
   }
 
   function setSourceError(sourceId: string, error: string): void {
@@ -816,116 +1765,63 @@ const downloadStatusLabel = $derived(
     return source.repo.split("/").at(-1) ?? source.repo;
   }
 
-  function parseResumeSessions(saved: string | null): Record<string, ResumeSession | undefined> {
-    if (!saved) return {};
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(saved);
-    } catch {
-      return {};
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const result: Record<string, ResumeSession | undefined> = {};
-    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-      const session = value as Partial<ResumeSession> | null | undefined;
-      if (
-        typeof session === "object" &&
-        session !== null &&
-        typeof session.wasRunning === "boolean" &&
-        typeof session.targetVersion === "string" &&
-        typeof session.savedAt === "number" &&
-        (typeof session.launchPath === "string" || session.launchPath === undefined)
-      ) {
-        result[id] = {
-          wasRunning: session.wasRunning,
-          targetVersion: session.targetVersion,
-          launchPath: session.launchPath,
-          savedAt: session.savedAt,
-        };
-      }
-    }
-    return result;
+  const resumeSuppressed=new Set<string>();
+  async function saveResumeSession(source: TrackedSource, session: ResumeSession): Promise<void> {
+    await updateSettings(current=>{
+      const saved=current.sources.find(item=>item.id===source.id);
+      if(!saved||!resumeMatches(session,saved)||!lifecycleAllowed(saved)||executionBinding(saved)!==executionBinding(source))throw Error(t("operations.notCompleted"));
+      const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
+      return {...current,plugins:{...current.plugins,resumeSessions:{...sessions,[source.id]:session}}};
+    });
+    resumeSuppressed.delete(source.id);
   }
 
-  function saveResumeSession(source: TrackedSource, session: ResumeSession): void {
-    resumeSessions = { ...resumeSessions, [source.id]: session };
+  async function revokeResumeSession(sourceId:string):Promise<void>{
+    resumeSuppressed.add(sourceId);
+    await updateSettings(current=>{
+      const raw=current.plugins.resumeSessions;
+      if(!raw||typeof raw!=="object"||!Object.hasOwn(raw,sourceId))return current;
+      const sessions=parseResumeSessions(JSON.stringify(raw));
+      delete sessions[sourceId];
+      return {...current,plugins:{...current.plugins,resumeSessions:sessions}};
+    });
   }
-
-  function deleteResumeSession(sourceId: string): void {
-    if (resumeSessions[sourceId] === undefined) return;
-    delete resumeSessions[sourceId];
-    resumeSessions = { ...resumeSessions };
-  }
-
-  async function prepareUpdateSession(
-    source: TrackedSource,
-  ): Promise<{ ok: true; session: ResumeSession | null } | { ok: false; message: string }> {
-    const appName = appNameFor(source);
-    const baseSession: ResumeSession = {
-      wasRunning: false,
-      targetVersion: source.version,
-      savedAt: Date.now(),
-    };
-    if (!source.appIdentifier) return { ok: true, session: null };
-    try {
-      const state = await invoke<RunningAppStateEvent>("get_running_app_state", {
-        appName,
-        appIdentifier: source.appIdentifier,
-      });
-      if (state.isSelf) {
-        showSnackbar(
-          t("snackbar.updateSelfManual"),
-          7000,
-        );
-        return { ok: true, session: null };
-      }
-      if (!state.running) return { ok: true, session: null };
-      const exited = await invoke<boolean>("quit_running_app", {
-        appName,
-        appIdentifier: source.appIdentifier,
-      });
-      if (!exited) {
-        return {
-          ok: false,
-          message: t("errors.couldNotUpdateSelf", { appName }),
-        };
-      }
-      showSnackbar(t("snackbar.closedGracefully", { appName }), 4000);
-      return {
-        ok: true,
-        session: {
-          ...baseSession,
-          wasRunning: true,
-          launchPath: state.launchPath ?? undefined,
-        },
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        message: t("errors.couldNotCheckAppRunning", { appName, error: messageOf(error) }),
-      };
-    }
+  async function deleteResumeSession(sourceId:string):Promise<void>{
+    try{if(Object.hasOwn(getSettings().plugins.resumeSessions??{},sourceId))await revokeResumeSession(sourceId);}
+    catch(error){showSnackbar(t("errors.couldNotSaveResume",{error:messageOf(error)}),6000,"error");}
   }
 
   async function maybeResumeApp(source: TrackedSource): Promise<void> {
     const session = resumeSessions[source.id];
-    if (!session?.wasRunning || !source.appIdentifier || resumeLaunching) return;
-    if (downloading === source.id || uninstalling === source.id) return;
+    if (!session?.wasRunning||resumeSuppressed.has(source.id)||resumeLaunching||anyOperationInFlight()||pageDisposed)return;
+    if(!resumeMatches(session,source)||!lifecycleAllowed(source)){await deleteResumeSession(source.id);return;}
+    if(installedCheckErrors.includes(source.id)||!installedSourceIsCurrent(source))return;
     const installedVersion = installedVersions[source.id];
-    if (!installedVersion?.trim() || hasUpdate(source)) return;
+    if (Date.now()-session.savedAt > 24*60*60*1000||session.savedAt>Date.now()) { await deleteResumeSession(source.id); return; }
+    if (!installedVersion?.trim() || !versionsEqual(comparableInstalledVersion(source, installedVersion) ?? installedVersion, session.targetVersion)) return;
     resumeLaunching = true;
     try {
+      const observed=await invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
+      if(!observed||!versionsEqual(comparableInstalledVersion(source,observed)??observed,session.targetVersion)||pageDisposed||!installedSourceIsCurrent(source)||resumeSuppressed.has(source.id))return;
+      // Consume durable consent before launching; a crash cannot replay it.
+      await updateSettings(current=>{
+        const saved=current.sources.find(item=>item.id===source.id);
+        const sessions=parseResumeSessions(JSON.stringify(current.plugins.resumeSessions??{}));
+        if(!saved||executionBinding(saved)!==executionBinding(source)||!lifecycleAllowed(saved)||JSON.stringify(sessions[source.id])!==JSON.stringify(session))throw Error(t("operations.notCompleted"));
+        delete sessions[source.id];
+        return {...current,plugins:{...current.plugins,resumeSessions:sessions}};
+      });
+      if(pageDisposed||!installedSourceIsCurrent(source))return;
       const launched = await invoke<boolean>("open_installed_app", {
+        sourceId:source.id,
         appName: appNameFor(source),
         appIdentifier: source.appIdentifier,
         launchPath: session.launchPath ?? null,
         launchArguments: source.launchArguments ?? null,
         launchEnvironment: source.launchEnvironment ?? null,
       });
-      deleteResumeSession(source.id);
       if (launched) showSnackbar(t("snackbar.appReopened", { appName: appNameFor(source) }), 6000);
     } catch (error) {
-      deleteResumeSession(source.id);
       const detail = t("snackbar.couldNotReopen", { appName: appNameFor(source), error: messageOf(error) });
       setSourceError(source.id, detail);
     } finally {
@@ -934,12 +1830,15 @@ const downloadStatusLabel = $derived(
   }
 
   function canOpenInstalled(source: TrackedSource): boolean {
-    return isInstalled(source) && (!source.portableDirectory || Boolean(portableStates[source.id]?.executable))
+    return lifecycleAllowed(source)&&!batchBusy && !source.packageIdentity && !source.trackingOnly && !checkingInstalledIds.includes(source.id) && !installedCheckErrors.includes(source.id)
+      && typeof installedVersions[source.id]==="string" && !!installedVersions[source.id]?.trim() && (source.portableDirectory ? Boolean(portableStates[source.id]?.executable) : Boolean(source.appIdentifier))
       && !updateAllInProgress && !anyOperationInFlight();
   }
 
   async function launchInstalledApp(source: TrackedSource): Promise<void> {
-    if (!canOpenInstalled(source)) return;
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!installedSourceIsCurrent(source)||!canOpenInstalled(current))return;
+    source=current;
     launchingApp = source.id;
     try {
       if (source.portableDirectory) {
@@ -948,6 +1847,7 @@ const downloadStatusLabel = $derived(
         return;
       }
       const launched = await invoke<boolean>("open_installed_app", {
+        sourceId:source.id,
         appName: appNameFor(source),
         appIdentifier: source.appIdentifier ?? null,
         launchPath: null,
@@ -974,147 +1874,56 @@ const downloadStatusLabel = $derived(
   }
 
   function releaseSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.assetExtension,
-      source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source)]);
+    return JSON.stringify([source.url, source.privateProvider, source.packageIdentity,source.nativeOptions?.rpmRepository,source.updateAuthority, source.portableDirectory, source.portableExecutable, source.assetExtension,
+      source.assetArchitecture, source.assetPattern, source.assetPatternMode, getUpdateChannel(source),
+      source.releaseTagPattern,source.versionExtractionPattern,source.versionExtractionSource,source.pinnedVersion,source.skippedVersion,source.skippedVersions]);
+  }
+
+  function runReleaseCheck(source:TrackedSource,execute:(current:()=>boolean)=>Promise<void>):Promise<void>{
+    const id=source.id,signature=releaseSignature(source);
+    return releaseChecks.run(id,signature,{
+      current:()=>!pageDisposed&&sources.some(item=>item.id===id&&releaseSignature(item)===signature),
+      execute,
+      start:()=>{if(!checking.includes(id))checking=[...checking,id];},
+      finish:()=>{checking=checking.filter(item=>item!==id);scheduleStatusSave();},
+    });
   }
 
   function checkSource(id: string): Promise<void> {
     const source = sources.find((item) => item.id === id);
     const device = platform;
-    if (pageDisposed || !source || !device || (source.portableDirectory && anyOperationInFlight())) return Promise.resolve();
-    const signature = releaseSignature(source);
-    const previous = releaseChecks.get(id);
-    if (previous?.signature === signature) return previous.promise;
-    if (!checking.includes(id)) checking = [...checking, id];
-    const isCurrent = () => !pageDisposed && releaseChecks.get(id)?.promise === promise &&
-      sources.some((item) => item.id === id && releaseSignature(item) === signature);
-    const promise: Promise<void> = Promise.resolve().then(() => {
-      if (isCurrent()) return checkSourceImpl(source, device, isCurrent);
-    }).finally(() => {
-      if (releaseChecks.get(id)?.promise === promise) {
-        releaseChecks.delete(id);
-        checking = checking.filter((item) => item !== id);
-        scheduleStatusSave();
-      }
-    });
-    releaseChecks.set(id, { signature, promise });
-    return promise;
+    if (pageDisposed || !source || !device || operationInFlight(source)) return Promise.resolve();
+    if(source.packageIdentity)return checkNativeUpdates(source);
+    return runReleaseCheck(source,current=>checkSourceImpl(source,device,current));
   }
 
-  async function checkSourceImpl(source: TrackedSource, device: Platform, isCurrent: () => boolean): Promise<void> {
-    const id = source.id;
-    try {
-      const { provider, reference } = resolveProvider(source.url);
-      if (!source.appIdentifier && !source.portableDirectory) {
-        try {
-          const appName = reference.repositoryPath.split("/").at(-1) ?? "";
-          const identifier = await invoke<string | null>("identify_installed_app_identifier", {
-            appName,
-          });
-          if (identifier && isCurrent() && sources.some((item) => item.id === id && item.url === source.url && !item.appIdentifier && !item.portableDirectory)) {
-            sources = sources.map((item) =>
-              item.id === id ? { ...item, appIdentifier: identifier } : item,
-            );
-            const identified = sources.find((item) => item.id === id);
-            if (identified) void checkInstalled(identified);
-          }
-        } catch {
-        }
-      }
-      if (!isCurrent()) return;
-      const repositoryApiUrl = provider.repoApiUrl(reference);
-      let iconUrl = source.iconUrl;
-      if (!iconUrl) {
-        try {
-          iconUrl =
-            (await invoke<string | null>("fetch_repository_icon", {
-              apiUrl: repositoryApiUrl,
-            })) ?? undefined;
-          if (iconUrl && isCurrent()) {
-            sources = sources.map((item) =>
-              item.id === id ? { ...item, iconUrl } : item,
-            );
-          }
-        } catch {
-        }
-      }
-      if (!isCurrent()) return;
-      const apiUrls = provider.releaseApiUrls(reference, getUpdateChannel(source));
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
-      if (!isCurrent()) return;
-      const { release, asset } = selectCompatibleRelease(payload, getUpdateChannel(source), (candidate) => provider.normalize(candidate), source, device);
-      if (!asset) {
-        if (source.assetPattern) {
-          throw new Error(t("errors.noAssetMatchesPattern", { pattern: source.assetPattern }));
-        }
-        if (source.assetExtension) {
-          const architecture = source.assetArchitecture ?? "auto";
-          const architectureLabel =
-            architectures.find((option) => option.value === architecture)?.label ??
-            "this device";
-          const availableExtensions = [
-            ...new Set(
-              (release.assets ?? [])
-                .map((item) => (item.name.match(/\.[^./]+$/)?.[0] ?? "").toLowerCase())
-                .filter(Boolean),
-            ),
-          ].sort();
-          const availableLabel = availableExtensions.length
-            ? t("errors.releaseOffers", { extensions: availableExtensions.join(", ") })
-            : "";
-          const osKey = device.os ?? "";
-          const nativeFormat = formats[osKey]?.find((format) =>
-            availableExtensions.includes(format),
-          );
-          const platformHint =
-            osKey && nativeFormat && nativeFormat !== source.assetExtension.toLowerCase()
-              ? t("errors.platformHint", { os: osLabels[osKey] ?? osKey, nativeFormat })
-              : "";
-          throw new Error(
-            t("errors.noAssetForExtension", { extension: source.assetExtension, architecture: architectureLabel, availableLabel, platformHint }),
-          );
-        }
-        const supported = formats[device.os]?.join(", ") ?? t("errors.noKnownFormats");
-        throw new Error(
-          t("errors.noAssetMatchedAutomatically", { os: device.os, arch: device.arch, supported }),
-        );
-      }
-      sources = sources.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              version: release.tag_name || release.name || t("cards.unversionedRelease"),
-              releaseDate: release.published_at ?? undefined,
-              releaseNotes: release.body ?? undefined,
-              assetName: asset.name,
-              assetUrl: asset.browser_download_url,
-              sha256: asset.sha256 ?? undefined,
-              checkedAt: new Date().toISOString(),
-              releaseCheckSucceeded: true,
-              error: "",
-              iconUrl: iconUrl ?? item.iconUrl,
-              downloadPath: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadPath : undefined,
-              downloadedSha256: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.downloadedSha256 : undefined,
-              hashVerified: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.hashVerified : undefined,
-              verificationStatus: item.assetUrl === asset.browser_download_url && item.sha256 === (asset.sha256 ?? undefined) ? item.verificationStatus : asset.sha256 ? "pending" : "unavailable",
-            }
-          : item,
-      );
-    } catch (error) {
-      if (!isCurrent()) return;
-      const detail = messageOf(error);
-      sources = sources.map((item) =>
-        item.id === id ? { ...item, checkedAt: new Date().toISOString(), releaseCheckSucceeded: false, error: detail } : item,
-      );
-      showSnackbar(t("errors.couldNotCheckRepo", { repo: source.repo, detail }), 6000, "error");
+  async function checkSourceImpl(source:TrackedSource,device:Platform,isCurrent:()=>boolean):Promise<void>{
+    try{
+      const observation=await collectReleaseObservation(source,device,{
+        active:isCurrent,
+        fetchReleaseMetadata:(apiUrls,privateAccess)=>invoke("fetch_release_metadata",{apiUrls,privateAccess}),
+        selectBuiltinRelease:(payload,source,platform)=>invoke("select_builtin_release",{payload,source,os:platform.os,arch:platform.arch}),
+        fetchRepositoryIcon:(apiUrl,privateAccess)=>invoke<string|null>("fetch_repository_icon",{apiUrl,privateAccess}),
+      });
+      if(!observation||!isCurrent())return;
+      const {release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt}=observation;
+      sources=sources.map(item=>item.id===source.id?mergeReleaseObservation(item,release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt):item);
+    }catch(error){
+      if(!isCurrent())return;
+      const detail=messageOf(error);
+      sources=sources.map(item=>item.id===source.id?{...item,checkedAt:new Date().toISOString(),releaseCheckSucceeded:false,error:detail}:item);
+      showSnackbar(t("errors.couldNotCheckRepo",{repo:source.repo,detail}),6000,"error");
     }
   }
 
   function editSource(source: TrackedSource): void {
-    if (operationInFlight(source)) return;
+    if (batchBusy || operationInFlight(source) || source.packageIdentity) return;
     editingSourceId = source.id;
     sourceUrl = source.url;
+    sourcePrivateProvider=source.privateProvider??"";
     sourceAppIdentifier = source.appIdentifier ?? "";
+    sourceInstallerDirectory=source.installerDirectory??"";
+    sourceTrackingOnly=source.trackingOnly===true;
     sourcePortable = Boolean(source.portableDirectory);
     sourcePortableDirectory = source.portableDirectory ?? "";
     sourcePortableExecutable = source.portableExecutable ?? "";
@@ -1127,7 +1936,10 @@ const downloadStatusLabel = $derived(
     patternPreviewAssets = null;
     patternPreviewError = "";
     editUpdateChannel = source.updateChannel ?? "stable";
-    editSkippedVersion = source.skippedVersion ?? "";
+    releaseTagPattern = source.releaseTagPattern ?? "";
+    versionExtractionPattern = source.versionExtractionPattern ?? "";
+    versionExtractionSource = source.versionExtractionSource ?? "tag";
+    policyPreview = "";
     editIgnoredUntil = source.ignoredUntil ?? "";
     if (source.ignoredUntil) {
       const ms = new Date(source.ignoredUntil).getTime() - Date.now();
@@ -1140,19 +1952,19 @@ const downloadStatusLabel = $derived(
   }
 
   async function identifyAppIdentifier(): Promise<void> {
+    if (identifyingAppIdentifier) return;
+    const binding = JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable]);
+    const current = () => showAddSection && binding === JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable]);
     identifyingAppIdentifier = true;
     try {
-      const repo = resolveProvider(sourceUrl.trim()).reference;
+      const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appName = repo.repositoryPath.split("/").at(-1) ?? "";
-      const identifier = await invoke<string | null>("identify_installed_app_identifier", {
-        appName,
-      });
-      if (!identifier) {
-        throw new Error(t("errors.noUniqueAppMatched"));
-      }
+      const identifier = await invoke<string | null>("identify_installed_app_identifier", { appName });
+      if (!current()) return;
+      if (!identifier) throw new Error(t("errors.noUniqueAppMatched"));
       sourceAppIdentifier = identifier;
     } catch (error) {
-      showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
+      if (current()) showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
     } finally {
       identifyingAppIdentifier = false;
     }
@@ -1169,25 +1981,34 @@ const downloadStatusLabel = $derived(
     try {
       const url = sourceUrl.trim();
       const previousDirectory = sourcePortableDirectory;
-      const repo = resolveProvider(url).reference;
+      const repo = resolveProvider(url,sourcePrivateProvider||undefined).reference;
       const root = getSettings().portableRoot || await invoke<string>("portable_default_root");
       if (!sourcePortable || sourceUrl.trim() !== url || sourcePortableDirectory !== previousDirectory) return;
       const name = repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g, "-");
-      sourcePortableDirectory = root.replace(/[\\/]+$/, "") + "\\" + name;
+      sourcePortableDirectory = root.replace(/[\\/]+$/, "") + (platform?.os==="windows"?"\\":"/") + name;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
   }
 
-  function normalizedPortablePath(path: string): string {
-    return path.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  async function useDefaultInstallerDirectory():Promise<void>{
+    try{
+      const current=()=>JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceInstallerDirectory,sourcePortable,sourceTrackingOnly]);
+      const binding=current();
+      const repo=resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
+      const root=getSettings().portableRoot||await invoke<string>("portable_default_root");
+      if(!showAddSection||binding!==current()||sourcePortable||sourceTrackingOnly||platform?.os!=="windows")return;
+      const name="installer-"+repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g,"-").slice(0,160).replace(/[. ]+$/,"");
+      const path=root.replace(/[\\/]+$/,"")+"\\"+name;
+      if(portablePathConflicts(path,editingSourceId??""))throw Error(t("portable.folderConflict"));
+      sourceInstallerDirectory=path;
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
 
-  function portablePathConflicts(path: string, id: string): boolean {
-    const target = normalizedPortablePath(path);
-    return sources.some((source) => {
-      if (source.id === id || !source.portableDirectory) return false;
-      const other = normalizedPortablePath(source.portableDirectory);
-      return target === other || target.startsWith(other + "\\") || other.startsWith(target + "\\");
-    });
+  function normalizedPortablePath(path:string):string{return portablePathKey(path,platform?.os??"");}
+
+  function portablePathConflicts(path:string,id:string):boolean{
+    const os=platform?.os??"";
+    return sources.some(source=>source.id!==id&&!!source.portableDirectory&&
+      (sameOrNestedPortablePath(path,source.portableDirectory,os)||sameOrNestedPortablePath(source.portableDirectory,path,os)));
   }
 
   function isSelfPortable(source: TrackedSource): boolean {
@@ -1198,8 +2019,11 @@ const downloadStatusLabel = $derived(
   function trackCurrentPortable(): void {
     if (!selfPortable) return;
     sourceUrl = selfPortable.sourceUrl;
+    sourcePrivateProvider="";
     sourcePortable = true;
     sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
+    sourceTrackingOnly=false;
     sourcePortableDirectory = selfPortable.directory;
     sourcePortableExecutable = "updainium.exe";
     sourceExtension = ".zip";
@@ -1210,10 +2034,14 @@ const downloadStatusLabel = $derived(
     patternPreviewError = "";
   }
 
+  function portableSupported():boolean{return platform?.os==="windows"||platform?.os==="linux"||platform?.os==="macos";}
   function changeInstallMode(): void {
     if (sourcePortable) {
-      sourceExtension = ".zip";
+      sourceExtension = platform?.os==="linux"?".appimage":".zip";
+      if(platform?.os==="linux")sourcePortableExecutable="";
       sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
+    sourceTrackingOnly=false;
       if (!sourcePortableDirectory && sourceUrl.trim()) void useDefaultPortableDirectory();
     } else {
       sourcePortableDirectory = "";
@@ -1222,15 +2050,29 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function rollbackPortable(source: TrackedSource): Promise<void> {
-    if (!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()) return;
-    if (!(await requestConfirm(t("portable.rollbackConfirm"), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
+  async function rollbackPortable(source: TrackedSource, snapshotId: string): Promise<void> {
+    if (!lifecycleAllowed(source)||!source.portableDirectory || isSelfPortable(source) || anyOperationInFlight()||weeklyRunning||scheduledCheckRunning||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id)) return;
+    const from=installedVersions[source.id],target=portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version;
+    if(from===undefined||!target)return;
+    const binding=executionBinding(source);
+    if (!(await requestConfirm(t("portable.rollbackExactConfirm",{from:from??"—",to:target}), { title: t("portable.rollback"), actionLabel: t("portable.rollback") }))) return;
+    const current=sources.find(item=>item.id===source.id);
+    if(anyOperationInFlight()||weeklyRunning||scheduledCheckRunning||!current||!lifecycleAllowed(current)||executionBinding(current)!==binding||installedVersions[source.id]!==from||
+      installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||portableStates[source.id]?.snapshots?.find(item=>item.id===snapshotId)?.version!==target)return;
     downloading = source.id;
+    let attemptId:string|undefined;
     try {
-      await invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
-      await checkInstalled(source);
+      const result=await operationCoordinator.run(source.id,"rollback",async()=>{
+        attemptId=await beginOperationAttempt(source,"rollback",from,target);
+        return invoke<PortableState>("portable_rollback", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url, snapshotId,expectedCurrent:{version:from},expectedTarget:target, retention:getSettings().portableRollbackRetention ?? 1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 });
+      });
+      const began=Date.now();
+      await checkInstalled(source,true);
+      const confirmed=result.version===target&&!!result.executable&&installedSourceIsCurrent(source)&&managedReadbackMatches(portableStates[source.id],installedVersions[source.id],target)&&!installedCheckErrors.includes(source.id)&&(installedObservedAt[source.id]??0)>=began;
+      await finalizeOperationAttempt(attemptId,source,"rollback",confirmed?"completed":"reconciliation-required",from,target);
+      if(!confirmed)showSnackbar(t("operations.reconcile"),6000,"error");
       await persistSources();
-    } catch (error) { setSourceError(source.id, messageOf(error)); }
+    } catch (error) { setSourceError(source.id, messageOf(error)); if(attemptId)await checkInstalled(source,true);await finalizeOperationAttempt(attemptId,source,"rollback",attemptId?"reconciliation-required":"failed",from,target,error); }
     finally { downloading = null; }
   }
 
@@ -1265,15 +2107,16 @@ const downloadStatusLabel = $derived(
     adding = true;
     try {
       const currentSource = sources.find((source) => source.id === editingSourceId);
-      const repo = resolveProvider(sourceUrl.trim()).reference;
+      const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
       const sourceIdForSave = editingSourceId ?? crypto.randomUUID();
+      if(editingSourceId&&!currentSource)throw new Error(t("external.unknownApp"));
       if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
         const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
       if (sourcePortable) {
-        if (platform?.os !== "windows" || !sourcePortableDirectory.trim()) throw new Error(t("portable.folderRequired"));
+        if (!portableSupported() || !sourcePortableDirectory.trim()) throw new Error(t("portable.folderRequired"));
         if (portablePathConflicts(sourcePortableDirectory, sourceIdForSave)) throw new Error(t("portable.folderConflict"));
         if (currentSource?.portableDirectory && normalizedPortablePath(currentSource.portableDirectory) !== normalizedPortablePath(sourcePortableDirectory)) {
           const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
@@ -1284,7 +2127,19 @@ const downloadStatusLabel = $derived(
         const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
-      const extensionInput = sourcePortable ? ".zip" : sourceExtension.trim();
+      const extensionInput = sourcePortable ? (platform?.os==="linux"&&[".appimage",".zip",".tar.gz"].includes(sourceExtension)?sourceExtension:platform?.os==="linux"?".appimage":platform?.os==="macos"&&sourceExtension===".dmg"?".dmg":platform?.os==="windows"&&sourceExtension===".exe"?".exe":".zip") : sourceExtension.trim();
+      if(sourcePortable&&platform?.os==="windows"&&extensionInput===".exe"&&!/^[^<>:"/\\|?*\x00-\x1f]+\.exe$/i.test(sourcePortableExecutable.trim()))throw Error(t("portable.standaloneNameRequired"));
+      if(sourcePortable&&platform?.os==="windows"&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&((currentSource.assetExtension??".zip")===".exe")!==(extensionInput===".exe")){
+        const state=await invoke<PortableState>("portable_state",{directory:currentSource.portableDirectory,sourceId:currentSource.id,sourceUrl:currentSource.url});
+        if(state.version||state.rollback)throw Error(t("portable.archiveRootChange"));
+      }
+      if(sourcePortable&&platform?.os==="windows"&&extensionInput===".exe"&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&currentSource.assetExtension===".exe"&&currentSource.portableExecutable!==sourcePortableExecutable.trim()){
+        const state=await invoke<PortableState>("portable_state",{directory:currentSource.portableDirectory,sourceId:currentSource.id,sourceUrl:currentSource.url});
+        if(state.version||state.rollback)throw Error(t("portable.standaloneNameLocked"));
+      }
+      if(sourcePortable&&platform?.os==="linux"&&extensionInput!==".appimage"&&!sourcePortableExecutable.trim())throw Error(t("portable.archiveExecutableRequired"));
+      if(sourcePortable&&platform?.os==="macos"&&!sourcePortableExecutable.trim().endsWith(".app"))throw Error(t("portable.bundleRequired"));
+      if(sourcePortable&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&platform?.os==="linux"&&((currentSource.assetExtension??".appimage")===".appimage")!==(extensionInput===".appimage"))throw Error(t("portable.archiveRootChange"));
       const extension = extensionInput
         ? extensionInput.startsWith(".")
           ? extensionInput
@@ -1297,9 +2152,11 @@ const downloadStatusLabel = $derived(
         throw new Error(t("errors.invalidExtension"));
       }
       const assetPattern = sourceAssetPattern.trim();
+      if (!validReleasePreferences({updateChannel:editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource})) throw new Error(t("releasePolicy.invalid"));
       if (assetPattern && !isValidAssetPattern(assetPattern, sourceAssetPatternMode)) {
         throw new Error(t("errors.invalidAssetPattern"));
       }
+      if(sourceInstallerDirectory.length>1024||/[\x00-\x1f\x7f]/.test(sourceInstallerDirectory))throw new Error(t("installerLocation.invalid"));
       const launchArguments = normalizeLaunchArguments(sourceLaunchArguments);
       let launchEnvironment: string | undefined;
       try {
@@ -1310,7 +2167,7 @@ const downloadStatusLabel = $derived(
       if (
         sources.some(
           (source) =>
-            source.id !== editingSourceId && source.url.toLowerCase() === repo.url.toLowerCase(),
+            source.id !== editingSourceId && sameSourceUrl(source.url,repo.url),
         )
       ) {
         throw new Error(t("errors.repoAlreadyInCatalog"));
@@ -1319,17 +2176,27 @@ const downloadStatusLabel = $derived(
         id: sourceIdForSave,
         repo: repo.repo,
         url: repo.url,
+        privateProvider:sourcePrivateProvider||undefined,
         appIdentifier: appIdentifier || undefined,
+        installerDirectory: !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"?sourceInstallerDirectory.trim()||undefined:undefined,
+        trackingOnly:!sourcePortable&&sourceTrackingOnly?true:undefined,
+        installationOrigin:currentSource?.installationOrigin,
+        updateAuthority:currentSource?.updateAuthority,
         portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
-        portableExecutable: sourcePortable ? sourcePortableExecutable.trim() || undefined : undefined,
+        portableExecutable: sourcePortable&&(platform?.os==="windows"||extensionInput!==".appimage") ? sourcePortableExecutable.trim() || undefined : undefined,
         launchArguments,
-        launchEnvironment,
+        launchEnvironment:sourcePortable&&platform?.os==="macos"?undefined:launchEnvironment,
         assetExtension: extension || undefined,
         assetArchitecture: sourceArchitecture,
         assetPattern: assetPattern || undefined,
         assetPatternMode: assetPattern ? sourceAssetPatternMode : undefined,
         updateChannel: editUpdateChannel,
-        skippedVersion: editSkippedVersion.trim() || undefined,
+        releaseTagPattern: releaseTagPattern.trim() || undefined,
+        versionExtractionPattern: versionExtractionPattern.trim() || undefined,
+        versionExtractionSource: versionExtractionPattern.trim() ? versionExtractionSource : undefined,
+        skippedVersion: currentSource?.url === repo.url ? currentSource.skippedVersion : undefined,
+        skippedVersions: currentSource?.url === repo.url ? currentSource.skippedVersions : undefined,
+        pinnedVersion: currentSource?.url === repo.url ? currentSource.pinnedVersion : undefined,
         ignoredUntil: editIgnoreIndefinitely ? undefined : Number(editIgnoreDays) > 0 ? new Date(Date.now() + Number(editIgnoreDays) * 24 * 60 * 60 * 1000).toISOString() : undefined,
         ignoreIndefinitely: editIgnoreIndefinitely || undefined,
         version: "",
@@ -1340,23 +2207,32 @@ const downloadStatusLabel = $derived(
         lastKnownInstalledVersion: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url && (currentSource.appIdentifier ?? "") === appIdentifier ? currentSource.lastKnownInstalledVersion : undefined,
         installedVersionSource: !sourcePortable && !currentSource?.portableDirectory && currentSource?.url === repo.url && (currentSource.appIdentifier ?? "") === appIdentifier ? currentSource.installedVersionSource : undefined,
       };
-      if (editingSourceId) {
-        const previousSource = sources.find((item) => item.id === editingSourceId);
-        if (!previousSource || installedSignature(previousSource) !== installedSignature(source)) {
-          delete installedVersions[source.id];
-          delete installedObservedAt[source.id];
-          delete portableStates[source.id];
-        }
-        source.iconUrl = previousSource?.url === repo.url ? previousSource.iconUrl : undefined;
-        sources = sources.map((item) => (item.id === editingSourceId ? source : item));
-        selectedSourceId = editingSourceId;
-      } else {
-        sources = [source, ...sources];
-      }
+      const expected=currentSource?JSON.stringify([installedSignature(currentSource),releaseSignature(currentSource)]):undefined;
+      await withCatalogMutation(async()=>{
+        const latest=sources.find(item=>item.id===source.id);
+        if(currentSource&&(!latest||JSON.stringify([installedSignature(latest),releaseSignature(latest)])!==expected))throw new Error(t("operations.notCompleted"));
+        source.iconUrl=!source.privateProvider&&latest?.url===repo.url?latest.iconUrl:undefined;
+        source.addedAt=latest?.addedAt??new Date().toISOString();
+        await updateSettings(current=>saveTrackedSource(current,source,currentSource?.url));
+        if(currentSource){
+          if(!latest||installedSignature(latest)!==installedSignature(source)){
+            delete installedVersions[source.id];
+            delete installedObservedAt[source.id];
+            delete portableStates[source.id];
+            installWatches.delete(source.id);
+            deleteResumeSession(source.id);
+          }
+          sources=sources.map(item=>item.id===source.id?source:item);
+          selectedSourceId=source.id;
+        }else sources=[source,...sources];
+      },true);
       const sourceId = source.id;
       editingSourceId = null;
       sourceUrl = "";
+      sourcePrivateProvider="";
       sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
+    sourceTrackingOnly=false;
       sourcePortable = false;
       sourcePortableDirectory = "";
       sourcePortableExecutable = "";
@@ -1369,7 +2245,6 @@ const downloadStatusLabel = $derived(
       patternPreviewAssets = null;
       patternPreviewError = "";
       showAddSection = false;
-      await persistSources();
       await Promise.all([checkSource(sourceId), checkInstalled(source)]);
     } catch (error) {
       showSnackbar(messageOf(error), 6000, "error");
@@ -1379,11 +2254,15 @@ const downloadStatusLabel = $derived(
   }
 
   async function previewAssetPattern(): Promise<void> {
+    if(patternPreviewLoading||!showAddSection)return;
+    const generation=++previewGeneration,binding=previewBinding();
+    const current=()=>!pageDisposed&&showAddSection&&generation===previewGeneration&&binding===previewBinding();
     patternPreviewAssets = null;
     patternPreviewError = "";
     const pattern = sourceAssetPattern.trim();
-    if (!pattern) return;
-    if (!isValidAssetPattern(pattern, sourceAssetPatternMode)) {
+    policyPreview = "";
+    if (!validReleasePreferences({updateChannel:editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource})) { patternPreviewError = t("releasePolicy.invalid"); return; }
+    if (!isValidAssetPattern(sourceAssetPattern, sourceAssetPatternMode)) {
       patternPreviewError = t("errors.invalidAssetPattern");
       return;
     }
@@ -1395,23 +2274,30 @@ const downloadStatusLabel = $derived(
       : "";
     patternPreviewLoading = true;
     try {
-      const { provider, reference } = resolveProvider(sourceUrl.trim());
-      const apiUrls = provider.releaseApiUrls(reference, editUpdateChannel);
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls });
+      const { provider, reference } = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined);
+      const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(editUpdateChannel));
+
       const previewSource: TrackedSource = {
-        id: "preview", repo: reference.repo, url: reference.url, version: "", assetName: "", assetUrl: "",
+        id: "preview", repo: reference.repo, url: reference.url, privateProvider:sourcePrivateProvider||undefined, version: "", assetName: "", assetUrl: "",
         checkedAt: "", error: "", portableDirectory: sourcePortable ? sourcePortableDirectory || "preview" : undefined,
-        assetPattern: pattern, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
-        assetArchitecture: sourceArchitecture,
+        portableExecutable:sourcePortable?sourcePortableExecutable.trim()||undefined:undefined,
+        assetPattern: pattern || undefined, assetPatternMode: sourceAssetPatternMode, assetExtension: extension || undefined,
+        releaseTagPattern:releaseTagPattern.trim() || undefined,versionExtractionPattern:versionExtractionPattern.trim() || undefined,versionExtractionSource,
+        assetArchitecture: sourceArchitecture,updateChannel:editUpdateChannel,
       };
-      const { release } = selectCompatibleRelease(payload, editUpdateChannel, (candidate) => provider.normalize(candidate), previewSource, platform);
-      const matches = (release.assets ?? [])
+      const device=platform?{...platform}:null;
+      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(previewSource) });
+      if(!current())return;
+      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, previewSource.updateChannel??"stable", (candidate) => provider.normalize(candidate), previewSource, device);
+      policyPreview = t("releasePolicy.previewResult",{tag:release.tag_name || release.name || "—",version:normalizedVersion || "—",asset:asset?.name || "—"});
+      const matches = safeReleaseAssets(previewSource, release.assets ?? [])
         .filter((asset) => {
+          if (previewSource.portableDirectory) return Boolean(selectReleaseAsset(previewSource, [asset], device));
           const name = asset.name.toLowerCase();
           if (extension && !name.endsWith(extension.toLowerCase())) return false;
           return (
-            assetMatchesPattern(asset.name, pattern, sourceAssetPatternMode) &&
-            assetMatchesArchitecture(asset.name, sourceArchitecture, platform)
+            assetMatchesPattern(asset.name, pattern, previewSource.assetPatternMode??"regex") &&
+            assetMatchesArchitecture(asset.name, previewSource.assetArchitecture??"auto", device)
           );
         })
         .map((asset) => asset.name);
@@ -1420,21 +2306,20 @@ const downloadStatusLabel = $derived(
         patternPreviewError = t("errors.noAssetMatchesPattern", { pattern });
       }
     } catch (error) {
-      patternPreviewError = t("errors.couldNotPreviewAssets", { error: messageOf(error) });
+      if(current())patternPreviewError = t("errors.couldNotPreviewAssets", { error: messageOf(error) });
     } finally {
-      patternPreviewLoading = false;
+      if(current())patternPreviewLoading = false;
     }
   }
 
   async function refreshAll(): Promise<void> {
-    await Promise.all([
-      ...sources.map((source) => checkSource(source.id)),
-      ...sources.map((source) => checkInstalled(source)),
-    ]);
+    if(batchBusy || scheduledCheckRunning || anyOperationInFlight())return;
+    scheduledCheckRunning=true;
+    try{await checkInBatches(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)),refreshSource);}finally{scheduledCheckRunning=false;}
     await persistSources();
     const updatesAvailable = sources.some((source) => hasUpdate(source));
-    setTrayUpdateStatus(getEligibleUpdates(sources, installedVersions).length);
-    const incomplete = sources.some((source) => source.releaseCheckSucceeded === false || installedCheckErrors.includes(source.id));
+    setTrayUpdateStatus(sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&hasUpdate(source)).length);
+    const incomplete = !sources.length||sources.some(source=>installedCheckErrors.includes(source.id)|| (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||["unknown","installed","blocked"].includes(nativeVersionState(source,installedVersions[source.id])) : source.releaseCheckSucceeded!==true||isReleaseBlocked(source)));
     showSnackbar(updatesAvailable ? t("snackbar.updatesAvailable") : incomplete ? t("external.noConfirmedUpdates") : t("snackbar.allUpToDate"));
   }
 
@@ -1444,77 +2329,182 @@ const downloadStatusLabel = $derived(
     });
   }
 
-  async function notifyUpdatesAvailable(count: number): Promise<void> {
+  async function notifyUpdatesAvailable(offers:readonly TrackedSource[], explicit = false, cancelled?:()=>boolean): Promise<TrackedSource[]> {
     try {
-      const granted = (await isPermissionGranted()) || (await requestPermission()) === "granted";
-      if (!granted) return;
+      const granted = (await isPermissionGranted()) || (explicit && (await requestPermission()) === "granted");
+      if (!granted||pageDisposed||cancelled?.()) return [];
+      const current=offers.filter(source=>{
+        const row=sources.find(item=>item.id===source.id);
+        return !!row&&sameNotificationOffer(source,row)&&!isIgnored(row)&&hasUpdate(row)&&!installedCheckErrors.includes(row.id)&&(appPreference(row.id).notify??getSetting("plugins.updateChecks.notifications")===true);
+      });
+      if(!current.length)return [];
       sendNotification({
         title: t("snackbar.updatesAvailable"),
-        body: t("snackbar.notificationBody", { count }),
+        body: t("snackbar.notificationBody", { count:current.length }),
       });
+      return current;
     } catch (error) {
       showSnackbar(t("errors.couldNotSendNotification", { error: messageOf(error) }), 6000, "error");
+      return [];
     }
   }
 
-  async function runUpdateCheck(options: { notify: boolean }): Promise<void> {
-    if (scheduledCheckRunning || checking.length > 0 || anyOperationInFlight() || !sources.length) return;
+  async function runUpdateCheck(options: { notify: boolean;ids?:string[];allowAutomatic?:boolean;jobId?:string;cancelled?:()=>boolean }): Promise<Exclude<JobOutcome,"running">> {
+    if (batchBusy || scheduledCheckRunning || checking.length > 0 || anyOperationInFlight() || !sources.length || weeklyRunning&&options.jobId!==weeklyRunning) return "partial";
     scheduledCheckRunning = true;
     try {
-      const targets = sources.filter((source) => !isIgnored(source));
-      await Promise.all(targets.map((source) => refreshSource(source)));
-      const updates = getEligibleUpdates(sources, installedVersions);
-      const signature = availableUpdateSignature(updates);
-      const previousSignature = getSetting("plugins.updateChecks.notifiedSignature");
+      const selected=options.ids?new Set(options.ids):undefined;
+      const targets = snapshotCatalog(selected||options.notify ? sources.filter(source=>(!selected||selected.has(source.id))&&!isIgnored(source)&&(!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))) : dueSources());
+      if(!targets.length)return "partial";
+      let outcome:Exclude<JobOutcome,"running">="completed";
+      const attempted=new Map<string,number>();
+      await checkInBatches(targets,async source=>{
+        if(pageDisposed||options.cancelled?.()||operationInFlight(source)||!installedSourceIsCurrent(source))return;
+        if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
+        attempted.set(source.id,Date.now());
+        await refreshSource(source);
+      });
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      const comparisonTime=Date.now();
+      const targetIds=new Set(targets.filter(source=>{
+        const current=sources.find(item=>item.id===source.id);
+        if(!current||installedCheckErrors.includes(source.id))return false;
+        const installedAt=installedObservedAt[source.id];
+        const state=externalStatusFor(current,installedAt,installedVersions[source.id],comparisonTime).updateState;
+        return freshScheduledComparison(source,current,attempted.get(source.id),installedAt,state,comparisonTime);
+      }).map(source=>source.id));
+      if(targetIds.size!==targets.length)outcome="partial";
+      // Persist the reviewed observation before any native background download.
+      await persistSources(true);
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
+        current.plugins.updateChecks,current.sources,"attempts",targets.flatMap(source=>{
+          const at=attempted.get(source.id);return at===undefined?[]:[{source,value:at}];
+        })
+      )}}));
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      const updates=sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&source.releaseCheckSucceeded===true&&hasUpdate(source));
       setTrayUpdateStatus(updates.length);
-      if (updates.length > 0 && (options.notify || signature !== previousSignature)) {
-        await notifyUpdatesAvailable(updates.length);
+      const notifyGlobal=getSetting("plugins.updateChecks.notifications")===true;
+      const previous=(getSetting("plugins.updateChecks.notified") ?? {}) as Record<string,string>;
+      const notified=newNotificationOffers(updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).notify ?? notifyGlobal)),previous);
+      const delivered=notified.length?await notifyUpdatesAvailable(snapshotCatalog(notified),options.notify,options.cancelled):[];
+      if(delivered.length) {
+        await updateSettings(current=>({...current,plugins:{...current.plugins,updateChecks:mergeScheduleRecords(
+          current.plugins.updateChecks,current.sources,"notified",delivered.map(source=>({source,value:source.releaseTag||source.version}))
+        )}}));
       }
-      await setSetting("plugins.updateChecks.notifiedSignature", updates.length > 0 ? signature : "");
-      await setSetting("plugins.updateChecks.lastCheckedAt", Date.now());
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      const prefetchGlobal=getSetting("plugins.updateChecks.prefetch")===true;
+      for(const source of updates.filter(source=>targetIds.has(source.id)&&(appPreference(source.id).prefetch ?? prefetchGlobal)&&needsVerifiedPrefetch(source)&&!isSelfPortable(source)&&!isReleaseBlocked(source))){
+        if(pageDisposed || options.cancelled?.() || anyOperationInFlight()){outcome="partial";break;}
+        prefetching=true;
+        try{
+          const asset=await operationCoordinator.run(source.id,"predownload",()=>{
+            const current=sources.find(item=>item.id===source.id);
+            if(pageDisposed||options.cancelled?.()||!current||executionBinding(current)!==executionBinding(source)||!sameNotificationOffer(source,current)||!sameReleaseAsset(current,source)||!needsVerifiedPrefetch(current)||isIgnored(current)||isReleaseBlocked(current)||!(appPreference(current.id).prefetch??(getSetting("plugins.updateChecks.prefetch")===true)))throw Error(t("operations.notCompleted"));
+            return invoke<{path:string;sha256:string;verified:boolean}>("prefetch_release_asset",{url:source.assetUrl,fileName:source.assetName,expectedSha256:source.sha256,sourceId:source.id,...privateArgs(source)});
+          });
+          if(!asset.verified||asset.sha256.toLowerCase()!==source.sha256?.toLowerCase())throw new Error(t("operations.cachedInstallerInvalid"));
+          const evidence=downloadedCache(source,asset);
+          if(!evidence.ok)throw Error("Background download returned invalid cache evidence.");
+          if(!pageDisposed) sources=sources.map(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)?mergeDownloadCache(item,source,evidence.fields):item);
+          await recordOperation(source,"predownload","downloaded",installedVersionForComparison(source),source.version);
+        }catch(error){outcome="partial";showSnackbar(t("automation.prefetchFailed",{name:appNameFor(source),error:messageOf(error)}),6000,"error");await recordOperation(source,"predownload","failed",installedVersionForComparison(source),source.version,error); }
+        finally{prefetching=false;}
+      }
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      await persistSources(true);
+      if(pageDisposed||options.cancelled?.())return "cancelled";
+      if(!options.notify&&options.allowAutomatic!==false){
+        for(const id of targetIds){
+          if(pageDisposed||options.cancelled?.())return "cancelled";
+          if(anyOperationInFlight()||batchBusy){outcome="partial";break;}
+          const source=sources.find(item=>item.id===id);
+          const installed=source?installedVersions[id]:undefined;
+          if(!source||!hasUpdate(source))continue;
+          if(!options.jobId&&hasScheduledInstall(source))continue;
+          const began=attempted.get(id)??Infinity;
+          if(Date.parse(source.checkedAt)<began||!Number.isFinite(Date.parse(source.checkedAt))||(installedObservedAt[id]??0)<began){outcome="partial";continue;}
+          if(!installed||isSelfPortable(source)||!batchUpdateCandidate(source)||!automaticCandidate(getSettings().plugins.automaticUpdates,source,installed,platform?.os)){if(options.jobId&&outcome==="completed")outcome="review-required";continue;}
+          if(!await downloadAndOpen(source,false,installed)&&outcome==="completed")outcome="review-required";
+        }
+      }
+      if(options.jobId&&options.allowAutomatic===true&&targets.some(source=>automaticReviewRequired(getSettings().plugins.automaticUpdates,source.id)))outcome="review-required";
+      return pageDisposed||options.cancelled?.()?"cancelled":outcome;
     } catch (error) {
+      if(pageDisposed||options.cancelled?.())return "cancelled";
       showSnackbar(t("errors.couldNotCompleteUpdateCheck", { error: messageOf(error) }), 6000, "error");
+      return "partial";
     } finally {
       scheduledCheckRunning = false;
     }
   }
 
+  function batchUpdateCandidate(source:TrackedSource):boolean{
+    return lifecycleAllowed(source)&&!pageDisposed&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&!installedCheckErrors.includes(source.id)&&!isSelfPortable(source)&&typeof operationVersion(source)==="string"&&operationVersion(source)===installedVersionForComparison(source);
+  }
   async function updateAllApps(): Promise<void> {
-    if (updateAllInProgress || anyOperationInFlight()) return;
+    if (batchBusy || scheduledCheckRunning || weeklyRunning || updateAllInProgress || anyOperationInFlight() || removeConfirmResolver) return;
     updateAllInProgress = true;
     downloading = "__update_all__";
     updateAllProgress = null;
+    updateAllCancelling=false;
     try {
       const manager = createUpdateAllManager({
+        stillEligible:(source,reviewedInstalled)=>{
+          const current=sources.find(item=>item.id===source.id);
+          return !!current&&operationVersion(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
+        },
+        installedVersion:operationVersion,
+        beginMutation:beginDownloadMutation,
+    verifyManagedOutcome:verifyManagedInstallOutcome,
+    onOutcome:recordDownloadOutcome,
+        portableRetention: () => getSettings().portableRollbackRetention ?? 1,
+    portableRetentionBudget:()=>getSettings().portableRollbackBudgetGiB??16,
         invoke,
         openPath: openInstaller,
+        verifyArtifact:verifyDownloadArtifact,
+        validateBeforeMutation:validateDownloadMutation,
+        confirmManualClose:(source,reason)=>requestConfirm(t("download.manualClose",{app:appNameFor(source),reason}),{title:t("download.manualCloseTitle"),actionLabel:t("download.manualCloseAction")}),
         installedVersions,
         saveResumeSession: (source, session) => saveResumeSession(source, session as ResumeSession),
-        deleteResumeSession,
-        confirmMajor: async (majors: any[]) => {
-          const list = majors.map((item) => t("dialogs.majorUpdateItem", { appName: item.appName, from: item.from, to: item.to })).join("\\n");
+        deleteResumeSession:revokeResumeSession,
+        confirmMajor: async majors => {
+          const list = majors.map((item) => t("dialogs.majorUpdateItem", { appName: item.appName, from: item.from, to: item.to })).join("\n");
           return requestConfirm(t("dialogs.majorUpdatesConfirm", { list }), {
             title: t("dialogs.majorUpdatesTitle"),
             actionLabel: t("dialogs.majorUpdatesAction"),
           });
         },
-        onProgress: (progress: any) => {
+        onProgress: progress => {
           updateAllProgress = progress;
         },
       });
-      const result = await manager.run(sources.filter((source) => !checking.includes(source.id) && !isSelfPortable(source)));
-      for (const item of result.results.filter((item) => item.ok && item.source.portableDirectory)) {
-        sources = sources.map((source) => source.id === item.source.id ? { ...source, downloadPath: item.source.downloadPath, downloadedSha256: item.source.downloadedSha256, hashVerified: item.source.hashVerified, verificationStatus: item.source.verificationStatus } : source);
-        await checkInstalled(item.source);
+      activeUpdateAll=manager;
+      const targets=sources.filter(batchUpdateCandidate);
+      for(const source of getEligibleUpdates(targets,installedVersions))installWatches.delete(source.id);
+      const result = await manager.run(targets);
+      for (const item of result.results.filter((item) => !item.skipped)) {
+        const reviewed=targets.find(source=>sameReleaseAsset(source,item.source));
+        if(reviewed)sources=sources.map(source=>sameReleaseAsset(source,reviewed)&&executionBinding(source)===executionBinding(reviewed)?{...mergeDownloadCache(source,reviewed,item.source),...(item.cancelled?{}:{error:item.error??""})}:source);
+        if(item.cancelled&&!item.reconciliationRequired)continue;
+        if(item.ok||item.reconciliationRequired) {
+          await checkInstalled(item.source,true);
+          if(item.ok&&!item.source.portableDirectory) void watchForInstallCompletion(item.source);
+        }
       }
       await persistSources();
       showSnackbar(result.summary, 8000, result.failed > 0 ? "error" : "info");
     } catch (error) {
       showSnackbar(t("errors.couldNotUpdateAllApps", { error: messageOf(error) }), 6000, "error");
     } finally {
+      activeUpdateAll=null;
+      updateAllCancelling=false;
       updateAllInProgress = false;
       downloading = null;
       updateAllProgress = null;
+      for(const source of sources)await maybeResumeApp(source);
     }
   }
 
@@ -1528,43 +2518,64 @@ const downloadStatusLabel = $derived(
   }
 
   async function refreshSource(source: TrackedSource): Promise<void> {
+    if(source.packageIdentity){await checkSource(source.id);return;}
     await Promise.all([checkSource(source.id), checkInstalled(source)]);
     scheduleStatusSave();
   }
 
   function installedSignature(source: TrackedSource): string {
-    return JSON.stringify([source.url, source.portableDirectory, source.appIdentifier]);
+    return JSON.stringify([source.url, source.portableDirectory, source.portableExecutable, source.appIdentifier,source.installerDirectory,source.trackingOnly,source.packageIdentity,source.nativeOptions?.rpmRepository,source.updateAuthority]);
   }
 
   function installedSourceIsCurrent(source: TrackedSource): boolean {
     return !pageDisposed && sources.some((item) => item.id === source.id && installedSignature(item) === installedSignature(source));
   }
 
-  function checkInstalled(source: TrackedSource): Promise<void> {
-    const signature = installedSignature(source);
-    const previous = installedChecks.get(source.id);
-    if (previous?.signature === signature) return previous.promise;
-    delete installedObservedAt[source.id];
-    const isCurrent = () => installedChecks.get(source.id)?.promise === promise && installedSourceIsCurrent(source);
-    const promise: Promise<void> = Promise.resolve().then(() => {
-      if (isCurrent()) return checkInstalledImpl(source, isCurrent);
-    }).finally(() => {
-      if (installedChecks.get(source.id)?.promise === promise) {
-        installedChecks.delete(source.id);
-        if (installedSourceIsCurrent(source)) {
-          installedObservedAt[source.id] = Date.now();
+  function checkInstalled(source: TrackedSource,fresh=false): Promise<void> {
+    const id=source.id;
+    return installedChecks.run(id,installedSignature(source),{
+      fresh,
+      current:()=>installedSourceIsCurrent(source),
+      execute:current=>checkInstalledImpl(source,current),
+      start:()=>{
+        delete installedObservedAt[id];
+        if(!checkingInstalledIds.includes(id))checkingInstalledIds=[...checkingInstalledIds,id];
+      },
+      finish:()=>{
+        checkingInstalledIds=checkingInstalledIds.filter(item=>item!==id);
+        if(installedSourceIsCurrent(source)){
+          if(installedVersions[id]!==undefined&&!installedCheckErrors.includes(id)&&(!source.packageIdentity||nativeInstalledComplete[id]===true)&&(!source.portableDirectory||managedObservationComplete(portableStates[id])))
+            installedObservedAt[id]=Date.now();
           scheduleStatusSave();
         }
-      }
+      },
     });
-    installedChecks.set(source.id, { signature, promise });
-    return promise;
   }
 
   async function checkInstalledImpl(source: TrackedSource, isCurrent: () => boolean): Promise<void> {
     installedCheckErrors = installedCheckErrors.filter((id) => id !== source.id);
+    if(source.packageIdentity){
+      installedVersions[source.id]=undefined;
+      nativeInstalledComplete[source.id]=false;
+      if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
+      try{
+        const observation=await observeNative(source.packageIdentity,"installed",isCurrent,source.nativeOptions?.rpmRepository);
+        if(!observation)return;
+        const {version,complete}=observation;
+        installedVersions[source.id]=version;
+        if(version===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
+        nativeInstalledComplete[source.id]=complete;
+        sources=sources.map(item=>item.id===source.id?{...item,lastKnownInstalledVersion:version??undefined,installedVersionSource:version?"detected":undefined,error:""}:item);
+        if(version&&complete)await reconcileDetected(source,version);
+      }catch(error){
+        if(!isCurrent())return;
+        installedCheckErrors=[...installedCheckErrors,source.id];
+        sources=sources.map(item=>item.id===source.id?{...item,error:messageOf(error)}:item);
+      }
+      return;
+    }
     if (source.portableDirectory) {
-      if (platform?.os !== "windows") {
+      if (!portableSupported()) {
         installedVersions[source.id] = undefined;
         delete portableStates[source.id];
         return;
@@ -1575,6 +2586,7 @@ const downloadStatusLabel = $derived(
         if (!isCurrent()) return;
         portableStates[source.id] = state;
         installedVersions[source.id] = state.version;
+        if(state.isSelf&&state.version&&managedObservationComplete(state))await reconcileDetected(source,state.version);
       } catch (error) {
         if (!isCurrent()) return;
         delete portableStates[source.id];
@@ -1593,14 +2605,97 @@ const downloadStatusLabel = $derived(
         identifier: source.appIdentifier,
       });
       if (!isCurrent()) return;
+      if(installedVersion!==null&&!validVersionIdentity(installedVersion))throw Error(t("sourceStatus.versionUnavailable"));
       installedVersions[source.id] = installedVersion;
-      if (installedVersion?.trim()) rememberInstalledVersion(source.id, installedVersion, "detected");
+      if (installedVersion?.trim()) { rememberInstalledVersion(source.id, installedVersion, "detected"); await reconcileDetected(source,installedVersion); }
       await maybeResumeApp(source);
     } catch (error) {
       if (!isCurrent()) return;
       installedCheckErrors = [...installedCheckErrors, source.id];
       showSnackbar(t("errors.couldNotCheckInstalled", { repo: source.repo, error: messageOf(error) }), 6000, "error");
     }
+  }
+
+  async function linkExisting(source:TrackedSource,preview:ExistingInstallation,manualVersion:string,review?:LocalEntry):Promise<void>{
+    if(source.portableDirectory||source.packageIdentity||!installedSourceIsCurrent(source))throw new Error(t("installationLink.changed"));
+    const version=reviewedInstalledVersion(preview,manualVersion);
+    const reviewKey=releaseReviewKey(source,"existing-link");
+    if(!validVersionIdentity(version))throw new Error(t("installationLink.invalidVersion"));
+    await withCatalogMutation(async()=>{
+      const latest=sources.find(item=>item.id===source.id);
+      if(!latest||installedSignature(latest)!==installedSignature(source)||releaseSignature(latest)!==releaseSignature(source)||releaseReviewKey(latest,"existing-link")!==reviewKey)throw new Error(t("installationLink.changed"));
+      const actual=await invoke<ExistingInstallation>("inspect_existing_installation",{path:preview.path});
+      if(!sameInstallationReview(preview,actual))throw new Error(t("installationLink.changed"));
+      if(review&&(!eligibleInventoryTarget(review,latest,platform?.os)||!verifyObservationPreview(review,actual,platform?.os)))throw new Error(t("installationLink.changed"));
+      if(nativeBindingConflict(sources,source.id,actual.identifier,platform?.os))throw new Error(t("installationLink.duplicate"));
+      const patch={appIdentifier:actual.identifier??undefined,trackingOnly:true,installerDirectory:undefined,lastKnownInstalledVersion:version,installedVersionSource:(actual.identifier?"detected":"manual") as "detected"|"manual",launchArguments:undefined,launchEnvironment:undefined};
+      await updateSettings(current=>{
+        const persisted=current.sources.find(item=>item.id===source.id);
+        if(!persisted||installedSignature(persisted)!==installedSignature(source)||releaseSignature(persisted)!==releaseSignature(source)||releaseReviewKey(persisted,"existing-link")!==reviewKey)throw new Error(t("installationLink.changed"));
+        if(nativeBindingConflict(current.sources,source.id,actual.identifier,platform?.os))throw new Error(t("installationLink.duplicate"));
+        if(review&&!sameObservationReview(review,parseLocalInventory(current.plugins.localInventory).entries.find(item=>item.id===review.id)))throw new Error(t("installationLink.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
+      });
+      sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
+      deleteResumeSession(source.id);installWatches.delete(source.id);delete installedVersions[source.id];delete installedObservedAt[source.id];
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
+  }
+
+  async function relocatePortable(source:TrackedSource,destination:string,active:()=>boolean):Promise<void>{
+    if(!active()||!lifecycleAllowed(source)||!source.portableDirectory||!platform||!["windows","linux","macos"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+    const directory=source.portableDirectory, binding=executionBinding(source),os=platform.os;
+    if(sameOrNestedPortablePath(destination,directory,os)||sameOrNestedPortablePath(directory,destination,os))throw Error(t("relocation.changed"));
+    await withCatalogMutation(async()=>{
+      const current=sources.find(item=>item.id===source.id);
+      if(!active()||!current||executionBinding(current)!==binding||!lifecycleAllowed(current)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+      const result=await invoke<PortableState>("portable_relocate",{sourceId:source.id,sourceUrl:source.url,directory,destination});
+      if(!result.version||!result.executable)throw Error(t("relocation.changed"));
+      try{await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&executionBinding(item)===binding))throw Error(t("relocation.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item)};
+      });}catch(e){throw Error(t("relocation.reconcile",{destination,error:messageOf(e)}));}
+      sources=sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+      showSnackbar(t("relocation.completed",{directory}),10000);
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
+  }
+
+  async function adoptPortable(source:TrackedSource,preview:AdoptionPreview,executable:string,requestId:string):Promise<void>{
+    if(!lifecycleAllowed(source)||platform?.os!=="windows"||isReleaseBlocked(source)||![".zip",".exe"].includes(verifiedImportFormat(source,"windows")??"")||!installedSourceIsCurrent(source))throw new Error(t("adoption.changed"));
+    await withCatalogMutation(async()=>{
+      const latest=sources.find(item=>item.id===source.id);
+      if(!latest||isReleaseBlocked(latest)||releaseReviewKey(latest,"adoption")!==releaseReviewKey(source,"adoption")||preview.version!==latest.version)throw Error(t("adoption.changed"));
+      if(portablePathConflicts(preview.directory,source.id))throw Error(t("portable.folderConflict"));
+      const actual=await invoke<AdoptionPreview>("portable_adoption_commit",{requestId,sourceId:source.id,sourceUrl:source.url,directory:preview.directory,revision:preview.revision,executable});
+      const patch={portableDirectory:actual.directory,portableExecutable:executable,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:verifiedImportFormat(latest,"windows")!,lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
+      try{await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&releaseReviewKey(item,"adoption")===releaseReviewKey(source,"adoption")&&!isReleaseBlocked(item)))throw Error(t("adoption.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
+      });}catch(e){throw Error(t("adoption.reconcile",{directory:actual.directory,error:messageOf(e)}));}
+      sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
+  }
+
+  async function importPortable(source:TrackedSource,preview:ImportPreview,requestId:string):Promise<void>{
+    const os=platform?.os??"";
+    if(!lifecycleAllowed(source)||!["linux","macos"].includes(os)||isReleaseBlocked(source)||verifiedImportFormat(source,os)!==preview.assetExtension||preview.version!==source.version||!installedSourceIsCurrent(source))throw Error(t("adoption.changed"));
+    await withCatalogMutation(async()=>{
+      const latest=sources.find(item=>item.id===source.id);
+      if(!latest||isReleaseBlocked(latest)||releaseReviewKey(latest,"import")!==releaseReviewKey(source,"import")||portablePathConflicts(preview.directory,source.id))throw Error(t("adoption.changed"));
+      const actual=await invoke<ImportPreview>("portable_import_commit",{requestId,sourceId:source.id,sourceUrl:source.url,original:preview.originalPath,destination:preview.directory,executable:preview.executable??null,revision:preview.revision});
+      const patch={portableDirectory:actual.directory,portableExecutable:actual.executable??undefined,trackingOnly:undefined,appIdentifier:undefined,installerDirectory:undefined,assetExtension:actual.assetExtension,lastKnownInstalledVersion:undefined,installedVersionSource:undefined};
+      try{await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===source.id&&releaseReviewKey(item,"import")===releaseReviewKey(source,"import")&&!isReleaseBlocked(item)))throw Error(t("adoption.changed"));
+        return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
+      });}catch(e){throw Error(t("portableImport.reconcile",{directory:actual.directory,error:messageOf(e)}));}
+      sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+    });
+    const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
 
   function rememberInstalledVersion(
@@ -1618,18 +2713,21 @@ const downloadStatusLabel = $derived(
         : item,
     );
     if (source === "manual") {
-      installedObservedAt[sourceId] = Date.now();
       void persistSources();
     }
   }
 
+  function operationVersion(source:TrackedSource):string|null|undefined{
+    return observedOperationVersion({bound:!!(source.appIdentifier||source.portableDirectory),observed:installedVersions[source.id],uncertain:!installedSourceIsCurrent(source)||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id)});
+  }
+
   function installedVersionForComparison(source: TrackedSource): string | null {
     const detected = installedVersions[source.id];
-    if (source.portableDirectory) return detected ?? null;
+    if (source.portableDirectory || source.packageIdentity) return detected ?? null;
     if (source.installedVersionSource === "manual" && source.lastKnownInstalledVersion) {
       return source.lastKnownInstalledVersion;
     }
-    if (typeof detected === "string" && detected.trim()) return detected;
+    if (validVersionIdentity(detected)) return detected;
     if (detected === null && source.installedVersionSource !== "manual") return null;
     return source.lastKnownInstalledVersion ?? null;
   }
@@ -1640,13 +2738,15 @@ const downloadStatusLabel = $derived(
   }
 
   function saveManualInstalledVersion(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     const version = installedVersionDraft.trim();
-    if (!version) return;
+    if (!validVersionIdentity(version)){showSnackbar(t("installationLink.invalidVersion"),6000,"error");return;}
     rememberInstalledVersion(source.id, version, "manual");
     installedVersionEditorOpenFor = null;
   }
 
   function clearManualInstalledVersion(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) =>
       item.id === source.id
         ? { ...item, lastKnownInstalledVersion: undefined, installedVersionSource: undefined }
@@ -1656,24 +2756,49 @@ const downloadStatusLabel = $derived(
     persistSources();
   }
 
-  function setUpdateChannel(source: TrackedSource, channel: "stable" | "pre-release"): void {
+  function setUpdateChannel(source: TrackedSource, channel: UpdateChannel): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) => (item.id === source.id ? { ...item, updateChannel: channel } : item));
     persistSources();
   }
 
   function skipThisVersion(source: TrackedSource): void {
-    if (!source.version) return;
-    sources = sources.map((item) => (item.id === source.id ? { ...item, skippedVersion: source.version } : item));
-    persistSources();
-    showSnackbar(t("snackbar.versionSkipped", { version: source.version, appName: appNameFor(source) }));
+    const identity = releaseIdentity(source);
+    if (!validVersionIdentity(identity) || operationInFlight(source) || checking.includes(source.id)) return;
+    if (source.version === t("cards.unversionedRelease")) return;
+    if (skippedReleaseIdentities(source).length >= maxSkippedVersions) {
+      showSnackbar(t("detail.skipLimit"), 6000, "error");
+      return;
+    }
+    sources = sources.map((item) => item.id === source.id ? skipVersion(item, identity) : item);
+    void persistSources();
+    showSnackbar(t("snackbar.versionSkipped", { version: identity, appName: appNameFor(source) }));
   }
 
-  function reconsiderSkippedVersion(source: TrackedSource): void {
-    sources = sources.map((item) => (item.id === source.id ? { ...item, skippedVersion: undefined } : item));
-    persistSources();
+  function reconsiderSkippedVersion(source: TrackedSource, version: string): void {
+    if (operationInFlight(source) || checking.includes(source.id)) return;
+    sources = sources.map((item) => item.id === source.id ? unskipVersion(item, version) : item);
+    void persistSources();
+  }
+
+  function setNativePin(source:TrackedSource,pin:boolean):void{
+    const version=installedVersions[source.id];
+    if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||checkingInstalledIds.includes(source.id)||scheduledCheckRunning||pin&&(!validVersionIdentity(version)||nativeInstalledComplete[source.id]!==true||!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)))return;
+    sources=sources.map(item=>item.id===source.id?{...item,pinnedVersion:pin?version??undefined:undefined}:item);
+    void persistSources();
+  }
+
+  function setVersionPin(source: TrackedSource, pin: boolean): void {
+    if (operationInFlight(source) || checking.includes(source.id)) return;
+    const installed = installedVersionForComparison(source);
+    const identity = installed && !versionsEqual(installed, source.version) ? installed : releaseIdentity(source);
+    if (pin && (!validVersionIdentity(identity) || identity === t("cards.unversionedRelease"))) return;
+    sources = sources.map((item) => item.id === source.id ? { ...item, pinnedVersion: pin ? identity : undefined } : item);
+    void persistSources();
   }
 
   function ignoreAppTemporarily(source: TrackedSource, days: number): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     const until = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
     sources = sources.map((item) =>
       item.id === source.id ? { ...item, ignoredUntil: until, ignoreIndefinitely: false } : item,
@@ -1683,6 +2808,7 @@ const downloadStatusLabel = $derived(
   }
 
   function ignoreAppIndefinitely(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) =>
       item.id === source.id ? { ...item, ignoreIndefinitely: true, ignoredUntil: undefined } : item,
     );
@@ -1691,6 +2817,7 @@ const downloadStatusLabel = $derived(
   }
 
   function restoreIgnoredApp(source: TrackedSource): void {
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     sources = sources.map((item) =>
       item.id === source.id ? { ...item, ignoredUntil: undefined, ignoreIndefinitely: false } : item,
     );
@@ -1699,11 +2826,12 @@ const downloadStatusLabel = $derived(
   }
 
   function installedVersionIsCurrent(source: TrackedSource): boolean {
-    return isInstalledVersionCurrent(installedVersionForComparison(source), source.version);
+    return isInstalledVersionCurrent(comparableInstalledVersion(source,installedVersionForComparison(source)) ?? installedVersionForComparison(source), source.normalizedVersion ?? source.version);
   }
 
   function markUpToDate(source: TrackedSource): void {
-    if (!source.version || source.version === t("cards.unversionedRelease")) return;
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
+    if (!validVersionIdentity(source.version) || source.releaseCheckSucceeded!==true || source.version === t("cards.unversionedRelease")) return;
     rememberInstalledVersion(source.id, source.version, "manual");
     persistSources();
   }
@@ -1713,127 +2841,128 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id;
+    return resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
-    return downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
+  function needsManualVersionReview(source:TrackedSource):boolean{
+    if(!lifecycleAllowed(source)||source.packageIdentity||source.trackingOnly||isSelfPortable(source)||!source.version||source.releaseCheckSucceeded!==true||isReleaseBlocked(source)||checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
+    const installed=installedVersionForComparison(source);
+    if(!installed||versionsEqual(installed,source.version))return false;
+    const normalized=comparableInstalledVersion(source,installed);
+    return !normalized||Number.isNaN(compareVersions(normalized,source.normalizedVersion??source.version));
+  }
+  function actionFor(source:TrackedSource){
+    return primaryAction({allowed:lifecycleAllowed(source),trackingOnly:source.trackingOnly===true,blocked:isReleaseBlocked(source),bound:!!(source.appIdentifier||source.portableDirectory),observed:installedVersions[source.id],uncertain:checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id),repair:!!source.portableDirectory&&isInstalled(source)&&!portableStates[source.id]?.executable&&!hasUpdate(source),update:hasUpdate(source),review:needsManualVersionReview(source)});
+  }
   function installActionLabel(source: TrackedSource): string {
-    if (uninstalling === source.id) return t("installAction.uninstalling");
-    if (isSelfPortable(source)) return downloading === source.id ? t("installAction.updating") : hasUpdate(source) ? t("portable.selfDownload") : t("portable.selfTracked");
-    if (source.portableDirectory && installedVersions[source.id] === undefined && !installedCheckErrors.includes(source.id)) return t("installAction.checking");
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable && !hasUpdate(source)) return t("portable.repair");
-    if (downloading === source.id) return hasUpdate(source) ? t("installAction.updating") : t("installAction.installing");
-    if (installedCheckErrors.includes(source.id)) {
-      if (hasUpdate(source)) return t("actions.update");
-      return isInstalled(source) ? t("actions.uninstall") : t("actions.install");
-    }
-    if (installedVersions[source.id] === undefined) {
-      if (isInstalled(source)) return hasUpdate(source) ? t("actions.update") : t("actions.uninstall");
-      return source.appIdentifier ? t("installAction.checking") : t("actions.install");
-    }
-    if (isInstalled(source)) return hasUpdate(source) ? t("actions.update") : t("actions.uninstall");
-    return t("actions.install");
+    if(!lifecycleAllowed(source))return t("trackedAuthority.delegated");
+    if(isSelfPortable(source))return downloading===source.id?t("installAction.updating"):hasUpdate(source)?t("portable.selfDownload"):t("portable.selfTracked");
+    if(downloading===source.id)return t(hasUpdate(source)?"installAction.updating":"installAction.installing");
+    const labels={download:"actions.downloadAsset",install:"actions.install",update:"actions.update",repair:"portable.repair",review:"history.reviewUnknown",current:installedVersionIsCurrent(source)&&source.releaseCheckSucceeded===true?"sourceStatus.upToDate":"installAction.noEligibleUpdate",unknown:checkingInstalledIds.includes(source.id)?"installAction.checking":"sourceStatus.installationUnknown",blocked:"detail.releaseBlocked"};
+    return t(labels[actionFor(source)]);
   }
 
   function canInstallOrUpdate(source: TrackedSource): boolean {
-    if (!isSettingsFileValid() || !source.assetUrl || source.releaseCheckSucceeded === false || checking.includes(source.id) || anyOperationInFlight()) return false;
-    if (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return false;
+    if (!lifecycleAllowed(source) || source.packageIdentity || !isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded !== true || checking.includes(source.id) || anyOperationInFlight()) return false;
+    if (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id))) return false;
+    if(source.portableDirectory&&installedVersions[source.id]===null&&!managedObservationComplete(portableStates[source.id]))return false;
+    if(source.trackingOnly)return source.verificationStatus!=="failed"&&!(source.sha256&&source.hashVerified===false);
+    if(source.appIdentifier&&(installedVersions[source.id]===undefined||installedCheckErrors.includes(source.id)||checkingInstalledIds.includes(source.id)||(typeof installedVersions[source.id]==="string"&&!installedVersions[source.id]?.trim())))return false;
     if (source.verificationStatus === "failed" || (source.hashVerified === false && (!source.portableDirectory || source.sha256))) return false;
-    if (
-      source.appIdentifier && installedVersions[source.id] === undefined &&
-      !source.lastKnownInstalledVersion && !installedCheckErrors.includes(source.id)
-    ) return false;
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return true;
-    return !(isInstalled(source) && !hasUpdate(source));
+    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return canRepairPortable(source)||hasUpdate(source);
+    return ["install","update","review","repair"].includes(actionFor(source));
   }
 
   function canUninstall(source: TrackedSource): boolean {
-    if ((!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || anyOperationInFlight()) return false;
-    if (source.portableDirectory) return !isSelfPortable(source) && Boolean(installedVersions[source.id]);
-    if (installedCheckErrors.includes(source.id)) return isInstalled(source);
-    if (installedVersions[source.id] === undefined) {
-      return Boolean(source.lastKnownInstalledVersion);
-    }
-    return isInstalled(source);
+    if (!lifecycleAllowed(source) || source.packageIdentity || source.trackingOnly || (!source.appIdentifier && !source.portableDirectory) || checking.includes(source.id) || checkingInstalledIds.includes(source.id) || installedCheckErrors.includes(source.id) || anyOperationInFlight()) return false;
+    if(source.portableDirectory&&(isSelfPortable(source)||portableStates[source.id]?.version!==installedVersions[source.id]))return false;
+    return typeof installedVersions[source.id]==="string"&&!!installedVersions[source.id]?.trim();
   }
 
   async function runPrimaryAction(source: TrackedSource): Promise<void> {
-    if (isSelfPortable(source)) {
-      if (canInstallOrUpdate(source)) await downloadAndOpen(source);
-      return;
-    }
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) {
-      if (canInstallOrUpdate(source)) await downloadAndOpen(source);
-    } else if (isInstalled(source) && !hasUpdate(source)) {
-      await uninstallApp(source);
-    } else if (canInstallOrUpdate(source)) {
-      await downloadAndOpen(source);
-    }
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!installedSourceIsCurrent(source)||!sameReleaseAsset(current,source)||releaseSignature(current)!==releaseSignature(source)||!canInstallOrUpdate(current))return;
+    if(actionFor(current)==="repair"){if(canRepairPortable(current))await repairPortable(current);return;}
+    await downloadAndOpen(current);
   }
 
   async function verifySource(source: TrackedSource): Promise<void> {
-    if (!source.assetUrl || anyOperationInFlight()) return;
+    if (weeklyRunning||scheduledCheckRunning||!source.assetUrl || source.releaseCheckSucceeded===false || checking.includes(source.id) || anyOperationInFlight() || verifying) return;
     verifying = source.id;
-    sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
+    delete signatureReports[source.id];
+    const binding=executionBinding(source),policy=signaturePolicy(source);
+    let reviewed=cacheFields(source);
+    const matches=(item:TrackedSource)=>!pageDisposed&&sameReleaseAsset(item,source)&&executionBinding(item)===binding&&item.releaseCheckSucceeded!==false;
+    const cacheMatches=(item:TrackedSource,fields:CacheFields)=>JSON.stringify(cacheFields(item))===JSON.stringify(cacheFields(fields));
+    const current=()=>sources.find(item=>matches(item)&&cacheMatches(item,reviewed));
+    const publish=async(fields:CacheFields)=>{
+      if(!current())return false;
+      sources=sources.map(item=>matches(item)?mergeDownloadCache(item,reviewed,fields):item);
+      reviewed=cacheFields(fields);
+      await persistSources(true);
+      return Boolean(current());
+    };
+    sources = sources.map(item=>matches(item)?{...item,error:""}:item);
+    let checkingCache=false;
     try {
-      if (source.downloadPath) {
-        const actual = await invoke<string>("hash_file", { path: source.downloadPath });
-        const verified = Boolean(source.sha256) && actual.toLowerCase() === source.sha256?.toLowerCase();
-        sources = sources.map((item) =>
-          item.id === source.id
-            ? {
-                ...item,
-                downloadedSha256: actual,
-                hashVerified: verified,
-                verificationStatus: verified ? "verified" : source.sha256 ? "failed" : "unavailable",
-              }
-            : item,
-        );
-        await persistSources();
-        showSnackbar(verified ? t("snackbar.checksumVerified") : t("snackbar.checksumVerificationFailed"), 6000, verified ? "info" : "error");
-      } else {
-        const downloaded = await invoke<{ path: string; sha256: string; verified: boolean }>("download_release_asset", {
-          url: source.assetUrl,
-          fileName: source.assetName,
-          expectedSha256: source.sha256 ?? null,
-          downloadId: source.id,
-          sourceId: source.id,
-          previousPath: source.downloadPath ?? null,
+      await persistSources(true);
+      if(!current())throw Error(t("operations.notCompleted"));
+      let evidence:ReturnType<typeof downloadedCache>;
+      if(source.downloadPath){
+        checkingCache=true;
+        const actual=await invoke<string>("hash_cached_release_asset",{path:source.downloadPath,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,expectedSha256:source.sha256??null});
+        evidence=recheckedCache(source,actual);
+      }else{
+        const downloaded=await invoke<unknown>("download_release_asset",{
+          url:source.assetUrl,...privateArgs(source),fileName:source.assetName,expectedSha256:source.sha256??null,downloadId:source.id,sourceId:source.id,previousPath:null
         });
-        sources = sources.map((item) =>
-          item.id === source.id
-            ? {
-                ...item,
-                downloadPath: downloaded.path,
-                downloadedSha256: downloaded.sha256,
-                hashVerified: downloaded.verified,
-                verificationStatus: downloaded.verified ? "verified" : source.sha256 ? "failed" : "unavailable",
-              }
-            : item,
-        );
-        await persistSources();
-        showSnackbar(downloaded.verified ? t("snackbar.checksumVerified") : t("snackbar.checksumVerificationFailed"), 6000, downloaded.verified ? "info" : "error");
+        evidence=downloadedCache(source,downloaded);
       }
+      checkingCache=false;
+      if(!await publish(evidence.fields))return;
+      if(!evidence.ok){
+        showSnackbar(t("snackbar.checksumVerificationFailed"),6000,"error");return;
+      }
+      const path=evidence.fields.downloadPath,actual=evidence.fields.downloadedSha256;
+      if(!path||!actual||policy!==signaturePolicy(source))throw Error(t("operations.notCompleted"));
+      const report=await invoke<SignatureReport>("verify_cached_release_signature",{path,url:source.assetUrl,fileName:source.assetName,sourceId:source.id,sourceUrl:source.url,reviewedVersion:source.version,expectedSha256:source.sha256??null,sha256:actual});
+      if(!current()||policy!==signaturePolicy(source))return;
+      signatureReports[source.id]={source:{...source},path,digest:actual,report,policy};
+      const blocked=report.status==="invalid"||report.method==="openpgp-pinned"&&report.status!=="trusted";
+      showSnackbar(blocked?report.detail:evidence.fields.hashVerified?t("snackbar.checksumVerified"):t("cards.calculatedLocally"),6000,blocked?"error":"info");
     } catch (error) {
-      setSourceError(source.id, t("errors.couldNotVerifyApp", { error: messageOf(error) }));
-    } finally {
-      verifying = null;
-    }
+      const failure=downloadVerificationFailure(messageOf(error));
+      if(current()&&(checkingCache||failure)){
+        try{await publish(failure??uncheckedCache(reviewed));}
+        catch(saveError){showSnackbar(messageOf(saveError),6000,"error");}
+      }
+      if(current())setSourceError(source.id,t("errors.couldNotVerifyApp",{error:messageOf(error)}));
+    } finally { verifying=null; }
   }
 
   async function uninstallApp(source: TrackedSource): Promise<void> {
     if (!canUninstall(source)) return;
     const appName = source.repo.split("/").at(-1) ?? source.repo;
-    if (!(await requestConfirm(t("dialogs.uninstallConfirm", { appName }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
+    const from=installedVersions[source.id],binding=executionBinding(source);
+    if(typeof from!=="string"||!from.trim()||weeklyRunning||scheduledCheckRunning)return;
+    if (!(await requestConfirm(t("dialogs.uninstallExactConfirm", { appName,version:from }), { title: t("dialogs.uninstallApp"), actionLabel: t("actions.uninstall") }))) return;
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||executionBinding(current)!==binding||installedVersions[source.id]!==from||weeklyRunning||scheduledCheckRunning||!canUninstall(current))return;
+    source=current;
     uninstalling = source.id;
+    installWatches.delete(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
+    let attemptId:string|undefined;
     try {
-      if (source.portableDirectory) await invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
-      else await invoke("uninstall_app", { identifier: source.appIdentifier });
-      deleteResumeSession(source.id);
+      await revokeResumeSession(source.id);
+      await operationCoordinator.run(source.id,"uninstall",async()=>{
+        attemptId=await beginOperationAttempt(source,"uninstall",from);
+        return source.portableDirectory?invoke("portable_uninstall", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url,expectedVersion:from,retention:getSettings().portableRollbackRetention??1,retentionBudgetGib:getSettings().portableRollbackBudgetGiB??16 }):invoke("uninstall_app", { identifier: source.appIdentifier });
+      });
       sources = sources.map((item) =>
         item.id === source.id
           ? { ...item, lastKnownInstalledVersion: undefined, installedVersionSource: undefined }
@@ -1841,142 +2970,279 @@ const downloadStatusLabel = $derived(
       );
       await persistSources();
       installedVersions[source.id] = undefined;
-      await checkInstalled(source);
-      showSnackbar(t("snackbar.appUninstalled", { appName }));
+      const began=Date.now();
+      await checkInstalled(source,true);
+      const removed=installedSourceIsCurrent(source)&&installedVersions[source.id]===null&&!installedCheckErrors.includes(source.id)&&(installedObservedAt[source.id]??0)>=began&&(!source.portableDirectory||managedReadbackMatches(portableStates[source.id],installedVersions[source.id],null));
+      await finalizeOperationAttempt(attemptId,source,"uninstall",removed?"completed":"reconciliation-required",from);
+      showSnackbar(removed?t("snackbar.appUninstalled",{appName}):t("operations.reconcile"),6000,removed?"info":"error");
     } catch (error) {
       setSourceError(source.id, t("errors.couldNotUninstallApp", { error: messageOf(error) }));
+      if(attemptId)await checkInstalled(source,true);
+      await finalizeOperationAttempt(attemptId,source,"uninstall",attemptId?"reconciliation-required":"failed",from,undefined,error);
     } finally {
       uninstalling = null;
     }
   }
 
   function hasUpdate(source: TrackedSource): boolean {
+    if(source.packageIdentity)return managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)&&nativeInstalledComplete[source.id]===true&&nativeUpdatesComplete[source.id]===true&&nativeVersionState(source,installedVersions[source.id])==="update-available";
+    if(checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))return false;
+    if((source.appIdentifier||source.portableDirectory)&&typeof installedVersions[source.id]!=="string")return false;
     return hasTrackedVersionUpdate(source, installedVersionForComparison(source));
   }
 
-  async function downloadAndOpen(source: TrackedSource): Promise<void> {
-    if (!isSettingsFileValid() || !source.assetUrl || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
-        (source.portableDirectory && (platform?.os !== "windows" || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return;
+  async function installHistoricalRelease(source: TrackedSource, release: Release, asset: ReleaseAsset, repair=false): Promise<void> {
+    if (weeklyRunning||scheduledCheckRunning||!lifecycleAllowed(source)||!platform || !isSettingsFileValid() || anyOperationInFlight() || checking.includes(source.id) || isSelfPortable(source) || source.trackingOnly) return;
+    const candidate = historicalSource(source,release,asset,platform);
+    if (!candidate) throw new Error(t("detail.releaseBlockedHint"));
+    if(repair&&!canRepairHistorical(source,release,asset,platform,operationVersion(source)))throw Error(t("history.verifyFailed"));
+    if (candidate.portableDirectory && (installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id))) return;
+    const description = repair?t("portable.repairExactConfirm",{version:candidate.version}):candidate.portableDirectory ? t("history.confirmPortable",{version:candidate.version,asset:candidate.assetName}) :
+      t("history.confirmInstaller",{version:candidate.version,asset:candidate.assetName});
+    if (!(await requestConfirm(description,{title:t("history.heading"),actionLabel:t("history.install")}))) return;
+    const current = sources.find(item => item.id === source.id);
+    if (weeklyRunning||scheduledCheckRunning||!current || !platform || anyOperationInFlight() || checking.includes(source.id) ||
+        installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source) || executionBinding(current)!==executionBinding(source) || !lifecycleAllowed(current) || !isSettingsFileValid()) return;
+    const target = historicalSource(current,release,asset,platform);
+    if (!target || isSelfPortable(current)||repair&&!canRepairHistorical(current,release,asset,platform,operationVersion(current))) return;
+    installWatches.delete(target.id);
+    downloading = target.id; downloadStatus = "idle"; downloadProgress = null;
+    try {
+      const result = await downloadManager.downloadAndOpen(target,{historical:true,repair});
+      if (!result.ok) {
+        if (result.error !== t("download.cancelled")) setSourceError(target.id,result.error ?? t("errors.downloadFailed"));
+        if(result.reconciliationRequired)await checkInstalled(current,true);
+        return;
+      }
+      const began=Date.now();
+      await checkInstalled(current,true);
+      if (target.portableDirectory) {
+        if (!installedSourceIsCurrent(current)||!managedReadbackMatches(portableStates[target.id],installedVersions[target.id],target.version)||installedCheckErrors.includes(target.id)||(installedObservedAt[target.id]??0)<began) throw new Error(t("history.verifyFailed"));
+        showSnackbar(t("history.installed",{version:target.version}),6000);
+      } else {
+        showSnackbar(t("history.installerOpened"),8000);
+        void watchForInstallCompletion({...target,appIdentifier:current.appIdentifier});
+      }
+    } finally {
+      downloading = null; downloadStatus = "idle"; downloadProgress = null;
+      await persistSources();
+      const tracked=sources.find(item=>item.id===source.id);
+      if(tracked)await maybeResumeApp(tracked);
+    }
+  }
+
+  function canRepairPortable(source:TrackedSource):boolean{
+    return Boolean(lifecycleAllowed(source)&&source.portableDirectory&&!isSelfPortable(source)&&source.sha256&&/^[a-f0-9]{64}$/i.test(source.sha256)&&installedVersions[source.id]===source.version&&portableStates[source.id]?.version===source.version&&!checkingInstalledIds.includes(source.id)&&source.releaseCheckSucceeded===true&&!isReleaseBlocked(source)&&source.assetUrl&&source.verificationStatus!=="failed"&&!installedCheckErrors.includes(source.id)&&!anyOperationInFlight()&&!checking.includes(source.id));
+  }
+  async function repairPortable(source:TrackedSource):Promise<void>{
+    if(!canRepairPortable(source))return;
+    if(!await requestConfirm(t("portable.repairExactConfirm",{version:source.version}),{title:t("portable.repair"),actionLabel:t("portable.repair")}))return;
+    const current=sources.find(item=>item.id===source.id);
+    if(!current||!installedSourceIsCurrent(source)||!sameReleaseAsset(current,source)||releaseSignature(current)!==releaseSignature(source)||!canRepairPortable(current))return;
+    await downloadAndOpen(current,true);
+  }
+  async function downloadAndOpen(source: TrackedSource,repair=false,automaticFrom?:string): Promise<boolean> {
+    if(!automaticFrom&&(weeklyRunning||scheduledCheckRunning))return false;
+    if(automaticFrom&&(!automaticCandidate(getSettings().plugins.automaticUpdates,source,automaticFrom,platform?.os)||installedVersions[source.id]!==automaticFrom||isSelfPortable(source)))return false;
+    if(repair&&!canRepairPortable(source))return false;
+    if(!repair&&!canInstallOrUpdate(source))return false;
+    if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
+        (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
+    if(!repair&&!automaticFrom&&needsManualVersionReview(source)){
+      if(!await requestConfirm(t("history.unknownConfirm",{installed:installedVersionForComparison(source)??"",version:source.version}),{title:t("history.reviewUnknown"),actionLabel:t("history.install")}))return false;
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||!needsManualVersionReview(current)||!canInstallOrUpdate(current)||!sameReleaseAsset(current,source)||installedSignature(current)!==installedSignature(source))return false;
+    }
     const selfUpdate = isSelfPortable(source);
-    if (selfUpdate && !(await requestConfirm(t("portable.selfUpdateConfirm"), { actionLabel: t("portable.selfDownload") }))) return;
+    const replaceSelf = selfUpdate && Boolean(selfPortable?.supportsSelfUpdate && source.sha256 && /^v?\d+\.\d+\.\d+$/.test(source.releaseTag||source.version));
+    if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
-        installedSignature(item) === installedSignature(source) && item.assetUrl === source.assetUrl && item.sha256 === source.sha256)) return;
+        installedSignature(item) === installedSignature(source) && releaseSignature(item)===releaseSignature(source) && sameReleaseAsset(item,source) && item.releaseCheckSucceeded!==false && !isReleaseBlocked(item))) return false;
+    installWatches.delete(source.id);
     downloading = source.id;
-    downloadPaused = false;
-    downloadCancelling = false;
+    downloadStatus = "idle";
     downloadProgress = null;
     sources = sources.map((item) =>
       item.id === source.id
-        ? { ...item, error: "", downloadPath: undefined, downloadedSha256: undefined, hashVerified: undefined }
+        ? { ...item, error: "" }
         : item,
     );
     try {
-      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate });
-      sources = sources.map((item) =>
-        item.id === source.id && item.assetUrl === source.assetUrl && item.sha256 === source.sha256
-          ? {
-              ...item,
-              downloadPath: result.source.downloadPath,
-              downloadedSha256: result.source.downloadedSha256,
-              hashVerified: result.source.hashVerified,
-              verificationStatus: result.source.verificationStatus,
-            }
-          : item,
-      );
+      if(automaticFrom){
+        deferredAutomatic.delete(source.id);
+        await persistSources(true);
+        const stopped=await invoke<boolean>("check_automatic_constraints",{sourceId:source.id,installedVersion:automaticFrom,assetUrl:source.assetUrl,assetName:source.assetName,sha256:source.sha256});
+        if(stopped!==true){
+          if(stopped===false)deferredAutomatic.set(source.id,{binding:executionBinding(source),offer:automaticOffer(source),at:Date.now()});
+          return false;
+        }
+      }
+      const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair,automaticFrom });
+      sources=sources.map(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)?mergeDownloadCache(item,source,result.source):item);
       await persistSources();
       if (!result.ok) {
         if (result.error !== t("download.cancelled")) setSourceError(source.id, result.error ?? t("errors.downloadFailed"));
-        if (source.portableDirectory) await checkInstalled(source);
-        return;
+        if (source.portableDirectory) await checkInstalled(source,true);
+        return false;
       }
-      await checkInstalled(source);
-      if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
+      if(!automaticFrom)await checkInstalled(source,true);
+      if (replaceSelf) {
+        if(!result.source.hashVerified||!result.source.downloadPath||!source.sha256)throw new Error(t("portable.selfNeedsChecksum"));
+        await invoke("start_portable_self_update",{sourceUrl:source.url,tag:source.releaseTag||source.version,assetName:source.assetName,path:result.source.downloadPath,sha256:source.sha256});
+      } else if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
+      else if(source.trackingOnly)showSnackbar(t("installationLink.downloaded"),6000);
       else if (!source.portableDirectory) void watchForInstallCompletion(source);
+      return true;
     } catch (error) {
       const message = messageOf(error);
       if (message !== t("download.cancelled")) {
         setSourceError(source.id, t("errors.downloadError", { error: message }));
+        if(replaceSelf)await recordOperation(source,"self-update","failed",selfPortable?.version,source.version,error);
       }
+      return false;
     } finally {
       downloading = null;
-      downloadPaused = false;
-      downloadCancelling = false;
+      downloadStatus = "idle";
       downloadProgress = null;
+      const tracked=sources.find(item=>item.id===source.id);
+      if(tracked)await maybeResumeApp(tracked);
+      await persistSources();
     }
   }
 
   async function watchForInstallCompletion(source: TrackedSource): Promise<void> {
-    if (installedVersions[source.id]?.trim()) return;
-    const result = await watchForInstalledVersion(source, {
-      invoke,
-      attempts: 240,
-      intervalMs: 2500,
-      isCancelled: () => !sources.some((item) => item.id === source.id),
-    });
-    if (!result.detected || !result.installedVersion) return;
-    if (!installedSourceIsCurrent(source)) return;
-    installedVersions[source.id] = result.installedVersion;
-    installedObservedAt[source.id] = Date.now();
-    if (result.identifier && result.identifier !== source.appIdentifier) {
-      sources = sources.map((item) => (item.id === source.id ? { ...item, appIdentifier: result.identifier } : item));
-    }
-    rememberInstalledVersion(source.id, result.installedVersion, "detected");
-    await persistSources();
+    const target = source.normalizedVersion ?? source.version;
+    const token = Symbol(source.id);
+    installWatches.set(source.id,token);
+    const isCurrent = () => installWatches.get(source.id)===token && installedSourceIsCurrent(source);
+    try {
+      const result = await watchForInstalledVersion(source, {
+        invoke, attempts:240, intervalMs:2500,
+        expectedVersion:target,
+        isCancelled:()=>!isCurrent(),
+      });
+      if(!isCurrent())return;
+      if(result.suggestion){
+        showSnackbar(t("download.identitySuggestion",{id:result.suggestion.identifier,version:result.suggestion.version}),10000);
+        return;
+      }
+      if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier){
+        if(!result.cancelled){
+          const current=sources.find(item=>item.id===source.id);
+          if(current?.appIdentifier&&isCurrent()){await checkInstalled(current,true);if(!isCurrent())return;await persistSources();}
+          showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
+        }
+        return;
+      }
+      // Serialize the final observation with normal refreshes: the watcher
+      // itself must never overwrite a newer check or grant mutation authority.
+      const current=sources.find(item=>item.id===source.id);
+      if(!current||!isCurrent())return;
+      await checkInstalled(current,true);
+      if(!isCurrent())return;
+      if(!confirmedInstallReadback(installedVersions[source.id],target,installedObservedAt[source.id],checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))){
+        showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target}),10000,"error");
+        return;
+      }
+      await persistSources();
+    } finally { if(installWatches.get(source.id)===token)installWatches.delete(source.id); }
   }
 
-  async function pauseDownload(source: TrackedSource): Promise<void> {
-    if (downloadCancelling || downloadManager.getState(source.id).status !== "downloading") return;
-    await downloadManager.pause(source.id);
-    downloadPaused = downloadManager.getState(source.id).status === "paused";
-  }
-
-  async function resumeDownload(source: TrackedSource): Promise<void> {
-    if (downloadCancelling || downloadManager.getState(source.id).status !== "paused") return;
-    await downloadManager.resume(source.id);
-    downloadPaused = false;
-  }
-
-  async function cancelDownload(source: TrackedSource): Promise<void> {
-    if (downloadCancelling || !["downloading", "paused"].includes(downloadManager.getState(source.id).status)) return;
-    downloadCancelling = true;
-    await downloadManager.cancel(source.id);
-    downloadPaused = false;
+  async function requestDownloadControl(source:TrackedSource,action:"pause"|"resume"|"cancel"):Promise<void>{
+    if(pageDisposed||downloading!==source.id)return;
+    const attempt=downloadManager.activeAttempt(source.id);
+    if(!attempt)return;
+    const before=downloadManager.getState(source.id).status;
+    if(before!=="control-unknown"&&(action==="pause"?before!=="downloading":action==="resume"?before!=="paused":before!=="downloading"&&before!=="paused"))return;
+    await downloadManager[action](source.id);
+    if(pageDisposed||downloading!==source.id||downloadManager.activeAttempt(source.id)!==attempt)return;
+    const state=downloadManager.getState(source.id);
+    if(state.error&&["downloading","paused","control-unknown"].includes(state.status))showSnackbar(state.error,6000,"error");
   }
 
   async function reopenDownloaded(source: TrackedSource): Promise<void> {
-    if (!source.downloadPath) return;
+    if (!lifecycleAllowed(source)||source.trackingOnly||source.portableDirectory || !source.downloadPath || isReleaseBlocked(source) || anyOperationInFlight() || checking.includes(source.id) || source.releaseCheckSucceeded!==true || !installedSourceIsCurrent(source) || !sources.some(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)&&releaseSignature(item)===releaseSignature(source)&&item.releaseCheckSucceeded===true&&!isReleaseBlocked(item))) return;
+    if(source.verificationStatus==="failed" || (source.sha256 && source.hashVerified===false)) {
+      showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
+    }
+    const digest = source.sha256 ?? source.downloadedSha256;
+    if(!digest || !/^[a-f0-9]{64}$/i.test(digest)) {
+      showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
+    }
+    installWatches.delete(source.id);
+    downloading=source.id;
+    const from=operationVersion(source),kind:OperationKind=from?"update":"install",to=source.normalizedVersion??source.version;
+    let attemptId:string|undefined;
     try {
-      await openInstaller(source.downloadPath);
-      sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
-      await persistSources();
+      await operationCoordinator.run(source.id,kind,async()=>{
+        await validateDownloadMutation(source);
+        attemptId=await beginOperationAttempt(source,kind,from,to);
+        await openInstaller(source.downloadPath!,digest,source);
+      });
+      sources=sources.map(item=>item.id===source.id?{...item,error:""}:item);
+      await finalizeOperationAttempt(attemptId,source,kind,"installer-opened",from,to);
+      void watchForInstallCompletion(source);
     } catch (error) {
-      setSourceError(source.id, t("errors.couldNotOpenInstaller", { error: messageOf(error) }));
+      if(attemptId)await finalizeOperationAttempt(attemptId,source,kind,"reconciliation-required",from,to,error);
+      if(historyError(error)==="checksum"){
+        sources=sources.map(item=>item.id===source.id?{...item,downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,verificationStatus:item.sha256?"pending":"unavailable"}:item);
+      }
+      setSourceError(source.id,t("errors.couldNotOpenInstaller",{error:messageOf(error)}));
+    } finally { downloading=null;await persistSources();const tracked=sources.find(item=>item.id===source.id);if(tracked)await maybeResumeApp(tracked); }
+  }
+
+  async function removeSource(source: TrackedSource,confirmed=false): Promise<boolean> {
+    if (operationInFlight(source)) return false;
+    if (!confirmed&&!(await requestConfirm(t("dialogs.removeConfirm", { repo: source.repo })))) return false;
+    if (operationInFlight(source)||!installedSourceIsCurrent(source)) return false;
+    try {
+      await withCatalogMutation(async()=>{
+        await updateSettings(current=>removeTrackedSource(current,source.id,source.url));
+        deleteResumeSession(source.id);
+        installWatches.delete(source.id);
+        sources=sources.filter(item=>item.id!==source.id);
+        delete portableStates[source.id];
+        delete installedVersions[source.id];
+        delete installedObservedAt[source.id];
+        delete nativeInstalledComplete[source.id];
+        delete nativeUpdatesComplete[source.id];
+        installedCheckErrors=installedCheckErrors.filter(id=>id!==source.id);
+        const nextSelection=new Set(selectedAppIds);
+        nextSelection.delete(source.id);
+        selectedAppIds=nextSelection;
+        selectionMode=nextSelection.size>0;
+        appPinned=new Set([...appPinned].filter(id=>id!==source.id));
+        favoriteIds=new Set([...favoriteIds].filter(id=>id!==source.id));
+        organization=normalizeOrganization(organization,sources.map(item=>item.id));
+        if(selectedSourceId===source.id)selectedSourceId=null;
+      });
+      return true;
+    } catch(error) {
+      showSnackbar(t("errors.couldNotSaveCatalog",{error:messageOf(error)}),6000,"error");
+      return false;
     }
   }
 
-  async function removeSource(source: TrackedSource): Promise<boolean> {
-    if (operationInFlight(source)) return false;
-    if (!(await requestConfirm(t("dialogs.removeConfirm", { repo: source.repo })))) return false;
-    if (operationInFlight(source)) return false;
-    deleteResumeSession(source.id);
-    sources = sources.filter((item) => item.id !== source.id);
-    delete portableStates[source.id];
-    delete installedVersions[source.id];
-    delete installedObservedAt[source.id];
-    const nextSelection = new Set(selectedAppIds);
-    nextSelection.delete(source.id);
-    selectedAppIds = nextSelection;
-    selectionMode = nextSelection.size > 0;
-    const wasPinned = appPinned.has(source.id);
-    const nextPinned = new Set(appPinned);
-    nextPinned.delete(source.id);
-    appPinned = nextPinned;
-    if (wasPinned) savePinned();
-    const { [source.id]: _removedCategories, ...nextCategories } = appCategories;
-    appCategories = nextCategories;
-    if (selectedSourceId === source.id) selectedSourceId = null;
-    await persistSources();
-    return true;
+  function detailReleaseLink(source: TrackedSource): string | undefined {
+    try {
+      const { provider, reference } = resolveProvider(source.url, source.privateProvider);
+      return storedReleasePageUrl(provider, reference, source.releaseTag, source.releasePageUrl);
+    } catch {
+      // An unavailable or malformed provider must not turn a stored URL into an exact-release link.
+      return undefined;
+    }
+  }
+
+  async function openDetailLink(url: string): Promise<void> {
+    try { await openUrl(url); }
+    catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
+  }
+
+  async function openPortableFolder(source: TrackedSource): Promise<void> {
+    if (!source.portableDirectory) return;
+    try {
+      await invoke<void>("portable_open_folder", { directory: source.portableDirectory, sourceId: source.id, sourceUrl: source.url });
+    } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
   }
 
   function releaseDateLabel(value?: string): string {
@@ -1986,14 +3252,32 @@ const downloadStatusLabel = $derived(
     return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(date);
   }
 
+  function sourceStatusKey(source: TrackedSource): string {
+    if (checking.includes(source.id)||checkingInstalledIds.includes(source.id)) return "sourceStatus.checking";
+    if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return "nativeManagers.disabled";
+    if (source.error) return "sourceStatus.error";
+    if(source.packageIdentity){
+      if(installedCheckErrors.includes(source.id)||nativeInstalledComplete[source.id]!==true)return "nativeManagers.unknownInstalled";
+      const state=nativeVersionState(source,installedVersions[source.id]);
+      if((state==="up-to-date"||state==="update-available")&&nativeUpdatesComplete[source.id]!==true)return "nativeManagers.installedUnconfirmedUpdates";
+      const labels={unknown:"nativeManagers.unknownInstalled","not-installed":"sourceStatus.notInstalled",installed:"nativeManagers.installedUnconfirmedUpdates","up-to-date":"nativeManagers.noReportedUpdates","update-available":"sourceStatus.updateAvailable",blocked:"detail.releaseBlocked"};
+      return labels[state];
+    }
+    return directStatus({
+      installed:installedVersions[source.id],
+      manual:!source.portableDirectory&&source.installedVersionSource==="manual"&&!!source.lastKnownInstalledVersion,
+      bound:!!(source.appIdentifier||source.portableDirectory),
+      checking:false,failed:installedCheckErrors.includes(source.id)||!!source.portableDirectory&&installedVersions[source.id]===null&&!managedObservationComplete(portableStates[source.id]),
+      releaseKnown:source.releaseCheckSucceeded===true,blocked:isReleaseBlocked(source),
+      repair:!!source.portableDirectory&&isInstalled(source)&&!portableStates[source.id]?.executable,
+      update:hasUpdate(source),current:installedVersionIsCurrent(source)
+    });
+  }
   function sourceStatusLabel(source: TrackedSource): string {
-    if (checking.includes(source.id)) return t("sourceStatus.checking");
-    if (source.error) return t("sourceStatus.errorChecking", { error: source.error });
-    if (source.portableDirectory && isInstalled(source) && !portableStates[source.id]?.executable) return t("portable.repairHint");
-    if (source.version && isInstalled(source) && !hasUpdate(source)) return t("sourceStatus.upToDate");
-    if (source.version && hasUpdate(source)) return t("sourceStatus.updateAvailable");
-    if (source.version) return t("sourceStatus.notInstalled");
-    return t("sourceStatus.pending");
+    return t(sourceStatusKey(source));
+  }
+  function installedEvidenceLabel(source:TrackedSource):string{
+    return t(versionEvidenceLabel({manual:!source.packageIdentity&&!source.portableDirectory&&source.installedVersionSource==="manual",observed:installedVersions[source.id],checking:checkingInstalledIds.includes(source.id),failed:installedCheckErrors.includes(source.id),complete:source.packageIdentity?nativeInstalledComplete[source.id]===true:source.portableDirectory?managedObservationComplete(portableStates[source.id]):true}));
   }
 
   function toggleSelection(sourceId: string): void {
@@ -2021,18 +3305,20 @@ const downloadStatusLabel = $derived(
     return selectedAppIds.has(sourceId);
   }
 
-  function savePinned(): void {
-    if (!ready) return;
-    void setSetting("plugins.pinned", [...appPinned]).catch((error) => {
-      showSnackbar(t("snackbar.savePinnedError", { error: messageOf(error) }), 6000, "error");
-    });
-  }
-
-  function saveFavorites(): void {
-    if (!ready) return;
-    void setSetting("plugins.favorites", [...favoriteIds]).catch((error) => {
-      showSnackbar(t("snackbar.saveFavoritesError", { error: messageOf(error) }), 6000, "error");
-    });
+  async function toggleLibraryPreference(key:"pinned"|"favorites",sourceId:string):Promise<void>{
+    if(!ready||catalogMutationInProgress||organizationBusy)return;
+    const source=sources.find(item=>item.id===sourceId);
+    if(!source)return;
+    try{
+      await updateSettings(current=>{
+        if(!current.sources.some(item=>item.id===sourceId&&item.url===source.url))throw Error(t("operations.notCompleted"));
+        const next=new Set(normalizePreferenceIds(current.plugins[key],current.sources.map(item=>item.id)));
+        if(next.has(sourceId))next.delete(sourceId);else next.add(sourceId);
+        return {...current,plugins:{...current.plugins,[key]:[...next]}};
+      });
+      const ids=new Set(normalizePreferenceIds(getSetting("plugins."+key),getSettings().sources.map(item=>item.id)));
+      if(key==="pinned")appPinned=ids;else favoriteIds=ids;
+    }catch(error){showSnackbar(t(key==="pinned"?"snackbar.savePinnedError":"snackbar.saveFavoritesError",{error:messageOf(error)}),6000,"error");}
   }
 
   function setPrimaryView(view: "all" | "ignored"): void {
@@ -2045,11 +3331,7 @@ const downloadStatusLabel = $derived(
   }
 
   function toggleFavorite(sourceId: string): void {
-    const next = new Set(favoriteIds);
-    if (next.has(sourceId)) next.delete(sourceId);
-    else next.add(sourceId);
-    favoriteIds = next;
-    saveFavorites();
+    void toggleLibraryPreference("favorites",sourceId);
   }
 
   function isFavorite(sourceId: string): boolean {
@@ -2057,14 +3339,7 @@ const downloadStatusLabel = $derived(
   }
 
   function togglePin(sourceId: string): void {
-    const newPinned = new Set(appPinned);
-    if (newPinned.has(sourceId)) {
-      newPinned.delete(sourceId);
-    } else {
-      newPinned.add(sourceId);
-    }
-    appPinned = newPinned;
-    savePinned();
+    void toggleLibraryPreference("pinned",sourceId);
   }
 
   function isPinned(sourceId: string): boolean {
@@ -2075,95 +3350,28 @@ const downloadStatusLabel = $derived(
     return appCategories[sourceId]?.includes(category) ?? false;
   }
 
-  type BatchOperationResult = {
-    sourceId: string;
-    ok: boolean;
-    error?: string;
-    skipped?: boolean;
-    skipReason?: string;
-  };
-
-  type BatchOperationSummary = {
-    total: number;
-    completed: number;
-    failed: number;
-    skipped: number;
-    results: BatchOperationResult[];
-    summary: string;
-  };
-
-  async function runBatchOperation(
-    name: string,
-    ids: Set<string>,
-    operation: (id: string) => Promise<BatchOperationResult>,
-    onProgress?: (progress: { completed: number; total: number; status: "completed" | "failed" | "skipped" }) => void,
-  ): Promise<BatchOperationSummary> {
-    const results: BatchOperationResult[] = [];
-    let completed = 0;
-    let failed = 0;
-    let skipped = 0;
-
-    const idArray = Array.from(ids);
-    for (let i = 0; i < idArray.length; i++) {
-      const id = idArray[i];
-      let result: BatchOperationResult;
-      try {
-        result = await operation(id);
-      } catch (error: unknown) {
-        result = {
-          sourceId: id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-          skipped: false,
-        };
-      }
-      results.push(result);
-      if (result.skipped) {
-        skipped++;
-      } else if (!result.ok) {
-        failed++;
-      } else {
-        completed++;
-      }
-      onProgress?.({
-        completed: i + 1,
-        total: idArray.length,
-        status: result.skipped ? "skipped" : result.ok ? "completed" : "failed",
-      });
-    }
-
-    const totalFailed = results.filter((r) => !r.ok && !r.skipped).length;
-    const totalSkipped = results.filter((r) => r.skipped).length;
-    const totalCompleted = results.filter((r) => r.ok && !r.skipped).length;
-
-    const itemWord = idArray.length === 1 ? t("batch.app") : t("batch.apps");
-    const summary = t("batch.summary", { completed: totalCompleted, failed: totalFailed, skipped: totalSkipped, total: idArray.length, itemWord });
-
-    return {
-      total: idArray.length,
-      completed: totalCompleted,
-      failed: totalFailed,
-      skipped: totalSkipped,
-      results,
-      summary,
-    };
+  function showBatchSummary(summary:BatchOperationSummary):void{
+    const {completed,failed,skipped,total}=summary;
+    showSnackbar(t("batch.summary",{completed,failed,skipped,total,itemWord:t(total===1?"batch.app":"batch.apps")}),6000,failed>0?"error":"info");
+    clearSelection();
+    showActionsSheet=false;
   }
-
   async function batchDelete(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-    if (!(await requestConfirm(t("dialogs.batchDeleteConfirm", { count: selectedAppIds.size })))) return;
-
+    const targets=[...selectedAppIds].map(id=>sources.find(source=>source.id===id)).filter((source):source is TrackedSource=>!!source);
+    if (!targets.length) return;
+    if (!(await requestConfirm(t("dialogs.batchDeleteConfirm", { count: targets.length })))) return;
+    const reviewed=new Map(targets.map(source=>[source.id,source]));
     const summary = await runBatchOperation(
-      "delete",
-      selectedAppIds,
+      reviewed.keys(),
       async (id: string): Promise<BatchOperationResult> => {
-        const source = sources.find((s) => s.id === id);
+        const source = reviewed.get(id);
         if (!source) {
           return { sourceId: id, ok: false, skipped: true, skipReason: t("batch.skipReason.notFound") };
         }
         try {
-          await removeSource(source);
-          return { sourceId: id, ok: true };
+          if(!installedSourceIsCurrent(source)||!sources.some(item=>item.id===id&&releaseSignature(item)===releaseSignature(source)))return {sourceId:id,ok:false,error:t("operations.notCompleted")};
+          const removed=await removeSource(source,true);
+          return { sourceId: id, ok: removed, error: removed?undefined:t("operations.notCompleted") };
         } catch (error: unknown) {
           return {
             sourceId: id,
@@ -2172,19 +3380,17 @@ const downloadStatusLabel = $derived(
           };
         }
       },
-      () => {}, // no real-time progress for delete
     );
 
-    showSnackbar(summary.summary, 6000, summary.failed > 0 ? "error" : "info");
-    clearSelection();
-    showActionsSheet = false;
+    showBatchSummary(summary);
   }
 
   async function batchCheckRelease(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
+    if (!selectedAppIds.size || scheduledCheckRunning || anyOperationInFlight()) return;
+    scheduledCheckRunning=true;
+    try {
 
-    const summary = await runBatchOperation(
-      "check for updates",
+    const summary = await nativeInventoryBatch.withBatch(()=>runBatchOperation(
       selectedAppIds,
       async (id: string): Promise<BatchOperationResult> => {
         const source = sources.find((s) => s.id === id);
@@ -2192,52 +3398,12 @@ const downloadStatusLabel = $derived(
           return { sourceId: id, ok: false, skipped: true, skipReason: t("batch.skipReason.notFound") };
         }
         try {
+          if(source.packageIdentity&&!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return {sourceId:id,ok:false,skipped:true,skipReason:t("nativeManagers.disabled")};
+          if(!platform||operationInFlight(source)||pageDisposed)return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
           await checkSource(id);
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-            skipped: true,
-            skipReason: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
-  }
-
-  async function batchInstallOrUpdate(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "install or update",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        const source = sources.find((s) => s.id === id);
-        if (!source) {
-          return { sourceId: id, ok: false, skipped: true, skipReason: t("batch.skipReason.notFound") };
-        }
-        if (!canInstallOrUpdate(source)) {
-          return {
-            sourceId: id,
-            ok: false,
-            skipped: true,
-            skipReason: t("batch.skipReason.notInstallable"),
-          };
-        }
-        try {
-          await runPrimaryAction(source);
-          return { sourceId: id, ok: true };
+          const current=sources.find(item=>item.id===id);
+          const ok=!!current&&releaseSignature(current)===releaseSignature(source)&&current.releaseCheckSucceeded===true;
+          return {sourceId:id,ok,error:ok?undefined:current?.error||t("operations.notCompleted")};
         } catch (error: unknown) {
           return {
             sourceId: id,
@@ -2247,156 +3413,88 @@ const downloadStatusLabel = $derived(
         }
       },
       (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
+        t("batch.progress", { completed: progress.completed, total: progress.total, status: t("batch."+progress.status) }),
         3000,
-        progress.status === t("batch.failed") ? "error" : "info",
+        progress.status === "failed" ? "error" : "info",
       ),
-    );
+    ));
 
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+    showBatchSummary(summary);
+    } finally {scheduledCheckRunning=false;await persistSources();}
   }
 
-  async function batchPin(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "pin",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        if (appPinned.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.alreadyPinned") };
-        }
-        try {
-          togglePin(id);
-          savePinned();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+  function directReviewBinding(source:TrackedSource):string{
+    const detected=installedVersions[source.id];
+    return JSON.stringify([installedSignature(source),releaseSignature(source),source.launchArguments,source.launchEnvironment,source.installedVersionSource,installedVersionForComparison(source),detected===undefined?"unknown":detected===null?"absent":"present",detected,source.releaseCheckSucceeded,source.verificationStatus,source.sha256,source.hashVerified]);
   }
 
-  async function batchUnpin(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "unpin",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        if (!appPinned.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.notPinned") };
-        }
-        try {
-          togglePin(id);
-          savePinned();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+  async function batchInstallOrUpdate():Promise<void>{
+    const selected=[...selectedAppIds];
+    if(!selected.length)return;
+    const plans=new Map<string,{source:TrackedSource;native?:NativeActionReview;directBinding?:string}>();
+    for(const id of selected){
+      const source=sources.find(item=>item.id===id);
+      if(!source)continue;
+      if(source.packageIdentity){
+        const native=canReviewNativeAction(source)?reviewNativeInstallOrUpdate(source,nativeObservationState(source)):undefined;
+        if(native)plans.set(id,{source,native});
+      }else if(canInstallOrUpdate(source)&&!isSelfPortable(source))plans.set(id,{source,directBinding:directReviewBinding(source)});
+    }
+    if(!plans.size){showSnackbar(t("batch.skipReason.notInstallable"));return;}
+    // Show exact operations rather than authorizing everything in a changing selection.
+    // Large selections are split deliberately so the review remains readable.
+    if(plans.size>50){showSnackbar(t("batch.reviewLimit",{max:50}),6000,"error");return;}
+    const review=[...plans.values()].map(({source,native})=>native?nativeReviewMessage(native):
+      t("batch.directReview",{repo:source.repo,version:source.version,asset:source.assetName,operation:installActionLabel(source)}));
+    if(!await requestConfirm(t("batch.confirmOperations",{count:plans.size,skipped:selected.length-plans.size,list:review.join("\n\n")}),{actionLabel:t("dialogs.continue")}))return;
+    const summary=await runBatchOperation(selected,async id=>{
+      const reviewed=plans.get(id),current=sources.find(item=>item.id===id);
+      if(!reviewed||!current)return {sourceId:id,ok:false,skipped:true,skipReason:t("batch.skipReason.notInstallable")};
+      if(reviewed.native){
+        const result=await performNativeAction(current,reviewed.native.kind,reviewed.native);
+        return {sourceId:id,ok:result==="completed",skipped:result==="blocked"||result==="cancelled",
+          error:result==="reconciliation-required"?t("operations.reconcile"):result==="failed"?t("operations.notCompleted"):undefined};
+      }
+      if(pageDisposed||!canInstallOrUpdate(current)||isSelfPortable(current)||directReviewBinding(current)!==reviewed.directBinding||!sameReleaseAsset(current,reviewed.source))
+        return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
+      const ok=await downloadAndOpen(current);
+      return {sourceId:id,ok,error:ok?undefined:t("operations.notCompleted")};
+    },progress=>showSnackbar(t("batch.progress",{completed:progress.completed,total:progress.total,status:t("batch."+progress.status)}),3000,progress.status==="failed"?"error":"info"));
+    showBatchSummary(summary);
   }
 
-  async function batchFavorite(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "favorite",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        const next = new Set(favoriteIds);
-        if (next.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.alreadyFavorited") };
-        }
-        next.add(id);
-        favoriteIds = next;
-        try {
-          saveFavorites();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
+  async function batchPreference(key:"pinned"|"favorites",enabled:boolean):Promise<void>{
+    if(!selectedAppIds.size||!ready||!isSettingsFileValid()||anyOperationInFlight()||scheduledCheckRunning)return;
+    const targets=[...selectedAppIds];
+    const missing=(id:string)=>({sourceId:id,ok:false,skipped:true,skipReason:t("batch.skipReason.notFound")});
+    const unchanged=(id:string)=>({sourceId:id,ok:true,skipped:true});
+    const results=new Map<string,BatchOperationResult>();
+    try {
+      await withCatalogMutation(async()=>{
+        await updateSettings(current=>{
+          const existing=new Set(current.sources.map(source=>source.id));
+          const saved=current.plugins[key];
+          const next=new Set(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"&&existing.has(id)):[]);
+          results.clear();
+          for(const id of targets){
+            if(!existing.has(id)){results.set(id,missing(id));continue;}
+            if(next.has(id)===enabled){results.set(id,unchanged(id));continue;}
+            if(enabled)next.add(id);else next.delete(id);
+            results.set(id,{sourceId:id,ok:true});
+          }
+          return {...current,plugins:{...current.plugins,[key]:[...next]}};
+        });
+        const saved=getSettings().plugins[key];
+        const ids=new Set(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"):[]);
+        if(key==="pinned")appPinned=ids;else favoriteIds=ids;
+      });
+      showBatchSummary(await runBatchOperation(targets,async id=>results.get(id)??missing(id)));
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
-
-  async function batchUnfavorite(): Promise<void> {
-    if (selectedAppIds.size === 0) return;
-
-    const summary = await runBatchOperation(
-      "unfavorite",
-      selectedAppIds,
-      async (id: string): Promise<BatchOperationResult> => {
-        const next = new Set(favoriteIds);
-        if (!next.has(id)) {
-          return { sourceId: id, ok: true, skipped: true, skipReason: t("batch.skipReason.notFavorited") };
-        }
-        next.delete(id);
-        favoriteIds = next;
-        try {
-          saveFavorites();
-          return { sourceId: id, ok: true };
-        } catch (error: unknown) {
-          return {
-            sourceId: id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      },
-      (progress) => showSnackbar(
-        t("batch.progress", { completed: progress.completed, total: progress.total, status: progress.status }),
-        3000,
-        progress.status === t("batch.failed") ? "error" : "info",
-      ),
-    );
-
-    showSnackbar(summary.summary, 6000, "info");
-    clearSelection();
-    showActionsSheet = false;
-  }
+  const batchPin=()=>batchPreference("pinned",true);
+  const batchUnpin=()=>batchPreference("pinned",false);
+  const batchFavorite=()=>batchPreference("favorites",true);
+  const batchUnfavorite=()=>batchPreference("favorites",false);
 
   function openFilterSheet(): void {
     showFilterSheet = true;
@@ -2410,15 +3508,16 @@ const downloadStatusLabel = $derived(
     closeFilterSheet();
   }
 
-  function clearFilters(): void {
+  function clearFilters(persistView=true): void {
     filterName = "";
     filterAuthor = "";
     filterAppId = "";
     filterUpdatedOnly = false;
     filterNotInstalledOnly = false;
     filterSource = "";
-    filterCategory = "";
-    closeFilterSheet();
+    filterCategory = ""; filterSystemCategory = ""; filterTag = ""; filterIntelOnly=false; filterDiscontinued=false; filterCheckFailures=false; filterFavorites=false; filterRecent=false;
+    filter = ""; primaryView = "all";
+    if(persistView&&ready)void setSetting("plugins.applicationView","all").catch(error=>showSnackbar(messageOf(error),6000,"error"));
   }
 
   const hasActiveFilters = $derived(
@@ -2430,7 +3529,7 @@ const downloadStatusLabel = $derived(
         filterUpdatedOnly ||
         filterNotInstalledOnly ||
         filterSource ||
-        filterCategory ||
+        filterCategory || filterSystemCategory || filterTag ||
         primaryView !== "all" ||
         filterIntelOnly ||
         filterDiscontinued ||
@@ -2457,24 +3556,125 @@ const downloadStatusLabel = $derived(
     persistSort();
   }
 
-  const sortOptions: { value: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned"; label: string }[] = [
+  const sortOptions: { value: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider"; label: string }[] = [
     { value: "name", label: t("menus.sortByName") },
     { value: "author", label: t("menus.sortByAuthor") },
     { value: "lastUpdated", label: t("menus.sortByLastUpdated") },
     { value: "updateStatus", label: t("menus.sortByUpdateStatus") },
     { value: "pinned", label: t("menus.sortByPinned") },
+    { value: "favorites", label: t("menus.favorites") },
+    { value: "provider", label: t("organization.provider") },
   ];
 
 
   const allCategories = $derived(
-    [...new Set(Object.values(appCategories).flat())].sort(),
+    [...organization.categories].sort(),
   );
 
-  const allSources = $derived(
-    [...new Set(sources.map((s) => s.url))].sort(),
-  );
+  const allSources = $derived([...new Set(sources.flatMap(s=>{try{return [new URL(s.url).hostname];}catch{return [];}}))].sort());
+  const allTags = $derived(tagOptions(organization));
+  $effect(() => {
+    if (!ready || !isSettingsFileValid()) return;
+    const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,systemCategory:filterSystemCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
+    const timer=setTimeout(()=>void setSetting("plugins.libraryFilters",preferences).catch(error=>showSnackbar(messageOf(error),6000,"error")),250);
+    return ()=>clearTimeout(timer);
+  });
 
 </script>
+
+{#snippet sharedDetailCards(detailSource: TrackedSource)}
+          <details class="detail-card padded-detail detail-disclosure" open={inventoryReview?.sourceId===detailSource.id}>
+            <summary>{t("detail.localTools")}</summary>
+            <div class="detail-tool-grid">
+          {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation}/>{/key}{/if}
+          {#if platform&&["windows","linux","macos"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={(destination,active)=>relocatePortable(detailSource,destination,active)} withOperation={withCatalogMutation}/>{/key}{/if}
+          {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} withOperation={withCatalogMutation}/>{/key}
+          <Button type="button" variant="text" disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={async()=>{try{const path=startupSourceUrl(detailSource.id);await persistSources(true);if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)await goto(path);}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("startup.viewForApp")}</Button>
+          {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
+          {#if platform&&(platform.os==="linux"||platform.os==="macos")&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableImport source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onImport={(preview,requestId)=>importPortable(detailSource,preview,requestId)}/>{/key}{/if}
+          {#if !detailSource.packageIdentity&&!detailSource.portableDirectory}{#key detailSource.id}<ExistingLink source={detailSource} observation={inventoryReview?.sourceId===detailSource.id?inventoryReview.observation:undefined} platform={platform?.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onLink={(preview,version,review)=>linkExisting(detailSource,preview,version,review)}/>{/key}{/if}
+            </div>
+          </details>
+          {#if isInstalled(detailSource)&&!detailSource.trackingOnly&&(detailSource.portableDirectory||detailSource.appIdentifier||detailSource.packageIdentity)}
+            <details class="detail-card padded-detail detail-disclosure">
+              <summary>{t("signature.installedTitle")}</summary>
+              {#if currentInstalledSignature(detailSource)}
+                {@const evidence=currentInstalledSignature(detailSource)!}
+                <div class="detail-extension">{t("signature.inspectedVersion",{version:evidence.version})} · {t("signature.scope."+evidence.scope)}</div>
+                <div class="verification-status"><strong>{t("signature."+evidence.report.status)}</strong></div>
+                {#if evidence.report.signer}<div class="detail-extension">{t("signature.signer",{name:evidence.report.signer})}</div>{/if}
+                <div class="detail-extension">{evidence.report.detail}</div>
+              {:else}
+                <div class="detail-extension">{t("signature.pending")}</div>
+              {/if}
+              {#if detailSource.packageIdentity}
+                <div class="detail-extension">{t("signature.installedManagerUnsupported")}</div>
+              {:else}
+                <button class="mark-current-button" type="button" disabled={anyOperationInFlight()||scheduledCheckRunning||checkingInstalledIds.includes(detailSource.id)} onclick={()=>verifyInstalledSignature(detailSource)}>{checkingInstalledSignature===detailSource.id?t("actions.verifying"):t("signature.verifyInstalled")}</button>
+              {/if}
+            </details>
+          {/if}
+          <details class="detail-card padded-detail detail-disclosure">
+            <summary>{t("operations.title")}</summary>
+            <div class="detail-section-label">{t("operations.localOnly")}</div>
+            {#each normalizeHistory(getSettings().operationHistory).filter(item=>item.sourceId===detailSource.id).reverse().slice(0,20) as entry}
+              <div class="detail-asset"><span>{new Date(entry.at).toLocaleString()} · {t("operations.kind."+entry.operation)} · {t("operations.outcome."+entry.outcome)}</span>{#if entry.sourceRef}<span> · {entry.sourceRef}</span>{/if}{#if entry.from || entry.to}<span> · {entry.from??"—"} → {entry.to??"—"}</span>{/if}{#if entry.errorCode}<span> · {t("operations.error."+entry.errorCode)}</span>{/if}</div>
+            {:else}<p>{t("operations.empty")}</p>{/each}
+          </details>
+          <details class="detail-card padded-detail detail-disclosure">
+            <summary>{t("automation.title")}</summary>
+            {#if detailSource.portableDirectory&&!detailSource.trackingOnly&&!isSelfPortable(detailSource)}
+              <label class="filter-field"><span>{t("automatic.perApp")}</span><input type="checkbox" checked={!!automaticPreference(detailSource)} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,e.currentTarget.checked)} /></label>
+              {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("automatic.allowUnsigned")}</span><input type="checkbox" checked={automaticPreference(detailSource)?.allowUnsigned===true} disabled={anyOperationInFlight()||scheduledCheckRunning} onchange={e=>changeAutomaticConsent(detailSource,true,e.currentTarget.checked)} /></label>{/if}
+              {#if automaticReviewRequired(getSettings().plugins.automaticUpdates,detailSource.id)}<div class="detail-extension">{t("automatic.interruptedReview")}</div>{/if}
+              <div class="detail-extension">{t("automatic.scope")}</div>
+              {#key detailSource.id}
+                <AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} id={detailSource.id} disabled={anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning} onSave={patch=>changeAutomaticPolicy(detailSource,patch)}/>
+              {/key}
+            {/if}
+            <label class="filter-field"><span>{t("settingsPage.frequency")}</span><select value={appPreference(detailSource.id).interval ?? "inherit"} onchange={e=>saveAppPreference(detailSource.id,{interval:e.currentTarget.value==="inherit"?undefined:normalizeUpdateCheckInterval(e.currentTarget.value)})}><option value="inherit">{t("automation.inherit")}</option>{#each updateCheckIntervals as interval}<option value={interval}>{t("automation.interval."+interval)}</option>{/each}</select></label>
+            <div class="detail-section-label">{t("jobs.title")}</div>
+            {#if weeklyJob(detailSource)}
+              {@const job=weeklyJob(detailSource)!}
+              <div class="detail-extension">{t("jobs.day."+job.weekday)} · {[job.hour,job.minute].map(n=>String(n).padStart(2,"0")).join(":")} · {t(job.enabled?"automation.enabled":"automation.disabled")}</div>
+              {#if nextJobRun(job,jobClock)}<div class="detail-extension">{t("jobs.next",{date:new Date(nextJobRun(job,jobClock)!).toLocaleString()})}</div>{/if}
+              {#if job.lastRun}<div class="detail-extension">{t("jobs.last",{date:new Date(job.lastRun.at).toLocaleString(),outcome:t("jobs.outcome."+job.lastRun.outcome)})}</div>{/if}
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>openJobEditor(detailSource)}>{t("actions.edit")}</button>
+              <button type="button" class="mark-current-button" disabled={!job.enabled||!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>runWeeklyJob(job.id,true)}>{t("jobs.runNow")}</button>
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>removeWeeklyJob(job.id)}>{t("actions.remove")}</button>
+              {#if weeklyRunning===job.id}<button type="button" class="mark-current-button" onclick={()=>{weeklyCancelled=true;}}>{t("jobs.cancelRemaining")}</button>{/if}
+            {:else}
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>openJobEditor(detailSource)}>{t("jobs.create")}</button>
+            {/if}
+            {#if jobEditorSource===detailSource.id}
+              <label class="filter-field"><span>{t("automation.enabled")}</span><input type="checkbox" bind:checked={jobEnabled}/></label>
+              <label class="filter-field"><span>{t("jobs.weekday")}</span><select bind:value={jobWeekday}>{#each [1,2,3,4,5,6,0] as day}<option value={day}>{t("jobs.day."+day)}</option>{/each}</select></label>
+              <label class="filter-field"><span>{t("jobs.time")}</span><input type="time" bind:value={jobTime}/></label>
+              <label class="filter-field"><span>{t("jobs.missed")}</span><select bind:value={jobMissed}><option value="skip">{t("jobs.skip")}</option><option value="within-day">{t("jobs.catchUp")}</option></select></label>
+              {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("jobs.install")}</span><input type="checkbox" bind:checked={jobInstall}/></label>{/if}
+              <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>saveWeeklyJob(detailSource)}>{t("actions.save")}</button>
+              <button type="button" class="mark-current-button" onclick={()=>jobEditorSource=""}>{t("actions.cancel")}</button>
+            {/if}
+            {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
+              <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
+            {/each}
+          </details>
+          <details class="detail-card padded-detail detail-disclosure">
+            <summary>{t("organization.title")}</summary>
+            <div class="detail-hint">{t("localInventory.origin")}: {originName(detailSource.installationOrigin??"unknown")} · {t("localInventory.authority")}: {detailSource.updateAuthority?t("localInventory.authorities."+detailSource.updateAuthority):t("trackedAuthority.configured")}</div>
+            {#if !lifecycleAllowed(detailSource)}<p class="detail-hint">{t("trackedAuthority.blocked")}</p>{/if}
+            {#key detailSource.id}<TrackedClassification disabled={anyOperationInFlight()||scheduledCheckRunning} onApply={patch=>classifyTrackedSources([detailSource.id],patch)}/>{/key}
+            <button type="button" class="mark-current-button" aria-pressed={isFavorite(detailSource.id)} onclick={()=>toggleFavorite(detailSource.id)}>{isFavorite(detailSource.id) ? t("organization.unfavorite") : t("organization.favorite")}</button>
+            <div class="category-chips">{#each allCategories as name}<button type="button" class="category-chip" class:active={hasCategory(detailSource.id,name)} disabled={organizationBusy} onclick={()=>toggleCategory(detailSource.id,name)}>{name}</button>{/each}</div>
+            <label class="filter-field"><span>{t("organization.manageCategories")}</span><select bind:value={categoryEditing} onchange={()=>{categoryDraft=categoryEditing;}}><option value="">{t("organization.newCategory")}</option>{#each allCategories as name}<option value={name}>{name}</option>{/each}</select></label>
+            <label class="filter-field"><span>{t("organization.categoryName")}</span><input bind:value={categoryDraft} maxlength="64" /></label>
+            <button class="mark-current-button" type="button" disabled={organizationBusy || !categoryDraft.trim()} onclick={()=>editCategory()}>{categoryEditing ? t("organization.rename") : t("organization.create")}</button>
+            {#if categoryEditing}<button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>editCategory(true)}>{t("organization.delete")}</button>{/if}
+            <label class="filter-field"><span>{t("organization.tagsHint")}</span><input bind:value={tagDraft} maxlength="1978" /></label>
+            <button class="mark-current-button" type="button" disabled={organizationBusy} onclick={()=>saveTags(detailSource.id)}>{t("organization.saveTags")}</button>
+          </details>
+{/snippet}
+
 
 <svelte:head>
   <title>{t("app.name")} \u2014 {t("app.description")}</title>
@@ -2511,7 +3711,18 @@ const downloadStatusLabel = $derived(
   </aside>
 
   <main class="main-content">
-    <header class="topbar" aria-label={t("status.syncStatus")}>
+    <header class="topbar">
+      <nav class="header-nav" aria-label={t("navigation.primary")}>
+        <button class="header-link" type="button" disabled={(!selectedSourceId&&!showAddSection)||adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={()=>{selectedSourceId=null;showAddSection=false;editingSourceId=null;}}>{t("navigation.apps")}</button>
+          <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
+          <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/catalogs");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
+          <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/storage");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
+          <a class="header-link" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/startup");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}><span aria-hidden="true">⏻</span><span>{t("startup.title")}</span></a>
+          <a class="header-link" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/settings");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>
+            <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
+            <span>{t("cards.settings")}</span>
+          </a>
+      </nav>
       <div class="sync-indicator" class:checking={checking.length > 0} aria-live="polite" aria-atomic="true">
         <span class="sync-dot" aria-hidden="true"></span>
         <span class="sync-label">{syncLabel}</span>
@@ -2520,7 +3731,19 @@ const downloadStatusLabel = $derived(
         </button>
       </div>
     </header>
-    <section class="content">
+    <section class="content" bind:this={contentScroll} onscroll={event=>{if(ready)scrollState.observe(screen,event.currentTarget.scrollTop);}}>
+      {#if nativePending||nativeRecoveryError}
+        <section class="native-recovery" role="status">
+          <strong>{t("nativeManagers.recoveryTitle")}</strong>
+          {#if nativeRecoveryError}<p>{nativeRecoveryError}</p>{:else if nativePending}
+            <p>{t("nativeManagers.recoveryDetail",{manager:nativePending.record.identity.manager,package:nativePending.record.identity.id})}</p>
+          {/if}
+          <div class="detail-actions">
+            <button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()} onclick={refreshNativeRecovery}>{t("cards.checkAgain")}</button>
+            {#if nativePending&&!nativeRecoveryError}<button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning||batchBusy||updateAllInProgress} onclick={acknowledgeNativeRecovery}>{t("nativeManagers.recoveryAcknowledge")}</button>{/if}
+          </div>
+        </section>
+      {/if}
       {#if showAddSection}
         <section class="add-section" aria-labelledby="add-title">
           <div class="add-heading">
@@ -2532,6 +3755,11 @@ const downloadStatusLabel = $derived(
               <p class="add-intro">{editingSourceId ? t("addApp.introEdit") : t("addApp.introAdd")}</p>
             </div>
           </div>
+          {#if !editingSourceId && ready}
+            <RepositorySearch onSelect={(url) => { sourceUrl = url; sourcePrivateProvider=""; }} onTrack={importNativePackages} />
+            <details><summary>{t("nativeManagers.importHeading")}</summary><ManagerDiscovery onImport={importNativePackages} existing={sources.map(source=>source.url)}/></details>
+            <p><a href="/inventory" onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("localInventory.title")}</a></p>
+          {/if}
           <form class="add-form" onsubmit={saveSource}>
             <label class="add-field">
               <span class="visually-hidden">{t("addApp.sourceUrl")}</span>
@@ -2540,7 +3768,11 @@ const downloadStatusLabel = $derived(
                 <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor"><path d="M440-440H200v-80h240v-240h80v240h240v80H520v240h-80v-240Z"/></svg>
               </span>
             </label>
-            {#if platform?.os === "windows"}
+            <label class="add-field"><span class="visually-hidden">{t("privateProvider.mode")}</span><select bind:value={sourcePrivateProvider}>
+              <option value="">{t("privateProvider.public")}</option><option value="github">{t("privateProvider.github")}</option><option value="gitlab">{t("privateProvider.gitlab")}</option><option value="gitea">{t("privateProvider.gitea")}</option>
+            </select></label>
+            {#if sourcePrivateProvider}<p class="app-file-hint">{t("privateProvider.sourceHint")}</p>{/if}
+            {#if portableSupported()}
               {#if selfPortable && (!editingSourceId || sources.some((item) => item.id === editingSourceId && item.url.toLowerCase() === selfPortable?.sourceUrl.toLowerCase()))}
                 <Button class="primary-button" variant="unelevated" type="button" onclick={trackCurrentPortable}>{t("portable.trackSelf")}</Button>
               {/if}
@@ -2548,7 +3780,7 @@ const downloadStatusLabel = $derived(
                 <span class="visually-hidden">{t("portable.mode")}</span>
                 <select bind:value={sourcePortable} onchange={changeInstallMode}>
                   <option value={false}>{t("portable.installer")}</option>
-                  <option value={true}>{t("portable.zip")}</option>
+                  <option value={true}>{t(platform?.os==="macos"?"portable.macManaged":platform?.os==="linux"?"portable.linuxManaged":"portable.zip")}</option>
                 </select>
               </label>
             {/if}
@@ -2561,11 +3793,14 @@ const downloadStatusLabel = $derived(
                 <Button class="primary-button identify-button" variant="unelevated" type="button" onclick={choosePortableDirectory}>{t("portable.chooseFolder")}</Button>
                 <Button class="primary-button identify-button" variant="unelevated" type="button" onclick={useDefaultPortableDirectory} disabled={!sourceUrl.trim()}>{t("portable.useDefault")}</Button>
               </div>
-              <label class="add-field">
+              {#if platform?.os==="windows"}<label class="add-field"><span>{t("portable.packageFormat")}</span><select bind:value={sourceExtension}><option value=".zip">ZIP</option><option value=".exe">{t("portable.standaloneExe")}</option></select></label>{/if}
+              {#if platform?.os==="linux"}<label class="add-field"><span>{t("portable.packageFormat")}</span><select bind:value={sourceExtension}><option value=".appimage">AppImage</option><option value=".zip">ZIP</option><option value=".tar.gz">TAR.GZ</option></select></label>{/if}
+              {#if platform?.os==="macos"}<label class="add-field"><span>{t("portable.packageFormat")}</span><select bind:value={sourceExtension}><option value=".zip">ZIP (.app)</option><option value=".dmg">DMG (.app)</option></select></label>{/if}
+              {#if platform?.os==="windows"||platform?.os==="macos"||platform?.os==="linux"&&sourceExtension!==".appimage"}<label class="add-field">
                 <span class="visually-hidden">{t("portable.executable")}</span>
-                <input bind:value={sourcePortableExecutable} placeholder={t("portable.executable")} />
-              </label>
-              <p class="app-file-hint">{t("portable.hint")}</p>
+                <input bind:value={sourcePortableExecutable} required={platform?.os==="windows"&&sourceExtension===".exe"} placeholder={t(platform?.os==="macos"?"portable.bundlePath":sourceExtension===".exe"?"portable.standaloneNameRequired":"portable.executable")} />
+              </label>{/if}
+              <p class="app-file-hint">{t(platform?.os==="macos"?"portable.macHint":platform?.os==="linux"?(sourceExtension===".appimage"?"portable.appimageHint":"portable.archiveHint"):sourceExtension===".exe"?"portable.standaloneHint":"portable.hint")}</p>
             {:else}
             <div class:app-file-drag-over={appFileDragOver} class="identifier-field-row">
               <label class="add-field">
@@ -2596,13 +3831,19 @@ const downloadStatusLabel = $derived(
             </div>
             <p class="app-file-hint">{t("addApp.dragHint")}</p>
             {/if}
+            {#if !sourcePortable}<label class="filter-field"><input type="checkbox" bind:checked={sourceTrackingOnly}/>{t("installationLink.trackingOnly")}</label>{/if}
+            {#if !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"}
+              <label class="add-field"><span>{t("installerLocation.title")}</span><input bind:value={sourceInstallerDirectory} maxlength="1024" placeholder={t("installerLocation.placeholder")} /></label>
+              <button type="button" class="secondary-button" disabled={!sourceUrl.trim()} onclick={useDefaultInstallerDirectory}>{t("installerLocation.useDefault")}</button>
+              <p class="app-file-hint">{t("installerLocation.hint")}</p>
+            {/if}
             <label class="add-field add-field-multiline">
               <span class="visually-hidden">{t("addApp.launchArguments")}</span>
               <input bind:value={sourceLaunchArguments} placeholder={t("addApp.launchArguments")} type="text" autocomplete="off" />
             </label>
             <label class="add-field add-field-multiline">
               <span class="visually-hidden">{t("addApp.launchEnvironment")}</span>
-              <textarea bind:value={sourceLaunchEnvironment} placeholder={t("addApp.launchEnvironment")} rows="3"></textarea>
+              <textarea bind:value={sourceLaunchEnvironment} disabled={sourcePortable&&platform?.os==="macos"} placeholder={t("addApp.launchEnvironment")} rows="3"></textarea>
             </label>
             <p class="app-file-hint">{t("addApp.launchEnvironmentHint")}</p>
             <label class="add-field">
@@ -2689,21 +3930,45 @@ const downloadStatusLabel = $derived(
                 {/each}
               </select>
             </label>
+            <div class="add-field" style="width:100%;">
+              <label style="width:100%;display:block;">
+                {t("detail.updateChannel")}
+                <select bind:value={editUpdateChannel} style="width:100%;">
+                  {#each updateChannels as channel}
+                    <option value={channel}>{t("releasePolicy.channel." + channel)}</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+            <div class="add-field" style="width:100%;">
+              <label style="width:100%;">
+                {t("releasePolicy.tagPattern")}
+                <input bind:value={releaseTagPattern} maxlength="256" placeholder="^v[0-9].*$" />
+              </label>
+            </div>
+            <div class="add-field" style="width:100%;">
+              <label style="width:100%;">
+                {t("releasePolicy.extractionSource")}
+                <select bind:value={versionExtractionSource}>
+                  <option value="tag">{t("releasePolicy.fromTag")}</option>
+                  <option value="asset">{t("releasePolicy.fromAsset")}</option>
+                </select>
+              </label>
+              <label style="width:100%;">
+                {t("releasePolicy.extractionPattern")}
+                <input bind:value={versionExtractionPattern} maxlength="256" />
+              </label>
+            </div>
+            <div class="add-actions">
+              {#each extractionTemplates as template}
+                <button class="mark-current-button" type="button" onclick={() => { versionExtractionPattern = template.pattern; policyPreview = ""; }}>{t("releasePolicy.template." + template.id)}</button>
+              {/each}
+              <button class="mark-current-button" type="button" disabled={patternPreviewLoading || !sourceUrl.trim()} onclick={previewAssetPattern}>{t("releasePolicy.preview")}</button>
+            </div>
+            {#if editingSourceId && sources.find(item=>item.id===editingSourceId)?.version && !comparableVersion(sources.find(item=>item.id===editingSourceId)?.version) && !versionExtractionPattern.trim()}<p class="detail-hint">{t("releasePolicy.opaqueHint")}</p>{/if}
+            {#if policyPreview}<p class="detail-hint" role="status">{policyPreview}</p>{/if}
+            {#if patternPreviewError && !sourceAssetPattern.trim()}<p class="detail-error" role="alert">{patternPreviewError}</p>{/if}
             {#if editingSourceId}
-              <div class="add-field" style="width:100%;">
-                <span class="visually-hidden">{t("detail.updateChannel")}</span>
-                <label style="width:100%;display:block;">
-                  {t("detail.updateChannel")}
-                  <select bind:value={editUpdateChannel} style="width:100%;">
-                    <option value="stable">{t("addApp.channelStable")}</option>
-                    <option value="pre-release">{t("addApp.channelPreRelease")}</option>
-                  </select>
-                </label>
-              </div>
-              <div class="add-field">
-                <span class="visually-hidden">{t("detail.skippedVersion")}</span>
-                <input bind:value={editSkippedVersion} placeholder={t("addApp.skippedVersion")} type="text" />
-              </div>
               <div class="add-field">
                 <span class="visually-hidden">{t("detail.ignoreForDays")}</span>
                 <input bind:value={editIgnoreDays} placeholder={t("addApp.ignoreDays")} type="number" min="0" />
@@ -2721,41 +3986,120 @@ const downloadStatusLabel = $derived(
             </div>
           </form>
         </section>
+      {:else if selectedSource?.packageIdentity}
+        {@const nativeEnabled=managerEnabled(getSettings().plugins.nativeManagers,selectedSource.packageIdentity.manager)}
+        <section class="app-detail" aria-labelledby="native-detail-title">
+          <div class="detail-identity native-identity"><button class="back-button" type="button" aria-label={t("dialogs.backToApps")} title={t("dialogs.backToApps")} onclick={()=>selectedSourceId=null}><span aria-hidden="true">←</span></button><div class="detail-name"><h1 id="native-detail-title">{selectedSource.packageIdentity.id}</h1><span>{selectedSource.packageIdentity.manager} · {selectedSource.packageIdentity.source} · {selectedSource.packageIdentity.scope}</span><p class="card-state">{sourceStatusLabel(selectedSource)}</p></div></div>
+          <section class="detail-card">
+            <NativePackagePanel source={selectedSource} identity={selectedSource.packageIdentity} enabled={nativeEnabled}
+              installed={installedVersions[selectedSource.id]} installedComplete={nativeInstalledComplete[selectedSource.id]===true} updatesComplete={nativeUpdatesComplete[selectedSource.id]===true}
+              checking={checking.includes(selectedSource.id)} checkingInstalled={checkingInstalledIds.includes(selectedSource.id)} busy={anyOperationInFlight()} scheduled={scheduledCheckRunning}
+              actionRunning={nativeActionId===selectedSource.id} hasUpdate={hasUpdate(selectedSource)}
+              onOptions={options=>changeNativeOptions(selectedSource,options)} onPin={pin=>setNativePin(selectedSource,pin)}
+              onSkip={()=>skipThisVersion(selectedSource)} onUnskip={version=>reconsiderSkippedVersion(selectedSource,version)}
+              onCheck={()=>checkSource(selectedSource.id)} onAction={kind=>performNativeAction(selectedSource,kind)}
+              onRemove={async()=>{if(await removeSource(selectedSource))selectedSourceId=null;}}/>
+          </section>
+          {@render sharedDetailCards(selectedSource)}
+        </section>
       {:else if selectedSource}
+        {@const repoLink = repositoryPageUrl(selectedSource.url)}
+        {@const releaseLink = detailReleaseLink(selectedSource)}
         <section class="app-detail" aria-labelledby="detail-title">
+          <div class="detail-sticky">
           <div class="detail-identity">
             <button class="back-button" type="button" aria-label={t("dialogs.backToApps")} data-tooltip={t("dialogs.backToApps")} onclick={() => (selectedSourceId = null)}>
               <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M640-80 240-480l400-400 71 71-329 329 329 329-71 71Z"/></svg>
             </button>
             <div class="detail-avatar" aria-hidden="true">
               {selectedSource.repo.split("/").at(-1)?.slice(0, 1).toUpperCase() ?? "A"}
-              {#if selectedSource.iconUrl}
+              {#if !selectedSource.privateProvider&&selectedSource.iconUrl}
                 <img src={selectedSource.iconUrl} alt="" onerror={(event) => event.currentTarget.setAttribute("hidden", "")} />
               {/if}
             </div>
             <div class="detail-name">
               <h1 id="detail-title">{selectedSource.repo.split("/").at(-1)}</h1>
-              <span>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })}</span>
+              {#if repoLink}
+                <a class="detail-external-link" href={repoLink} onclick={(event) => { event.preventDefault(); void openDetailLink(repoLink); }} title={t("detail.openRepository")}>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })} <span aria-hidden="true">↗</span></a>
+              {:else}
+                <span>{t("library.byAuthor", { author: selectedSource.repo.split("/").slice(0, -1).join("/") })}</span>
+              {/if}
+              <p class="card-state">{sourceStatusLabel(selectedSource)}{#if installedVersionForComparison(selectedSource)} · {installedEvidenceLabel(selectedSource)}: {installedVersionForComparison(selectedSource)}{/if}{#if selectedSource.version} · {t("detail.latestRelease")}: {selectedSource.version}{/if}</p>
             </div>
           </div>
 
+          <div class="detail-actions">
+            <button class="detail-icon-button" type="button" aria-label={t("dialogs.editAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.editApp")} onclick={() => editSource(selectedSource)} disabled={checking.includes(selectedSource.id) || operationInFlight(selectedSource)}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l528-527q12-11 26.5-17t30.5-6q16 0 31 6t26 18l55 56q12 11 17.5 26t5.5 30q0 16-5.5 30.5T817-647L290-120H120Zm640-584-56-56 56 56Zm-141 85-28-29 57 57-29-28Z"/></svg>
+            </button>
+            <button class="detail-icon-button" type="button" aria-label={t("cards.checkAgain")} data-tooltip={t("cards.checkAgain")} onclick={() => refreshSource(selectedSource)} disabled={checking.includes(selectedSource.id)}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" class:spinning={checking.includes(selectedSource.id)} aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
+            </button>
+
+            <button class="detail-icon-button" type="button" aria-label={t("dialogs.removeAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.removeApp")} onclick={async () => { if (await removeSource(selectedSource)) selectedSourceId = null; }}>
+              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
+            </button>
+            <div class="detail-primary-actions">
+              {#if isInstalled(selectedSource)}
+                <button class="detail-open-button" type="button" disabled={!canOpenInstalled(selectedSource)} onclick={() => void launchInstalledApp(selectedSource)}>
+                  {#if launchingApp === selectedSource.id}<span class="button-spinner"></span>{/if}
+                  {t("actions.open")}
+                </button>
+              {/if}
+            <button
+              class="detail-install-button"
+              type="button"
+              onclick={() => runPrimaryAction(selectedSource)}
+              disabled={!canInstallOrUpdate(selectedSource)}
+            >
+              {#if downloading === selectedSource.id}<span class="button-spinner"></span>{/if}
+              {installActionLabel(selectedSource)}
+            </button>
+            {#if canUninstall(selectedSource)||uninstalling===selectedSource.id}<button type="button" class="detail-install-button destructive" disabled={!canUninstall(selectedSource)} onclick={()=>uninstallApp(selectedSource)}>{t(uninstalling===selectedSource.id?"installAction.uninstalling":"actions.uninstall")}</button>{/if}
+            </div>
+          </div>
+
+          </div>
+          {#if pendingInstaller(normalizeHistory(getSettings().operationHistory),selectedSource)}
+            {@const pending=pendingInstaller(normalizeHistory(getSettings().operationHistory),selectedSource)!}
+            <section class="detail-card padded-detail" aria-label={t("download.installReviewTitle")}><strong>{t("download.installReviewTitle")}</strong><p class="detail-hint">{t("download.installReviewHint",{version:pending.to??"—"})}</p><div class="detail-tool-grid"><button class="mark-current-button" type="button" disabled={anyOperationInFlight()||checkingInstalledIds.includes(selectedSource.id)||!selectedSource.appIdentifier} onclick={()=>checkInstalled(selectedSource,true)}>{t("cards.checkAgain")}</button><button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={()=>editSource(selectedSource)}>{t("dialogs.editApp")}</button></div></section>
+          {/if}
+          {#if selectedSource.appIdentifier&&!selectedSource.portableDirectory}<details class="detail-card padded-detail" bind:this={migrationRoot} open={migrationReviewId===selectedSource.id}><summary>{t("nativeManagers.migrationTitle")}</summary><p>{t("nativeManagers.migrationHint")}</p><ManagerDiscovery onImport={items=>migrateToNative(selectedSource!,items)} existing={sources.map(source=>source.url)} single /></details>{/if}
           <section class="detail-card release-card" aria-label={t("detail.latestRelease")}>
             <div class="detail-release">
-              <div class="detail-section-label">{t("detail.latestRelease")}</div>
-              <h2>{selectedSource.version || (checking.includes(selectedSource.id) ? t("sourceStatus.checking") : selectedSource.releaseCheckSucceeded === false ? t("detail.releaseUnavailable") : t("cards.releaseNotChecked"))}</h2>
+              <div class="detail-section-label">
+                {#if releaseLink && selectedSource.version}
+                  <a class="detail-external-link" href={releaseLink} onclick={(event) => { event.preventDefault(); void openDetailLink(releaseLink); }} title={t("detail.openRelease")}>{t("detail.latestRelease")} <span aria-hidden="true">↗</span></a>
+                {:else}{t("detail.latestRelease")}{/if}
+              </div>
+              <h2>
+                {#if releaseLink && selectedSource.version}
+                  <a class="detail-external-link" href={releaseLink} onclick={(event) => { event.preventDefault(); void openDetailLink(releaseLink); }} title={t("detail.openRelease")}>{selectedSource.version} <span aria-hidden="true">↗</span></a>
+                {:else}
+                  {selectedSource.version || (checking.includes(selectedSource.id) ? t("sourceStatus.checking") : selectedSource.releaseCheckSucceeded === false ? t("detail.releaseUnavailable") : t("cards.releaseNotChecked"))}
+                {/if}
+              </h2>
               {#if selectedSource.error}
                 <p class="detail-error" role="status">{selectedSource.error}</p>
               {/if}
-              {#if selectedSource.assetName || selectedSource.releaseCheckSucceeded !== false}
-                <div class="detail-asset">{selectedSource.assetName || (selectedSource.assetExtension ? t("cards.lookingForAsset", { extension: selectedSource.assetExtension }) : t("cards.lookingForAssetGeneric"))}</div>
+              {#if selectedSource.normalizedVersion && selectedSource.normalizedVersion !== selectedSource.version}
+                <div class="detail-asset">{t("releasePolicy.normalized",{version:selectedSource.normalizedVersion})}</div>
               {/if}
               {#if selectedSource.releaseDate}
                 <div class="release-published">{t("cards.releaseDateLabel", { date: releaseDateLabel(selectedSource.releaseDate) })}</div>
               {/if}
+              {#if selectedSource.assetName || selectedSource.releaseCheckSucceeded !== false}
+                <div class="detail-asset">{selectedSource.assetName || (selectedSource.assetExtension ? t("cards.lookingForAsset", { extension: selectedSource.assetExtension }) : t("cards.lookingForAssetGeneric"))}</div>
+              {/if}
+              {#if selectedSource.portableDirectory}
+                <div class="detail-asset portable-folder-row">
+                  <span>{t("portable.folder")}: {selectedSource.portableDirectory}</span>
+                  <button class="mark-current-button" type="button" disabled={!portableStates[selectedSource.id]?.version || anyOperationInFlight()} title={t("portable.openFolder")} aria-label={t("portable.openFolder")} onclick={() => openPortableFolder(selectedSource)}><span aria-hidden="true">↗</span></button>
+                </div>
+              {/if}
             </div>
-            {#if isInstalled(selectedSource)}
             <div class="installed-version">
-              <span class="detail-section-label">{t("detail.installedVersion")}</span>
+              <span class="detail-section-label">{installedEvidenceLabel(selectedSource)}</span>
               {#if selectedSource.installedVersionSource === "manual" && selectedSource.lastKnownInstalledVersion}
                 <strong>{selectedSource.lastKnownInstalledVersion}</strong><span class="version-source">{t("cards.manuallySet")}</span>
               {:else if typeof installedVersions[selectedSource.id] === "string" && installedVersions[selectedSource.id]?.trim()}
@@ -2794,22 +4138,46 @@ const downloadStatusLabel = $derived(
               </div>
             {/if}
             {/if}
-            {/if}
             {#if selectedSource.portableDirectory}
-              <div class="detail-asset">{t("portable.folder")}: {selectedSource.portableDirectory}</div>
+              {#if !isSelfPortable(selectedSource)&&isInstalled(selectedSource)}<button class="mark-current-button" type="button" disabled={!canRepairPortable(selectedSource)} onclick={()=>repairPortable(selectedSource)}>{t("portable.repairExact")}</button><p class="detail-hint">{t("portable.repairExactHint")}</p>{/if}
               {#if isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable}
                 <p class="detail-hint">{t("portable.repairHint")}</p>
-                <button class="mark-current-button" type="button" disabled={!canUninstall(selectedSource)} onclick={() => uninstallApp(selectedSource)}>{t("actions.uninstall")}</button>
+
               {/if}
               {#if isSelfPortable(selectedSource)}
                 <p class="detail-hint">{t("portable.selfUpdateConfirm")}</p>
               {/if}
+              {#if portableStates[selectedSource.id]?.cleanupPending}<p role="status">{t("portable.cleanupPending",{count:portableStates[selectedSource.id].cleanupPending??0})}</p>{/if}
               {#if !isSelfPortable(selectedSource) && portableStates[selectedSource.id]?.rollback}
-                <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource)}>{t("portable.rollback")}</button>
+                {#each portableStates[selectedSource.id]?.snapshots ?? [{id:"previous",version:""}] as snapshot (snapshot.id)}
+                  <button class="mark-current-button" type="button" disabled={anyOperationInFlight()} onclick={() => rollbackPortable(selectedSource,snapshot.id)}>{t("portable.rollback")} {snapshot.version}</button>
+                {/each}
               {/if}
             {/if}
-            {#if selectedSource.downloadPath && (!selectedSource.portableDirectory || isSelfPortable(selectedSource))}
-              <button class="reopen-link" type="button" onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
+            {#if selectedSource.downloadPath && !selectedSource.portableDirectory}
+              <button class="reopen-link" type="button" disabled={selectedSource.trackingOnly || isReleaseBlocked(selectedSource) || anyOperationInFlight()} onclick={() => reopenDownloaded(selectedSource)}>{t("actions.reopenDownloaded")}</button>
+            {/if}
+          </section>
+          <section class="detail-card padded-detail" aria-label={t("detail.versionPolicy")}>
+            <div class="detail-section-label">{t("detail.versionPolicy")}</div>
+            {#if selectedSource.pinnedVersion}
+              <div class="detail-asset">{t("detail.pinnedVersion", { version: selectedSource.pinnedVersion })}</div>
+              <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => setVersionPin(selectedSource, false)}>{t("detail.unpinVersion")}</button>
+            {:else if installedVersionForComparison(selectedSource) || (selectedSource.version && selectedSource.version !== t("cards.unversionedRelease"))}
+              <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => setVersionPin(selectedSource, true)}>{t("detail.pinVersion")}</button>
+            {/if}
+            {#if selectedSource.version && selectedSource.version !== t("cards.unversionedRelease") && !isVersionSkipped(selectedSource, releaseIdentity(selectedSource))}
+              <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => skipThisVersion(selectedSource)}>{t("detail.skipRelease")}</button>
+            {/if}
+            {#each skippedReleaseIdentities(selectedSource) as identity (identity)}
+              <div class="portable-folder-row">
+                <span>{t("library.skippedVersion", { version: identity })}</span>
+                <button class="mark-current-button" type="button" disabled={operationInFlight(selectedSource) || checking.includes(selectedSource.id)} onclick={() => reconsiderSkippedVersion(selectedSource, identity)}>{t("detail.restoreRelease", { version: identity })}</button>
+              </div>
+            {/each}
+            {#if isReleaseBlocked(selectedSource)}
+              <p class="detail-hint" role="status">{t("detail.releaseBlockedHint")}</p>
+
             {/if}
           </section>
 {#if selectedSource.version && selectedSource.version !== t("cards.unversionedRelease")}
@@ -2837,6 +4205,16 @@ const downloadStatusLabel = $derived(
               {/if}
             </section>
           {/if}
+          {#if platform}
+            <section class="detail-card padded-detail" aria-label={t("history.heading")}>
+              {#key JSON.stringify([selectedSource.id,selectedSource.url,selectedSource.privateProvider,selectedSource.assetExtension,selectedSource.assetPattern,selectedSource.assetPatternMode,selectedSource.assetArchitecture,selectedSource.portableDirectory,selectedSource.releaseTagPattern,selectedSource.versionExtractionPattern,selectedSource.versionExtractionSource,requestedHistory(selectedSource)?.nonce??null])}
+                <ReleaseHistory source={selectedSource} {platform} initialRequest={requestedHistory(selectedSource)} disabled={anyOperationInFlight() || checking.includes(selectedSource.id) || isSelfPortable(selectedSource) || selectedSource.trackingOnly === true || !lifecycleAllowed(selectedSource)}
+                  installedVersion={operationVersion(selectedSource)} onRepair={selectedSource.portableDirectory?(release,asset)=>installHistoricalRelease(selectedSource,release,asset,true):undefined}
+                  onInstall={(release,asset) => installHistoricalRelease(selectedSource,release,asset)} />
+              {/key}
+            </section>
+          {/if}
+          {@render sharedDetailCards(selectedSource)}
           <section class="detail-card hash-card" aria-label={t("detail.hashCertificate")}>
             <div class="detail-section-label">{t("detail.hashCertificate")}</div>
             {#if selectedSource.sha256}
@@ -2879,10 +4257,21 @@ const downloadStatusLabel = $derived(
                       : t("cards.noChecksumAvailableStatus")}
               </strong>
             </div>
-            {#if isInstalled(selectedSource)}
-            <button class="mark-current-button" type="button" title={t("actions.verifyChecksum")} disabled={!selectedSource.assetUrl || selectedSource.releaseCheckSucceeded === false || anyOperationInFlight() || updateAllInProgress} onclick={() => verifySource(selectedSource)}>
-              {verifying === selectedSource.id ? t("actions.verifying") : t("actions.verifyChecksum")}
+            {#if currentSignature(selectedSource)}
+              {@const evidence=currentSignature(selectedSource)!}
+              <div class="verification-status">{t("signature.title")} <strong>{t("signature."+evidence.status)}</strong></div>
+              {#if evidence.signer}<div class="detail-extension">{t("signature.signer",{name:evidence.signer})}</div>{/if}
+              <div class="detail-extension">{evidence.detail}</div>
+            {:else}
+              <div class="verification-status">{t("signature.title")} <strong>{t("signature.pending")}</strong></div>
+            {/if}
+            <button class="mark-current-button" type="button" title={t("signature.verify")} disabled={!selectedSource.assetUrl || selectedSource.releaseCheckSucceeded === false || anyOperationInFlight() || updateAllInProgress || !!verifying} onclick={() => verifySource(selectedSource)}>
+              {verifying === selectedSource.id ? t("actions.verifying") : t("signature.verify")}
             </button>
+            {#if platform?.os==="linux"&&!selectedSource.packageIdentity}
+              {#key JSON.stringify([selectedSource.id,selectedSource.version,selectedSource.assetUrl,selectedSource.assetName,selectedSource.privateProvider,selectedSource.sha256])}
+                <DetachedSignaturePanel source={selectedSource} rule={detachedRule(getSettings().plugins,selectedSource.id)} disabled={anyOperationInFlight()||updateAllInProgress||weeklyRunning!==null||scheduledCheckRunning} onSave={saveDetachedSignature}/>
+              {/key}
             {/if}
           </section>
           <section class="detail-card source-card" aria-label={t("detail.sourceDetails")}>
@@ -2923,15 +4312,15 @@ const downloadStatusLabel = $derived(
                   {/if}
                 </div>
               {/if}
-              {#if downloading === selectedSource.id && downloadProgress && downloadProgress.phase !== "installing" && downloadProgress.phase !== "opening"}
+              {#if downloading === selectedSource.id && ["downloading","paused","cancelling","control-unknown"].includes(downloadStatus)}
                 <div class="download-controls">
-                  {#if downloadPaused}
+                  {#if downloadStatus==="paused"||downloadStatus==="control-unknown"}
                     <Button
                       class="detail-download"
                       variant="text"
                       type="button"
-                      onclick={() => resumeDownload(selectedSource)}
-                      disabled={uninstalling !== null || downloadCancelling}
+                      onclick={() => requestDownloadControl(selectedSource,"resume")}
+                      disabled={uninstalling !== null}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M8,19V5l11,7L8,19Zm2-7Zm0,3.35L15.25,12L10,8.65v6.7Z"/></svg>
                       {t("actions.resume")}
@@ -2941,26 +4330,27 @@ const downloadStatusLabel = $derived(
                       class="detail-download"
                       variant="text"
                       type="button"
-                      onclick={() => pauseDownload(selectedSource)}
-                      disabled={uninstalling !== null || downloadCancelling}
+                      onclick={() => requestDownloadControl(selectedSource,"pause")}
+                      disabled={uninstalling !== null || downloadStatus==="cancelling"}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#1f1f1f" aria-hidden="true"><path d="M13,19V5h6V19H13ZM5,19V5h6V19H5Zm10-2h2V7H15V17ZM7,17H9V7H7V17ZM7,7V17V7Zm8,0V17V7Z"/></svg>
                       {t("actions.pause")}
                     </Button>
                   {/if}
+                  {#if downloadStatus==="control-unknown"}<Button class="detail-download" variant="text" type="button" onclick={()=>requestDownloadControl(selectedSource,"pause")}>{t("actions.pause")}</Button>{/if}
                   <Button
                     class="detail-download"
                     variant="text"
                     type="button"
-                    onclick={() => cancelDownload(selectedSource)}
-                    disabled={uninstalling !== null || downloadCancelling}
+                    onclick={() => requestDownloadControl(selectedSource,"cancel")}
+                    disabled={uninstalling !== null || downloadStatus==="cancelling"}
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#b00020" aria-hidden="true"><path d="M8,8v8V8ZM6,18V6H18V18H6Zm2-2h8V8H8v8Z"/></svg>
                     {t("actions.cancel")}
                   </Button>
                 </div>
               {:else if downloading !== selectedSource.id}
-                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || platform?.os !== "windows"))}>
+                <Button class="detail-download" variant="text" type="button" onclick={() => downloadAndOpen(selectedSource)} disabled={isReleaseBlocked(selectedSource) || anyOperationInFlight() || Boolean(selectedSource.portableDirectory && (installedVersions[selectedSource.id] === undefined || installedCheckErrors.includes(selectedSource.id) || !portableSupported()))}>
                   <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
                   {isSelfPortable(selectedSource) ? t("portable.selfDownload") : selectedSource.portableDirectory ? t("portable.installPackage") : t("actions.downloadAsset")}
                 </Button>
@@ -2968,36 +4358,7 @@ const downloadStatusLabel = $derived(
             {/if}
           </section>
 
-          <div class="detail-actions">
-            <button class="detail-icon-button" type="button" aria-label={t("dialogs.editAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.editApp")} onclick={() => editSource(selectedSource)} disabled={checking.includes(selectedSource.id) || operationInFlight(selectedSource)}>
-              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l528-527q12-11 26.5-17t30.5-6q16 0 31 6t26 18l55 56q12 11 17.5 26t5.5 30q0 16-5.5 30.5T817-647L290-120H120Zm640-584-56-56 56 56Zm-141 85-28-29 57 57-29-28Z"/></svg>
-            </button>
-            <button class="detail-icon-button" type="button" aria-label={t("cards.checkAgain")} data-tooltip={t("cards.checkAgain")} onclick={() => refreshSource(selectedSource)} disabled={checking.includes(selectedSource.id)}>
-              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" class:spinning={checking.includes(selectedSource.id)} aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
-            </button>
 
-            <button class="detail-icon-button" type="button" aria-label={t("dialogs.removeAppAria", { name: selectedSource.repo })} data-tooltip={t("dialogs.removeApp")} onclick={async () => { if (await removeSource(selectedSource)) selectedSourceId = null; }}>
-              <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" class="detail-icon-filled" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
-            </button>
-            <div class="detail-primary-actions">
-              {#if isInstalled(selectedSource)}
-                <button class="detail-open-button" type="button" disabled={!canOpenInstalled(selectedSource)} onclick={() => void launchInstalledApp(selectedSource)}>
-                  {#if launchingApp === selectedSource.id}<span class="button-spinner"></span>{/if}
-                  {t("actions.open")}
-                </button>
-              {/if}
-            <button
-              class="detail-install-button"
-              class:destructive={!isSelfPortable(selectedSource) && isInstalled(selectedSource) && !hasUpdate(selectedSource) && !(selectedSource.portableDirectory && !portableStates[selectedSource.id]?.executable)}
-              type="button"
-              onclick={() => runPrimaryAction(selectedSource)}
-              disabled={selectedSource.portableDirectory && isInstalled(selectedSource) && !portableStates[selectedSource.id]?.executable ? !canInstallOrUpdate(selectedSource) : !canInstallOrUpdate(selectedSource) && !canUninstall(selectedSource)}
-            >
-              {#if uninstalling === selectedSource.id}<span class="button-spinner"></span>{/if}
-              {installActionLabel(selectedSource)}
-            </button>
-            </div>
-          </div>
         </section>
       {:else}
       <div class="page-heading">
@@ -3009,6 +4370,9 @@ const downloadStatusLabel = $derived(
             <Button class="primary-button" variant="unelevated" type="button" onclick={updateAllApps} disabled={updateAllInProgress || checking.length > 0 || !sources.length}>
               {updateAllInProgress ? t("updateAll.updatingAll") : t("updateAll.updateAllCount", { count: eligibleUpdateCount })}
             </Button>
+            {#if updateAllInProgress}
+              <button type="button" class="mark-current-button batch-cancel" disabled={updateAllCancelling} onclick={cancelUpdateAll}>{t(updateAllCancelling?"updateAll.cancelling":"actions.cancel")}</button>
+            {/if}
           {/if}
           <Button
             class="icon-button refresh-button"
@@ -3021,15 +4385,14 @@ aria-label={t("dialogs.checkForUpdates")}
           >
             <svg class:spinning={checking.length > 0} xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
           </Button>
-          <a class="settings-button" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
-          </a>
           <Button class="primary-button add-button" variant="unelevated" type="button" onclick={() => {
             if (selectionMode) {
               showActionsSheet = true;
             } else {
               editingSourceId = null;
               sourceAppIdentifier = "";
+    sourceInstallerDirectory = "";
+    sourceTrackingOnly=false;
               sourcePortable = false;
               sourcePortableDirectory = "";
               sourcePortableExecutable = "";
@@ -3040,8 +4403,12 @@ aria-label={t("dialogs.checkForUpdates")}
               patternPreviewAssets = null;
               patternPreviewError = "";
               sourceUrl = "";
+      sourcePrivateProvider="";
               editUpdateChannel = "stable";
-              editSkippedVersion = "";
+              releaseTagPattern = "";
+              versionExtractionPattern = "";
+              versionExtractionSource = "tag";
+              policyPreview = "";
               editIgnoredUntil = "";
               editIgnoreIndefinitely = false;
               editIgnoreDays = "";
@@ -3058,6 +4425,25 @@ aria-label={t("dialogs.checkForUpdates")}
         </div>
       </div>
 
+      {#if updateAllInProgress&&updateAllProgress}
+        <div class="batch-progress" bind:this={queueRoot} role="status" aria-live="polite">
+          <span>{t("updateAll.progress",{done:updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled,total:updateAllProgress.total})}</span>
+          <progress aria-label={t("updateAll.updatingAll")} max={Math.max(1,updateAllProgress.total)} value={updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled}></progress>
+          {#if updateAllProgress.currentId}<span>{sources.find(item=>item.id===updateAllProgress?.currentId)?.repo??""}</span>{/if}
+          {#if updateAllProgress.paused}<span>{t("updateAll.queuePaused")}</span>{/if}
+          <button type="button" class="mark-current-button" disabled={updateAllCancelling} onclick={()=>updateAllProgress?.paused?activeUpdateAll?.resume():activeUpdateAll?.pause()}>{t(updateAllProgress.paused?"updateAll.queueResume":"updateAll.queuePause")}</button>
+          <button type="button" class="mark-current-button" aria-expanded={queueExpanded} onclick={()=>queueExpanded=!queueExpanded}>{t("updateAll.queueDetails")}</button>
+        </div>
+        {#if queueExpanded}
+          <section aria-label={t("updateAll.queueDetails")} class="update-queue-list">
+            {#each Object.entries(updateAllProgress.statuses??{}) as [id,status] (id)}
+              <div><span>{sources.find(item=>item.id===id)?.repo??id}</span><small>{t("updateAll.queueStatus."+status)}</small>
+                {#if status==="pending"}<button type="button" class="mark-current-button" disabled={updateAllCancelling||updateAllProgress.skipRequested?.includes(id)} onclick={()=>activeUpdateAll?.skipPending(id)}>{t(updateAllProgress.skipRequested?.includes(id)?"updateAll.queueSkipped":"updateAll.queueSkip")}</button>{/if}
+              </div>
+            {/each}
+          </section>
+        {/if}
+      {/if}
       <div class="summary-row">
         <div class="summary-card">
           <span class="summary-icon purple">
@@ -3080,8 +4466,9 @@ aria-label={t("dialogs.checkForUpdates")}
       </div>
 
       <div class="list-heading">
-        <div class="list-heading-title"><h2>{t("library.yourLibrary")}</h2><span class="list-count">{selectionMode ? t("library.selectedCount", { count: selectedAppIds.size }) : t("library.appCount", { count: visibleSources.length })}</span></div>
+        <div class="list-heading-title"><h2>{t("library.trackedApps")}</h2><span class="list-count">{selectionMode ? t("library.selectedCount", { count: selectedAppIds.size }) : t("library.appCount", { count: visibleSources.length })}</span></div>
         <div class="search-and-controls">
+          <label class="source-quick-filter"><span>{t("filters.source")}</span><select bind:value={filterSource}><option value="">{t("filters.allSources")}</option>{#each allSources as src}<option value={src}>{src}</option>{/each}</select></label>
           <div class="search-box">
             <label class="search-input">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg>
@@ -3157,24 +4544,25 @@ aria-label={t("dialogs.checkForUpdates")}
         </div>
       </div>
 
-      {#if !sources.length}
+      {#if ready&&localLibrary.error}<p role="alert">{t("localInventory.title")}: {localLibrary.error}</p>{/if}
+      {#if !sources.length&&!visibleLocalObservations.length}
         <div class="empty-state">
           <p>{t("library.emptyState")}</p>
         </div>
-      {:else if !visibleSources.length}
+      {:else if !visibleSources.length&&!visibleLocalObservations.length}
         <div class="empty-filter">{t("library.emptyFilter", { filter })}</div>
       {:else}
         <div class="app-list">
           {#each visibleSources as source (source.id)}
             {@const sourceError = source.error}
             {@const isSelectedSource = selectionMode && isSelected(source.id)}
-            <Card variant="outlined" role="button" tabindex={0} aria-label={selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
+            <Card variant="outlined" role="button" tabindex={0} aria-label={(selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })) + ". " + sourceStatusLabel(source)} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (cardActivation(event.key,event.target===event.currentTarget,event.repeat)) { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
               <article class="app-card-content">
                 <div class="avatar-status">
                   <span class="avatar-open-button" aria-hidden="true">
-                    <span class="app-avatar" class:has-icon={Boolean(source.iconUrl)}>
+                    <span class="app-avatar" class:has-icon={Boolean(!source.privateProvider&&source.iconUrl)}>
                       {source.repo.split("/").at(-1)?.slice(0, 1).toUpperCase() ?? "G"}
-                      {#if source.iconUrl}
+                      {#if !source.privateProvider&&source.iconUrl}
                         <img src={source.iconUrl} alt="" onerror={(event) => event.currentTarget.setAttribute("hidden", "")} />
                       {/if}
                     </span>
@@ -3196,7 +4584,7 @@ aria-label={t("dialogs.checkForUpdates")}
                       </span>
                     </span>
                   {:else}
-                    <span class="avatar-error-badge" class:checking={checking.includes(source.id)} class:uptodate={!checking.includes(source.id) && source.version && isInstalled(source)} title={sourceStatusLabel(source)} aria-hidden="true"></span>
+                    <span class="avatar-error-badge" class:checking={checking.includes(source.id)} class:uptodate={["sourceStatus.upToDate","nativeManagers.noReportedUpdates"].includes(sourceStatusKey(source))} title={sourceStatusLabel(source)} aria-hidden="true"></span>
                   {/if}
                 </div>
                 <div class="app-open-button" aria-hidden="true">
@@ -3205,7 +4593,8 @@ aria-label={t("dialogs.checkForUpdates")}
                       <span class="app-name">{source.repo.split("/").at(-1)}</span>
                       {#if hasUpdate(source)}<span class="update-badge">{t("library.updateAvailable")}</span>{/if}
                       {#if source.ignoreIndefinitely || source.ignoredUntil}<span class="update-badge" style="background:#9e9e9e;">{t("library.ignored")}</span>{/if}
-                      {#if source.skippedVersion}<span class="update-badge" style="background:#ff9800;">{t("library.skippedVersion", { version: source.skippedVersion })}</span>{/if}
+                      {#if source.pinnedVersion}<span class="category-badge">{t("detail.pinnedVersion", { version: source.pinnedVersion })}</span>{/if}
+                      {#if isVersionSkipped(source, releaseIdentity(source))}<span class="update-badge" style="background:#ff9800;">{t("library.skippedVersion", { version: releaseIdentity(source) })}</span>{/if}
                       {#if appCategories[source.id]?.length}
                         <span class="category-badges">
                           {#each appCategories[source.id] as cat}
@@ -3215,10 +4604,11 @@ aria-label={t("dialogs.checkForUpdates")}
                       {/if}
                     </span>
                     <span class="repo-link">{t("library.byAuthor", { author: source.repo.split("/").slice(0, -1).join("/") })}</span>
+                    <span class="card-state">{sourceStatusLabel(source)}{#if installedVersionForComparison(source)} · {installedEvidenceLabel(source)}: {installedVersionForComparison(source)}{/if}</span>
                   </span>
                   <span class="release-summary">
                     {#if source.version}<span class="release-version">{source.version}</span>{/if}
-                    <span class="release-date" title={t("library.releaseDate")}>{releaseDateLabel(source.releaseDate)}</span>
+                    {#if source.releaseDate}<span class="release-date" title={t("library.releaseDate")}>{releaseDateLabel(source.releaseDate)}</span>{/if}
                   </span>
                 </div>
                 {#if isInstalled(source)}
@@ -3242,130 +4632,27 @@ aria-label={t("dialogs.checkForUpdates")}
           {/each}
         </div>
       {/if}
+      {#if ready&&visibleLocalObservations.length}
+        <LocalLibraryObservations rows={visibleLocalObservations} reviews={localReviews} disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onOpen={openLocalInventory}/>
+      {/if}
       {/if}
     </section>
   </main>
 
   {#if showFilterSheet}
-    <button class="bottom-sheet-overlay" onclick={closeFilterSheet} aria-label={t("dialogs.closeFilterSheet")}></button>
-    <section class="bottom-sheet filter-sheet" aria-labelledby="filter-title">
-      <div class="sheet-header">
-        <h2 id="filter-title">{t("dialogs.filterApps")}</h2>
-        <button class="close-button" type="button" onclick={closeFilterSheet} aria-label={t("dialogs.closeFilter")} data-tooltip={t("actions.close")}>
-          <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg>
-        </button>
-      </div>
-      <div class="sheet-content">
-        <div class="filter-section">
-          <h3>{t("filters.searchBy")}</h3>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.appName")}</span>
-            <input bind:value={filterName} placeholder={t("filters.byName")} type="text" />
-          </label>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.author")}</span>
-            <input bind:value={filterAuthor} placeholder={t("filters.byAuthor")} type="text" />
-          </label>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.appId")}</span>
-            <input bind:value={filterAppId} placeholder={t("filters.byAppId")} type="text" />
-          </label>
-        </div>
-        <div class="filter-section">
-          <h3>{t("filters.status")}</h3>
-          <label class="filter-toggle">
-            <input type="checkbox" bind:value={filterUpdatedOnly} />
-            <span>{t("filters.updatedApps")}</span>
-          </label>
-          <label class="filter-toggle">
-            <input type="checkbox" bind:value={filterNotInstalledOnly} />
-            <span>{t("filters.notInstalled")}</span>
-          </label>
-        </div>
-        <div class="filter-section">
-          <h3>{t("filters.filterBySource")}</h3>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.source")}</span>
-            <select bind:value={filterSource}>
-              <option value="">{t("filters.allSources")}</option>
-              {#each allSources as src}
-                <option value={src}>{src}</option>
-              {/each}
-            </select>
-          </label>
-        </div>
-        <div class="filter-section">
-          <h3>{t("filters.categoryTag")}</h3>
-          <label class="filter-field">
-            <span class="filter-label">{t("filters.category")}</span>
-            <select bind:value={filterCategory}>
-              <option value="">{t("filters.allCategories")}</option>
-              {#each allCategories as cat}
-                <option value={cat}>{cat}</option>
-              {/each}
-            </select>
-          </label>
-          <div class="category-chips">
-            {#each allCategories as cat}
-              <button class="category-chip" class:active={filterCategory === cat} type="button" onclick={() => { filterCategory = filterCategory === cat ? "" : cat; }}>
-                {cat}
-              </button>
-            {/each}
-          </div>
-        </div>
-      </div>
-      <div class="sheet-actions">
-        <button class="secondary-button" type="button" onclick={clearFilters}>{t("actions.cancel")}</button>
-        <Button class="primary-button" variant="unelevated" type="button" onclick={applyFilters}>{t("dialogs.continue")}</Button>
-      </div>
-    </section>
+    <LibraryFilterSheet bind:filterName bind:filterAuthor bind:filterAppId bind:filterUpdatedOnly bind:filterNotInstalledOnly bind:filterSource bind:filterCategory bind:filterSystemCategory bind:filterTag {allSources} {allCategories} {allTags} {systemCategoryOptions} {closeFilterSheet} {clearFilters} {applyFilters}/>
   {/if}
 
-{#if showActionsSheet && selectionMode && selectedAppIds.size > 0}
-    <button class="bottom-sheet-overlay" onclick={() => { showActionsSheet = false; }} aria-label={t("dialogs.closeActionsSheet")}></button>
-    <section class="bottom-sheet actions-sheet" aria-labelledby="actions-title">
-      <div class="sheet-header">
-        <h2 id="actions-title">{t("dialogs.actionsTitle", { count: selectedAppIds.size })}</h2>
-        <button class="close-button" type="button" onclick={() => { showActionsSheet = false; }} aria-label={t("dialogs.closeActions")} data-tooltip={t("actions.close")}>
-          <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg>
-        </button>
-      </div>
-      <div class="sheet-content">
-        <div class="action-list">
-          <button class="action-item destructive" type="button" onclick={batchDelete}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 -960 960 960" width="20px" fill="currentColor" aria-hidden="true"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>
-            <span>{t("cards.delete")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchCheckRelease}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 -960 960 960" width="20px" fill="currentColor" aria-hidden="true"><path d="M204-318q-22-38-33-78t-11-82q0-134 93-228t227-94h7l-64-64 56-56 160 160-160 160-56-56 64-64h-7q-100 0-170 70.5T240-478q0 26 6 51t18 49l-60 60ZM481-40 321-200l160-160 56 56-64 64h7q100 0 170-70.5T720-482q0-26-6-51t-18-49l60-60q22 38 33 78t11 82q0 134-93 228t-227 94h-7l64 64-56 56Z"/></svg>
-            <span>{t("cards.recheckRelease")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchInstallOrUpdate}>
-            <svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 -960 960 960" width="20px" fill="currentColor" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
-            <span>{t("cards.installOrUpdate")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchPin}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M16,12l2,2v2H13v6l-1,1l-1-1V16H6V14l2-2V5H7V3H17V5H16v7ZM8.85,14h6.3L14,12.85V5H10v7.85L8.85,14ZM12,14Z"/></svg>
-            <span>{t("cards.pinToTop")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchUnpin}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M17,3V5H16v8.17l-2-2V5H10V7.18L7.83,5L7,4.17V3H17ZM12,23l-1-1V16H6V14l2-2V10.85L1.4,4.2L2.8,2.8L21.2,21.2l-1.45,1.4L13.15,16H13v6l-1,1ZM8.85,14h2.3l-1.1-1.1L10,12.85L8.85,14ZM12,9.17ZM10.05,12.9Z"/></svg>
-            <span>{t("cards.unpin")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchFavorite}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M11,11.48ZM11,21L7.83,18.15q-1.8-1.63-3.09-2.9t-2.12-2.4T1.39,10.68Q1,9.63 1,8.48Q1,6.13 2.58,4.56T6.5,3Q7.8,3 8.98,3.55T11,5.1q0.85-1 2.03-1.55T15.5,3q2.03,0 3.4,1.14T20.78,7q0,0-0.34,0T19.71,7T18.99,7T18.65,7Q18.2,6 17.33,5.5T15.5,5q-1.27,0-2.2,0.69T11.58,7.5H10.43Q9.65,6.38 8.66,5.69Q7.68,5 6.5,5Q5.08,5 4.04,5.99Q3,6.97 3,8.48Q3,9.3 3.35,10.15T4.6,12.11q0.9,1.11 2.45,2.6T11,18.3q0.65-0.57 1.53-1.32t1.4-1.32t1.4-1.25q0,0 0.22,0.22q0.22,0.23 0.49,0.49t0.49,0.49t0.23,0.22q-0.55,0.5-1.4,1.24t-1.5,1.31L11,21Zm7-4V14H15V12h3V9h2v3h3v2H20v3H18Z"/></svg>
-            <span>{t("cards.markFavorite")}</span>
-          </button>
-          <button class="action-item" type="button" onclick={batchUnfavorite}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor" aria-hidden="true"><path d="M11,11.48ZM11,21L7.83,18.15q-1.8-1.63-3.09-2.9t-2.12-2.4T1.39,10.68Q1,9.63 1,8.48Q1,6.13 2.58,4.56T6.5,3Q7.8,3 8.98,3.55T11,5.1q0.85-1 2.03-1.55T15.5,3q2.1,0 3.83,1.47t1.72,4q0,0.35-0.05,0.74T20.85,10q0,0-0.34,0t-0.73,0t-0.73,0q-0.34,0-0.34,0q0.13-0.45 0.2-0.85T19,8.4q0-1.88-1.25-2.64T15.5,5q-1.27,0-2.2,0.69T11.58,7.5H10.43Q9.65,6.38 8.66,5.69Q7.68,5 6.5,5Q5.08,5 4.04,5.99Q3,6.97 3,8.48Q3,6.97 3,8.48Q3,9.3 3.35,10.15T4.6,12.11q0.9,1.11 2.45,2.6T11,18.3q0.65-0.57 1.53-1.32t1.4-1.32t1.4-1.25q0,0 0.22,0.22q0.22,0.23 0.49,0.49t0.49,0.49t0.23,0.22q-0.55,0.5-1.4,1.24t-1.5,1.31L11,21Zm4-7V12h8v2H15Z"/></svg>
-            <span>{t("cards.removeFavorite")}</span>
-          </button>
-        </div>
-      </div>
-    </section>
+  {#if showActionsSheet && selectionMode && selectedAppIds.size > 0}
+    <LibraryActionsSheet count={selectedAppIds.size} busy={batchBusy||anyOperationInFlight()||scheduledCheckRunning}
+      onClose={()=>{if(!batchBusy)showActionsSheet=false;}}
+      batchDelete={()=>runSelectedBatch(batchDelete)} batchCheckRelease={()=>runSelectedBatch(batchCheckRelease)}
+      batchInstallOrUpdate={()=>runSelectedBatch(batchInstallOrUpdate)} batchPin={()=>runSelectedBatch(batchPin)}
+      batchUnpin={()=>runSelectedBatch(batchUnpin)} batchFavorite={()=>runSelectedBatch(batchFavorite)}
+      batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)} batchClassify={patch=>classifyTrackedSources([...selectedAppIds],patch)}/>
   {/if}
 
-  <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={() => resolveConfirm(false)} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
+  <Dialog bind:open={removeConfirmOpen} onSMUIDialogClosed={()=>finishConfirm()} aria-labelledby="remove-confirm-title" aria-describedby="remove-confirm-content">
     <DialogTitle id="remove-confirm-title">{t("dialogs.removeConfirmTitle", { name: removeConfirmTitle })}</DialogTitle>
     <DialogContent id="remove-confirm-content">{t("dialogs.removeConfirmMessage", { name: removeConfirmMessage })}</DialogContent>
     <DialogActions>
@@ -3377,6 +4664,16 @@ aria-label={t("dialogs.checkForUpdates")}
 </div>
 
 <style>
+  :global(#remove-confirm-content) { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow-y: auto; }
+  .batch-progress {display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere;}
+  .batch-progress progress {min-width:100px;flex:1;accent-color:var(--accent);}
+  .batch-cancel {margin:0;white-space:nowrap;}
+
+  .detail-external-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
+  .detail-external-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  .portable-folder-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .portable-folder-row span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+
   @font-face {
     font-family: "Roboto";
     font-style: normal;
@@ -3434,12 +4731,8 @@ aria-label={t("dialogs.checkForUpdates")}
   .sync-button svg { width: 21px; height: 21px; fill: currentColor; stroke: none; }
   @keyframes sync-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
   .content { width: min(1120px, 100%); margin: 0 auto; padding: 39px 48px 54px; }
-  .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-  .heading-actions { display: flex; align-items: center; gap: 8px; }
-  .settings-button { display: grid; width: 40px; height: 40px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--accent); transition: color .16s ease; }
-  .settings-button:hover { color: var(--accent-strong, var(--accent)); }
-  .settings-button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 2px; }
-  .settings-button svg { width: 21px; height: 21px; fill: currentColor; }
+  .page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+  .heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
   h1 { margin: 0; color: #272633; font-size: 29px; font-weight: 720; letter-spacing: -1.15px; }
   :global(.mdc-button) { position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; gap: 8px; vertical-align: middle; cursor: pointer; }
   :global(.primary-button) { min-height: 39px; padding: 0 15px; border: 1px solid #674fdb; border-radius: 7px; background: #7058e4; box-shadow: 0 2px 4px rgb(81 60 172 / 13%); color: #fff; font-size: 12px; font-weight: 650; transition: background .15s, transform .15s; }
@@ -3761,13 +5054,15 @@ aria-label={t("dialogs.checkForUpdates")}
   .add-actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 7px; }
   .back-link { padding: 10px 14px; border: 0; border-radius: 20px; background: transparent; color: var(--muted, #56515d); cursor: pointer; transition: background .16s ease; }
   .back-link:hover { background: var(--surface-muted, #eee7f0); }
-  .app-detail { width: 100%; animation: section-enter .2s ease-out both; }
+  .app-detail { width: 100%; min-width: 0; animation: section-enter .2s ease-out both; }
   .detail-identity { display: flex; min-height: 118px; align-items: center; gap: 17px; padding: 20px 23px; border-radius: 23px; background: var(--surface, #f7f0f8); }
   .detail-avatar { position: relative; display: grid; width: 68px; height: 68px; flex: 0 0 auto; place-items: center; border-radius: 21px; color: var(--accent, #705394); font-size: 27px; }
   .detail-name { min-width: 0; }
   .detail-name h1 { overflow: hidden; margin: 0 0 5px; color: var(--text, #24212a); font-size: 24px; font-weight: 450; letter-spacing: -.35px; text-overflow: ellipsis; white-space: nowrap; }
   .detail-name span { color: var(--muted, #56515d); font-size: 14px; }
-  .detail-card { overflow: hidden; margin-top: 17px; border-radius: 22px; background: var(--surface, #f7f0f8); color: var(--text, #24212a); }
+  .native-recovery { display:grid;gap:8px;margin:12px 0;padding:16px;border:1px solid var(--border,#e9e0ec);border-radius:16px;background:var(--surface,#f7f0f8);color:var(--text,#24212a);overflow-wrap:anywhere; }
+  .native-recovery p { margin:0; }
+  .detail-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; overflow: hidden; margin-top: 17px; border-radius: 22px; background: var(--surface, #f7f0f8); color: var(--text, #24212a); }
   .release-card { padding: 23px 24px; }
   .release-notes-card { padding: 21px 24px; }
   .release-notes-card h2 { margin: 0; color: var(--text, #24212a); font-size: 17px; font-weight: 500; }
@@ -3788,6 +5083,7 @@ aria-label={t("dialogs.checkForUpdates")}
     --bgColor-muted: var(--surface-raised, #fffaff);
     --bgColor-neutral-muted: var(--surface-muted, #eee7f0);
   }
+  .release-notes-content :global(.private-release-notes) { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .release-notes-content :global(img) { border-radius: 9px; }
   .release-notes-empty { margin: 12px 0 0; color: var(--subtle, #817b87); font-size: 13px; }
   .detail-section-label { margin-bottom: 8px; color: var(--subtle, #817b87); font-size: 12px; }
@@ -4047,13 +5343,13 @@ aria-label={t("dialogs.checkForUpdates")}
     background: var(--page);
     font-family: "Roboto", "Segoe UI", sans-serif;
   }
-  .sidebar, .topbar, .summary-row { display: none; }
+  .sidebar, .summary-row { display: none; }
   .main-content { margin: 0; }
   .content { width: min(940px, 100%); padding: 42px 34px 110px; }
   .page-heading { align-items: center; }
   h1 { color: var(--text); font-size: 34px; font-weight: 400; letter-spacing: -.5px; }
   .list-heading { margin: 22px 0 30px; }
-  .list-heading > .list-heading-title { display: none; }
+  .list-heading > .list-heading-title { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
   .search-box {
     width: 100%;
     height: 58px;
@@ -4271,89 +5567,6 @@ aria-label={t("dialogs.checkForUpdates")}
     white-space: nowrap;
   }
 
-  .bottom-sheet-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.3);
-    z-index: 100;
-    animation: fade-in 0.2s ease-out;
-    border: none;
-    padding: 0;
-    margin: 0;
-    cursor: pointer;
-  }
-  .bottom-sheet {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    z-index: 101;
-    background: var(--surface-raised, #fffaff);
-    border-radius: 24px 24px 0 0;
-    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.15);
-    animation: slide-up 0.3s ease-out;
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-  }
-  .filter-sheet {
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-  }
-  .actions-sheet {
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-  }
-  .sheet-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 20px 24px;
-    border-bottom: 1px solid var(--border, #e9e0ec);
-  }
-  .sheet-header h2 {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-    color: var(--text, #24212a);
-  }
-  .close-button {
-    display: grid;
-    width: 40px;
-    height: 40px;
-    place-items: center;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--muted, #56515d);
-    cursor: pointer;
-    transition: background 0.16s ease, color 0.16s ease;
-  }
-  .close-button:hover {
-    background: var(--surface-muted, #eee7f0);
-    color: var(--accent, #705394);
-  }
-  .sheet-content {
-    padding: 20px 24px;
-    overflow-y: auto;
-    flex: 1;
-  }
-  .filter-section {
-    margin-bottom: 24px;
-  }
-  .filter-section:last-child {
-    margin-bottom: 0;
-  }
-  .filter-section h3 {
-    margin: 0 0 12px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--subtle, #817b87);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
   .filter-field {
     display: grid;
     gap: 6px;
@@ -4361,10 +5574,6 @@ aria-label={t("dialogs.checkForUpdates")}
   }
   .filter-field:last-child {
     margin-bottom: 0;
-  }
-  .filter-label {
-    font-size: 12px;
-    color: var(--muted, #56515d);
   }
   .filter-field input,
   .filter-field select {
@@ -4423,73 +5632,41 @@ aria-label={t("dialogs.checkForUpdates")}
     border-color: var(--accent, #705394);
     color: white;
   }
-  .sheet-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 12px;
-    padding: 16px 24px;
-    border-top: 1px solid var(--border, #e9e0ec);
-    background: var(--surface, #f7f0f8);
-    border-radius: 0 0 24px 24px;
-  }
-  .secondary-button {
-    padding: 10px 20px;
-    border: 1px solid var(--border, #e9e0ec);
-    border-radius: 10px;
-    background: var(--surface-raised, #fffaff);
-    color: var(--text, #24212a);
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.16s ease;
-  }
-  .secondary-button:hover {
-    background: var(--surface-muted, #eee7f0);
-    border-color: var(--accent, #705394);
-  }
-  .action-list {
-    display: grid;
-    gap: 4px;
-  }
-  .action-item {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: 100%;
-    padding: 14px 16px;
-    border: 0;
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text, #24212a);
-    font-size: 14px;
-    font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-    transition: background 0.16s ease;
-  }
-  .action-item:hover {
-    background: var(--surface-muted, #eee7f0);
-  }
-  .action-item.destructive {
-    color: #b84b48;
-  }
-  .action-item.destructive:hover {
-    background: color-mix(in srgb, #b84b48 10%, transparent);
-  }
-  .action-item svg {
-    flex: 0 0 auto;
-    color: var(--muted, #56515d);
-  }
-  .action-item.destructive svg {
-    color: #b84b48;
-  }
-
-  @keyframes fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
-  }
-  @keyframes slide-up {
-    from { transform: translateY(100%); opacity: 0; }
-    to { transform: translateY(0); opacity: 1; }
-  }
+  .update-queue-list{display:grid;gap:6px;max-height:18rem;overflow:auto;padding:8px 0}
+  .update-queue-list>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border-color, currentColor)}
+  .update-queue-list>div>span{overflow-wrap:anywhere;min-width:0}
+  .inventory-entry { display:inline-flex; align-items:center; width:auto; min-width:0; padding:0 10px; gap:6px; white-space:normal; text-decoration:none; border-radius:10px; }
+  .inventory-entry span { font-size:12px; line-height:1.2; }
+  .inventory-entry svg { flex:none; fill:none; }
+  .card-state { display:block; font-size:12px; line-height:1.45; color:var(--muted); margin:4px 0 0; overflow-wrap:anywhere; }
+  .source-quick-filter { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; color:var(--muted); font-size:12px; }
+  .source-quick-filter select { max-width:min(220px,100%); min-width:0; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface-raised); color:var(--text); font:inherit; }
+  .source-quick-filter select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .search-and-controls { flex-wrap:wrap; min-width:0; }
+  .detail-sticky { position:sticky; top:65px; z-index:1; background:var(--page); padding-bottom:8px; }
+  .detail-sticky .detail-identity { min-height:0; padding:12px 16px; }
+  .detail-sticky .detail-actions { margin-top:6px; padding:8px 12px; }
+  .detail-sticky .detail-name h1 { white-space:normal; overflow-wrap:anywhere; }
+  .app-detail .padded-detail { padding:18px 22px; }
+  .detail-disclosure > summary { cursor:pointer; font-weight:600; color:var(--text); overflow-wrap:anywhere; }
+  .detail-disclosure[open] > summary { margin-bottom:14px; }
+  .detail-disclosure > summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:4px; }
+  .detail-tool-grid { display:grid; gap:12px; min-width:0; }
+  .detail-tool-grid > :global(*) { min-width:0; max-width:100%; }
+  .padded-detail .filter-field:has(input[type=checkbox]) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .padded-detail .filter-field input[type=checkbox] { width:18px; height:18px; padding:0; margin:0; flex:none; accent-color:var(--accent); }
+  .padded-detail .filter-field select,.padded-detail .filter-field input { min-width:0; max-width:100%; }
+  @media(max-width:740px){.app-detail .padded-detail{padding:14px 16px}}
+  .app-shell{height:var(--workspace-height,100dvh);min-height:0}
+  .main-content{min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
+  .topbar{position:relative;flex:none;height:auto;min-height:49px;max-height:30dvh;overflow:auto;z-index:5;gap:8px;flex-wrap:wrap;padding:8px 18px;background:var(--page);border-color:var(--border)}
+  .header-nav{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
+  .header-link{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:6px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-raised);color:var(--text);text-decoration:none;font:inherit;font-size:12px;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+  .header-link svg{width:16px;height:16px;flex:none}.header-link:disabled{opacity:.7;cursor:default}.header-link:hover:not(:disabled){background:var(--surface-muted)}.header-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .sync-indicator{background:var(--surface);border-color:var(--border);color:var(--muted);max-width:100%;white-space:normal}.sync-button{width:30px;height:30px;flex:none;color:var(--muted)}
+  .content{flex:1;min-height:0;min-width:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
+  .app-detail{animation:none}.detail-sticky,.native-identity{position:sticky;top:0;z-index:2;background:var(--surface)}.detail-sticky{background:var(--page)}.native-identity h1{white-space:normal;overflow-wrap:anywhere}
+  .list-heading{flex-wrap:wrap}.list-heading-title{min-width:0}.search-box{min-width:0}.header-nav .inventory-entry{width:auto}
+  @media(max-width:600px){.topbar{padding:6px 10px}.header-link{font-size:11px;padding:4px 7px}.header-nav{gap:4px}}
+  @media(max-height:500px){.detail-sticky,.native-identity{position:static}}
 </style>

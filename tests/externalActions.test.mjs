@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createExternalConsumer, externalImportUrls } from "../src/lib/externalActions.ts";
+import { createExternalConsumer, externalImportUrls, externalReleaseReview } from "../src/lib/externalActions.ts";
 import { externalStatusFor } from "../src/lib/externalStatus.ts";
 
 const action = (kind, payload = null) => ({ kind, payload });
@@ -50,4 +50,23 @@ test("external status distinguishes missing and unknown versions",()=>{
   assert.equal(externalStatusFor(base,undefined,undefined,100).updateState,"unknown");
   assert.equal(externalStatusFor({...base,releaseCheckSucceeded:false},100,"v2",100).updateState,"unknown");
   assert.equal(externalStatusFor({...base,version:"nightly"},100,"v2",100).updateState,"unknown");
+});
+
+test("native absence requires an actual observation, independent of release metadata",()=>{
+  const source={id:"app",repo:"winget/Git.Git",version:"",checkedAt:"",releaseCheckSucceeded:false,packageIdentity:{manager:"winget",id:"Git.Git",scope:"user",source:"winget"}};
+  assert.equal(externalStatusFor(source,undefined,null).updateState,"unknown");
+  assert.equal(externalStatusFor(source,100,null,100).updateState,"not-installed");
+  assert.equal(externalStatusFor({...source,version:"2",releaseCheckSucceeded:true},undefined,"1").updateState,"unknown");
+});
+
+test("a newer installed version must not be reported as equal to an older release",()=>{
+  const base={id:"id",repo:"github.com/a/b",url:"https://github.com/a/b",version:"v2",assetName:"",assetUrl:"",error:"",checkedAt:new Date(100).toISOString(),releaseCheckSucceeded:true};
+  assert.equal(externalStatusFor(base,100,"v3",100).updateState,"unknown");
+});
+
+test("external exact release review accepts only an opaque ID and tag",()=>{
+  assert.deepEqual(externalReleaseReview(JSON.stringify({id:"app-1",tag:"release/版本+1"})),{id:"app-1",tag:"release/版本+1"});
+  for(const value of [null,{id:"../x",tag:"v1"},{id:"app",tag:".."},{id:"app",tag:"v1\n"},{id:"app",tag:"v1",url:"https://evil.example/a"}]){
+    assert.throws(()=>externalReleaseReview(JSON.stringify(value)));
+  }
 });

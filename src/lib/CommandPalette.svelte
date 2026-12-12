@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { executeCommand, findCommands, registerCommand, type Command } from "./commands";
+  import { executeCommand, findCommands, onCommandsChanged, registerCommand, type Command } from "./commands";
   import { showSnackbar } from "./snackbar.svelte";
   import { t } from "./i18n.ts";
 
@@ -8,10 +8,18 @@
   let query = $state("");
   let selected = $state(0);
   let input = $state<HTMLInputElement>();
+  let previousFocus:HTMLElement|null=null;
 
-  const commands = $derived(findCommands(query));
+  let registryRevision=$state(0);
+  const commands = $derived.by(()=>{
+    if(!open)return [];
+    registryRevision;
+    return findCommands(query);
+  });
 
   function openPalette(): void {
+    if(document.querySelector("dialog[open], .mdc-dialog--open")||Array.from(document.querySelectorAll<HTMLElement>("[role=dialog][aria-modal=true]")).some(node=>node.getClientRects().length>0&&getComputedStyle(node).visibility!=="hidden"&&node.getAttribute("aria-hidden")!=="true"))return;
+    previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     query = "";
     selected = 0;
     open = true;
@@ -19,6 +27,8 @@
 
   function closePalette(): void {
     open = false;
+    if(previousFocus?.isConnected)previousFocus.focus();
+    previousFocus=null;
   }
 
   function togglePalette(): void {
@@ -30,7 +40,7 @@
     if (!command) return;
     closePalette();
     try {
-      await executeCommand(command.id);
+      await executeCommand(command.id,command);
     } catch (cause) {
       showSnackbar(cause instanceof Error ? cause.message : String(cause), 6000, "error");
     }
@@ -41,6 +51,7 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    if(event.key==="Tab"){event.preventDefault();return;}
     if (event.key === "Escape") {
       event.preventDefault();
       closePalette();
@@ -64,10 +75,13 @@
   }
 
   $effect(() => {
-    if (open) input?.focus();
+    if (open) input?.focus({preventScroll:true});
   });
 
+  $effect(()=>{if(open&&commands[selected])document.getElementById(`command-${selected}`)?.scrollIntoView({block:"nearest"});});
+
   onMount(() => {
+    const unsubscribe=onCommandsChanged(()=>{registryRevision++;selected=0;});
     const dispose = registerCommand({
       id: "command.palette",
       title: t("commandPalette.toggle"),
@@ -75,7 +89,7 @@
       keywords: ["commands", "search"],
       run: togglePalette,
     });
-    return dispose;
+    return ()=>{unsubscribe();dispose();};
   });
 </script>
 
@@ -213,7 +227,7 @@
   }
 
   .palette-list {
-    max-height: 360px;
+    max-height: min(360px, 55vh);
     overflow-y: auto;
     padding: 6px;
   }
@@ -258,6 +272,7 @@
 
   .palette-footer {
     display: flex;
+    flex-wrap:wrap;
     gap: 16px;
     padding: 9px 16px;
     border-top: 1px solid var(--border, #e9e0ec);
