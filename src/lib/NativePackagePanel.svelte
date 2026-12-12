@@ -89,8 +89,9 @@
     </div>
   {/if}
 
-  {#if enabled&&source.version&&installed&&source.version!==installed}
+  {#if enabled&&source.version&&installed&&(source.version!==installed||hasUpdate)}
     <p>{t(installedComplete&&updatesComplete&&source.releaseCheckSucceeded===true?"nativeManagers.availableVersion":"nativeManagers.lastReportedVersion",{version:source.version})}</p>
+    {#if source.nativeInstalledRevision&&source.nativeTargetRevision}<p class="hint">{t("nativeManagers.revisionTransition",{from:source.nativeInstalledRevision,to:source.nativeTargetRevision})}</p>{/if}
     {#if !source.releaseCheckSucceeded||!updatesComplete||!installedComplete}<p role="status">{t("nativeManagers.incompleteUpdates")}</p>{/if}
     {#if !nativeUpdateAllowed(identity,source,source.version)}<p>{t("detail.releaseBlocked")}</p>{/if}
   {:else if enabled&&installedComplete&&updatesComplete&&!checkingInstalled&&nativeVersionState(source,installed)==="up-to-date"}
