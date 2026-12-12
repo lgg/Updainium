@@ -297,7 +297,18 @@ pub fn run() {
         })
         .setup(|app| {
             let dir=app.path().app_config_dir()?;
-            let lease=external_store::CatalogLease::acquire(&dir).map_err(std::io::Error::other)?;
+            let lease=match external_store::CatalogLease::acquire_wait(&dir,Duration::from_secs(10)){
+                Ok(lease)=>lease,
+                Err(error)=>{
+                    #[cfg(windows)]{
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_OK,MB_ICONWARNING};
+                        let title:Vec<u16>="Updainium — catalog busy".encode_utf16().chain(Some(0)).collect();
+                        let message:Vec<u16>=error.encode_utf16().chain(Some(0)).collect();
+                        unsafe{MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING);}
+                    }
+                    return Err(std::io::Error::other(error).into());
+                }
+            };
             appearance::recover_pending(&dir).map_err(std::io::Error::other)?;
             app.manage(lease);
             if std::env::args_os().skip(1).any(|arg|arg==std::ffi::OsStr::new("--safe-appearance")){enable_safe_appearance(app.handle());}
