@@ -33,7 +33,8 @@ export async function observeNativePackage(identity:PackageIdentity,kind:"instal
     // Preserve valid partial evidence, but do not publish malformed versions or infer absence.
     const match=typeof version==="string"?result.packages.find(row=>{const key=identityFromRow(result.manager,row);return key&&packageIdentityKey(key)===packageIdentityKey(identity);}):undefined;
     const revision=nativeRevisionValid(identity.manager,match?.revision)?match.revision:undefined;
-    return {version:known()?version:undefined,complete:!result.truncated&&known(),...(revision?{revision}:{})};
+    const needsRevision=version!==null&&["flatpak","snap"].includes(identity.manager);
+    return {version:known()?version:undefined,complete:!result.truncated&&known()&&(!needsRevision||!!revision),...(revision?{revision}:{})};
   }catch(error){
     if(active())throw error;
   }
