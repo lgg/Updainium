@@ -140,6 +140,7 @@ pub fn toggle_agent(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result
         if before.configured==desired{return Ok(before);}
         let label=id.strip_prefix("user/").ok_or("Invalid user agent identity.")?;
         let target=format!("gui/{}/{label}",unsafe{libc::geteuid()});
+        ctx.mutation_boundary()?;
         ctx.command(Path::new("/bin/launchctl"),&[if enabled{"enable"}else{"disable"},&target])?;
         let (after,observed_definition)=agent_evidence(ctx,id).map_err(|e|format!("Launch agent change requires reconciliation: {e}"))?;
         if after.configured!=desired||after.target!=before.target||definition!=observed_definition{return Err("Launch agent change requires reconciliation.".into());}
