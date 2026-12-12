@@ -113,7 +113,7 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
                 if let (Some(app),Some(prefix))=(app.filter(|_|complete),a.association_prefix){
                     let candidates=entries.iter().filter(|row|row.scope=="user"&&row.id.starts_with(prefix)).map(|row|row.id.clone()).collect();
                     match crate::shortcuts::startup_associations(app,&candidates,||ctx.check()){
-                        Ok(mut links)=>for row in &mut entries{if let Some((id,name))=links.remove(&row.id){row.tracked_source_id=Some(id);row.tracked_source_name=Some(name);}},
+                        Ok(mut links)=>for row in &mut entries{if let Some((id,name,outcome))=links.remove(&row.id){row.tracked_source_id=Some(id);row.tracked_source_name=Some(name);if outcome.is_some(){row.limitation=outcome;}}},
                         Err(reason)=>{complete=false;error=Some(reason);}
                     }
                 }
@@ -123,7 +123,7 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
                     if !complete||a.toggle.is_none(){row.can_toggle=false;}
                     if !complete||a.review.is_none(){row.can_review=false;}
                     if !complete||a.runtime.is_none(){row.runtime_actions.clear();}
-                    if managed_reserved(a,&row.id){row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();row.limitation=Some("Managed login entries must be changed through the tracked application shortcut controls; native approval is separate.".into());}
+                    if managed_reserved(a,&row.id){row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();let hint="Managed login entries must be changed through the tracked application shortcut controls; native approval is separate.";row.limitation=Some(match row.limitation.take(){Some(outcome)=>format!("{hint} {outcome}"),None=>hint.into()});}
                 }
                 AdapterResult{adapter:a.id.into(),entries,complete,error}
             },
