@@ -145,6 +145,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
     if before.revision.as_deref()!=Some(revision){return Err("User unit changed; review again.".into());}
     let expected=if enabled{"enabled"}else{"disabled"};
     if before.configured==expected{return Ok(before);}
+    ctx.mutation_boundary()?;
     ctx.command(systemctl()?,&["--user",if enabled{"enable"}else{"disable"},"--no-reload","--",id]).map_err(|_|"Native enablement command did not complete; refresh before retrying.")?;
     let after=review(ctx,id).map_err(|_|"Native operation requires reconciliation; refresh before retrying.")?;
     if after.configured!=expected{return Err("Native service configuration was not confirmed.".into());}
@@ -153,6 +154,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
 pub fn runtime_action(ctx:&Context<'_>,id:&str,revision:&str,expected_runtime:&str,action:&str)->Result<Entry,String>{
     let before=review(ctx,id)?;
     if before.revision.as_deref()!=Some(revision)||before.runtime!=expected_runtime||!before.runtime_actions.iter().any(|a|a==action){return Err("Service state or definition changed; review again.".into());}
+    ctx.mutation_boundary()?;
     ctx.command(systemctl()?,&["--user","--no-ask-password",action,"--",id]).map_err(|_|"Runtime action did not complete; refresh before retrying.")?;
     let after=review(ctx,id).map_err(|_|"Runtime action requires reconciliation; refresh before retrying.")?;
     if after.revision!=before.revision||after.runtime!=if action=="stop"{"inactive"}else{"active"}{return Err("Expected runtime state or unchanged configuration could not be verified.".into());}
