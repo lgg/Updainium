@@ -68,3 +68,9 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 - A107 (partial): disclose mode transition and exact preference categories removed in native confirmation, keep original reviewed binding; alternative managed-link workflow remains open.
 - A108 (partial): capability-aware anchor list in visual order and focus destination; explicit portable query error/retry still open.
 - A109 (partial): action-specific pending status, distinguish loaded empty list, invalidate results during reload and revalidate enabled registration/fingerprint after query. Native integration pending.
+
+## Tenth implementation batch — bounded process operations
+
+- A14 (source implementation): bound macOS launch helper to 15 seconds; timeout reports uncertain handoff, kills only the helper, not the launched application.
+- A71 (partial): Windows exact process detection rejects missing path evidence for plausible same-name candidates, validates returned process rows and collects matches before requesting closure. Actual elevated/exit/PID-reuse tests remain required.
+- A76 (partial): share one 15-second deadline across Windows quit inspection, close request and polling. Exact launch path registry observation still needs end-to-end native timing evidence. Added strict process evidence parser regression; Rust tests not executed.
