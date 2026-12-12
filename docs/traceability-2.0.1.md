@@ -455,3 +455,8 @@ Source range `c565755..ff3c423` extends the existing evidence without changing t
 ## Follow-up audit evidence — bounded translation caches and request reconciliation
 
 Source range `590a7e7..1949120` plus the current checkpoint adds persistent model/text cache budgets and isolated policy tests, exact catalog fetch/accept cancellation fencing, and startup history replay protection. The eight missing criteria remain 18-68, 18-89, 18-96, 18-110, 9-04, 10-05, 14-05 and 15-05. No count promotion: full mounted/native regression, Pages verification, Ghost archive execution, accessibility and backup/Gist end-to-end gates remain outstanding. Six exact-blob Node policy tests passed; native fixtures authored but not executed. No CI, merge or release.
+
+
+## Follow-up audit evidence — website publication input, backup parity and manual confirmation
+
+Source range `593fd3a..4f7a390` adds actual filesystem regression evidence for bounded website source admission (18-68), stricter native outbound backup identity/policy validation (14-05), exact manual Gist confirmation and five isolated mocked I/O tests (15-05), and release detail accessibility improvements (10-05). Six exact-blob Node tests passed; strict TS passed for manual confirmation. The eight missing criteria retain their original acceptance boundaries; native and mounted integration, complete backup/Gist suite, pinned Ghost archive, full website and live release verification remain outstanding. No CI or release gate bypass; no classification promotion.
