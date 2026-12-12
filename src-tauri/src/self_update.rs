@@ -182,6 +182,39 @@ mod windows {
         fs::rename(txn,&retired).map_err(err)?;
         Ok(retired)
     }
+    #[derive(Serialize,Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Ready{schema:u8,plan_revision:String,pid:u32,created:u64}
+    fn plan_revision(plan:&Plan)->Result<String,String>{
+        Ok(crate::external_store::content_revision(&serde_json::to_string(plan).map_err(err)?))
+    }
+    fn readiness(txn:&Path,plan:&Plan)->Result<Option<Ready>,String>{
+        let path=txn.join("ready.json");
+        match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Ok(_)=>(),Err(e)=>return Err(err(e))}
+        let ready:Ready=bounded_json(&path,4096)?;
+        if ready.schema!=1||ready.pid==0||ready.created==0||ready.plan_revision!=plan_revision(plan)?{return Err("Self-update readiness evidence does not match the transaction.".into());}
+        Ok(Some(ready))
+    }
+    pub(super) fn acknowledge_ready(config:&Path)->Result<(),String>{
+        let exe=std::env::current_exe().map_err(err)?;
+        let root=exe.parent().ok_or("Missing application directory.")?;
+        let txn=root.join(TXN);
+        if !txn.exists(){return Ok(());}
+        let _guard=lock_wait(&txn)?;
+        let plan=load_plan(&txn)?;
+        if hashes(root)?!=plan.new{return Ok(());}
+        if fs::canonicalize(config).map_err(err)?!=fs::canonicalize(root.join("app-data")).map_err(err)?{return Err("Self-update settings location differs from the running package.".into());}
+        let raw=crate::external_store::read_settings(config)?.ok_or("Self-update settings are missing.")?;
+        let settings:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Self-update settings cannot be read.")?;
+        if settings["version"]!=1||!settings["sources"].is_array(){return Err("Self-update settings schema is not readable.".into());}
+        if readiness(&txn,&plan)?.is_some(){return Ok(());}
+        let ready=Ready{schema:1,plan_revision:plan_revision(&plan)?,pid:std::process::id(),created:creation_time(unsafe{GetCurrentProcess()})?};
+        let stage=txn.join(format!("ready-{}.pending",std::process::id()));
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&stage).map_err(err)?;
+        file.write_all(&serde_json::to_vec(&ready).map_err(err)?).map_err(err)?;file.sync_all().map_err(err)?;drop(file);
+        fs::rename(&stage,txn.join("ready.json")).map_err(err)?;
+        Ok(())
+    }
     fn clean_completed(txn:&Path,plan:&Plan)->Result<(),String>{
         // The helper may still hold its own executable open. Do not disturb a
         // live transaction or delete an unknown file, even inside this workspace.
@@ -192,7 +225,8 @@ mod windows {
             if fs::remove_file(&helper).is_err(){return Ok(());}
         }
         let retired=retire(txn,"completed")?;
-        let known=["old","new","lock","plan.json"];
+        let mut known=vec!["old","new","lock","plan.json"];
+        if readiness(&retired,plan)?.is_some(){known.push("ready.json");}
         let entries=fs::read_dir(&retired).map_err(err)?.take(known.len()+1).collect::<Result<Vec<_>,_>>().map_err(err)?;
         if entries.len()!=known.len()||entries.iter().any(|entry|!known.contains(&entry.file_name().to_string_lossy().as_ref())){
             // Unknown entries and interrupted replacement copies stay in the
@@ -215,7 +249,7 @@ mod windows {
             }
             fs::remove_dir(folder).map_err(err)?;
         }
-        for name in ["plan.json","lock"]{let file=retired.join(name);regular(&file)?;fs::remove_file(file).map_err(err)?;}
+        for name in known.iter().copied().filter(|name|*name!="old"&&*name!="new"){let file=retired.join(name);regular(&file)?;fs::remove_file(file).map_err(err)?;}
         fs::remove_dir(retired).map_err(err)
     }
     fn catalog_lease(root:&Path)->Result<crate::external_store::CatalogLease,String>{
@@ -240,13 +274,21 @@ mod windows {
         if !process_exited(&plan,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
         let _catalog=catalog_lease(root)?;
         recover(root,&txn,&plan)?;
+        let pending_readiness=hashes(root)?==plan.new&&readiness(&txn,&plan)?.is_none();
         drop(guard);
+        if pending_readiness{return Ok(());}
         clean_completed(&txn,&plan)
     }
     pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str,version:[u32;3],arch:&str)->Result<(),String>{
         checked_dir(root)?;
         if !marker(&root.join("updainium.portable"))?.eq_ignore_ascii_case(repo){return Err("Wrong running distribution.".into());}
         let txn=root.join(TXN);
+        if txn.exists(){
+            let guard=lock_wait(&txn)?;
+            let plan=load_plan(&txn)?;
+            if hashes(root)?!=plan.new||readiness(&txn,&plan)?.is_none(){return Err("Previous self-update has not established GUI readiness; verified recovery files remain available.".into());}
+            drop(guard);clean_completed(&txn,&plan)?;
+        }
         fs::create_dir(&txn).map_err(|e|format!("Cannot create self-update transaction; recover any previous update first: {e}"))?;
         let result=(||{
             let guard=lock(&txn)?;
@@ -297,8 +339,14 @@ mod windows {
             return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
         }
         drop(catalog);drop(guard);
-        Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
-        Ok(())
+        let mut child=Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
+        let started=Instant::now();
+        loop{
+            if let Some(ready)=readiness(txn,&plan)?{if ready.pid==child.id(){return Ok(());}}
+            if child.try_wait().map_err(err)?.is_some(){return Err("The replacement GUI exited before readiness. Verified old and new packages were retained in .updainium-self-update; close Updainium before manual recovery.".into());}
+            if started.elapsed()>=Duration::from_secs(90){return Err("Replacement GUI readiness was not confirmed. No process was terminated; verified recovery packages were retained in .updainium-self-update.".into());}
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
     pub fn show_error(message:&str){
         let text:Vec<u16>=message.encode_utf16().chain(Some(0)).collect();
@@ -334,6 +382,16 @@ mod windows {
 }
 #[cfg(windows)]
 pub use windows::{recover_startup,helper,show_error};
+
+#[tauri::command]
+pub(crate) async fn confirm_self_update_ready(app:tauri::AppHandle)->Result<(),String>{
+    #[cfg(windows)]{
+        use tauri::Manager;
+        let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move||windows::acknowledge_ready(&config)).await.map_err(|_|"Self-update readiness worker failed.".to_owned())?
+    }
+    #[cfg(not(windows))]{let _=app;Ok(())}
+}
 
 fn release_version(tag:&str)->Option<[u32;3]>{
     let clean=tag.strip_prefix('v').unwrap_or(tag);
