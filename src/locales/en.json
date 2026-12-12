@@ -610,7 +610,11 @@
     "scheduleWarning": "Off by default. This can enable periodic update checks on this device. Notification, pre-download and package-manager permissions remain local.",
     "sections": "Settings sections",
     "backgroundUnknown": "Current background mode could not be confirmed. Reopen settings to retry.",
-    "backgroundRollbackFailed": "Could not restore the previous background mode: {error}"
+    "backgroundRollbackFailed": "Could not restore the previous background mode: {error}",
+    "apiTokenStatusUnknown": "Could not read the saved token status. Retry before changing the credential.",
+    "apiTokenCheck": "Check saved token",
+    "apiTokenCheckUnknown": "Token verification could not be completed. Its validity is unknown.",
+    "apiTokenCheckValid": "Saved token verified."
   },
   "status": {
     "upToDate": "Everything is up to date",
@@ -805,7 +809,13 @@
       "js": "JavaScript plugin"
     }
   },
-  "operationCenter": {"title":"Downloads and operations","transfer":"Current file download","idle":"No active downloads","review":"Review application","reviewInstall":"Review installation"},
+  "operationCenter": {
+    "title": "Downloads and operations",
+    "transfer": "Current file download",
+    "idle": "No active downloads",
+    "review": "Review application",
+    "reviewInstall": "Review installation"
+  },
   "themes": {
     "installedList": "Installed themes:\n{list}",
     "noneInstalled": "No custom themes are installed.",
@@ -1129,7 +1139,12 @@
     "provider": "Provider"
   },
   "automation": {
-    "permission": {"unknown":"Checking OS notification permission…","granted":"OS notification permission: granted.","not-granted":"OS notification permission has not been granted. Enable it in system notification settings if the request is denied.","unavailable":"OS notification permission could not be determined."},
+    "permission": {
+      "unknown": "Checking OS notification permission…",
+      "granted": "OS notification permission: granted.",
+      "not-granted": "OS notification permission has not been granted. Enable it in system notification settings if the request is denied.",
+      "unavailable": "OS notification permission could not be determined."
+    },
     "requestPermission": "Request notification permission",
     "title": "Update automation",
     "notify": "Update notifications",
@@ -1383,7 +1398,11 @@
     "historyAcknowledgeConfirm": "Have you inspected the actual native state? This only acknowledges the uncertain record; it does not confirm success, change any startup entry or authorize another operation."
   },
   "storage": {
-    "recovery": {"foregroundPartial":"Inactive partial download (discard resume data)","orphanPayload":"Unbound cached payload","orphanMetadata":"Orphaned download metadata"},
+    "recovery": {
+      "foregroundPartial": "Inactive partial download (discard resume data)",
+      "orphanPayload": "Unbound cached payload",
+      "orphanMetadata": "Orphaned download metadata"
+    },
     "reviewSelection": "Review selected files ({count})",
     "title": "Application storage",
     "description": "Measure tracked managed directories and retained versions on demand. Values are logical file sizes; unknown or partial results are not zero. Integrity checks compare package-owned files with the local manifest and do not overwrite user changes.",
