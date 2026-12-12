@@ -43,6 +43,7 @@
   import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired,drainSettingsWrites } from "#lib/settings.svelte";
   import {drainLibraryFilters} from "#lib/libraryFilterPersistence";
   import {guiShutdown,type ExitBlocker} from "#lib/guiShutdown";
+  import {startupReadiness} from "#lib/startupReadiness";
   import { t } from "#lib/i18n";
 
   let { children }: { children: Snippet } = $props();
@@ -73,7 +74,21 @@
   }
   onMount(()=>guiShutdown.register({check:()=>!syncReady||syncBusy()?"busy":undefined}));
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
-  onMount(()=>{let disposed=false;void loadSettings().then(async()=>{syncReady=true;await tick();if(!disposed&&isSettingsFileValid())await invoke("confirm_self_update_ready");}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});return()=>{disposed=true;};});
+  onMount(()=>{
+    let disposed=false,timer:ReturnType<typeof setTimeout>|undefined;
+    const stop=startupReadiness.onReady(()=>{
+      timer=setTimeout(()=>{
+        if(!disposed&&isSettingsFileValid()&&!guiShutdown.pending()){
+          void invoke("confirm_self_update_ready").catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+        }
+      },1500);
+    });
+    void loadSettings().then(async()=>{
+      syncReady=true;await tick();
+      if(!disposed&&isSettingsFileValid())startupReadiness.mark("settings");
+    }).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+    return()=>{disposed=true;stop();if(timer!==undefined)clearTimeout(timer);};
+  });
   onMount(()=>{
     let disposed=false;
     void loadSettings().then(()=>{if(!disposed)resumeOrdinaryInstallWatches();}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
@@ -103,7 +118,8 @@
         stop=unlisten;
         await initThemeSystem();
         if(await invoke<boolean>("safe_appearance_enabled")){activateSafeAppearance();showSnackbar(t("themes.safeAppearanceActive"),10000);}
-      }catch(error){activateSafeAppearance();if(!disposed)showSnackbar(String(error),6000,"error");}
+        if(!disposed)startupReadiness.mark("appearance");
+      }catch(error){activateSafeAppearance();if(!disposed){showSnackbar(String(error),6000,"error");startupReadiness.mark("appearance");}}
     })();
     return()=>{disposed=true;stop?.();};
   });
@@ -175,8 +191,9 @@
       void executeCommand(reviewed.id,reviewed).catch(error=>showSnackbar(String(error),6000,"error"));
     }
     window.addEventListener("keydown", onWindowKeydown);
-    void initKeymap();
-    return () => window.removeEventListener("keydown", onWindowKeydown);
+    let disposed=false;
+    void initKeymap().then(()=>{if(!disposed)startupReadiness.mark("keymap");}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
+    return () => {disposed=true;window.removeEventListener("keydown", onWindowKeydown);};
   });
 
   onMount(() => {

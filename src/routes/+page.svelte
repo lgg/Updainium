@@ -11,6 +11,7 @@
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick,untrack } from "svelte";
   import {guiShutdown} from "#lib/guiShutdown";
+  import {startupReadiness} from "#lib/startupReadiness";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
   import {libraryObservations} from "#lib/libraryObservations";
   import {publicRepositoryIcons} from "#lib/optionalIconQueue";
@@ -1100,7 +1101,11 @@ const downloadStatusLabel = $derived(
       }
     }
     ready = true;
-    void tick().then(()=>{if(!pageDisposed&&screen==="library"&&contentScroll)contentScroll.scrollTop=cachedLibraryView?.scrollTop??scrollState.libraryOffset();});
+    void tick().then(()=>{
+      if(pageDisposed)return;
+      if(screen==="library"&&contentScroll)contentScroll.scrollTop=cachedLibraryView?.scrollTop??scrollState.libraryOffset();
+      if(platform&&isSettingsFileValid())startupReadiness.mark("library");
+    });
     if (platform && isSettingsFileValid()) {
       libraryObservations.retain(new Set(sources.map(source=>source.id)));
       const pending=sources.filter(source=>{

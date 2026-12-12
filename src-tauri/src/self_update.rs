@@ -448,6 +448,22 @@ mod windows {
             plan.schema=1;plan.parent_created=None;assert!(!process_exited(&plan,0).unwrap());
         }
         #[test]
+        fn schema_three_requires_matching_confirmed_receipt(){
+            let root=std::env::temp_dir().join(format!("updainium-confirmation-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            let plan=Plan{schema:3,repository:String::new(),parent_pid:1,parent_created:Some(1),old:Default::default(),new:Default::default()};
+            let ready=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:2,created:3};
+            fs::write(root.join("ready.json"),serde_json::to_vec(&ready).unwrap()).unwrap();
+            assert!(readiness(&root,&plan).unwrap().is_some());
+            assert!(confirmation(&root,&plan).unwrap().is_none());
+            let wrong=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:4,created:3};
+            fs::write(root.join("confirmed.json"),serde_json::to_vec(&wrong).unwrap()).unwrap();
+            assert!(confirmation(&root,&plan).is_err());
+            fs::write(root.join("confirmed.json"),serde_json::to_vec(&ready).unwrap()).unwrap();
+            assert!(confirmation(&root,&plan).unwrap().as_ref()==Some(&ready));
+            fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
         fn replacement_exit_without_readiness_retains_transaction(){
             let root=std::env::temp_dir().join(format!("updainium-readiness-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
             fs::create_dir(&root).unwrap();
