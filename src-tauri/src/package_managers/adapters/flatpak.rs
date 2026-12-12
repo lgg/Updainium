@@ -7,8 +7,8 @@ pub(super) fn plans(_manager:&str,primary:&Path,request:&ManagerQuery,major:Opti
     Ok(match request{
         ManagerQuery::Exact{..}|ManagerQuery::Resolve{..}=>return Err("Exact query is not supported by this manager.".into()),
         ManagerQuery::Version=>vec![plan(executable,&["--version"],Output::Version,None,None)],
-        ManagerQuery::Installed=>["user","system"].iter().map(|scope|plan("flatpak",&["list","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
-        ManagerQuery::Updates=>["user","system"].iter().map(|scope|plan("flatpak",&["remote-ls","--updates","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f"],Output::Flatpak,None,Some(*scope))).collect(),
+        ManagerQuery::Installed=>["user","system"].iter().map(|scope|plan("flatpak",&["list","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f,commit:f"],Output::Flatpak,None,Some(*scope))).collect(),
+        ManagerQuery::Updates=>["user","system"].iter().map(|scope|plan("flatpak",&["remote-ls","--updates","--app",if *scope=="user"{"--user"}else{"--system"},"--columns=ref:f,version:f,origin:f,commit:f"],Output::Flatpak,None,Some(*scope))).collect(),
         ManagerQuery::Search{query}=>["user","system"].iter().map(|scope|plan("flatpak",&["search",if *scope=="user"{"--user"}else{"--system"},"--columns=application:f,version:f,branch:f,remotes:f",query],Output::FlatpakSearch,None,Some(*scope))).collect(),
     })
 }
