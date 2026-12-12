@@ -20,6 +20,7 @@
   let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
   let group=$state(""),query=$state(""),allPlatforms=$state(false),pageNumber=$state(1),selected=$state<Set<string>>(new Set());
   let exportName=$state("My applications"),exportScope=$state("all"),exportText=$state(""),exportIds=$state<string[]>([]),interval=$state(24);
+  let exportReview=$state(""),exportCount=$state(0),localPreviewName=$state("");
   const organization=$derived(normalizeOrganization(getSettings().plugins.libraryOrganization,getSettings().sources.map(s=>s.id)));
   const subscriptions=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs));
   const enabled=$derived(enabledManagerIds(getSettings().plugins.nativeManagers).filter(id=>managers.includes(id)));
@@ -34,11 +35,17 @@
   });
   beforeNavigate(event=>{if(writing)event.cancel();});
   $effect(()=>{if(previewSubscriptionScope&&previewLocation?.kind==="github"&&currentSubscription?.credentialScope!==previewSubscriptionScope){resetPreview();error="Private catalog access changed. Review access again.";}});
-  function resetPreview(){previewSubscriptionScope=undefined;preview=null;manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
+  function resetPreview(){localPreviewName="";previewSubscriptionScope=undefined;preview=null;manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}
+  function showLocation(loc:Location,subscription?:Subscription){
+    mode=loc.kind;
+    if(loc.kind==="public")url=loc.url;
+    else{repo=loc.repo;reference=loc.ref;path=loc.path;credentialRef=subscription?.credentialRef??credentialRef;allowOffline=subscription?subscription.allowOffline===true:allowOffline;catalogToken="";}
+  }
+  function invalidatePreview(){if(!busy&&!writing&&(manifest||previewLocation)){resetPreview();message="Source changed. Preview the new catalog before adding or subscribing.";}}
   function location():Location{return mode==="public"?catalogLocation({kind:"public",url:url.trim()}):catalogLocation({kind:"github",repo:repo.trim(),ref:reference.trim(),path:path.trim()});}
   function githubBlob(){
     try{const u=new URL(url.trim());const parts=u.pathname.split("/").filter(Boolean);if(u.origin!=="https://github.com"||u.search||u.hash||parts.length<5||parts[2]!=="blob")throw Error("Use a GitHub file URL, or enter repository, ref and path explicitly.");
-      repo=parts.slice(0,2).join("/");reference=decodeURIComponent(parts[3]);path=parts.slice(4).map(decodeURIComponent).join("/");mode="github";message="Review the ref and path; refs containing slashes must be entered explicitly.";
+      resetPreview();repo=parts.slice(0,2).join("/");reference=decodeURIComponent(parts[3]);path=parts.slice(4).map(decodeURIComponent).join("/");mode="github";message="Review the ref and path; refs containing slashes must be entered explicitly.";
     }catch(e){error=String(e);}
   }
   async function load(target?:Location,subscription?:Subscription){
@@ -46,6 +53,7 @@
     const id=crypto.randomUUID();requestId=id;busy=true;error="";resetPreview();
     try{
       const loc=target??location();
+      if(target)showLocation(loc,subscription);
       previewLocation=loc;
       const result=subscription?await refreshSubscription(subscription,id,()=>!disposed&&requestId===id):await fetchCatalog(loc,id,undefined,loc.kind==="github"?credentialRef:undefined,allowOffline);
       if(!disposed&&requestId===id){preview=result;manifest=result.catalog;previewSubscriptionScope=subscription?.credentialScope;message=result.stale?(result.warning??"Cached catalog contents."):"Catalog reviewed. Select applications to add; nothing is installed.";interval=subscription?.intervalHours??24;}
@@ -75,11 +83,11 @@
   async function localFile(event:Event){
     const target=event.currentTarget as HTMLInputElement;const file=target.files?.[0];target.value="";
     if(!file||busy||writing)return;resetPreview();error="";busy=true;
-    try{if(file.size>MAX_CATALOG_BYTES)throw Error("Catalog exceeds 512 KiB.");const text=await file.text();if(!disposed)manifest=parseCatalog(text);}
+    try{if(file.size>MAX_CATALOG_BYTES)throw Error("Catalog exceeds 512 KiB.");const text=await file.text();if(!disposed){manifest=parseCatalog(text);localPreviewName=file.name;}}
     catch(e){if(!disposed)error=String(e);}finally{if(!disposed)busy=false;}
   }
   function openCached(row:Subscription){
-    if(busy||writing)return;resetPreview();error="";previewLocation=row.location;interval=row.intervalHours;
+    if(busy||writing)return;resetPreview();error="";showLocation(row.location,row);previewLocation=row.location;interval=row.intervalHours;
     if(row.location.kind==="public"&&row.catalog){manifest=row.catalog;preview={catalog:row.catalog,stale:true};message="Cached public contents. Refresh to check the publisher.";}
     else void load(row.location,row);
   }
@@ -139,13 +147,22 @@
     try{if(await confirm("Unsubscribe? Tracked applications will not be removed.",{title:"Remove subscription",kind:"warning"})){if(previewLocation&&locationKey(previewLocation)===locationKey(row.location))resetPreview();if(row.location.kind==="github"){await changeSubscription(row.location,{paused:true,intervalHours:row.intervalHours});await invoke("clear_catalog_credential",{location:row.location,deleteDedicated:row.credentialRef==="dedicated"});}await changeSubscription(row.location,null);forgetCatalogDiff(row.location);}}
     catch(e){error=String(e);}finally{writing=false;}
   }
+  function exportSources(){
+    let sources=getSettings().sources;if(exportScope==="favorites"){const favorites=getSettings().plugins.favorites;sources=sources.filter(s=>Array.isArray(favorites)&&favorites.includes(s.id));}else if(exportScope==="selected"){sources=sources.filter(s=>exportIds.includes(s.id));}else if(exportScope.startsWith("category:")){const category=exportScope.slice(9);sources=sources.filter(s=>organization.assignments[s.id]?.includes(category));}
+      return sources;
+  }
+  function exportBinding(){
+    let n=0;
+    return JSON.stringify([exportScope,[...exportIds].sort(),publicExport(exportSources(),exportName.trim(),()=>"preview-"+(++n))]);
+  }
+  const exportCurrent=$derived.by(()=>{if(!exportText)return false;try{return exportReview===exportBinding();}catch{return false;}});
   function buildExport(){
-    error="";exportText="";
-    try{let sources=getSettings().sources;if(exportScope==="favorites"){const favorites=getSettings().plugins.favorites;sources=sources.filter(s=>Array.isArray(favorites)&&favorites.includes(s.id));}else if(exportScope==="selected"){sources=sources.filter(s=>exportIds.includes(s.id));}else if(exportScope.startsWith("category:")){const category=exportScope.slice(9);sources=sources.filter(s=>organization.assignments[s.id]?.includes(category));}
-      const catalog=publicExport(sources,exportName.trim(),()=>crypto.randomUUID());exportText=JSON.stringify(catalog,null,2);message="Review every source URL before sharing. Explicit private sources, local paths and execution preferences are excluded.";}
+    error="";exportText="";exportReview="";exportCount=0;
+    try{const catalog=publicExport(exportSources(),exportName.trim(),()=>crypto.randomUUID());exportReview=exportBinding();exportCount=catalog.apps.length;exportText=JSON.stringify(catalog,null,2);message="Review every source URL before sharing. Explicit private sources, local paths and execution preferences are excluded.";}
     catch(e){error=String(e);}
   }
-  async function saveExport(){if(!exportText||writing||busy)return;writing=true;error="";try{parseCatalog(exportText);if(await invoke<boolean>("export_catalog_file",{content:exportText}))message="Catalog saved.";}catch(e){error=String(e);}finally{writing=false;}}
+  async function saveExport(){if(!exportText||!exportCurrent||writing||busy)return;const reviewed=exportText;writing=true;error="";try{parseCatalog(reviewed);if(await invoke<boolean>("export_catalog_file",{content:reviewed}))message="Catalog saved.";}catch(e){error=String(e);}finally{writing=false;}}
+  async function copyExport(){if(!exportCurrent||busy||writing)return;await copy(exportText);}
   async function copy(value:string){try{await navigator.clipboard.writeText(value);message="Copied.";}catch(e){error=String(e);}}
 </script>
 
@@ -156,19 +173,19 @@
   {#if message}<p class="notice" role="status">{message}</p>{/if}
   <section>
     <h2>Open a catalog</h2>
-    <label>Source type <select bind:value={mode} disabled={busy||writing}><option value="public">Public HTTPS</option><option value="github">Private GitHub file</option></select></label>
+    <label>Source type <select bind:value={mode} onchange={invalidatePreview} disabled={busy||writing}><option value="public">Public HTTPS</option><option value="github">Private GitHub file</option></select></label>
     {#if mode==="public"}
-      <label>HTTPS JSON URL <input bind:value={url} placeholder="https://example.com/catalog.json" disabled={busy||writing}/></label>
+      <label>HTTPS JSON URL <input bind:value={url} oninput={invalidatePreview} placeholder="https://example.com/catalog.json" disabled={busy||writing}/></label>
       <button onclick={githubBlob} disabled={busy||writing||!url}>Use GitHub file URL</button>
     {:else}
       <p>Choose the shared GitHub API token or a dedicated token for this exact file. Credentials stay in the OS vault. Private offline browsing is optional and memory-only.</p>
-      <label>Credential <select bind:value={credentialRef} disabled={busy||writing}><option value="global">GitHub API token from Settings</option><option value="dedicated">Dedicated catalog token</option></select></label>
+      <label>Credential <select bind:value={credentialRef} onchange={invalidatePreview} disabled={busy||writing}><option value="global">GitHub API token from Settings</option><option value="dedicated">Dedicated catalog token</option></select></label>
       {#if credentialRef==="dedicated"}<label>New read-only token <input type="password" autocomplete="off" bind:value={catalogToken} disabled={busy||writing}/></label><button disabled={busy||writing||!catalogToken.trim()} onclick={saveCredential}>Validate and save token</button>{/if}
-      <label class="inline"><input type="checkbox" bind:checked={allowOffline} disabled={busy||writing}/> Allow private offline browsing during this session</label>
+      <label class="inline"><input type="checkbox" bind:checked={allowOffline} onchange={invalidatePreview} disabled={busy||writing}/> Allow private offline browsing during this session</label>
       <details><summary>Restore a shared private reference</summary><label>Private reference JSON <textarea rows="4" bind:value={privateReference} maxlength="4096" disabled={busy||writing}></textarea></label><button disabled={busy||writing||!privateReference.trim()} onclick={importPrivateReference}>Review reference</button></details>
-      <label>Repository <input bind:value={repo} placeholder="owner/repository" disabled={busy||writing}/></label>
-      <label>Branch, tag or ref <input bind:value={reference} disabled={busy||writing}/></label>
-      <label>JSON path <input bind:value={path} disabled={busy||writing}/></label>
+      <label>Repository <input bind:value={repo} oninput={invalidatePreview} placeholder="owner/repository" disabled={busy||writing}/></label>
+      <label>Branch, tag or ref <input bind:value={reference} oninput={invalidatePreview} disabled={busy||writing}/></label>
+      <label>JSON path <input bind:value={path} oninput={invalidatePreview} disabled={busy||writing}/></label>
     {/if}
     <div class="actions"><button disabled={!ready||busy||writing} onclick={()=>load()}>Preview</button>{#if requestId}<button onclick={cancel}>Cancel</button>{/if}<label class="file">Import local JSON <input type="file" accept=".json,application/json" onchange={localFile} disabled={!ready||busy||writing}/></label></div>
   </section>
@@ -187,7 +204,7 @@
   </section>
   {#if manifest}
     <section>
-      <h2>{manifest.name}</h2><p>{manifest.author} · {manifest.description}</p>
+      <h2>{manifest.name}</h2><p>{manifest.author} · {manifest.description}</p><p class="identity">{previewLocation?.kind==="public"?previewLocation.url:previewLocation?.kind==="github"?previewLocation.repo+" @ "+previewLocation.ref+" / "+previewLocation.path:localPreviewName}</p>
       {#if manifest.website}<p class="identity">Publisher website: {manifest.website} <button onclick={()=>copy(manifest?.website??"")}>Copy</button></p>{/if}{#if manifest.icon}<p class="identity">Publisher icon URL: {manifest.icon}</p>{/if}
       {#if preview?.diff?.metadata}<details><summary>Publisher changes: +{preview.diff.added.length} / −{preview.diff.removed.length} / {preview.diff.changed.length} changed</summary>{#each [["Added",preview.diff.added],["Removed",preview.diff.removed],["Changed",preview.diff.changed]] as change}<p>{change[0]}: {Array.isArray(change[1])&&change[1].length?change[1].join(", "):"None"}</p>{/each}<button disabled={busy||writing||preview.stale} onclick={()=>{const added=new Set(preview?.diff?.added??[]);const candidates=rows.filter(row=>added.has(row.key)&&allowed(row));const groups=new Map<string,typeof candidates>();for(const row of candidates){const list=groups.get(row.app.id)??[];list.push(row);groups.set(row.app.id,list);}selected=new Set([...groups.values()].filter(list=>list.length===1).slice(0,100).map(list=>list[0].key));}}>Select compatible new entries for review</button></details>{/if}
       <div class="actions">
@@ -204,8 +221,8 @@
       <div class="actions"><button disabled={pageNumber<=1} onclick={()=>pageNumber--}>Previous</button><span>Page {pageNumber} / {Math.max(1,Math.ceil(rows.length/50))}</span><button disabled={pageNumber*50>=rows.length} onclick={()=>pageNumber++}>Next</button></div>
     </section>
   {/if}
-  <section><h2>Share a collection</h2><label>Name <input bind:value={exportName}/></label><label>Scope <select bind:value={exportScope}><option value="all">Portable library</option><option value="favorites">Favorites</option><option value="selected">Selected applications</option>{#each organization.categories as category}<option value={"category:"+category}>{category}</option>{/each}</select></label>{#if exportScope==="selected"}<label>Applications <select multiple size="6" bind:value={exportIds}>{#each getSettings().sources as source (source.id)}<option value={source.id}>{source.repo}</option>{/each}</select></label>{/if}<button disabled={!ready||busy||writing} onclick={buildExport}>Preview export</button>
-    {#if exportText}<label>Review JSON before sharing <textarea rows="8" readonly value={exportText}></textarea></label><div class="actions"><button disabled={writing||busy} onclick={saveExport}>Save JSON</button><button onclick={()=>copy(exportText)}>Copy JSON</button></div>{/if}
+  <section><h2>Share a collection</h2><label>Name <input bind:value={exportName} disabled={writing||busy}/></label><label>Scope <select bind:value={exportScope} disabled={writing||busy}><option value="all">Portable library</option><option value="favorites">Favorites</option><option value="selected">Selected applications</option>{#each organization.categories as category}<option value={"category:"+category}>{category}</option>{/each}</select></label>{#if exportScope==="selected"}<label>Applications <select multiple size="6" bind:value={exportIds} disabled={writing||busy}>{#each getSettings().sources as source (source.id)}<option value={source.id}>{source.repo}</option>{/each}</select></label>{/if}<button disabled={!ready||busy||writing} onclick={buildExport}>Preview export</button>
+    {#if exportText}{#if exportCurrent}<p>{exportCount} eligible applications · {exportScope}</p><label>Review JSON before sharing <textarea rows="8" readonly value={exportText}></textarea></label><div class="actions"><button disabled={writing||busy} onclick={saveExport}>Save JSON</button><button disabled={writing||busy} onclick={copyExport}>Copy JSON</button></div>{:else}<p role="status">Export inputs changed. Preview again before saving or copying.</p>{/if}{/if}
   </section>
 </main>
 <style>

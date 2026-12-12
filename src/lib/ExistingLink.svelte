@@ -67,7 +67,8 @@
  async function link(){
   if(!preview||!current||disabled||busy||request||discoveryRequest||!validVersionIdentity(preview.version??manual.trim()))return;
   const selected={...preview},key=binding(),version=manual,review=reviewedObservation?{...reviewedObservation}:undefined;busy=true;error="";
-  try{if(!await confirm(t("installationLink.confirm",{repo:source.url,version:reviewedInstalledVersion(selected,version),path:selected.path,identifier:selected.identifier??"—",asset:source.assetName||"—"}),{title:t("installationLink.title")}))return;if(disposed||disabled||key!==binding()||(!selected.version&&version!==manual)||(review&&!sameObservationReview(review,observation)))return;await onLink(selected,version,review);preview=null;reviewedObservation=undefined;manual="";}
+  const changes=[!source.trackingOnly?t("installationLink.convertTracking"):"",source.installerDirectory?t("installationLink.clearLocation"):"",source.launchArguments?t("installationLink.clearArguments"):"",source.launchEnvironment?t("installationLink.clearEnvironment"):""].filter(Boolean);
+  try{if(!await confirm(t("installationLink.confirm",{repo:source.url,version:reviewedInstalledVersion(selected,version),path:selected.path,identifier:selected.identifier??"—",asset:source.assetName||"—"})+(changes.length?"\n\n"+changes.join("\n"):""),{title:t("installationLink.title"),kind:"warning"}))return;if(disposed||disabled||key!==binding()||(!selected.version&&version!==manual)||(review&&!sameObservationReview(review,observation)))return;await onLink(selected,version,review);preview=null;reviewedObservation=undefined;manual="";}
   catch(e){error=String(e);}finally{busy=false;}
  }
 </script>

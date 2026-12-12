@@ -10,6 +10,7 @@
   import { syncIntervals, syncAfterRestore, syncForSelection, type SyncInterval } from "#lib/gistSync";
   import { beforeNavigate, goto } from "$app/navigation";
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+  import {isPermissionGranted,requestPermission} from "@tauri-apps/plugin-notification";
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -73,6 +74,11 @@ import { locale, locales, t } from "#lib/i18n";
   let startOnLoginChanging = $state(false);
   let updateCheckInterval = $state<UpdateCheckInterval>("disabled");
   let notifyUpdates = $state(false);
+  let notifyPermission=$state<"unknown"|"granted"|"not-granted"|"unavailable">("unknown");
+  let notifyPermissionBusy=$state(false);
+  async function refreshNotifyPermission(){try{notifyPermission=await isPermissionGranted()?"granted":"not-granted";}catch{notifyPermission="unavailable";}}
+  async function enableNotifyPermission(){if(notifyPermissionBusy)return;notifyPermissionBusy=true;try{notifyPermission=await isPermissionGranted()||await requestPermission()==="granted"?"granted":"not-granted";}catch{notifyPermission="unavailable";}finally{notifyPermissionBusy=false;}}
+  onMount(()=>{void refreshNotifyPermission();const refresh=()=>{if(!document.hidden&&!notifyPermissionBusy)void refreshNotifyPermission();};window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);return()=>{window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};});
   let automaticUpdatesEnabled=$state(false);
   async function saveGlobalAutomationPolicy(patch:AutomationOverride){
     if(!ready||busy)throw Error(t("operations.notCompleted"));
@@ -721,8 +727,8 @@ import { locale, locales, t } from "#lib/i18n";
       </div>
 
       <nav class="settings-jump" aria-label={t("settingsPage.sections")} inert={!!pendingBackup}>
-        {#each [["language-heading","settingsPage.language"],["themes-heading","themes.managerTitle"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],["portable-root-heading","portable.defaultRoot"],["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
-          <button type="button" class="secondary" onclick={()=>document.getElementById(item[0])?.scrollIntoView({block:"start"})}>{t(item[1])}</button>
+        {#each [["themes-heading","themes.managerTitle"],["language-heading","settingsPage.language"],["startup-heading","settingsPage.appBehavior"],["update-checks-heading","settingsPage.updateChecks"],["release-notes-translation-heading","settingsPage.releaseNotesTranslation"],...(portableSupported?[["portable-root-heading","portable.defaultRoot"]]:[]),["installer-cache-heading","settingsPage.installerCache"],["backup-heading","settingsPage.backups"],["github-heading","settingsPage.githubBackups"],["native-managers-heading","nativeManagers.title"],["external-adapters-heading","externalAdapters.title"],["private-provider-heading","privateProvider.settingsTitle"],["api-token-heading","settingsPage.apiToken"]] as item}
+          <button type="button" class="secondary" onclick={()=>{const target=document.getElementById(item[0]);if(target){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:"start"});}else showSnackbar(t("operations.notCompleted"));}}>{t(item[1])}</button>
         {/each}
       </nav>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="themes-heading"><h2 id="themes-heading">{t("themes.managerTitle")}</h2><div class="group-body"><ThemeManager/></div></section>
@@ -774,7 +780,8 @@ import { locale, locales, t } from "#lib/i18n";
       </section>
       <section class="settings-group" class:review-dimmed={!!pendingBackup} inert={!!pendingBackup} aria-labelledby="update-checks-heading">
         <h2 id="update-checks-heading">{t("settingsPage.updateChecks")}</h2>
-        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.notifications",value);notifyUpdates=value;});}} /></label>
+        <label class="setting-row"><span class="setting-copy"><strong>{t("automation.notify")}</strong><span>{t("automation.notifyHint")}</span></span><input type="checkbox" checked={notifyUpdates} disabled={!ready || busy||notifyPermissionBusy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{try{if(value)await enableNotifyPermission();await setSetting("plugins.updateChecks.notifications",value);}finally{notifyUpdates=getSetting("plugins.updateChecks.notifications")===true;}});}} /></label>
+        <p role="status">{t("automation.permission."+notifyPermission)}</p>{#if notifyPermission!=="granted"}<button type="button" class="secondary" disabled={busy||notifyPermissionBusy} onclick={enableNotifyPermission}>{t("automation.requestPermission")}</button>{/if}
         <label class="setting-row"><span class="setting-copy"><strong>{t("automation.prefetch")}</strong><span>{t("automation.prefetchHint")}</span></span><input type="checkbox" checked={prefetchUpdates} disabled={!ready || busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.updateChecks.prefetch",value);prefetchUpdates=value;});}} /></label>
         <label class="setting-row"><span class="setting-copy"><strong>{t("automatic.title")}</strong><span>{t("automatic.globalHint")}</span></span><input type="checkbox" checked={automaticUpdatesEnabled} disabled={!ready||busy} onchange={e=>{const value=e.currentTarget.checked;void run(async()=>{await setSetting("plugins.automaticUpdates.enabled",value);automaticUpdatesEnabled=value;});}} /></label>
         <div class="group-body"><AutomationPolicyEditor config={getSettings().plugins.automaticUpdates} disabled={!ready||busy} onSave={saveGlobalAutomationPolicy}/></div>

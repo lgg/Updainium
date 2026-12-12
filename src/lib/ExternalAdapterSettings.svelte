@@ -7,16 +7,16 @@
   type Entry={id:string;registration:Registration|null;invalid:boolean};
   type Review={manifestPath:string;registration:Registration};
   let rows=$state<Entry[]>([]),review=$state<Review|null>(null),busy=$state(false),querying=$state(false),error=$state(""),selected=$state(""),term=$state(""),result=$state<NativeQueryResult|null>(null);
-  let page=$state(1),disposed=false;
+  let page=$state(1),disposed=false,loaded=$state(false),pendingLabel=$state("");
   let discarded=$state(false),cancelPending=$state(false),requestId=$state<string|null>(null);
-  async function load(){rows=await invoke<Entry[]>("package_adapter_list");if(selected&&!rows.some(row=>row.id===selected)){selected="";result=null;}}
-  async function run(action:()=>Promise<void>){if(busy)return;busy=true;error="";try{await action();}catch(cause){if(!disposed)error=String(cause);}finally{if(!disposed)busy=false;}}
+  async function load(){result=null;page=1;loaded=false;const fresh=await invoke<Entry[]>("package_adapter_list");if(disposed)return;rows=fresh;loaded=true;if(selected&&!rows.some(row=>row.id===selected&&row.registration?.enabled)){selected="";}}
+  async function run(action:()=>Promise<void>,label="settingsPage.refresh"){if(busy)return;busy=true;pendingLabel=label;error="";try{await action();}catch(cause){if(!disposed)error=String(cause);}finally{if(!disposed){busy=false;pendingLabel="";}}}
   onMount(()=>{void run(load);return()=>{disposed=true;if(requestId)void invoke("package_adapter_cancel",{requestId}).catch(cause=>console.error("Could not cancel disposed adapter query",cause));};});
   const current=$derived(rows.find(row=>row.id===selected)?.registration);
-  async function choose(){await run(async()=>{review=await invoke<Review|null>("package_adapter_preview");});}
-  async function approve(){const value=review;if(!value)return;await run(async()=>{if(await invoke<boolean>("package_adapter_register",{manifestPath:value.manifestPath,fingerprint:value.registration.fingerprint})){review=null;await load();}});}
-  async function enable(row:Entry,enabled:boolean){await run(async()=>{await invoke("package_adapter_enable",{id:row.id,enabled});if(selected===row.id)result=null;await load();});}
-  async function remove(row:Entry){await run(async()=>{await invoke("package_adapter_remove",{id:row.id});await load();});}
+  async function choose(){await run(async()=>{review=await invoke<Review|null>("package_adapter_preview");},"externalAdapters.choose");}
+  async function approve(){const value=review;if(!value)return;await run(async()=>{if(await invoke<boolean>("package_adapter_register",{manifestPath:value.manifestPath,fingerprint:value.registration.fingerprint})){review=null;await load();}},"externalAdapters.approve");}
+  async function enable(row:Entry,enabled:boolean){await run(async()=>{await invoke("package_adapter_enable",{id:row.id,enabled});if(selected===row.id)result=null;await load();},enabled?"externalAdapters.enable":"externalAdapters.disable");}
+  async function remove(row:Entry){await run(async()=>{await invoke("package_adapter_remove",{id:row.id});await load();},"externalAdapters.remove");}
   async function cancelQuery(){
     if(!querying||cancelPending)return;
     const request=requestId;if(!request)return;discarded=true;cancelPending=true;error="";
@@ -25,12 +25,14 @@
     finally{if(!disposed&&requestId===request)cancelPending=false;}
   }
   async function query(kind:"version"|"installed"|"updates"|"search"){
-    const id=selected;if(!current?.enabled||!id||busy)return;
-    await run(async()=>{const token=crypto.randomUUID();requestId=token;querying=true;discarded=false;cancelPending=false;result=null;page=1;try{const data=await invoke<NativeQueryResult>("package_adapter_query",{id,requestId:token,request:kind==="search"?{kind,query:term.trim()}:{kind}});if(!disposed&&requestId===token&&selected===id&&!discarded)result=data;}catch(cause){if(!discarded)throw cause;}finally{if(requestId===token){requestId=null;querying=false;cancelPending=false;}}});
+    const id=selected,registration=current;if(!registration?.enabled||!id||busy)return;
+    const fingerprint=registration.fingerprint;
+    await run(async()=>{const token=crypto.randomUUID();requestId=token;querying=true;discarded=false;cancelPending=false;result=null;page=1;try{const data=await invoke<NativeQueryResult>("package_adapter_query",{id,requestId:token,request:kind==="search"?{kind,query:term.trim()}:{kind}});if(!disposed&&requestId===token&&selected===id&&!discarded){const fresh=await invoke<Entry[]>("package_adapter_list");if(disposed||requestId!==token||discarded)return;rows=fresh;const confirmed=fresh.find(row=>row.id===id&&!row.invalid)?.registration;if(confirmed?.enabled&&confirmed.fingerprint===fingerprint)result=data;else{selected="";throw Error(t("externalAdapters.changed"));}}}catch(cause){if(!discarded)throw cause;}finally{if(requestId===token){requestId=null;querying=false;cancelPending=false;}}},"externalAdapters."+({version:"version",installed:"inventory",updates:"updates",search:"search"}[kind]));
   }
 </script>
 <div class="adapter-panel">
   <p>{t("externalAdapters.description")}</p>
+  {#if busy}<p role="status">{t("settingsPage.working")} · {t(pendingLabel)}</p>{:else if loaded&&!rows.length}<p role="status">{t("externalAdapters.empty")}</p>{/if}
   <div class="actions"><button type="button" disabled={busy} onclick={choose}>{t("externalAdapters.choose")}</button><button type="button" disabled={busy} onclick={()=>run(load)}>{t("settingsPage.refresh")}</button></div>
   {#if review}
     <section class="review">
@@ -63,7 +65,7 @@
   {#if querying}<button type="button" disabled={cancelPending} onclick={cancelQuery}>{t("nativeManagers.cancelQuery")}</button>{/if}
   {#if discarded}<p role="status">{t(querying?"nativeManagers.discardingQuery":"nativeManagers.queryDiscarded")}</p>{/if}
   {#if error}<p role="alert" class="error">{error}</p>{/if}
-  {#if result}
+  {#if result&&current?.enabled&&!busy}
     {#if result.truncated}<p role="status">{t("nativeManagers.truncated")}</p>{/if}
     {#if result.version}<p>{result.version}</p>{:else}
       <p>{t("externalAdapters.results",{count:result.packages.length})}</p>

@@ -59,3 +59,12 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 - A51 (partial): retain unresolved intent and latest unverified direct installer/self-update when pruning the 200-row history; refuse new attempts at saturated capacity rather than evict protected intent. Same pruning in headless runner. Regression cases cover 250 unrelated predownloads, persistence round-trip, capacity and reconciliation. Separate unresolved ledger, explicit resolution for all uncertain attempts and full restart integration remain pending.
 - A100 (source implementation): weekly job draft snapshot and reviewed job revision, single-flight saving, form and navigation interlock. Actual component concurrency tests remain pending.
 - A50/A63/A65 (source implementation): refresh inventory review and library ignored/recent evidence at 30-second intervals while visible and on focus; use true ignore state for badges; name filter matches app name instead of owner/host. Native visual acceptance pending.
+
+## Ninth implementation batch — catalog review binding and settings feedback
+
+- A104: invalidate remote catalog previews when source/credential/offline fields change; populate source fields when opening subscriptions, show exact reviewed address or local filename. Existing private revalidation remains.
+- A105: export review tied to name, scope, selection and deterministic public-export projection of current catalog; invalidate Save/Copy on mismatch, show count and lock inputs during native save. Existing private filtering remains.
+- A56 (partial): separate desired notifications from OS permission status, request only on explicit enable/request action and recheck on focus/visibility; per-app permission flow still needs integration.
+- A107 (partial): disclose mode transition and exact preference categories removed in native confirmation, keep original reviewed binding; alternative managed-link workflow remains open.
+- A108 (partial): capability-aware anchor list in visual order and focus destination; explicit portable query error/retry still open.
+- A109 (partial): action-specific pending status, distinguish loaded empty list, invalidate results during reload and revalidate enabled registration/fingerprint after query. Native integration pending.
