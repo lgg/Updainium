@@ -372,7 +372,20 @@ pub fn run() {
                         deep_link::enqueue_tray_action(app,external::Kind::Refresh);
                     }
                     "safe-appearance" => {enable_safe_appearance(app);show_main_window(app);}
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let transfers=app.state::<DownloadsState>();
+                        if let Ok(_transfer)=transfers.transfer.try_lock() {
+                            if let Ok(_settings)=SETTINGS_TRANSACTION.try_lock() {
+                                app.exit(0);
+                            }else{
+                                show_main_window(app);
+                                let _=app.emit("external-command-error","Settings transaction is active; retry Quit after it completes.");
+                            }
+                        }else{
+                            show_main_window(app);
+                            let _=app.emit("external-command-error","Installation or transfer is active; retry Quit after it completes.");
+                        }
+                    },
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
