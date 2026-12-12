@@ -297,6 +297,7 @@ pub fn run() {
         .setup(|app| {
             let dir=app.path().app_config_dir()?;
             let lease=external_store::CatalogLease::acquire(&dir).map_err(std::io::Error::other)?;
+            appearance::recover_pending(&dir).map_err(std::io::Error::other)?;
             app.manage(lease);
             if std::env::args_os().skip(1).any(|arg|arg==std::ffi::OsStr::new("--safe-appearance")){enable_safe_appearance(app.handle());}
             #[cfg(target_os = "macos")]
@@ -932,7 +933,7 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         package_managers::require_native_idle(&dir)?;
         external_store::require_revision(&dir,&expected_revision)?;
-        let result=appearance::with_appearance(&dir,appearance,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
+        let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::recover_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
@@ -948,7 +949,7 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
         if restoring_backup==Some(true){package_managers::require_native_idle(&dir)?;}
         external_store::require_revision(&dir,&expected_revision)?;
-        let result=appearance::with_appearance(&dir,appearance,||external_store::write_settings_checked(&dir,&content,&expected_revision));
+        let result=appearance::with_appearance_checked(&dir,appearance,&expected_revision,&content,||external_store::write_settings_checked(&dir,&content,&expected_revision));
         if result.is_ok(){package_managers::cancel_disabled_queries(&dir);}
         result
     })
