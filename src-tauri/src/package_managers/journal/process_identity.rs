@@ -2,7 +2,7 @@
 use serde::{Deserialize,Serialize};
 #[derive(Clone,Debug,PartialEq,Eq,Deserialize,Serialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub(super) struct Identity{pub pid:u32,pub creation:String}
+pub(crate) struct Identity{pub pid:u32,pub creation:String}
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub(super) enum State{Running,Exited,Unknown}
 impl State{pub fn label(self)->&'static str{match self{Self::Running=>"running",Self::Exited=>"exited",Self::Unknown=>"unknown"}}}
