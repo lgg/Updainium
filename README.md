@@ -5,7 +5,7 @@
 
 # Updainium — lgg fork
 
-The unreleased 2.0.1 development branch combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current public version from the Releases page when available.
+The 2.0.1 development branch combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current public version from the Releases page when available.
 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)

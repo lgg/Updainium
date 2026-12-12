@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -74,7 +74,7 @@ const fileNames = [zip, "SHA256SUMS"];
 const files = new Map();
 for (const name of fileNames) {
   const path = join(dir, name);
-  const info = await stat(path);
+  const info = await lstat(path);
   assert.ok(info.isFile() && info.size > 0 && info.size <= 256 * 1024 * 1024);
   const bytes = await readFile(path);
   files.set(name, { bytes, digest: createHash("sha256").update(bytes).digest("hex") });
@@ -114,6 +114,7 @@ function verifyAsset(row) {
   assert.equal(row.state, "uploaded");
   assert.equal(row.size, file.bytes.length);
   assert.equal(row.digest, "sha256:" + file.digest, "Remote SHA-256 mismatch");
+  assert.equal(row.browser_download_url,"https://github.com/"+repo+"/releases/download/"+tag+"/"+encodeURIComponent(row.name));
 }
 if(release.draft===false){
  const uploaded=await assets();

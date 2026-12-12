@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import {validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
 const sha="a".repeat(40),base="b".repeat(40),parent="c".repeat(40),tree="d".repeat(40),merged="e".repeat(40);
 const request={schema:3,profile:"windows-portable",pr:20,tag,sourceSha:parent,baseSha:base};
-function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false}={}){
+function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false,deletedBranch=false}={}){
  let done=alreadyMerged,calls=[];
  const api=async(path,options={})=>{
   calls.push([path,options.method??"GET"]);
   if(path===root+"/pulls/20")return {number:20,state:done?"closed":"open",merged:done,draft,merge_commit_sha:done?merged:null,head:{repo:{full_name:repository},ref:branch,sha},base:{repo:{full_name:repository},ref:baseBranch,sha:base}};
-  if(path===root+"/git/ref/heads/"+branch)return {object:{sha}};
+  if(path===root+"/git/ref/heads/"+branch){if(done&&deletedBranch)throw Error("Branch deleted after merge");return {object:{sha}};}
   if(path===root+"/git/ref/heads/"+baseBranch)return {object:{sha:done?merged:baseMoved?"f".repeat(40):base}};
   if(path===root+"/git/commits/"+sha)return {tree:{sha:tree},parents:[{sha:parent}]};
   if(path===root+"/git/commits/"+merged)return {tree:{sha:wrongTree?"f".repeat(40):tree},parents:[{sha:wrongParent?parent:base},{sha}]};
@@ -32,7 +32,7 @@ test("only exact merged tree and parents authorize publication; merged retry is 
  const good=fixture();assert.equal(await mergeVerified(good.api,request,sha,tree),merged);
  assert.equal(good.calls.filter(([,method])=>method==="PUT").length,1);
  for(const opts of [{wrongTree:true},{wrongParent:true}])await assert.rejects(mergeVerified(fixture(opts).api,request,sha,tree));
- const retry=fixture({alreadyMerged:true});assert.equal(await mergeVerified(retry.api,request,sha,tree),merged);assert.ok(retry.calls.every(([,method])=>method==="GET"));
+ const retry=fixture({alreadyMerged:true,deletedBranch:true});assert.equal(await mergeVerified(retry.api,request,sha,tree),merged);assert.ok(retry.calls.every(([,method])=>method==="GET"));
 });
 test("artifact digest proof is independent of the downloaded checksum file",()=>{
  const zip="Updainium_2.0.1_x64_portable.zip",hash="a".repeat(64),sum="b".repeat(64);

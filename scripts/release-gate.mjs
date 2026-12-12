@@ -22,8 +22,6 @@ export function verifyPrIdentity(pr,sha){
 export async function inspectCandidate(api,request,sha,verifiedTree,{allowMerged=false}={}){
  const pr=await api(root+"/pulls/"+prNumber);
  verifyPrIdentity(pr,sha);
- const head=await api(root+"/git/ref/heads/"+branch);
- assert.equal(head.object.sha,sha,"Development branch changed");
  const candidate=await api(root+"/git/commits/"+sha);
  assert.deepEqual(candidate.parents.map(row=>row.sha),[request.sourceSha],"Release request must have exactly the authorized parent");
  const tree=candidate.tree.sha;
@@ -35,6 +33,8 @@ export async function inspectCandidate(api,request,sha,verifiedTree,{allowMerged
   const merged=await verifyMerged(api,sha,tree,request.baseSha,pr.merge_commit_sha);
   return {tree,merged};
  }
+ const head=await api(root+"/git/ref/heads/"+branch);
+ assert.equal(head.object.sha,sha,"Development branch changed");
  assert.equal(pr.state,"open");
  assert.equal(pr.draft,false,"Mark PR ready only when audit is finished");
  assert.equal(pr.base.sha,request.baseSha,"PR base changed");
