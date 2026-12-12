@@ -57,6 +57,28 @@ mod windows {
         if !supported_repository(repo){return Err("The distribution does not match this build.".into());}
         Ok(repo.to_owned())
     }
+    fn require_release_identity(path:&Path,version:[u32;3],arch:&str)->Result<(),String>{
+        use std::io::{Seek,SeekFrom};
+        let identity:serde_json::Value=bounded_json(&path.join("updainium.portable"),4096)?;
+        let expected=format!("{}.{}.{}",version[0],version[1],version[2]);
+        if identity["version"].as_str()!=Some(expected.as_str())||identity["architecture"].as_str()!=Some(arch){
+            return Err("Release distribution version or architecture is missing or differs from the reviewed asset.".into());
+        }
+        let machine=match arch{"x64"=>0x8664,"arm64"=>0xaa64,_=>return Err("Unsupported portable architecture.".into())};
+        for name in ["updainium.exe","updainium-cli.exe"]{
+            let mut file=open_package(&path.join(name))?;
+            let mut header=[0u8;64];file.read_exact(&mut header).map_err(err)?;
+            if &header[..2]!=b"MZ"{return Err("Invalid portable PE header.".into());}
+            let offset=u32::from_le_bytes(header[60..64].try_into().unwrap()) as u64;
+            if !(64..=1024*1024).contains(&offset)||offset+26>file.metadata().map_err(err)?.len(){return Err("Invalid portable PE offset.".into());}
+            file.seek(SeekFrom::Start(offset)).map_err(err)?;
+            let mut pe=[0u8;26];file.read_exact(&mut pe).map_err(err)?;
+            if &pe[..4]!=b"PE\0\0"||u16::from_le_bytes([pe[4],pe[5]])!=machine||u16::from_le_bytes([pe[24],pe[25]])!=0x20b{
+                return Err("Portable binary architecture differs from the reviewed release.".into());
+            }
+        }
+        Ok(())
+    }
     fn hashes(path:&Path)->Result<[String;3],String>{
         let mut result=Vec::new();
         for name in FILES{result.push(package_digest(&path.join(name))?);}
@@ -221,7 +243,7 @@ mod windows {
         drop(guard);
         clean_completed(&txn,&plan)
     }
-    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str)->Result<(),String>{
+    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str,version:[u32;3],arch:&str)->Result<(),String>{
         checked_dir(root)?;
         if !marker(&root.join("updainium.portable"))?.eq_ignore_ascii_case(repo){return Err("Wrong running distribution.".into());}
         let txn=root.join(TXN);
@@ -236,6 +258,7 @@ mod windows {
             if old_hash!=current{return Err("The running package changed during staging.".into());}
             crate::archive::extract_verified(archive,&new,digest).map_err(err)?;
             let new_hash=exact_package(&new,repo)?;
+            require_release_identity(&new,version,arch)?;
             for name in ["updainium.exe","updainium-cli.exe"]{crate::signature::require_not_invalid(&new.join(name))?;}
             if exact_package(&new,repo)?!=new_hash{return Err("Staged self-update package changed during signature inspection.".into());}
             if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
@@ -392,7 +415,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             if crate::verified_cache_name(&expected_url,&asset_name,&digest,Some(&id))?!=name{return Err("Self-update cached asset does not match the reviewed release.".into());}
             crate::require_cached_asset_binding(&directory,name,&id,&expected_url,&asset_name,Some(&digest),&digest)?;
             if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
-            windows::prepare(&root,&archive,&digest,&source_url)
+            windows::prepare(&root,&archive,&digest,&source_url,version,arch)
         }).await.map_err(|e|e.to_string())??;
         app.exit(0);
         Ok(())
