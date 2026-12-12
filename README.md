@@ -10,7 +10,7 @@ The 2.0.0 development branch combines optional native package manager tracking, 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
 
-**Fork builds:** [GitHub Releases](https://github.com/lgg/Updainium/releases) · [CLI and deep links](docs/external-integration.md). CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
+**Fork builds:** [GitHub Releases](https://github.com/lgg/Updainium/releases) · [CLI and deep links](docs/external-integration.md) · [Official website source and publication status](docs/website.md). The intended Pages address is https://lgg.github.io/Updainium/; updated publication is verified separately. CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 
 The original project and its documentation remain available at [upstream](https://github.com/livrasand/Updainium) and [upstream wiki](https://github.com/livrasand/Updainium/wiki). Thanks to the original author and contributors. Translated upstream README files may not yet describe the fork-specific features; this English README is authoritative for the fork.
 

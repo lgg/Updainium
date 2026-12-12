@@ -1,0 +1,13 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile,rm} from "node:fs/promises";
+import {join} from "node:path";
+import {resolveLocale,localLink,selectPackage,suggestPlatform} from "../site/site-model.js";
+import {buildSite} from "../scripts/build-site.mjs";
+const tag="v2.0.1";
+const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
+const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_2.0.1_x64_portable.zip"),asset("SHA256SUMS")]});
+test("explicit English overrides stored Russian and preserves deep links",()=>{assert.equal(resolveLocale("en","ru"),"en");assert.equal(resolveLocale("invalid","ru"),"en");assert.equal(resolveLocale(null,"ru"),"ru");assert.equal(localLink("https://lgg.github.io/Updainium/guide/#themes","en"),"https://lgg.github.io/Updainium/guide/?lang=en#themes");});
+test("only exact stable Windows x64 assets with digests are selectable",()=>{assert.ok(selectPackage(release(),"windows","x64"));for(const [os,arch] of [["windows","arm64"],["macos","x64"],["linux","x64"],["other","x64"]])assert.equal(selectPackage(release(),os,arch),null);for(const mutate of [r=>r.draft=true,r=>r.prerelease=true,r=>r.assets[0].digest=null,r=>r.assets[0].browser_download_url="https://evil.example/zip",r=>r.assets.push(r.assets[0]),r=>r.assets.pop(),r=>r.tag_name="v2.0.2"]){const r=release();mutate(r);assert.equal(selectPackage(r,"windows","x64"),null);}});
+test("mobile and ambiguous architecture do not select a desktop package",()=>{assert.equal(suggestPlatform("Mozilla Android Linux aarch64").os,"other");assert.equal(suggestPlatform("Mozilla Macintosh Intel Mac OS X",5).os,"other");assert.equal(suggestPlatform("Mozilla Windows NT 10.0").arch,"unknown");});
+test("static output has valid local assets, routes and synchronized search",async()=>{const {out,links,sections}=await buildSite();try{assert.ok(links>=50);assert.ok(sections>=20);const index=await readFile(join(out,"search.json"),"utf8");assert.equal(index,await readFile(new URL("../site/search.json",import.meta.url),"utf8"));assert.ok(JSON.parse(index).some(x=>x.path==="guide/#themes"));await readFile(join(out,".nojekyll"));}finally{await rm(out,{recursive:true,force:true});}});

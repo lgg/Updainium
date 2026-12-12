@@ -1,1 +1,127 @@
-[{"title":"User guide — Install and update","path":"guide/#install","text":" Download the Windows x64 portable ZIP from the verified release, compare its SHA-256 with SHA256SUMS, and extract to an app-specific directory. Keep updainium.portable next to the GUI and CLI. Windows binaries are not Authenticode-signed. Do not mix upstream and fork files. Get-FileHash .\\Updainium_2.0.0_x64_portable.zip -Algorithm SHA256 Use Track this portable Updainium to review a newer stable release. Fully quit the app before a manual replacement and keep app-data. The current public release is Windows only. "},{"title":"User guide — Add your first app","path":"guide/#first-app","text":" Open Updainium and select Add app. Paste the project repository HTTPS URL. Review provider, channel, operating system, architecture and asset selection. Track only or review installation. Check updates when ready. Existing project screenshot, not a new screenshot of v2.0.0. "},{"title":"User guide — Versions and library","path":"guide/#versions","text":" Review exact release tags and asset names, pin or skip versions, categorize tracked apps and use filters. A check failure is not proof of being up to date. Update All is a reviewed queue; pause or cancel remaining work rather than interrupt a running native transaction. "},{"title":"User guide — Portable and ordinary installers","path":"guide/#portable","text":" Managed Windows ZIP and explicitly reviewed standalone EXE packages use dedicated folders, staged verified operations and retained rollback. Preserve user data and do not adopt unverified files. Ordinary installers retain their own lifecycle; supported location requests are limited and never guess EXE arguments. Adoption · Relocation · Installer location · Storage and repair "},{"title":"User guide — Native managers and inventory","path":"guide/#managers","text":" Enable only the managers you intend to use. Availability is detected on the device; query/import and mutation are separate. Store, vendor and system-managed applications are protected from competing updates unless a supported authority is explicitly reviewed. Capability matrix · Startup and services "},{"title":"User guide — Scheduled checks and automation","path":"guide/#automation","text":" Automatic installation is disabled by default. Configure check schedules and eligible per-app consent separately. Respect time windows, power conditions, running-process checks and uncertain outcomes. No cloud service or automatic escalation is required. Feature and automation reference "},{"title":"User guide — Backup and authentication","path":"guide/#backup","text":" Use portable JSON exports or optional GitHub Gist sync. Device-local paths, ownership and execution consent must not be copied. Private repositories require a read-scoped token stored in the OS credential vault. Reauthorize locally after restore; never paste credentials into shared links. Backup and sync · Provider authentication "},{"title":"User guide — Collections and subscriptions","path":"guide/#catalogs","text":" The public v2.0.0 build predates catalog subscriptions. The follow-up development feature supports reviewed JSON collections. See the publisher guide for the current development contract and limitations. "},{"title":"User guide — Settings and troubleshooting","path":"guide/#settings","text":" Use existing theme, language, keybinding and settings controls. A dedicated theme manager and full Russian localization are planned for v2.1.0. If a package is unavailable, inspect the source and compatible release assets; do not bypass verification. Report failures with version, OS and reproduction steps. Theme authoring · Acceptance checklist "},{"title":"Developer documentation — Architecture","path":"developers/#architecture","text":" SvelteKit frontend and Tauri/Rust backend. Native adapters validate identities, capabilities and operation ownership; long-running native work must not block the UI. Local catalog mutations use revision checks. See feature contracts . "},{"title":"Developer documentation — Build and verify","path":"developers/#build","text":" Use a supported existing Node.js/Rust toolchain and platform-native Tauri prerequisites. On the approved Windows runner, no system toolchain installation is permitted. npm ci npm run check npm test cargo test --locked --manifest-path src-tauri/Cargo.toml Release gates and runner policy: RELEASE.md . No hosted compute for this fork. "},{"title":"Developer documentation — Providers and managers","path":"developers/#providers","text":" Extend the versioned provider/manager contracts and use central registration, scoped credentials, bounded queries and existing operation review. Do not silently add an arbitrary executable adapter. Provider contract · Native adapters . "},{"title":"Developer documentation — Plugins and themes","path":"developers/#plugins","text":" Local plugins are explicitly trusted code. Use a plugin manifest and documented provider, command and keybinding registration. CSS themes must not relax CSP or execute JavaScript. Theme contract · Plugin examples . "},{"title":"Developer documentation — CLI and deep links","path":"developers/#cli","text":" updainium-cli list --json updainium-cli updates --json updainium-cli add https://github.com/owner/project Interactive commands open a review in the GUI. A URI is never unattended authorization. Full API v1 and protocol reference . "},{"title":"Developer documentation — Release assets and integrity","path":"developers/#releases","text":" Use explicit OS/architecture names and stable tags; publish SHA-256 digests. Preserve exact historical versions and avoid ambiguous packages. Signature and hash verification . Windows portable packages include the GUI, CLI and identity marker. "},{"title":"Developer documentation — Catalog publishing","path":"developers/#publish-catalog","text":" The catalog contract is under development; see the public/private catalog guide and downloadable example. Do not advertise catalog installation on the current v2.0.0 release. "},{"title":"Catalog publisher guide — Versioned JSON contract","path":"catalogs/#contract","text":" Development feature (#22). The public v2.0.0 release does not contain Catalogs yet. The initial implementation is not acceptance-tested. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema "},{"title":"Catalog publisher guide — Public hosting","path":"catalogs/#public","text":" Place the JSON file at a public HTTPS URL with no credentials, query or fragment (GitHub Pages, raw GitHub or another static host). In the development app, open Catalogs, paste the exact URL and choose Preview. Add selected entries or Subscribe explicitly. Redirects require explicit URL review. updainium://action/catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json Portable clients without a registered scheme can copy the URL into Catalogs. No URI grants installation or subscription consent. "},{"title":"Catalog publisher guide — Private GitHub repository","path":"catalogs/#private","text":" Use an existing GitHub API token with Contents: read permission for the chosen repository. Store it via the app Settings, never in the manifest or URL. In Catalogs choose Private GitHub file, enter owner/private-catalog , the exact ref (for example main), and catalog.json . Review content before subscribing or adding. Private contents stay in memory; private subscriptions currently refresh manually. Private references and contents are not exported with subscription backups. Do not publish private URLs without permission. "},{"title":"Catalog publisher guide — Platform variants and collections","path":"catalogs/#platforms","text":" Each logical application has one or more variants: platform, architecture, provider and exact repository or native identity. Multiple collections can refer to the same app; the importer deduplicates exact identities and never overrides existing tracked settings. The default view filters to the current desktop; mobile and unknown platforms can be inspected but not installed. "},{"title":"Catalog publisher guide — Refresh and changes","path":"catalogs/#refresh","text":" Public subscriptions are manual by default. Enable a custom hourly interval explicitly. Conditional ETag/Last-Modified requests avoid repeated content downloads where supported. Additions and changes are reviewed; removal and unsubscribe never remove a tracked application. A public failed refresh keeps the last known good preview. Private access failures do not expose stale private content. "},{"title":"Catalog publisher guide — Troubleshooting","path":"catalogs/#troubleshoot","text":" For access denied or unavailable, verify the ref/path and token permission. Rate limiting and invalid manifests do not trigger installs. Use a final direct HTTPS URL; local/private network endpoints are rejected. Review the current development scope in issue #22 . "}]
+[
+  {
+    "title": "Your applications. Your sources. — Get Updainium",
+    "path": "#download-panel",
+    "text": "Get Updainium Choose your platform and architecture. No download starts automatically. Platform Windows macOS Linux Other / mobile Architecture Select architecture x64 (Intel / AMD) ARM64 Check available package Only verified stable Windows x64 Portable ZIP assets are offered here; no installer is published. Native macOS/Linux builds are deferred. All releases and checksums ."
+  },
+  {
+    "title": "User guide — Install and update",
+    "path": "guide/#install",
+    "text": "Install and update Download the Windows x64 portable ZIP from the verified release, compare its SHA-256 with SHA256SUMS, and extract to an app-specific directory. Keep updainium.portable next to the GUI and CLI. Windows binaries are not Authenticode-signed. Do not mix upstream and fork files. Get-FileHash .\\Updainium_*_x64_portable.zip -Algorithm SHA256 Use Track this portable Updainium to review a newer stable release. Fully quit the app before a manual replacement and keep app-data. The current public release is Windows only."
+  },
+  {
+    "title": "User guide — Add your first app",
+    "path": "guide/#first-app",
+    "text": "Add your first app Open Updainium and select Add app. Paste the project repository HTTPS URL. Review provider, channel, operating system, architecture and asset selection. Track only or review installation. Check updates when ready. Existing project screenshot, not a new screenshot of v2.0.0."
+  },
+  {
+    "title": "User guide — Versions and library",
+    "path": "guide/#versions",
+    "text": "Versions and library Review exact release tags and asset names. Pin holds a version; Skip hides one release without blocking later releases. Unknown version ordering remains unknown. Filter by source, ownership, categories, tags and favorites. GitHub search is opt-in without a token; direct URLs remain independent. A check failure is not proof of being up to date. Update All is a reviewed queue; pause or cancel remaining work rather than interrupt a running native transaction."
+  },
+  {
+    "title": "User guide — Portable and ordinary installers",
+    "path": "guide/#portable",
+    "text": "Portable and ordinary installers Managed Windows ZIP and explicitly reviewed standalone EXE packages use dedicated folders, staged verified operations and retained rollback. Preserve user data and do not adopt unverified files. Ordinary installers retain their own lifecycle; supported location requests are limited and never guess EXE arguments. Adoption · Relocation · Installer location · Storage and repair"
+  },
+  {
+    "title": "User guide — Native managers and inventory",
+    "path": "guide/#managers",
+    "text": "Native managers and inventory Enable only the managers you intend to use. Availability is detected on the device; query/import and mutation are separate. Store, vendor and system-managed applications are protected from competing updates unless a supported authority is explicitly reviewed. Capability matrix · Startup and services"
+  },
+  {
+    "title": "User guide — Scheduled checks and automation",
+    "path": "guide/#automation",
+    "text": "Scheduled checks and automation Automatic installation and pre-download are disabled by default. Configure notifications independently; they never grant installer authorization. Configure check schedules and eligible per-app consent separately. Respect time windows, power conditions, running-process checks and uncertain outcomes. No cloud service or automatic escalation is required. Feature and automation reference"
+  },
+  {
+    "title": "User guide — Backup and authentication",
+    "path": "guide/#backup",
+    "text": "Backup and authentication Use portable JSON exports or optional GitHub Gist sync. Review restore and conflict previews; a restored backup cannot grant execution authority. Device-local paths, ownership and execution consent must not be copied. Private repositories require a read-scoped token stored in the OS credential vault. Reauthorize locally after restore; never paste credentials into shared links. Backup and sync · Provider authentication"
+  },
+  {
+    "title": "User guide — Collections and subscriptions",
+    "path": "guide/#catalogs",
+    "text": "Collections and subscriptions The public v2.0.0 build predates catalog subscriptions. The v2.0.1 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in and session-only; revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current development contract and limitations."
+  },
+  {
+    "title": "User guide — Themes and appearance",
+    "path": "guide/#themes",
+    "text": "Themes and appearance Candidate feature: open Settings → Appearance · Themes or the Themes command in the command palette. Choose a CSS file with the native picker, preview the palette, then confirm Install and apply. Try bundled Catppuccin Latte or Mocha. Reset returns to default; uninstalling the active theme returns to default. For public GitHub themes, paste a repository or release URL, select a compatible package, review its changelog and digest, then explicitly install, update, reinstall or downgrade. Remote packages are limited to literal colors. Scripts and external resources are rejected. Installed themes work offline. Backup restores safe styling and descriptors, not download authorization. Theme format and safety ."
+  },
+  {
+    "title": "User guide — CLI and deep links",
+    "path": "guide/#cli",
+    "text": "CLI and deep links updainium-cli list --json updainium-cli updates --json updainium-cli add https://github.com/owner/project Interactive add actions open a review and never grant unattended installation. See the CLI contract ."
+  },
+  {
+    "title": "User guide — Settings and troubleshooting",
+    "path": "guide/#settings",
+    "text": "Settings and troubleshooting Use existing theme, language, keybinding and settings controls. The dedicated theme manager belongs to this candidate; full localization is tracked separately in #19. If a package is unavailable, inspect the source and compatible release assets; do not bypass verification. Report failures with version, OS and reproduction steps. Theme authoring · Acceptance checklist"
+  },
+  {
+    "title": "Developer documentation — Architecture",
+    "path": "developers/#architecture",
+    "text": "Architecture SvelteKit frontend and Tauri/Rust backend. Native adapters validate identities, capabilities and operation ownership; long-running native work must not block the UI. Local catalog mutations use revision checks. See feature contracts ."
+  },
+  {
+    "title": "Developer documentation — Build and verify",
+    "path": "developers/#build",
+    "text": "Build and verify Use a supported existing Node.js/Rust toolchain and platform-native Tauri prerequisites. On the approved Windows runner, no system toolchain installation is permitted. npm ci npm run check npm test cargo test --locked --manifest-path src-tauri/Cargo.toml Static website: run node scripts/build-site.mjs to produce validated local output. See the website authoring guide . Release gates and runner policy: RELEASE.md . No hosted compute for this fork."
+  },
+  {
+    "title": "Developer documentation — Providers and managers",
+    "path": "developers/#providers",
+    "text": "Providers and managers Extend the versioned provider/manager contracts and use central registration, scoped credentials, bounded queries and existing operation review. Do not silently add an arbitrary executable adapter. Provider contract · Native adapters ."
+  },
+  {
+    "title": "Developer documentation — Plugins and themes",
+    "path": "developers/#plugins",
+    "text": "Plugins and themes Local plugins are explicitly trusted code. Use a plugin manifest and documented provider, command and keybinding registration. CSS themes must not relax CSP or execute JavaScript. Public GitHub releases may contain one updainium-theme.json asset: schemaVersion 1, exact stable release version, source, ID, app compatibility bounds and a single CSS file containing all nine literal --up-* colors. See the synthetic theme example ; set its source to your repository. Native validation binds filename, palette digest and reviewed revision. Local CSS import has a separate, explicitly trusted policy. Theme contract · Plugin examples ."
+  },
+  {
+    "title": "Developer documentation — CLI and deep links",
+    "path": "developers/#cli",
+    "text": "CLI and deep links updainium-cli list --json updainium-cli updates --json updainium-cli add https://github.com/owner/project Interactive commands open a review in the GUI. A URI is never unattended authorization. Full API v1 and protocol reference ."
+  },
+  {
+    "title": "Developer documentation — Release assets and integrity",
+    "path": "developers/#releases",
+    "text": "Release assets and integrity Use explicit OS/architecture names and stable tags; publish SHA-256 digests. Preserve exact historical versions and avoid ambiguous packages. Signature and hash verification . Windows portable packages include the GUI, CLI and identity marker."
+  },
+  {
+    "title": "Developer documentation — Catalog publishing",
+    "path": "developers/#publish-catalog",
+    "text": "Catalog publishing The catalog contract is under development; see the public/private catalog guide and downloadable example. Do not advertise catalog installation on the current v2.0.0 release."
+  },
+  {
+    "title": "Catalog publisher guide — Versioned JSON contract",
+    "path": "catalogs/#contract",
+    "text": "Versioned JSON contract Development feature (#22). The public v2.0.0 release does not contain Catalogs yet. The initial implementation is not acceptance-tested. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
+  },
+  {
+    "title": "Catalog publisher guide — Public hosting",
+    "path": "catalogs/#public",
+    "text": "Public hosting Place the JSON file at a public HTTPS URL with no credentials, query or fragment (GitHub Pages, raw GitHub or another static host). In the development app, open Catalogs, paste the exact URL and choose Preview. Add selected entries or Subscribe explicitly. Redirects require explicit URL review. updainium://action/catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json updainium://action/subscribe-catalog?url=https%3A%2F%2Fexample.com%2Fcatalog.json Portable clients without a registered scheme can copy the URL into Catalogs. No URI grants installation or subscription consent."
+  },
+  {
+    "title": "Catalog publisher guide — Private GitHub repository",
+    "path": "catalogs/#private",
+    "text": "Private GitHub repository Use an existing GitHub API token with Contents: read permission for the chosen repository. Choose the shared Settings token or a dedicated read-only token for the exact repository/ref/path. Dedicated tokens are validated and saved in the OS vault, never in the manifest or URL. In Catalogs choose Private GitHub file, enter owner/private-catalog , the exact ref (for example main), and catalog.json . Review content before subscribing or adding. Private contents stay in memory; automatic refresh is opt-in and bound to the reviewed local credential. Reauthorize after changing credentials. Revoke pauses and clears evidence; a failed credential deletion is reported. Offline preview requires explicit opt-in and an already-reviewed scope and lasts only for the current session. A catalog token does not authorize separate release repositories. Private references and contents are not exported with subscription backups. Do not publish private URLs without permission."
+  },
+  {
+    "title": "Catalog publisher guide — Platform variants and collections",
+    "path": "catalogs/#platforms",
+    "text": "Platform variants and collections Each logical application has one or more variants: platform, architecture, provider and exact repository or native identity. Multiple collections can refer to the same app; the importer deduplicates exact identities and never overrides existing tracked settings. The default view filters to the current desktop; mobile and unknown platforms can be inspected but not installed. Select one variant per logical app in a review. Native variants need packageIdentity (manager, ID, source, scope and optional variant), rather than a release URL. Preserve stable IDs across revisions."
+  },
+  {
+    "title": "Catalog publisher guide — Refresh and changes",
+    "path": "catalogs/#refresh",
+    "text": "Refresh and changes Subscriptions are manual by default. Enable a custom hourly interval explicitly. Conditional ETag/Last-Modified requests avoid repeated content downloads where supported. Additions and changes are reviewed; removal and unsubscribe never remove a tracked application. A public failed refresh keeps the last known good preview. Known private revocation or credential changes prevent stale private access; offline transport failures may use explicitly authorized session cache. New-entry notifications are opt-in, generic and deduplicated; permission is never requested during background refresh. A missing baseline does not imply new entries."
+  },
+  {
+    "title": "Catalog publisher guide — Troubleshooting",
+    "path": "catalogs/#troubleshoot",
+    "text": "Troubleshooting For access denied or unavailable, verify the ref/path and token permission. Rate limiting and invalid manifests do not trigger installs. Use a final direct HTTPS URL; local/private network endpoints are rejected. Review the current development scope in issue #22 ."
+  }
+]

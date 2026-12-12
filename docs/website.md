@@ -1,0 +1,11 @@
+# Official website source (v2.0.1 candidate)
+
+The English static site is under site/. Intended public URL: https://lgg.github.io/Updainium/. The verified public app release at the start of this work is v2.0.0 Windows x64 portable only; the candidate is not a verified native build.
+
+Run `node scripts/build-site.mjs` with the existing Node.js toolchain. It creates a fresh temporary directory with static Pages output, copies six historical screenshots from static/, includes the canonical theme example, generates search from current HTML, checks relative routes/assets/anchors, and writes .nojekyll. No dependencies or network. Run `node --test tests/site.test.mjs` independently or as part of npm test. Serve the resulting directory with a local static HTTP server.
+
+Edit HTML pages with stable section IDs. Keep canonical contracts in docs/shared-catalogs.md, docs/themes.md, docs/providers.md and docs/external-integration.md. The website gives walkthroughs and links. Commit refreshed search.json after editing content. Use explicit English candidate labels and historical screenshot captions; replace screenshots only after actual GUI evidence.
+
+site-model.js owns locale IDs and preserves explicit locale selection across routes, including English. English remains the actual HTML lang and search content during fallback. Future translated output can share page identities and anchors. Translation, localized UI and locale-specific search remain #19.
+
+At #18 stage 7, after merging the exact tested source and publishing a new immutable release, verify actual release assets/digests, build from that released revision, update candidate labels and documentation links to the released tag, then publish only validated output to the existing gh-pages branch via a normal commit. Do not copy the repository root or secrets. Settings → Pages → Deploy from a branch → gh-pages / (root) may require owner action. No separate application CI or separately dispatched hosted build. Verify the actual URL and direct routes, desktop/mobile, both themes, keyboard focus, locale fallback and stable downloads/checksums. Only then change README publication status to verified. Preserve previous snapshot if checks fail.
