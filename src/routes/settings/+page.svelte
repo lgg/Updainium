@@ -118,8 +118,10 @@ import { locale, locales, t } from "#lib/i18n";
   let installerCacheCount = $state(0);
 
   function clearTranslationCache(): void {
-    const removed = clearReleaseNotesTranslationCache();
-    translationCacheStatus = removed === 1 ? t("settingsPage.translationCacheCleared") : t("settingsPage.translationCacheClearedPlural", { count: removed });
+    try{
+      const removed = clearReleaseNotesTranslationCache();
+      translationCacheStatus = removed === 1 ? t("settingsPage.translationCacheCleared") : t("settingsPage.translationCacheClearedPlural", { count: removed });
+    }catch(error){translationCacheStatus="";showSnackbar(messageOf(error),6000,"error");}
   }
 
   function formatBytes(value: number): string {

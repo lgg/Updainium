@@ -2,14 +2,8 @@ import { TranslationEngine, cleanTranslationText } from "./translationEngine";
 import { t } from "./i18n.ts";
 import {throwIfTranslationCancelled} from "./translationCancellation.ts";
 
-export type ReleaseNotesTranslationCacheEntry = {
-  sourceId: string;
-  version: string;
-  language: string;
-  original: string;
-  translated: string;
-  createdAt: string;
-};
+import {readSavedTranslation,saveTranslation,clearSavedTranslations,type ReleaseNotesTranslationCacheEntry} from "./releaseNotesCache.ts";
+export type {ReleaseNotesTranslationCacheEntry} from "./releaseNotesCache.ts";
 
 export type TranslationResult = {
   translated: string;
@@ -28,43 +22,13 @@ export const noOpReleaseNotesTranslator: ReleaseNotesTranslator = {
   },
 };
 
-const cachePrefix = "updainium.releaseNotes.translation.v2.";
-
-function cacheKey(sourceId: string, version: string, language: string): string {
-  return `${cachePrefix}${sourceId}:${version}:${language}`;
+export function getCachedReleaseNotesTranslation(sourceId:string,version:string,language:string):ReleaseNotesTranslationCacheEntry|undefined{
+  try{return readSavedTranslation(localStorage,sourceId,version,language);}
+  catch{return undefined;}
 }
-
-export function getCachedReleaseNotesTranslation(
-  sourceId: string,
-  version: string,
-  language: string,
-): ReleaseNotesTranslationCacheEntry | undefined {
-  try {
-    const raw = localStorage.getItem(cacheKey(sourceId, version, language));
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as ReleaseNotesTranslationCacheEntry;
-    if (parsed.original && parsed.translated && parsed.language === language) return parsed;
-  } catch {}
-  return undefined;
-}
-
-export function clearReleaseNotesTranslationCache(): number {
-  let removed = 0;
-  try {
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(cachePrefix)) {
-        localStorage.removeItem(key);
-        removed++;
-      }
-    }
-  } catch {}
-  return removed;
-}
-
-export function setCachedReleaseNotesTranslation(entry: ReleaseNotesTranslationCacheEntry): void {
-  try {
-    localStorage.setItem(cacheKey(entry.sourceId, entry.version, entry.language), JSON.stringify(entry));
-  } catch {}
+export function clearReleaseNotesTranslationCache():number{return clearSavedTranslations(localStorage);}
+export function setCachedReleaseNotesTranslation(entry:ReleaseNotesTranslationCacheEntry):void{
+  try{saveTranslation(localStorage,entry);}catch{console.warn("Saved translation cache is unavailable.");}
 }
 
 const engineCache = new Map<string, TranslationEngine>();
