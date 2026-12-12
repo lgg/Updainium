@@ -1340,7 +1340,8 @@ const downloadStatusLabel = $derived(
       if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
       const revisionManager=identity.manager==="flatpak"||identity.manager==="snap";
       const installedRevision=sources.find(item=>item.id===id)?.nativeInstalledRevision;
-      const verified=complete&&(!revisionManager||version===null||!!revision&&!!installedRevision);
+      const contradictoryRevision=revisionManager&&version!==null&&!!revision&&revision===installedRevision&&version!==installed;
+      const verified=complete&&!contradictoryRevision&&(!revisionManager||version===null||!!revision&&!!installedRevision);
       nativeUpdatesComplete[id]=verified;
       sources=sources.map(item=>item.id===id?{...item,version:version??installed,nativeTargetRevision:revisionManager?revision:undefined,releaseTag:undefined,releaseCheckSucceeded:verified&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:verified?"":t("nativeManagers.incompleteUpdates")}:item);
     }catch(error){
