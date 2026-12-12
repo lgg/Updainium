@@ -180,11 +180,16 @@ pub(crate) fn duplicate_identity(left:&serde_json::Value,right:&serde_json::Valu
     actions::same_identity(&a,&b)
 }
 #[derive(Default)]
+pub(crate) struct NativePackageObservation{
+    pub(crate) version:Option<String>,
+    pub(crate) revision:Option<String>,
+}
+#[derive(Default)]
 pub(crate) struct NativeCheckBatch {
     inventories: HashMap<(String,bool),Result<QueryResult,String>>,
 }
 impl NativeCheckBatch {
-    fn observe(&mut self,identity:&actions::Identity,updates:bool,deadline:std::time::Instant,repository:Option<&str>)->Result<Option<String>,String>{
+    fn observe(&mut self,identity:&actions::Identity,updates:bool,deadline:std::time::Instant,repository:Option<&str>)->Result<NativePackageObservation,String>{
         if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         let contract=adapters::contracts().get(&identity.manager).ok_or("Unknown manager.")?;
         if !contract.queries.iter().any(|q|q==if updates{"updates"}else{"installed"}){return Err("Manager query unsupported.".into());}
@@ -192,22 +197,22 @@ impl NativeCheckBatch {
         let result=self.inventories.entry(key).or_insert_with(||query::query_until(&identity.manager,if updates{ManagerQuery::Updates}else{ManagerQuery::Installed},None,deadline));
         match result {
             Ok(inventory)=>{
-                if let Some(repo)=repository{return actions::observed(&query::rpm_repository_observation(inventory,&identity.id,repo,updates)?,identity);}
+                if let Some(repo)=repository{return Ok(NativePackageObservation{version:actions::observed(&query::rpm_repository_observation(inventory,&identity.id,repo,updates)?,identity)?,revision:None});}
                 if contract.exact_query&&actions::needs_exact_observation(inventory,identity)?{
                     if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
                     let exact=query::query_until(&identity.manager,ManagerQuery::Exact{id:identity.id.clone(),scope:identity.scope.clone(),updates},None,deadline)?;
-                    actions::observed_after_exact(inventory,&exact,identity)
-                }else{actions::observed(inventory,identity)}
+                    Ok(NativePackageObservation{version:actions::observed_after_exact(inventory,&exact,identity)?,revision:actions::observed_revision(&exact,identity)?})
+                }else{Ok(NativePackageObservation{version:actions::observed(inventory,identity)?,revision:actions::observed_revision(inventory,identity)?})}
             },
             Err(error)=>Err(error.clone()),
         }
     }
-    pub(crate) fn check(&mut self,directory:&Path,value:&serde_json::Value,deadline:std::time::Instant,repository:Option<&str>)->Result<(Option<String>,Option<String>),String>{
+    pub(crate) fn check(&mut self,directory:&Path,value:&serde_json::Value,deadline:std::time::Instant,repository:Option<&str>)->Result<(NativePackageObservation,NativePackageObservation),String>{
         let identity=serde_json::from_value::<actions::Identity>(value.clone()).map_err(|_|"Invalid package identity.")?;
         if !adapters::valid_identity(&identity){return Err("Invalid package identity.".into());}
         require_enabled(directory,&identity.manager)?;
         let installed=self.observe(&identity,false,deadline,repository)?;
-        let available=if installed.is_some(){self.observe(&identity,true,deadline,repository)?}else{None};
+        let available=if installed.version.is_some(){self.observe(&identity,true,deadline,repository)?}else{NativePackageObservation::default()};
         require_enabled(directory,&identity.manager)?;
         if std::time::Instant::now()>=deadline{return Err("Check deadline exceeded.".into());}
         Ok((installed,available))
