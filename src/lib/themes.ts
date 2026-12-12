@@ -178,8 +178,8 @@ export async function initThemeSystem():Promise<void>{
   if(errors.length)throw Error(errors.join("\n"));
 }
 
-export function discoverThemes(source:string):Promise<ThemeDiscovery>{return invoke("theme_discover",{source});}
-export function previewRemoteTheme(source:string,tag:string):Promise<RemoteThemePreview>{return invoke("theme_preview_remote",{source,tag});}
+export function discoverThemes(source:string,requestId?:string):Promise<ThemeDiscovery>{return invoke("theme_discover",{source,requestId});}
+export function previewRemoteTheme(source:string,tag:string,requestId?:string):Promise<RemoteThemePreview>{return invoke("theme_preview_remote",{source,tag,requestId});}
 export function installRemoteTheme(review:RemoteThemePreview,expected?:string):Promise<ThemeState>{
   return serial(async()=>publish(await invoke<ThemeState>("theme_install_remote",{source:review.descriptor.source,tag:review.descriptor.tag,packageSha256:review.packageSha256,expected:expected??null})));
 }
