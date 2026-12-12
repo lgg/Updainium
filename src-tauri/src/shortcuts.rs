@@ -397,6 +397,7 @@ pub async fn leftover_scan(app:tauri::AppHandle,source_id:String,source_url:Stri
 #[tauri::command]
 pub async fn leftover_remove(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,selection:Vec<LeftoverSelection>)->Result<LeftoverInventory,String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _shortcuts=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
         let lock=crate::portable::directory_lock(&directory)?;let _portable=lock.try_lock().map_err(|_|"Portable operation is active.")?;
         let inventory=leftover_inventory(&app,&source_id,&source_url,&directory)?;
@@ -448,6 +449,7 @@ pub async fn shortcut_startup_review(app:tauri::AppHandle,source_id:String,sourc
 #[tauri::command]
 pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:String,location:String,operation:String,expected_revision:Option<String>,startup_data_revision:Option<String>)->Result<ShortcutStatus,String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _guard=LOCK.try_lock().map_err(|_|"Shortcut operation is active.")?;
         let row=source(&app,&source_id,&source_url)?;
         if startup_data_revision.as_ref().is_some_and(|r|location!="startup"||operation=="remove"||!crate::portable::valid_startup_data_revision(r)){return Err("Invalid startup data review.".into());}

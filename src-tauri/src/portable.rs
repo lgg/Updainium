@@ -532,6 +532,7 @@ pub async fn portable_validate_root(directory: String) -> Result<String, String>
 pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,destination:String)->Result<PortableState,String>{
     #[cfg(windows)]{
         tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
             use tauri::Manager;
             use std::{path::{Path,Component},fs};
             if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
@@ -589,6 +590,7 @@ pub async fn portable_relocate(app:tauri::AppHandle,source_id:String,source_url:
     }
     #[cfg(any(target_os="linux",target_os="macos"))]{
         tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
             use tauri::Manager;
             use std::path::Path;
             if !crate::external::valid_id(&source_id){return Err("Invalid app identity.".into());}
@@ -747,7 +749,10 @@ pub async fn portable_reclaim_preview(app:tauri::AppHandle,source_id:String,sour
 #[tauri::command]
 pub async fn portable_reclaim_commit(app:tauri::AppHandle,source_id:String,source_url:String,directory:String,original:String,revision:String)->Result<(),String>{
     #[cfg(any(windows,target_os="linux",target_os="macos"))]{
-        tauri::async_runtime::spawn_blocking(move||reclaim_operation(app,source_id,source_url,directory,original,Some(revision)).map(|_|())).await.map_err(|_|"Recovery cleanup worker failed; review the original path again.".to_owned())?
+        tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
+            reclaim_operation(app,source_id,source_url,directory,original,Some(revision)).map(|_|())
+        }).await.map_err(|_|"Recovery cleanup worker failed; review the original path again.".to_owned())?
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,source_id,source_url,directory,original,revision);Err("Verified relocation reclamation is unavailable on this platform.".into())}
 }

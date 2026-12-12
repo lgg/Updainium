@@ -191,6 +191,7 @@ pub async fn startup_set_enabled(app:tauri::AppHandle,adapter:String,id:String,r
     let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let lease=active().start_internal()?;
     reviewed_worker(lease,move|ctx|{
+        let _admission=crate::admit_gui_mutation(&app)?;
         if a.review.is_none(){
             let (rows,complete)=(a.scan)(ctx)?;
             if !complete{return Err("Startup inventory is incomplete.".into());}
@@ -220,6 +221,7 @@ pub async fn startup_runtime_action(app:tauri::AppHandle,adapter:String,id:Strin
     let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let lease=active().start_internal()?;
     reviewed_worker(lease,move|ctx|{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let after=if action=="stop"{"inactive"}else{"active"};
         history::perform(&config,a.id,&id,&action,&expected_runtime,after,|dispatch|{
             ctx.check()?;
@@ -243,6 +245,7 @@ pub(crate) async fn startup_acknowledge_history(app:tauri::AppHandle,attempt:Str
     let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let lease=active().start_internal()?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _lease=lease;
         history::acknowledge(&config,&attempt)
     }).await.map_err(|_|"Startup history worker failed.".to_owned())?

@@ -365,7 +365,10 @@ pub async fn portable_adoption_preview(app:tauri::AppHandle,request_id:String,so
 pub async fn portable_adoption_commit(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,directory:String,revision:String,executable:String)->Result<AdoptionPreview,String>{
     #[cfg(windows)]{
         let lease=Lease::acquire(request_id)?;
-        tauri::async_runtime::spawn_blocking(move||windows::inspect(&app,&source_id,&source_url,&directory,Some((&revision,&executable)),&lease.flag)).await.map_err(|_|"Adoption worker failed.".to_owned())?
+        tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
+            windows::inspect(&app,&source_id,&source_url,&directory,Some((&revision,&executable)),&lease.flag)
+        }).await.map_err(|_|"Adoption worker failed.".to_owned())?
     }
     #[cfg(not(windows))]{let _=(app,request_id,source_id,source_url,directory,revision,executable);Err("Managed ZIP adoption is currently Windows-only.".into())}
 }
@@ -500,7 +503,10 @@ pub async fn portable_import_preview(app:tauri::AppHandle,request_id:String,sour
 pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,source_id:String,source_url:String,original:String,destination:String,executable:Option<String>,revision:String)->Result<ImportPreview,String>{
     #[cfg(any(target_os="linux",target_os="macos"))]{
         let lease=Lease::acquire(request_id)?;
-        tauri::async_runtime::spawn_blocking(move||unix_import::inspect(&app,&source_id,&source_url,&original,&destination,executable.as_deref(),Some(&revision),&lease.flag)).await.map_err(|_|"Import worker failed; review the destination.".to_owned())?
+        tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
+            unix_import::inspect(&app,&source_id,&source_url,&original,&destination,executable.as_deref(),Some(&revision),&lease.flag)
+        }).await.map_err(|_|"Import worker failed; review the destination.".to_owned())?
     }
     #[cfg(not(any(target_os="linux",target_os="macos")))]{let _=(app,request_id,source_id,source_url,original,destination,executable,revision);Err("Verified Unix import is unavailable on this platform.".into())}
 }

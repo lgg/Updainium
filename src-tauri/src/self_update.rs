@@ -694,6 +694,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let root=std::path::PathBuf::from(info.directory);
         let app_worker=app.clone();
         let prepared=tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app_worker)?;
             let transfers=app_worker.state::<crate::DownloadsState>();
             let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
             crate::package_managers::require_native_idle(&config)?;
