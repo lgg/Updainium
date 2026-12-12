@@ -59,7 +59,8 @@ test("all shared routes use the same accessible chrome and full locale metadata"
   const html=renderSharedChrome('<html lang="en"><body data-base="'+(route.path?"../":"./")+'"><header data-site-chrome></header><footer data-site-chrome></footer></body></html>',route.path+"index.html");
   assert.equal((html.match(/aria-current="page"/g)??[]).length,1);
   assert.equal((html.match(/<option value="/g)??[]).length,18);
-  assert.equal((html.match(/<a data-local href="/g)??[]).length,5);
+  assert.equal((html.match(/<a\b[^>]*\bdata-local\s+href="/g)??[]).length,siteRoutes.length+1);
+  for(const entry of siteRoutes)assert.ok(html.includes(`data-local href="${route.path?"../":"./"}${entry.path}"`));
   assert.match(html,/<html lang="en">/);
   assert.doesNotMatch(html,/data-site-chrome/);
  }

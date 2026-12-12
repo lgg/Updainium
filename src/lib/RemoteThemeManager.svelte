@@ -3,13 +3,13 @@
  import {t} from "./i18n";
  import {discoverThemes,previewRemoteTheme,installRemoteTheme,type ThemeState,type ThemeDiscovery,type RemoteThemePreview} from "./themes";
  import {themePreview,compareThemeVersions} from "./themePreview";
- let {state,busy:parentBusy=false}:{state:ThemeState|null;busy?:boolean}=$props();
+ let {state:themeState,busy:parentBusy=false}:{state:ThemeState|null;busy?:boolean}=$props();
  let source=$state(""),busy=$state(false),error=$state(""),message=$state(""),results=$state<ThemeDiscovery|null>(null),review=$state<RemoteThemePreview|null>(null);
  let generation=0,disposed=false;
  import {onDestroy} from "svelte";
  onDestroy(()=>{disposed=true;generation++;});
  const palette=$derived(themePreview(review?.css??""));
- const installed=$derived(review?state?.themes.find(row=>row.name===review?.filename):undefined);
+ const installed=$derived(review?themeState?.themes.find(row=>row.name===review?.filename):undefined);
  const comparison=$derived(review&&installed?.descriptor?compareThemeVersions(review.descriptor.version,installed.descriptor.version):undefined);
  async function discover(value=source){if(busy||parentBusy)return;const request=++generation;busy=true;error="";message="";results=null;review=null;source=value;try{const data=await discoverThemes(value.trim());if(!disposed&&request===generation)results=data;}catch(e){if(!disposed&&request===generation)error=String(e);}finally{if(!disposed&&request===generation)busy=false;}}
  async function preview(tag:string){if(busy||parentBusy||!results)return;const request=++generation,repository=results.source;busy=true;error="";review=null;try{const data=await previewRemoteTheme(repository,tag);if(!disposed&&request===generation)review=data;}catch(e){if(!disposed&&request===generation)error=String(e);}finally{if(!disposed&&request===generation)busy=false;}}
@@ -24,10 +24,10 @@
  <h3>{t("themes.remoteTitle")}</h3>
  <p>{t("themes.remoteHint")}</p>
  <form onsubmit={event=>{event.preventDefault();void discover();}}><input aria-label={t("themes.remoteUrl")} placeholder="https://github.com/owner/theme" bind:value={source} disabled={busy||parentBusy} oninput={()=>{results=null;review=null;}}/><button disabled={busy||parentBusy||!source.trim()}>{t("themes.remoteDiscover")}</button></form>
- {#each state?.themes.filter(row=>row.descriptor)??[] as row (row.name)}<div class="installed"><span>{row.descriptor?.name} · v{row.descriptor?.version}<small>{row.descriptor?.source}</small></span><button disabled={busy||parentBusy} onclick={()=>discover(row.descriptor!.source)}>{t("themes.remoteCheck")}</button><button disabled={busy||parentBusy} onclick={async()=>{if(busy||parentBusy)return;const d=row.descriptor!;await discover(d.source+"/releases/tag/"+d.tag);if(results)await preview(d.tag);}}>{t("themes.remoteReinstall")}</button></div>{/each}
+ {#each themeState?.themes.filter(row=>row.descriptor)??[] as row (row.name)}<div class="installed"><span>{row.descriptor?.name} · v{row.descriptor?.version}<small>{row.descriptor?.source}</small></span><button disabled={busy||parentBusy} onclick={()=>discover(row.descriptor!.source)}>{t("themes.remoteCheck")}</button><button disabled={busy||parentBusy} onclick={async()=>{if(busy||parentBusy)return;const d=row.descriptor!;await discover(d.source+"/releases/tag/"+d.tag);if(results)await preview(d.tag);}}>{t("themes.remoteReinstall")}</button></div>{/each}
  {#if busy}<p role="status">{t("settingsPage.working")}</p>{/if}
  {#if error}<p role="alert">{error}</p>{/if}{#if message}<p role="status">{message}</p>{/if}
- {#if results}<p>{results.source}</p>{#each results.choices as choice (choice.tag)}<div class="installed"><strong>{choice.tag}</strong>{#if state?.themes.some(row=>row.descriptor&&row.descriptor.source===results?.source&&compareThemeVersions(choice.version,row.descriptor.version)===1)}<small>{t("themes.newerCandidate")}</small>{/if}{#if choice.publishedSha256}<small>{t("themes.publisherDigestAvailable")}</small>{/if}<button disabled={busy||parentBusy} onclick={()=>preview(choice.tag)}>{t("themes.preview")}</button></div>{:else}<p>{t("themes.remoteNone")}</p>{/each}{/if}
+ {#if results}<p>{results.source}</p>{#each results.choices as choice (choice.tag)}<div class="installed"><strong>{choice.tag}</strong>{#if themeState?.themes.some(row=>row.descriptor&&row.descriptor.source===results?.source&&compareThemeVersions(choice.version,row.descriptor.version)===1)}<small>{t("themes.newerCandidate")}</small>{/if}{#if choice.publishedSha256}<small>{t("themes.publisherDigestAvailable")}</small>{/if}<button disabled={busy||parentBusy} onclick={()=>preview(choice.tag)}>{t("themes.preview")}</button></div>{:else}<p>{t("themes.remoteNone")}</p>{/each}{/if}
  {#if review}<div class="review">
  <strong>{review.descriptor.name} · v{review.descriptor.version}</strong><p>{review.descriptor.author} · {review.descriptor.source}</p>
  <p>{t("themes.remoteCompatibility")}: {review.descriptor.minAppVersion} — &lt; {review.descriptor.maxAppVersionExclusive}</p>

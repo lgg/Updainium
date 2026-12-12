@@ -546,7 +546,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filterRecent = $state(cachedLibraryView?.filterRecent??false);
   let favoriteIds = $state<Set<string>>(new Set());
   let sortBy: "name" | "author" | "lastUpdated" | "updateStatus" | "pinned" | "favorites" | "provider" = $state("name");
-  let sortDirection: "asc" | "desc" = $state("asc");
+  let sortDirection = $state<"asc" | "desc">("asc");
   let selectionMode = $state(false);
   let selectedAppIds = $state<Set<string>>(new Set());
   let showActionsSheet = $state(false);

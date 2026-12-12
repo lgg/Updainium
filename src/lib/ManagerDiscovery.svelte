@@ -17,6 +17,8 @@
     catch(cause){error=String(cause);}finally{busy=false;}
   }
   type Result=NativeQueryResult;
+  let selected=$state("");
+  let kind=$state("");
   let result=$state<Result|null>(null);
   let observedAt=0;
   let selectedKeys=$state<string[]>([]);
@@ -48,10 +50,8 @@
   let managers=$state<Manager[]>([]);
   let busy=$state(false);
   let loaded=$state(false);
-  let selected=$state("");
   let query=$state("");
   let error=$state("");
-  let kind=$state("");
   let requestId=$state<string|null>(null);
   let discarded=$state(false),cancelPending=$state(false),disposed=false;
   async function cancel(){
