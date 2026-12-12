@@ -205,7 +205,7 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     }
     Ok(())
 }
-pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&str)->Result<NativeActionResult,String>{
+pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&str,release_transfer:impl FnOnce())->Result<NativeActionResult,String>{
     let mut arguments=args(&request)?;
     let _guard=ACTION.try_lock().map_err(|_|"Another native package operation is active.")?;
     super::journal::require_idle(directory)?;
@@ -300,6 +300,10 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     };
     let process_token=super::journal::record_child(directory,&token,child.id());
     drop(settings_guard);
+    // The durable native journal and ACTION guard now own mutation exclusion.
+    // The manager does not consume the direct installer cache. Let unrelated
+    // downloads and reviewed cache maintenance proceed while it runs.
+    if process_token.is_ok(){release_transfer();}
     let exit=match child.wait(){
         Ok(status)=>status,
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
