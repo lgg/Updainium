@@ -791,6 +791,8 @@
     "uninstallConfirm": "Uninstall {name}? Its commands and providers will stop loading.",
     "uninstalled": "Plugin uninstalled: {name}",
     "installedAndLoaded": "Plugin installed and loaded: {name}",
+    "trustLocalCode": "Local JavaScript plugins run trusted code with application access. Only choose a plugin you trust. Continue?",
+    "installedLocal": "Plugin file installed: {name}. Check the installed plugin list for activation.",
     "filters": {
       "installedJs": "Installed JavaScript plugin",
       "js": "JavaScript plugin"

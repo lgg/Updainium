@@ -17,7 +17,9 @@ test("static publication excludes unlisted source files",async()=>{
  const source=await mkdtemp(join(tmpdir(),"updainium-site-fixture-"));
  let out;
  try{
-  for(const directory of ["site","static","examples/theme"]){const target=join(source,directory);await mkdir(target,{recursive:true});await cp(new URL("../"+directory+"/",import.meta.url),target,{recursive:true});}
+  for(const directory of ["site","examples/theme"]){const target=join(source,directory);await mkdir(target,{recursive:true});await cp(new URL("../"+directory+"/",import.meta.url),target,{recursive:true});}
+  await mkdir(join(source,"static"));
+  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"])await cp(new URL("../static/"+name,import.meta.url),join(source,"static",name));
   await writeFile(join(source,"site",".env"),"SYNTHETIC_SECRET=not-public");
   ({out}=await buildSite(source));
   await assert.rejects(access(join(out,".env")));

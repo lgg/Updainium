@@ -18,6 +18,7 @@ mod download_control;
 use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod theme_manager;
+mod plugin_import;
 mod theme_package;
 mod deep_link;
 pub mod external;
@@ -401,6 +402,7 @@ pub fn run() {
             read_settings,
             read_settings_snapshot,
             appearance::read_appearance_files,
+            plugin_import::plugin_install_local,
             theme_manager::theme_state,
             theme_manager::theme_pick_import,
             theme_manager::theme_install_css,
@@ -809,6 +811,14 @@ async fn open_in_editor(app:tauri::AppHandle,path:String)->Result<(),String>{
         if !matches!(name,"settings.json"|"keymap.json"|"styles.css"|"init.js"|"theme"){return Err("Only Updainium configuration files can be opened in the editor.".into());}
         let directory=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let expected=directory.join(name);
+        if name=="init.js" && requested==expected {
+            fs::create_dir_all(&directory).map_err(|e|e.to_string())?;
+            crate::appearance::checked_dir(&directory)?;
+            if let Err(error)=fs::symlink_metadata(&expected){
+                if error.kind()!=std::io::ErrorKind::NotFound{return Err(error.to_string());}
+                fs::OpenOptions::new().write(true).create_new(true).open(&expected).map_err(|e|e.to_string())?;
+            }
+        }
         check_regular_file(&expected)?;
         let canonical=fs::canonicalize(&expected).map_err(|e|e.to_string())?;
         if fs::canonicalize(requested).map_err(|e|e.to_string())?!=canonical{return Err("The requested file is outside the application configuration.".into());}

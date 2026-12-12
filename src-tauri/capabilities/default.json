@@ -89,9 +89,6 @@
           "path": "$APPCONFIG/styles.css"
         },
         {
-          "path": "$APPCONFIG/init.js"
-        },
-        {
           "path": "$APPCONFIG/theme"
         },
         {
@@ -102,12 +99,6 @@
         },
         {
           "path": "./styles.css"
-        },
-        {
-          "path": "init.js"
-        },
-        {
-          "path": "./init.js"
         },
         {
           "path": "theme"
@@ -131,9 +122,6 @@
         },
         {
           "path": "$APPCONFIG/styles.css"
-        },
-        {
-          "path": "$APPCONFIG/init.js"
         }
       ]
     },
@@ -174,9 +162,6 @@
           "path": "$APPCONFIG/styles.css"
         },
         {
-          "path": "$APPCONFIG/init.js"
-        },
-        {
           "path": "$APPCONFIG/theme"
         },
         {
@@ -190,12 +175,6 @@
         },
         {
           "path": "./styles.css"
-        },
-        {
-          "path": "init.js"
-        },
-        {
-          "path": "./init.js"
         },
         {
           "path": "theme"
@@ -225,14 +204,6 @@
         },
         {
           "path": "$APPCONFIG/plugins/**"
-        }
-      ]
-    },
-    {
-      "identifier": "fs:allow-copy-file",
-      "allow": [
-        {
-          "path": "**"
         }
       ]
     },
@@ -281,9 +252,6 @@
         },
         {
           "path": "$APPCONFIG/styles.css"
-        },
-        {
-          "path": "$APPCONFIG/init.js"
         },
         {
           "path": "$APPCONFIG/theme"

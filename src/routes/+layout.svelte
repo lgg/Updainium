@@ -14,7 +14,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open as openFileDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-  import { copyFile, exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
+  import { exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
   import { appConfigDir, BaseDirectory } from "@tauri-apps/api/path";
   import CommandPalette from "#lib/CommandPalette.svelte";
   import { registerCommand, executeCommand } from "#lib/commands";
@@ -212,7 +212,7 @@
   ): Promise<void> {
     const dir = await appConfigDir();
     const filePath = `${dir}/${name}`;
-    if (!(await exists(filePath))) {
+    if (name !== "init.js" && !(await exists(filePath))) {
       await mkdir(dir, { recursive: true });
       await writeTextFile(filePath, name.endsWith(".json") ? "{}" : "");
     }
@@ -264,17 +264,11 @@
   }
 
   async function installLocalPlugin(): Promise<void> {
-    const selected = await openFileDialog({
-      multiple: false,
-      filters: [{ name: t("plugins.filters.js"), extensions: ["js"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    const name = selected.split(/[\\/]/).pop();
-    if (!name) throw new Error(t("plugins.chooseJsFile"));
-    await mkdir("plugins", { baseDir: BaseDirectory.AppConfig, recursive: true });
-    await copyFile(selected, `plugins/${name}`, { toPathBaseDir: BaseDirectory.AppConfig });
+    if (!(await confirmDialog(t("plugins.trustLocalCode")))) return;
+    const name = await invoke<string | null>("plugin_install_local");
+    if (!name) return;
     await loadUserPlugins();
-    showSnackbar(t("plugins.installedAndLoaded", { name }));
+    showSnackbar(t("plugins.installedLocal", { name }));
   }
 
   async function installThemeHandler(): Promise<void> {
