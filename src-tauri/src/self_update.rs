@@ -318,6 +318,26 @@ mod windows {
         // An incomplete staging directory is preserved for startup reconciliation.
         result
     }
+    fn restore_previous_files(root:&Path,txn:&Path,plan:&Plan)->Result<(),String>{
+        if hashes(root)?!=plan.new||hashes(&txn.join("old"))?!=plan.old{return Err("Package files changed; automatic rollback is unsafe.".into());}
+        // As with forward replacement, the GUI is always the last commit marker.
+        for (index,name) in FILES.iter().enumerate(){replace_file(&txn.join("old").join(name),&root.join(name),txn,name,&plan.old[index],&plan.new[index])?;}
+        if hashes(root)?!=plan.old{return Err("Previous package could not be verified after rollback.".into());}
+        Ok(())
+    }
+    fn rollback_failed_start(root:&Path,txn:&Path,plan:&Plan,settings_before:&Option<String>)->Result<(),String>{
+        let _guard=lock_wait(txn)?;
+        let _catalog=catalog_lease(root)?;
+        if load_plan(txn)?!=*plan||readiness(txn,plan)?.is_some(){return Err("The update transaction changed or another GUI reported readiness.".into());}
+        if &crate::external_store::read_settings(&root.join("app-data"))?!=settings_before{return Err("Settings changed after replacement; automatic rollback would be unsafe.".into());}
+        restore_previous_files(root,txn,plan)
+    }
+    fn failed_start_message(root:&Path,txn:&Path,plan:&Plan,settings_before:&Option<String>,reason:String)->String{
+        match rollback_failed_start(root,txn,plan,settings_before){
+            Ok(())=>format!("{reason} The verified previous package was restored. Open Updainium again; app-data was not modified."),
+            Err(error)=>format!("{reason} Automatic rollback was not completed: {error}. Verified recovery files remain available in .updainium-self-update; close Updainium before recovery."),
+        }
+    }
     pub fn helper()->Result<(),String>{
         let exe=std::env::current_exe().map_err(err)?;
         let txn=exe.parent().ok_or("Missing update directory.")?;
@@ -328,6 +348,7 @@ mod windows {
         if package_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
         if !process_exited(&plan,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
         let catalog=catalog_lease(root)?;
+        let settings_before=crate::external_store::read_settings(&root.join("app-data"))?;
         if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
         let result: Result<(), String> = (||{
             for (index,name) in FILES.iter().enumerate(){replace_file(&txn.join("new").join(name),&root.join(name),txn,name,&plan.new[index],&plan.old[index])?;}
@@ -339,8 +360,15 @@ mod windows {
             return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
         }
         drop(catalog);drop(guard);
-        let mut child=Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
-        await_replacement(txn,&plan,&mut child,Duration::from_secs(90))
+        let mut child=match Command::new(root.join("updainium.exe")).current_dir(root).spawn(){
+            Ok(child)=>child,
+            Err(error)=>return Err(failed_start_message(root,txn,&plan,&settings_before,format!("The replacement GUI could not be started: {error}."))),
+        };
+        match await_replacement(txn,&plan,&mut child,Duration::from_secs(90)){
+            Ok(())=>Ok(()),
+            Err(reason) if child.try_wait().is_ok_and(|status|status.is_some())=>Err(failed_start_message(root,txn,&plan,&settings_before,reason)),
+            Err(reason)=>Err(reason),
+        }
     }
     fn await_replacement(txn:&Path,plan:&Plan,child:&mut std::process::Child,timeout:Duration)->Result<(),String>{
         let started=Instant::now();
@@ -381,6 +409,22 @@ mod windows {
             assert_eq!(fs::read(root.join("old-package")).unwrap(),b"recovery");
             fs::write(root.join("ready.json"),b"{}").unwrap();
             assert!(readiness(&root,&plan).is_err());
+            fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
+        fn rollback_restores_exact_package_and_preserves_user_data(){
+            let root=std::env::temp_dir().join(format!("updainium-rollback-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();let txn=root.join(TXN);fs::create_dir(&txn).unwrap();let old=txn.join("old");fs::create_dir(&old).unwrap();
+            let data=root.join("app-data");fs::create_dir(&data).unwrap();fs::write(data.join("settings.json"),b"keep").unwrap();
+            for name in FILES{fs::write(old.join(name),format!("old-{name}")).unwrap();fs::write(root.join(name),format!("new-{name}")).unwrap();}
+            let plan=Plan{schema:2,repository:String::new(),parent_pid:1,parent_created:Some(1),old:hashes(&old).unwrap(),new:hashes(&root).unwrap()};
+            fs::write(root.join(FILES[1]),b"changed").unwrap();
+            assert!(restore_previous_files(&root,&txn,&plan).is_err());
+            assert_eq!(package_digest(&root.join(FILES[0])).unwrap(),plan.new[0]);
+            fs::write(root.join(FILES[1]),format!("new-{}",FILES[1])).unwrap();
+            restore_previous_files(&root,&txn,&plan).unwrap();
+            assert_eq!(hashes(&root).unwrap(),plan.old);
+            assert_eq!(fs::read(data.join("settings.json")).unwrap(),b"keep");
             fs::remove_dir_all(root).unwrap();
         }
         #[test]
