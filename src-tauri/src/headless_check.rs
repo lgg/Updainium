@@ -143,6 +143,13 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     row["externalStatus"]=json!({"installedVersion":local_installed,"latestVersion":local_latest,"releaseCheckedAt":release_now,"installedCheckedAt":if installed_confirmed{Some(now)}else{None},"releaseSucceeded":true,"updateState":state});
     (public_state=="unknown",json!({"id":id,"installedVersion":public_installed,"latestVersion":public_latest,"updateState":public_state,"checkedAt":now}))
 }
+fn attempt_order(row:&Value)->u64{
+    // An actual attempted observation advances its position; an unattempted
+    // item retains its prior position even if the global deadline expires.
+    row["checkedAt"].as_str().and_then(|v|httpdate::parse_http_date(v).ok())
+        .and_then(|v|v.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|v|v.as_millis().min(u64::MAX as u128) as u64).unwrap_or(0)
+}
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     let _lease=match external_store::CatalogLease::acquire(directory){
         Ok(lease)=>lease,
@@ -165,7 +172,9 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     (if partial{5}else{0},json!({"apiVersion":API_VERSION,"state":if partial{"partial"}else{"ready"},"apps":rows}))
 }
 pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Result<(bool,bool,Vec<Value>),String>{
-    let selected=match select(root,&scope){Ok(v)=>v,Err(e)=>return Err(e.to_owned())};
+    let mut selected=match select(root,&scope){Ok(v)=>v,Err(e)=>return Err(e.to_owned())};
+    let source_rows=root["sources"].as_array().expect("validated sources");
+    selected.sort_by_key(|&index| attempt_order(&source_rows[index]));
     let sources=root["sources"].as_array_mut().expect("validated sources");
     let duplicates=external_store::duplicate_catalog_keys(sources);
     let mut batch=package_managers::NativeCheckBatch::default();
@@ -176,6 +185,10 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
     let mut changed=false;
     for index in selected{
         let id=sources[index]["id"].as_str().unwrap_or_default().to_owned();
+        if Instant::now()>=deadline{
+            partial=true;rows.push(json!({"id":id,"updateState":"unknown","reason":"not-attempted-deadline"}));continue;
+        }
+        sources[index]["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
         let identity=sources[index]["packageIdentity"].clone();
         if !crate::tracked_authority::valid_route_shape(&sources[index])||(!identity.is_null()&&!package_managers::valid_catalog_binding(&sources[index])){
             partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"invalid-source-binding"));continue;
@@ -185,12 +198,11 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
             if duplicate{
                 partial=true;changed=true;rows.push(failed_direct(&mut sources[index],&id,"duplicate-direct-identity"));continue;
             }
-            let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,deadline,plugins);
+            let source_deadline=deadline.min(Instant::now()+Duration::from_secs(30));
+            let (incomplete,status)=direct_check(&mut sources[index],&id,&cache,&tokens,source_deadline,plugins);
             partial|=incomplete;changed=true;rows.push(status);continue;
         }
-        let reason=if duplicate{"duplicate-identity"}
-            else if Instant::now()>=deadline{"deadline"}
-            else {""};
+        let reason=if duplicate{"duplicate-identity"}else{""};
         if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}
         let result=batch.check(directory,&identity,deadline,sources[index]["nativeOptions"]["rpmRepository"].as_str());
         let row=&mut sources[index];
@@ -235,6 +247,14 @@ pub fn run(scope:CheckScope)->(u8,Value){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn oldest_attempt_is_prioritized_without_advancing_unattempted_sources(){
+        let mut rows=vec![json!({"id":"a","checkedAt":"Sat, 12 Dec 2026 19:00:00 GMT"}),json!({"id":"b"}),json!({"id":"c","checkedAt":"Sat, 12 Dec 2026 18:00:00 GMT"})];
+        rows.sort_by_key(attempt_order);
+        assert_eq!(rows.iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["b","c","a"]);
+        rows[0]["checkedAt"]=json!("Sat, 12 Dec 2026 20:00:00 GMT");
+        rows.sort_by_key(attempt_order);
+        assert_eq!(rows[0]["id"],"c");
+    }
     #[test]fn selection_and_policy(){
         let root=json!({"version":1,"sources":[{"id":"a"},{"id":"b"}],"plugins":{"favorites":["b"]}});
         assert_eq!(select(&root,&CheckScope::Favorites),Ok(vec![1]));
