@@ -80,3 +80,7 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 - A57: retain logical mod in stored defaults and edits; explicit empty binding overrides defaults; resolve physical modifiers for dispatch only, preserve legacy physical bindings, allow empty binding in portable TS and Rust validation. Added cross-platform pure regression.
 - A58 (partial): disable ambiguous collisions irrespective of insertion order, expose conflict mapping to consumers, resolve available reviewed command before consuming the keystroke. Conflict review UI and reserved-shortcut platform tests remain open.
 - A59 (partial): central visible native/ARIA modal guard for layout and palette, suppress composing Enter and repeated Enter in palette. Full focus ownership and native keyboard tests remain open.
+
+## Twelfth implementation batch — exact self-release alias evidence
+
+- A03 (partial): only a built-in provider for the native-identified running portable distribution, exact repository and existing self-tracking regex may resolve published stable versioned/alias ZIP pairs. Require architecture, exact tag endpoint and valid equal SHA-256; conflicting or duplicate evidence fails closed, prefer versioned name for compatibility. Generic selection unchanged. Regression fixture uses the actual GitHub v2.0.1 asset names and SHA-256. Released binary migration, native self-update and new release acceptance remain open. No historical asset renamed or deleted.

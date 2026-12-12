@@ -68,7 +68,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
-  import { loadUserPlugins, resolveProvider } from "#lib/registry";
+  import { loadUserPlugins, resolveProvider, isBuiltInProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
   import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
@@ -1950,6 +1950,7 @@ const downloadStatusLabel = $derived(
     try{
       const observation=await collectReleaseObservation(source,device,{
         active:isCurrent,
+        trustedSelfRepository:isSelfPortable(source)?selfPortable?.sourceUrl:undefined,
         fetchReleaseMetadata:(apiUrls,privateAccess)=>invoke("fetch_release_metadata",{apiUrls,privateAccess}),
         selectBuiltinRelease:(payload,source,platform)=>invoke("select_builtin_release",{payload,source,os:platform.os,arch:platform.arch}),
         fetchRepositoryIcon:(apiUrl,privateAccess)=>invoke<string|null>("fetch_repository_icon",{apiUrl,privateAccess}),
@@ -2366,7 +2367,7 @@ const downloadStatusLabel = $derived(
       const device=platform?{...platform}:null;
       const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(previewSource) });
       if(!current())return;
-      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, previewSource.updateChannel??"stable", (candidate) => provider.normalize(candidate), previewSource, device);
+      const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, previewSource.updateChannel??"stable", (candidate) => provider.normalize(candidate), previewSource, device,isBuiltInProvider(provider,previewSource.privateProvider)&&selfPortable&&previewSource.portableDirectory&&normalizedPortablePath(previewSource.portableDirectory)===normalizedPortablePath(selfPortable.directory)?selfPortable.sourceUrl:undefined);
       policyPreview = t("releasePolicy.previewResult",{tag:release.tag_name || release.name || "—",version:normalizedVersion || "—",asset:asset?.name || "—"});
       const matches = safeReleaseAssets(previewSource, release.assets ?? [])
         .filter((asset) => {

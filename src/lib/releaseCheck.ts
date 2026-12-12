@@ -1,3 +1,4 @@
+import {isSelfAliasSelection,selectSelfAlias} from "./selfReleaseAsset.ts";
 import {
   assetForExtension,
   assetForPattern,
@@ -27,6 +28,7 @@ export type ReleaseCheckDependencies = {
   fetchRepositoryIcon?: (apiUrl: string, access?:PrivateAccess) => Promise<string | null | undefined>;
   now?: () => string;
   active?:()=>boolean;
+  trustedSelfRepository?:string;
 };
 
 export type ReleaseCheckResult = {
@@ -155,12 +157,14 @@ export function selectCompatibleRelease(
   normalize: (payload: unknown) => Release,
   source: TrackedSource,
   platform: Platform | null | undefined,
+  trustedSelfRepository?:string,
 ): { release: Release; asset: ReleaseAsset | undefined; normalizedVersion?: string } {
   const releases = rankedReleases(payload,channel,normalize,source).map(candidate => candidate.release);
   let firstCompatible: { release: Release; asset: ReleaseAsset; normalizedVersion?: string } | undefined;
   let extractionFailed = false;
   for (const release of releases) {
-    const asset = selectReleaseAsset(source, release.assets ?? [], platform);
+    const asset = platform&&trustedSelfRepository&&isSelfAliasSelection(source,platform,trustedSelfRepository)
+      ?selectSelfAlias(source,release,platform,trustedSelfRepository):selectReleaseAsset(source, release.assets ?? [], platform);
     if (!asset) continue;
     const tag = release.tag_name || release.name || "";
     const normalizedVersion = normalizedReleaseVersion(source,tag,asset.name);
@@ -263,12 +267,13 @@ export async function collectReleaseObservation(source:TrackedSource,platform:Pl
   if(!active())return;
   const payload=await dependencies.fetchReleaseMetadata(apiUrls,access);
   if(!active())return;
-  const native=platform&&dependencies.selectBuiltinRelease&&isBuiltInProvider(provider,source.privateProvider)
+  const trustedSelfRepository=isBuiltInProvider(provider,source.privateProvider)?dependencies.trustedSelfRepository:undefined;
+  const native=platform&&!isSelfAliasSelection(source,platform,trustedSelfRepository)&&dependencies.selectBuiltinRelease&&isBuiltInProvider(provider,source.privateProvider)
     ?await dependencies.selectBuiltinRelease(payload,source,platform):null;
   if(!active())return;
   const {release,asset,normalizedVersion}=native
     ?{release:native.release,asset:native.asset??undefined,normalizedVersion:undefined}
-    :selectCompatibleRelease(payload,getUpdateChannel(source),candidate=>provider.normalize(candidate),source,platform);
+    :selectCompatibleRelease(payload,getUpdateChannel(source),candidate=>provider.normalize(candidate),source,platform,trustedSelfRepository);
   if(!validReviewTag(release.tag_name)||release.draft===true||!validReleaseFlags(release))throw Error("Provider returned an invalid exact release identity.");
   if(!asset)throw noCompatibleAsset(source,release,platform);
   if(!safeReleaseAssets(source,release.assets??[]).some(candidate=>candidate.name===asset.name&&candidate.browser_download_url===asset.browser_download_url&&candidate.apiUrl===asset.apiUrl&&candidate.sha256===asset.sha256))throw Error("Provider returned ambiguous or invalid release asset evidence.");
