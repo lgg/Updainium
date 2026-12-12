@@ -15,6 +15,7 @@ mod private_provider;
 mod backup;
 mod cache_permissions;
 mod download_control;
+mod download_budget;
 mod request_registry;
 use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
@@ -113,6 +114,7 @@ struct DownloadControl {
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     sequence:Arc<AtomicU64>,
+    clock:Arc<std::sync::Mutex<download_budget::ActiveClock>>,
 }
 
 #[derive(Default)]
@@ -1610,6 +1612,7 @@ async fn download_release_asset_resilient(
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
             sequence:Arc::new(AtomicU64::new(0)),
+            clock:Arc::new(std::sync::Mutex::new(download_budget::ActiveClock::new(std::time::Instant::now()))),
         };
         downloads.clear();
         downloads.insert(download_id.clone(), new_control.clone());
@@ -1630,7 +1633,7 @@ async fn download_release_asset_resilient(
         }
         if historical{
             let version=reviewed_version.as_deref().ok_or("Missing exact historical tag.")?;
-            let proof=transfer_or_cancel(&control,tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner()))).await.ok_or("Download cancelled")?.map_err(|_|"Historical release verification timed out.")??;
+            let proof=download_control::budgeted_transfer(&control,tokio::time::timeout(Duration::from_secs(90),release_native::historical_proof(&row,version,&url,&file_name,expected_sha256.as_deref(),app.state::<provider_http::PageCache>().inner(),app.state::<github::ApiTokenState>().inner()))).await?.ok_or("Download cancelled")?.map_err(|_|"Historical release verification timed out.")??;
             let latest=tracked_authority::source(&config,id)?;
             require_reviewed_release(&latest,version,&url,&file_name,expected_sha256.as_deref(),Some(&proof))?;
         }else{
@@ -1655,7 +1658,7 @@ async fn download_release_asset_resilient(
     };
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     let private_scope=access.as_ref().map(private_provider::Scope::from_access).transpose()?;
-    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(transfer_or_cancel(&control,scope.credential(app.state::<github::ApiTokenState>().inner())).await.ok_or("Download cancelled")??)}else{None};
+    let credential=if let Some(scope)=&private_scope{scope.validate_asset(&parsed_url)?;Some(download_control::budgeted_transfer(&control,scope.credential(app.state::<github::ApiTokenState>().inner())).await?.ok_or("Download cancelled")??)}else{None};
     while control.paused.load(Ordering::SeqCst)&&!control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(200)).await;}
     if control.cancelled.load(Ordering::SeqCst){return Err("Download cancelled".into());}
     if let Some(expected) = expected_sha256.as_deref() {
@@ -1686,6 +1689,8 @@ async fn download_release_asset_resilient(
 
     let destination = directory.join(&safe_name);
     let temporary = partial_path(&directory,&safe_name);
+    let (review_dir,review_partial)=(directory.clone(),temporary.clone());
+    let file_limit=tauri::async_runtime::spawn_blocking(move||download_budget::file_limit(&review_dir,&review_partial)).await.map_err(|_|"Installer cache budget review failed.")??;
 
     for path in [&temporary,&destination,&meta_path_for(&directory,&safe_name),&partial_meta_path(&directory,&safe_name)] {
         match fs::symlink_metadata(path) {
@@ -1708,12 +1713,14 @@ async fn download_release_asset_resilient(
         etag = meta.etag.filter(|v|is_strong_etag(v));
         last_modified = meta.last_modified.filter(|v|httpdate::parse_http_date(v).is_ok());
     }
+    download_budget::check_size(file_limit,received,None)?;
     if received > 0 && etag.is_none() && last_modified.is_none() { received = 0; }
     if received > 0 { drop(open_partial(&temporary,received,true)?); }
 
     let mut attempt = 0;
 
     loop {
+        control.check_budget()?;
         if attempt >= max_retries { return Err("Download retry budget exhausted.".into()); }
         if control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
@@ -1748,13 +1755,13 @@ async fn download_release_asset_resilient(
             // Authentication failures or ambiguous redirects are never retried anonymously.
             let range=(received>0).then(||format!("bytes={received}-"));
             let validator=if received>0{etag.clone().or_else(||last_modified.clone())}else{None};
-            match transfer_or_cancel(&control,private_provider::download(scope,credential,parsed_url.clone(),&file_name,range,validator)).await{
+            match download_control::budgeted_transfer(&control,private_provider::download(scope,credential,parsed_url.clone(),&file_name,range,validator)).await?{
                 Some(Ok(response))=>Ok(response),
                 Some(Err(private_provider::DownloadError::Transient(message)))=>Err(message),
                 Some(Err(private_provider::DownloadError::Rejected(message)))=>return Err(message),
                 None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             }
-        }else{match transfer_or_cancel(&control,request.send()).await{
+        }else{match download_control::budgeted_transfer(&control,request.send()).await?{
             Some(result)=>result.map_err(|error|error.without_url().to_string()),
             None=>{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
         }};
@@ -1768,7 +1775,7 @@ async fn download_release_asset_resilient(
                 }
                 let delay = backoff_delay(attempt);
                 emit_download_progress(&app, &download_id, "downloading", received, None);
-                if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+                if download_control::budgeted_transfer(&control,tokio::time::sleep(delay)).await?.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                 continue;
             }
         };
@@ -1798,7 +1805,7 @@ async fn download_release_asset_resilient(
                     }
                     let delay = backoff_delay(attempt);
                     emit_download_progress(&app, &download_id, "downloading", received, total);
-                    if transfer_or_cancel(&control,tokio::time::sleep(delay)).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+                    if download_control::budgeted_transfer(&control,tokio::time::sleep(delay)).await?.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
                     continue;
                 }
             }
@@ -1827,6 +1834,7 @@ async fn download_release_asset_resilient(
             }
             Some(full_size)
         } else {total};
+        download_budget::check_size(file_limit,if status==reqwest::StatusCode::PARTIAL_CONTENT{received}else{0},expected_total)?;
         let mut file: fs::File = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             open_partial(&temporary,received,false)?
         } else {
@@ -1846,7 +1854,7 @@ async fn download_release_asset_resilient(
         let mut interrupted = false;
         loop {
             if !transfer_ready(&control).await{download_cancelled=true;break;}
-            let chunk = match transfer_or_cancel(&control,response.chunk()).await {
+            let chunk = match download_control::budgeted_transfer(&control,response.chunk()).await? {
                 Some(Ok(Some(chunk)))=>chunk,Some(Ok(None))=>break,Some(Err(_))=>{interrupted=true;break;},
                 None=>{download_cancelled=true;break;}
             };
@@ -1867,15 +1875,20 @@ async fn download_release_asset_resilient(
             }
             chunk_received=chunk_received.checked_add(chunk.len() as u64).ok_or("Download size overflow.")?;
             if start_received.checked_add(chunk_received).is_none_or(|bytes|expected_total.is_some_and(|total|bytes>total)){drop(file);cleanup_partial(&directory,&safe_name);return Err("Server exceeded its declared download size.".into());}
-            file.write_all(&chunk).map_err(|error| error.to_string())?;
             let current=start_received+chunk_received;
-            if (response_etag.is_some()||response_last_modified.is_some())&&
-                (current-checkpoint_received>=8*1024*1024||last_checkpoint.elapsed()>=Duration::from_secs(5)){
-                // Flush actual bytes before committing the exact durable offset.
-                file.sync_data().map_err(|e|e.to_string())?;
-                save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:response_etag.clone(),last_modified:response_last_modified.clone(),received:current,source_id:source_id.clone(),sha256:None})?;
-                checkpoint_received=current;last_checkpoint=std::time::Instant::now();
-            }
+            download_budget::check_size(file_limit,current,expected_total)?;
+            control.check_budget()?;
+            let checkpoint=(response_etag.is_some()||response_last_modified.is_some())&&
+                (current-checkpoint_received>=8*1024*1024||last_checkpoint.elapsed()>=Duration::from_secs(5));
+            let (write_dir,write_name)=(directory.clone(),safe_name.clone());
+            let checkpoint_meta=checkpoint.then(||DownloadMeta{etag:response_etag.clone(),last_modified:response_last_modified.clone(),received:current,source_id:source_id.clone(),sha256:None});
+            file=tauri::async_runtime::spawn_blocking(move||->Result<fs::File,String>{
+                download_budget::check_space(&write_dir,chunk.len() as u64)?;
+                file.write_all(&chunk).map_err(|error|error.to_string())?;
+                if let Some(meta)=checkpoint_meta{file.sync_data().map_err(|e|e.to_string())?;save_partial_meta(&write_dir,&write_name,&meta)?;}
+                Ok(file)
+            }).await.map_err(|_|"Download write worker failed.")??;
+            if checkpoint{checkpoint_received=current;last_checkpoint=std::time::Instant::now();}
             if last_emit.elapsed() >= Duration::from_millis(100) {
                 emit_download_progress(
                     &app,
@@ -1888,8 +1901,7 @@ async fn download_release_asset_resilient(
             }
         }
 
-        file.sync_all().map_err(|error| error.to_string())?;
-        drop(file);
+        tauri::async_runtime::spawn_blocking(move||file.sync_all().map_err(|error|error.to_string())).await.map_err(|_|"Download flush worker failed.")??;
 
         if download_cancelled || control.cancelled.load(Ordering::SeqCst) {
             cleanup_partial(&directory, &safe_name);
@@ -1904,7 +1916,7 @@ async fn download_release_asset_resilient(
             if etag.is_none() && last_modified.is_none() { received = 0; }
             save_partial_meta(&directory,&safe_name,&DownloadMeta{etag:etag.clone(),last_modified:last_modified.clone(),received,source_id:source_id.clone(),sha256:None})?;
             if attempt >= max_retries { return Err("Download interrupted after retry budget.".into()); }
-            if transfer_or_cancel(&control,tokio::time::sleep(backoff_delay(attempt))).await.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+            if download_control::budgeted_transfer(&control,tokio::time::sleep(backoff_delay(attempt))).await?.is_none(){cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
             continue;
         }
         while control.paused.load(Ordering::SeqCst) && !control.cancelled.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(200)).await; }
@@ -1913,6 +1925,7 @@ async fn download_release_asset_resilient(
         let (hash_path,hash_control)=(temporary.clone(),control.clone());
         let hashed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(final_received),&hash_control)).await.map_err(|_|"Download verification worker failed.")?;
         if !transfer_ready(&control).await{cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into());}
+        control.check_budget()?;
         let review=hashed?;
         let sha256=review.digest.clone();
 

@@ -1812,6 +1812,7 @@ const downloadStatusLabel = $derived(
   async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
     if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
     catalogMutationInProgress=true;
+    libraryObservations.clear();
     try{await persistSources(true);if(pageDisposed)throw Error(t("operations.notCompleted"));const result=await mutate();
       // Structural commits are authoritative. Rehydrate the visible catalog
       // before advancing its baseline; in-flight observations must revalidate.
@@ -3057,6 +3058,7 @@ const downloadStatusLabel = $derived(
     if(!current||executionBinding(current)!==binding||installedVersions[source.id]!==from||weeklyRunning||scheduledCheckRunning||!canUninstall(current))return;
     source=current;
     uninstalling = source.id;
+    libraryObservations.invalidate(source.id);
     installWatches.delete(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     let attemptId:string|undefined;
@@ -3162,6 +3164,7 @@ const downloadStatusLabel = $derived(
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
         installedSignature(item) === installedSignature(source) && releaseSignature(item)===releaseSignature(source) && sameReleaseAsset(item,source) && item.releaseCheckSucceeded!==false && !isReleaseBlocked(item))) return false;
     installWatches.delete(source.id);
+    libraryObservations.invalidate(source.id);
     downloading = source.id;
     downloadStatus = "idle";
     downloadProgress = null;
