@@ -63,6 +63,17 @@ pub fn ack_pending_deep_link(pending: tauri::State<'_, PendingDeepLinks>, delive
     else { Err("External command acknowledgment out of order.".into()) }
 }
 
+pub(crate) fn enqueue_tray_action<R:Runtime>(app:&tauri::AppHandle<R>,kind:Kind){
+    let result=Action::new(kind,None).and_then(|action|{
+        let pending=app.try_state::<PendingDeepLinks>().ok_or("External command queue unavailable.")?;
+        let mut queue=pending.0.lock().map_err(|_|"External command queue unavailable.")?;
+        queue.push(action)
+    });
+    match result{
+        Ok(())=>{let _=app.emit("deep-link://action",());},
+        Err(error)=>{let _=app.emit("external-command-error",error);}
+    }
+}
 pub fn handle_urls<R: Runtime>(app: &tauri::AppHandle<R>, urls: &[String]) {
     let Some(pending) = app.try_state::<PendingDeepLinks>() else { return };
     for url in urls {
