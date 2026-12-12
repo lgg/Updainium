@@ -234,10 +234,10 @@ export function createDownloadManager(dependencies: DownloadDependencies) {
     if(!lifecycleAllowed(source))return {source,ok:false,error:"Application updates are delegated; review its update authority first."};
     if(options.automaticFrom&&(!source.portableDirectory||source.trackingOnly||source.appIdentifier||source.packageIdentity||options.downloadOnly||options.repair||options.historical))return {source,ok:false,error:"Automatic update requires an existing managed portable installation."};
     if (isReleaseBlocked(source)) return { source, ok: false, error: t("detail.releaseBlocked") };
-    if (!source.assetUrl || source.releaseCheckSucceeded === false) {
+    if (!source.assetUrl || source.releaseCheckSucceeded!==undefined&&source.releaseCheckSucceeded!==true) {
       return { source, ok: false, error: t("download.noAsset") };
     }
-    if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) {
+    if (source.verificationStatus === "failed" || source.hashVerified === false) {
       return { source, ok: false, error: "The selected asset failed verification. Refresh and verify it before installing." };
     }
     if(options.repair&&(!source.portableDirectory||!source.sha256||dependencies.installedVersion?.(source)!==source.version))return {source,ok:false,error:"Repair requires a published checksum and the exact installed managed version."};

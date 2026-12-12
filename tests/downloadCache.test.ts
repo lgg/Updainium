@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {downloadedCache,failedCache,mergeDownloadCache,recheckedCache,uncheckedCache,downloadVerificationFailure,type CacheFields} from "../src/lib/downloadCache.ts";
+import {hasVerifiedCacheEvidence,downloadedCache,failedCache,mergeDownloadCache,recheckedCache,uncheckedCache,downloadVerificationFailure,type CacheFields} from "../src/lib/downloadCache.ts";
 const digest="a".repeat(64);
 const prior:CacheFields={downloadPath:"/cache/old",downloadedSha256:digest,hashVerified:true,verificationStatus:"verified",signatureStatus:"valid",signatureIdentity:"publisher"};
 test("unchanged or failed-before-transfer result preserves existing evidence",()=>{
@@ -59,4 +59,11 @@ test("failed local checks clear stale verification without erasing retry path",(
  assert.equal(mergeDownloadCache({...prior,downloadPath:"/cache/new"},prior,pending).downloadPath,"/cache/new");
  assert.equal(downloadVerificationFailure("network timeout"),undefined);
  assert.equal(downloadVerificationFailure("Download failed SHA-256 verification. Expected "+digest+", got "+"b".repeat(64)+".")?.downloadedSha256,"b".repeat(64));
+});
+
+test("contradictory or explicitly non-verified cache evidence is never shown as verified",()=>{
+ for(const value of [null,{}, {hashVerified:false,verificationStatus:"verified"},{hashVerified:true,verificationStatus:"failed"},{hashVerified:true,verificationStatus:"pending"},{hashVerified:true,verificationStatus:"unavailable"},{hashVerified:"true",verificationStatus:"verified"}]){
+  assert.equal(hasVerifiedCacheEvidence(value as CacheFields),false);
+ }
+ for(const value of [{hashVerified:true},{verificationStatus:"verified"},{hashVerified:true,verificationStatus:"verified"}])assert.equal(hasVerifiedCacheEvidence(value),true);
 });

@@ -1,4 +1,5 @@
 import {notifyObserver} from "./progressObservers.ts";
+import {hasVerifiedCacheEvidence} from "./downloadCache.ts";
 import {lifecycleAllowed} from "./trackedAuthority.ts";
 import {BatchGate} from "./batchGate.ts";
 import {snapshotCatalog} from "./catalogSnapshot.ts";
@@ -96,10 +97,7 @@ function appNameFor(source: TrackedSource): string {
 }
 
 export function isVerifiedSource(source: TrackedSource | null | undefined): boolean {
-  if (!source) return false;
-  if (source.verificationStatus === "verified") return true;
-  if (source.hashVerified === true) return true;
-  return false;
+  return hasVerifiedCacheEvidence(source);
 }
 
 export const isVerified = isVerifiedSource;
@@ -139,8 +137,8 @@ export function isEligibleForUpdateAll(
   source: TrackedSource,
   installedVersions?: Record<string, string | null | undefined>,
 ): boolean {
-  if (!source || !lifecycleAllowed(source) || source.packageIdentity || source.trackingOnly || !source.assetUrl || source.releaseCheckSucceeded === false) return false;
-  if (source.verificationStatus === "failed" || (source.sha256 && source.hashVerified === false)) return false;
+  if (!source || !lifecycleAllowed(source) || source.packageIdentity || source.trackingOnly || !source.assetUrl || source.releaseCheckSucceeded!==undefined&&source.releaseCheckSucceeded!==true) return false;
+  if (source.verificationStatus === "failed" || source.hashVerified === false) return false;
   const hasPublishedPortableHash = Boolean(source.portableDirectory && /^[a-f0-9]{64}$/i.test(source.sha256 ?? ""));
   if (!isVerifiedSource(source) && !hasPublishedPortableHash) return false;
   if (isIgnored(source)) return false;

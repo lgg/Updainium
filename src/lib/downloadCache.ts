@@ -7,6 +7,12 @@ export type CacheFields={
   signatureStatus?:"valid"|"invalid"|"unavailable";
   signatureIdentity?:string;
 };
+/** Legacy catalogs may have either positive field, but contradictory or explicit
+ * non-verified evidence must never render as verified or enter a verified-only batch. */
+export function hasVerifiedCacheEvidence(source:{verificationStatus?:string;hashVerified?:boolean}|null|undefined):boolean{
+  if(!source||source.hashVerified!==undefined&&source.hashVerified!==true)return false;
+  return source.verificationStatus===undefined?source.hashVerified===true:source.verificationStatus==="verified";
+}
 export type DownloadedArtifact={path:string;sha256:string;verified:boolean};
 const keys=["downloadPath","downloadedSha256","hashVerified","verificationStatus","signatureStatus","signatureIdentity"] as const;
 function sameCache(left:CacheFields,right:CacheFields):boolean{return keys.every(key=>left[key]===right[key]);}

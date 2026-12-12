@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createUpdateAllManager} from "../src/lib/updateAll.ts";
+import {createUpdateAllManager,isEligibleForUpdateAll,isVerifiedSource} from "../src/lib/updateAll.ts";
 const source={id:"app",repo:"github.com/owner/app",url:"https://github.com/owner/app",version:"2.0.0",assetUrl:"https://example.com/app.zip",assetName:"app.zip",sha256:"a".repeat(64),verificationStatus:"verified",releaseCheckSucceeded:true};
 const options={installedVersions:{app:"1.0.0"}};
 test("major batch updates require explicit confirmation",async()=>{
@@ -145,4 +145,12 @@ test("terminal progress cannot retain a pause when all pending items have been s
  },invoke:async()=>assert.fail("skipped application downloaded"),openPath:async()=>assert.fail("skipped application installed")});
  const result=await manager.run([source],options);
  assert.equal(result.skipped,1);assert.equal(last.paused,false);assert.equal(last.statuses.app,"skipped");
+});
+
+test("contradictory integrity evidence and malformed release success cannot authorize batch update",()=>{
+ for(const patch of [{hashVerified:false,sha256:undefined},{hashVerified:true,verificationStatus:"failed"},{hashVerified:true,verificationStatus:"pending"},{releaseCheckSucceeded:"true"},{releaseCheckSucceeded:null}]){
+  assert.equal(isEligibleForUpdateAll({...source,...patch},options.installedVersions),false);
+ }
+ assert.equal(isVerifiedSource({hashVerified:true,verificationStatus:"pending"}),false);
+ assert.equal(isEligibleForUpdateAll(source,options.installedVersions),true);
 });

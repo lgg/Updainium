@@ -9,6 +9,7 @@ export function detachedRule(plugins:Record<string,unknown>,id:string):unknown{
 }
 function publishedDigest(source:TrackedSource):string|null|undefined{
  if(source.sha256===undefined||source.sha256===null)return null;
+ if(typeof source.sha256!=="string")return undefined;
  const digest=source.sha256.replace(/^sha256:/,"");
  return digest.length===64&&/^[a-f0-9]+$/i.test(digest)?digest.toLowerCase():undefined;
 }

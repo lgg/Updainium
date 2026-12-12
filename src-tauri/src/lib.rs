@@ -623,6 +623,25 @@ async fn review_historical_release(app:tauri::AppHandle,source_id:String,source_
         require_reviewed_release(&row,&version,&asset_url,&file_name,expected.as_deref(),proof.as_ref())
     }).await.map_err(|_|"Historical release review worker failed.".to_owned())?
 }
+// A malformed persisted checksum is not an absent published checksum.
+fn stored_release_checksum(row:&serde_json::Value)->Result<Option<String>,String>{
+    match &row["sha256"]{
+        serde_json::Value::Null=>Ok(None),
+        serde_json::Value::String(value)=>normalize_expected_sha256(Some(value.clone())),
+        _=>Err("The stored published SHA-256 checksum is invalid.".into()),
+    }
+}
+fn release_observation_allows_download(row:&serde_json::Value)->bool{
+    matches!(&row["releaseCheckSucceeded"],serde_json::Value::Null|serde_json::Value::Bool(true))
+}
+fn release_integrity_allows_mutation(row:&serde_json::Value)->bool{
+    matches!(&row["hashVerified"],serde_json::Value::Null|serde_json::Value::Bool(true))&&
+        match &row["verificationStatus"]{
+            serde_json::Value::Null=>true,
+            serde_json::Value::String(status)=>matches!(status.as_str(),"verified"|"pending"|"unverified"|"unavailable"),
+            _=>false,
+        }
+}
 fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,file_name:&str,expected:Option<&str>,historical:Option<&release_native::HistoricalProof>)->Result<(),String>{
     let tag=version;
     if version.trim().is_empty()||version.len()>1024||version.chars().any(char::is_control)||
@@ -632,12 +651,14 @@ fn require_reviewed_release(row:&serde_json::Value,version:&str,asset_url:&str,f
     parse_https_url(asset_url,"The reviewed asset requires HTTPS.")?;
     if let Some(proof)=historical{
         if !proof.matches(row,version,asset_url,file_name,expected){return Err("Historical asset proof expired or the source binding changed.".into());}
-        if row["version"].as_str()==Some(version)&&row["assetUrl"].as_str()==Some(asset_url)&&(row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false)){return Err("The selected historical asset failed verification.".into());}
+        if row["version"].as_str()==Some(version)&&row["assetUrl"].as_str()==Some(asset_url)&&
+            (!release_integrity_allows_mutation(row)||stored_release_checksum(row)?.as_deref()!=expected){
+            return Err("The selected historical asset has invalid or changed verification evidence.".into());
+        }
     }else{
-        if row["releaseCheckSucceeded"].as_bool()==Some(false)||row["version"].as_str()!=Some(version)||
+        if !release_observation_allows_download(row)||row["version"].as_str()!=Some(version)||
             row["assetUrl"].as_str()!=Some(asset_url)||row["assetName"].as_str()!=Some(file_name)||
-            normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?.as_deref()!=expected||
-            row["verificationStatus"].as_str()==Some("failed")||row["hashVerified"].as_bool()==Some(false){
+            stored_release_checksum(row)?.as_deref()!=expected||!release_integrity_allows_mutation(row){
             return Err("Reviewed release asset changed or failed verification.".into());
         }
     }
@@ -1615,8 +1636,8 @@ async fn download_release_asset_resilient(
             // Verification may deliberately retry a failed checksum. It still
             // must refer to the current release and never substitute an endpoint.
             if row["assetUrl"].as_str()!=Some(url.as_str())||row["assetName"].as_str()!=Some(file_name.as_str())||
-                row["releaseCheckSucceeded"].as_bool()==Some(false)||
-                normalize_expected_sha256(row["sha256"].as_str().map(str::to_owned))?!=expected_sha256||
+                !release_observation_allows_download(&row)||
+                stored_release_checksum(&row)?!=expected_sha256||
                 reviewed_version.as_deref().is_some_and(|version|row["version"].as_str()!=Some(version)){
                 return Err("Download no longer matches the tracked release.".into());
             }
@@ -2408,6 +2429,37 @@ mod tests {
         assert_eq!(meta.source_id, None);
     }
 
+    #[test]
+    fn malformed_catalog_integrity_cannot_be_downgraded_to_unsigned_or_success(){
+        use serde_json::json;
+        let url="https://example.com/app.zip";
+        let row=json!({"id":"app","version":"2","assetUrl":url,"assetName":"app.zip"});
+        assert!(require_reviewed_release(&row,"2",url,"app.zip",None,None).is_ok());
+        for malformed in [json!(false),json!(42),json!([]),json!({}),json!(""),json!("bad")]{
+            let mut denied=row.clone();denied["sha256"]=malformed;
+            assert!(stored_release_checksum(&denied).is_err());
+            assert!(require_reviewed_release(&denied,"2",url,"app.zip",None,None).is_err());
+        }
+        for malformed in [json!(false),json!("true"),json!(1),json!({})]{
+            let mut denied=row.clone();denied["releaseCheckSucceeded"]=malformed;
+            assert!(!release_observation_allows_download(&denied));
+            assert!(require_reviewed_release(&denied,"2",url,"app.zip",None,None).is_err());
+        }
+        for patch in [json!({"hashVerified":false}),json!({"hashVerified":"true"}),json!({"verificationStatus":"failed"}),json!({"verificationStatus":"unexpected"}),json!({"verificationStatus":true})]{
+            let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(!release_integrity_allows_mutation(&denied));
+            assert!(require_reviewed_release(&denied,"2",url,"app.zip",None,None).is_err());
+        }
+        let digest="a".repeat(64);
+        let mut verified=row.clone();verified["sha256"]=json!(format!("sha256:{digest}"));
+        verified["releaseCheckSucceeded"]=json!(true);verified["hashVerified"]=json!(true);verified["verificationStatus"]=json!("verified");
+        assert!(require_reviewed_release(&verified,"2",url,"app.zip",Some(&digest),None).is_ok());
+        // Retrying a failed verification is distinct from authorization to mutate.
+        verified["hashVerified"]=json!(false);verified["verificationStatus"]=json!("failed");
+        assert!(release_observation_allows_download(&verified));
+        assert_eq!(stored_release_checksum(&verified).unwrap().as_deref(),Some(digest.as_str()));
+        assert!(!release_integrity_allows_mutation(&verified));
+    }
     #[test]
     fn current_and_historical_assets_require_current_version_policy_and_exact_cache_binding(){
         let digest="a".repeat(64);

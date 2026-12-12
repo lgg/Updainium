@@ -32,3 +32,12 @@ test("published digest and credential scope are part of exact signature consent"
  assert.equal(detachedRuleMatches(rule,{...scoped,sha256:undefined}),false);
  assert.throws(()=>createDetachedRule({...source,sha256:"invalid"},pin,"/tmp/a.sig","/tmp/key.gpg"));
 });
+
+test("malformed checksum types fail closed rather than throwing from signature match",()=>{
+ const rule=createDetachedRule(source,pin,"/tmp/a.sig","/tmp/key.gpg");
+ for(const sha256 of [42,{},false,[]]){
+  const malformed={...source,sha256} as unknown as typeof source;
+  assert.equal(detachedRuleMatches(rule,malformed),false);
+  assert.throws(()=>createDetachedRule(malformed,pin,"/tmp/a.sig","/tmp/key.gpg"),/Invalid published SHA-256/);
+ }
+});

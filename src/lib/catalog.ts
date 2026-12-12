@@ -1,5 +1,5 @@
 import {validSourceId} from "./sourceId.ts";
-import type {CacheFields} from "./downloadCache.ts";
+import {hasVerifiedCacheEvidence,type CacheFields} from "./downloadCache.ts";
 import type { Architecture, AssetPatternMode } from "./assets";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
 import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
@@ -138,8 +138,7 @@ export const removeSourceFromSources = removeSourceFromCatalog;
 export { removeSourceFlow } from "./removeFlow.ts";
 
 export function isVerifiedSource(source: { verificationStatus?: string; hashVerified?: boolean } | null | undefined): boolean {
-  if (!source) return false;
-  return source.verificationStatus === "verified" || source.hashVerified === true;
+  return hasVerifiedCacheEvidence(source);
 }
 
 export function isMajorVersionChange(
