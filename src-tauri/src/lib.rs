@@ -254,6 +254,7 @@ pub fn run() {
             // Raw process arguments are the sole delivery path for secondary instances.
             // OS URL events are consumed separately on macOS, where the plugin does
             // not translate argv into URL events.
+            if argv.iter().skip(1).any(|arg|arg=="--safe-appearance"){enable_safe_appearance(app);}
             deep_link::handle_urls(app, &argv.into_iter().skip(1).collect::<Vec<_>>());
             show_main_window(app);
         }))
@@ -297,6 +298,7 @@ pub fn run() {
             let dir=app.path().app_config_dir()?;
             let lease=external_store::CatalogLease::acquire(&dir).map_err(std::io::Error::other)?;
             app.manage(lease);
+            if std::env::args_os().skip(1).any(|arg|arg==std::ffi::OsStr::new("--safe-appearance")){enable_safe_appearance(app.handle());}
             #[cfg(target_os = "macos")]
             {
                 let menu = Menu::default(app.handle())?;
@@ -343,11 +345,12 @@ pub fn run() {
                 None::<&str>,
             )?;
             let open = MenuItem::with_id(app, "open", "Open Updainium", true, None::<&str>)?;
+            let safe_appearance = MenuItem::with_id(app, "safe-appearance", "Recover default appearance (this session)", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(
                 app,
-                &[&status, &show_updates, &check_now, &separator, &open, &quit],
+                &[&status, &show_updates, &check_now, &separator, &open, &safe_appearance, &quit],
             )?;
             let icon = app.default_window_icon().cloned()
                 .ok_or_else(||std::io::Error::other("Default tray icon is unavailable."))?;
@@ -366,6 +369,7 @@ pub fn run() {
                         show_main_window(app);
                         let _ = app.emit("tray-check-updates", ());
                     }
+                    "safe-appearance" => {enable_safe_appearance(app);show_main_window(app);}
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -408,6 +412,7 @@ pub fn run() {
             read_settings_snapshot,
             appearance::read_appearance_files,
             plugin_import::plugin_install_local,
+            safe_appearance_enabled,
             theme_manager::theme_state,
             theme_manager::theme_pick_import,
             theme_manager::theme_install_css,
@@ -952,7 +957,16 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
 
 struct TrayStatusItem(MenuItem<tauri::Wry>);
 #[derive(Default)]
-struct WindowLifecycle{background:AtomicBool,shown:AtomicBool}
+struct WindowLifecycle{background:AtomicBool,shown:AtomicBool,safe_appearance:AtomicBool}
+
+fn enable_safe_appearance(app:&tauri::AppHandle){
+    app.state::<WindowLifecycle>().safe_appearance.store(true,Ordering::Release);
+    let _=app.emit("safe-appearance-enabled",());
+}
+#[tauri::command]
+fn safe_appearance_enabled(app:tauri::AppHandle)->bool{
+    app.state::<WindowLifecycle>().safe_appearance.load(Ordering::Acquire)
+}
 
 #[tauri::command]
 fn set_tray_update_status(app:tauri::AppHandle,count:usize)->Result<(),String>{
