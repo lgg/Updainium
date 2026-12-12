@@ -5,7 +5,7 @@
 
 # Updainium — lgg fork
 
-The 2.0.0 development branch combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current public version from the Releases page when available.
+The unreleased 2.0.1 development branch combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current public version from the Releases page when available.
 
 [![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
 [![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
@@ -286,7 +286,7 @@ In a portable ZIP built by this repository, open Add app and choose **Track this
 
 If the catalog cannot be read or validated, automatic writes are blocked. Restore a backup with Replace in Settings to recover; the original readable bytes are preserved in a separate recovery file. An unreadable filesystem path must be repaired first.
 
-The first public v2.0.0 release uses an explicitly authorized exact-commit pipeline: frontend tests, native Rust tests and packaged CLI checks on Windows x64, Linux x64 and both macOS architectures, Windows portable transactions, and launch checks of the release packages. It publishes only those tested packages after the PR is merged and its tree matches the tested tree. No rebuild after verification. See [Release procedure](RELEASE.md). The existing manual release procedure still requires an exact successful Verify run.
+The published v2.0.0 release is Windows x64 portable only. The v2.0.1 candidate uses a single explicitly authorized self-hosted Windows gate, exact merged-tree verification and publication without rebuilding. Linux and macOS binaries remain deferred until dedicated native runners are available. See [release procedure](RELEASE.md).
 
 For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
 

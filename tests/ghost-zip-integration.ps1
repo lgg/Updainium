@@ -15,7 +15,7 @@ try {
     if ($ArchivePath) { $archive = (Resolve-Path -LiteralPath $ArchivePath).Path }
     else {
         $archive = Join-Path $root 'ghost.zip'
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 120
     }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Ghost fixture SHA-256 mismatch.' }
     $stage = Join-Path $root 'stage'
@@ -23,7 +23,8 @@ try {
     $env:UPDAINIUM_ZIP_ARCHIVE = $archive
     $env:UPDAINIUM_ZIP_STAGE = $stage
     $env:UPDAINIUM_ZIP_SHA256 = $expected
-    $process = Start-Process -FilePath $extractor -ArgumentList '--internal-extract-zip' -Wait -PassThru
+    $process = Start-Process -FilePath $extractor -ArgumentList '--internal-extract-zip' -PassThru
+    if (!$process.WaitForExit(90000)) { $process.Kill(); $process.WaitForExit(); throw 'Native Ghost ZIP extraction timed out.' }
     if ($process.ExitCode -ne 0) { throw "Native Ghost ZIP extraction failed: $($process.ExitCode)" }
     $files = @(Get-ChildItem -LiteralPath $stage -File -Recurse -Force)
     if (!$files.Count -or !@($files | Where-Object { $_.Extension -eq '.exe' }).Count) { throw 'Expected extracted Windows program files.' }

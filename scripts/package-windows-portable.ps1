@@ -74,6 +74,8 @@ try {
                     (Test-Path -LiteralPath (Join-Path $extracted 'app-data'))) {
                     throw 'Extracted portable package did not resolve its own empty catalog without writing data.'
                 }
+                & node.exe scripts/verify-cli.mjs (Join-Path $extracted 'updainium-cli.exe')
+                if ($LASTEXITCODE -ne 0) { throw 'Extracted portable CLI contract failed.' }
             } finally { $env:UPDAINIUM_CONFIG_DIR = $previousConfig }
         }
         [IO.File]::Copy($candidate,$archive,$true)

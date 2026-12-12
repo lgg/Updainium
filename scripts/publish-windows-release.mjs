@@ -2,6 +2,8 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import assert from "node:assert/strict";
+import {validateRequest,inspectCandidate,mergeVerified,verifyMerged,validateArtifactProof,root} from "./release-gate.mjs";
+import {execFileSync} from "node:child_process";
 
 const repo = process.env.GITHUB_REPOSITORY;
 const sha = process.env.GITHUB_SHA;
@@ -11,28 +13,12 @@ assert.equal(process.env.GITHUB_REF, "refs/heads/develop/v1.8.0-core-management"
 assert.match(sha ?? "", /^[0-9a-f]{40}$/);
 assert.ok(token, "Missing scoped release token");
 const request = JSON.parse(await readFile(".github/release-request.json", "utf8"));
-assert.equal(request.schema, 2);
-assert.equal(request.profile, "windows-portable");
-assert.equal(request.pr, 20);
-assert.equal(request.tag, "v2.0.0");
 const tag = request.tag;
 const version = JSON.parse(await readFile("package.json", "utf8")).version;
-assert.equal(tag, "v" + version);
+validateRequest(request,version);
+assert.equal(execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),sha);
+const localTree=execFileSync("git",["rev-parse","HEAD^{tree}"],{encoding:"utf8"}).trim();
 const zip = `Updainium_${version}_x64_portable.zip`;
-const dir = process.argv[2];
-assert.ok(dir, "Missing candidate directory");
-assert.deepEqual((await readdir(dir)).sort(), [zip, "SHA256SUMS"].sort());
-const fileNames = [zip, "SHA256SUMS"];
-const files = new Map();
-for (const name of fileNames) {
-  const path = join(dir, name);
-  const info = await stat(path);
-  assert.ok(info.isFile() && info.size > 0 && info.size <= 256 * 1024 * 1024);
-  const bytes = await readFile(path);
-  files.set(name, { bytes, digest: createHash("sha256").update(bytes).digest("hex") });
-}
-assert.equal(files.get("SHA256SUMS").bytes.toString("utf8").trim(), `${files.get(zip).digest}  ${zip}`);
-
 async function api(path, { method = "GET", json, bytes, optional = false, upload = false } = {}) {
   const host = upload ? "https://uploads.github.com" : "https://api.github.com";
   const response = await fetch(host + path, {
@@ -50,16 +36,6 @@ async function api(path, { method = "GET", json, bytes, optional = false, upload
   if (!response.ok) throw Error(`GitHub API ${method} ${response.status}: ${path}`);
   return response.status === 204 ? null : response.json();
 }
-const root = "/repos/" + repo;
-async function currentCandidate() {
-  const pr = await api(root + "/pulls/20");
-  assert.equal(pr.state, "open");
-  assert.equal(pr.head.repo.full_name, repo);
-  assert.equal(pr.head.ref, "develop/v1.8.0-core-management");
-  assert.equal(pr.head.sha, sha, "PR changed after verification");
-  const branch = await api(root + "/git/ref/heads/develop/v1.8.0-core-management");
-  assert.equal(branch.object.sha, sha, "Branch changed after verification");
-}
 async function releasesForTag() {
   const matches = [];
   for (let page=1; page<=20; page++) {
@@ -70,23 +46,60 @@ async function releasesForTag() {
   throw Error("Release listing exceeded safety budget");
 }
 const tagPath = root + "/git/ref/tags/" + tag;
-async function verifyTag(allowMissing) {
-  const ref = await api(tagPath, { optional: allowMissing });
-  if (ref) assert.equal(ref.object.sha, sha, "Existing tag points to another commit");
-  return ref;
+async function verifyTag(allowMissing,mergeSha){
+ const ref=await api(tagPath,{optional:allowMissing});
+ if(ref){assert.equal(ref.object.type,"commit");assert.equal(ref.object.sha,mergeSha,"Existing tag points to another commit");}
+ else assert.ok(allowMissing,"Release tag missing");
+ return ref;
 }
-await currentCandidate();
-await verifyTag(true);
+const preflight=process.argv[2]==="--preflight";
+if(preflight){
+ const current=await inspectCandidate(api,request,sha,localTree,{allowMerged:true});
+ const existing=await releasesForTag();
+ assert.ok(existing.length<=1,"Ambiguous release");
+ if(current.merged){
+  if(existing[0])assert.equal(existing[0].target_commitish,current.merged,"Existing release has another target");
+  await verifyTag(true,current.merged);
+ }else{
+  assert.equal(existing.length,0,"Release already exists before merge");
+  assert.equal(await api(tagPath,{optional:true}),null,"Tag already exists before merge");
+ }
+ console.log("Verified release request identity and base; no mutations performed.");
+ process.exit(0);
+}
+const dir = process.argv[2];
+assert.ok(dir, "Missing candidate directory");
+assert.deepEqual((await readdir(dir)).sort(), [zip, "SHA256SUMS"].sort());
+const fileNames = [zip, "SHA256SUMS"];
+const files = new Map();
+for (const name of fileNames) {
+  const path = join(dir, name);
+  const info = await stat(path);
+  assert.ok(info.isFile() && info.size > 0 && info.size <= 256 * 1024 * 1024);
+  const bytes = await readFile(path);
+  files.set(name, { bytes, digest: createHash("sha256").update(bytes).digest("hex") });
+}
+assert.equal(files.get("SHA256SUMS").bytes.toString("utf8").trim(), `${files.get(zip).digest}  ${zip}`);
+
+validateArtifactProof(files,zip,process.env);
+assert.equal(localTree,process.env.VERIFIED_TREE);
+const candidate=await inspectCandidate(api,request,sha,localTree,{allowMerged:true});
+if(!candidate.merged){
+ assert.equal((await releasesForTag()).length,0,"Refusing to merge over an existing release");
+ assert.equal(await api(tagPath,{optional:true}),null,"Refusing to merge over an existing tag");
+}
+const mergeSha=await mergeVerified(api,request,sha,localTree);
+await verifyTag(true,mergeSha);
 const existing = await releasesForTag();
 assert.ok(existing.length <= 1, "Ambiguous releases");
 let release = existing[0];
 if (release) {
-  assert.equal(release.draft, true, "Never overwrite a public release");
-  assert.equal(release.target_commitish, sha, "Existing draft belongs to another commit");
+  assert.equal(release.target_commitish, mergeSha, "Existing release belongs to another commit");
+  assert.equal(release.prerelease,false);
 } else {
   release = await api(root + "/releases", { method:"POST", json:{
-    tag_name:tag, target_commitish:sha, name:"Updainium 2.0.0 — Windows x64 Portable",
-    body:"First public fork release. Windows x64 portable ZIP (GUI + CLI) only. Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify the SHA256SUMS file before running. Windows binaries are not Authenticode-signed. Linux and macOS builds are deferred pending dedicated self-hosted runners and native acceptance. This release is built from the exact tested development commit; the cross-platform integration PR remains open. See the commit and PR #20 for details.",
+    tag_name:tag, target_commitish:mergeSha, name:"Updainium 2.0.1 — Windows x64 Portable",
+    body:"Windows x64 portable ZIP (GUI + CLI) only. Adds shared catalogs, theme management, library and safety improvements. Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Native macOS/Linux builds remain deferred. Published from the verified merged tree of PR #20; see the roadmap and release documentation.",
     draft:true, prerelease:false
   }});
 }
@@ -102,6 +115,16 @@ function verifyAsset(row) {
   assert.equal(row.size, file.bytes.length);
   assert.equal(row.digest, "sha256:" + file.digest, "Remote SHA-256 mismatch");
 }
+if(release.draft===false){
+ const uploaded=await assets();
+ assert.deepEqual(uploaded.map(a=>a.name).sort(),[...fileNames].sort());
+ uploaded.forEach(verifyAsset);
+ await verifyTag(false,mergeSha);
+ await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
+ console.log("Existing public release verified without mutation: "+release.html_url);
+ process.exit(0);
+}
+assert.equal(release.draft,true);
 for (const row of await assets()) verifyAsset(row);
 for (const name of fileNames) {
   if ((await assets()).some(a => a.name === name)) continue;
@@ -111,14 +134,22 @@ for (const name of fileNames) {
 const uploaded = await assets();
 assert.deepEqual(uploaded.map(a=>a.name).sort(), fileNames.sort());
 uploaded.forEach(verifyAsset);
-await currentCandidate();
-if (!(await verifyTag(true))) {
-  await api(root + "/git/refs", { method:"POST", json:{ref:"refs/tags/"+tag,sha} });
+await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
+if (!(await verifyTag(true,mergeSha))) {
+  await api(root + "/git/refs", { method:"POST", json:{ref:"refs/tags/"+tag,sha:mergeSha} });
 }
-await verifyTag(false);
-await currentCandidate();
+await verifyTag(false,mergeSha);
+await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
 const published = await api(root + `/releases/${release.id}`, { method:"PATCH", json:{draft:false, prerelease:false, make_latest:"true"} });
 assert.equal(published.draft, false);
 assert.equal(published.prerelease, false);
-await verifyTag(false);
+await verifyTag(false,mergeSha);
+assert.equal(published.tag_name,tag);
+const readback=await api(root+"/releases/tags/"+tag);
+assert.equal(readback.id,published.id);
+assert.equal(readback.draft,false);
+assert.equal(readback.prerelease,false);
+assert.deepEqual((await assets()).map(a=>a.name).sort(),[...fileNames].sort());
+(await assets()).forEach(verifyAsset);
+for(const row of await assets())assert.equal(row.browser_download_url,"https://github.com/"+repo+"/releases/download/"+tag+"/"+encodeURIComponent(row.name));
 console.log("Published " + published.html_url);

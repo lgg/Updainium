@@ -1,4 +1,4 @@
-name: Verify and publish Windows portable
+name: Verify, merge and publish Windows portable
 on:
   push:
     branches: [develop/v1.8.0-core-management]
@@ -21,6 +21,13 @@ jobs:
     if: ${{ github.repository == 'lgg/Updainium' && contains(github.event.head_commit.message, '[verify windows release]') }}
     runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
     timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      tree: ${{ steps.stage.outputs.tree }}
+      zip_sha256: ${{ steps.stage.outputs.zip_sha256 }}
+      checksums_sha256: ${{ steps.stage.outputs.checksums_sha256 }}
     defaults:
       run:
         shell: powershell
@@ -39,8 +46,330 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Candidate parent is unavailable.' }
           $paths = @(git diff --name-only HEAD^ HEAD)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or $paths[0] -cne '.github/release-request.json' -or
-              $request.schema -ne 2 -or $request.profile -cne 'windows-portable' -or $request.pr -ne 20 -or
-              $request.tag -cne 'v2.0.0' -or $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
+              $request.schema -ne 3 -or $request.profile -cne 'windows-portable' -or $request.pr -ne 20 -or
+              $request.tag -cne 'v2.0.1' -or $request.baseSha -cnotmatch '^[0-9a-f]{40} $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
+              $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
+            throw 'The release request must be an isolated commit authorizing the exact preceding Windows candidate.'
+          }
+          $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -LiteralPath 'src-tauri/Cargo.toml' -Pattern '^version = "([^"]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($version -cne '2.0.1' -or $tauri -cne $version -or $cargo -cne $version) { throw 'Version mismatch.' }
+      - name: Verify PR base, ancestry and release availability before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node.exe scripts/publish-windows-release.mjs --preflight
+      - name: Check existing Windows toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - name: Cache Rust dependencies and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: windows-portable-dev-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-portable-dev-rust-
+            x86_64-pc-windows-msvc-rust-
+      - name: Clear previous portable bundles
+        run: |
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
+          if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force -ErrorAction Stop }
+      - name: Install frontend dependencies
+        id: dependencies
+        run: npm.cmd ci
+      - name: Typecheck frontend
+        id: typecheck
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'updainium-typecheck.txt'
+          # Preserve compiler output immediately, even when later tests time out.
+          # Windows PowerShell wraps native stderr as ErrorRecord objects.
+          $ErrorActionPreference = 'Continue'
+          npm.cmd run check 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
+          exit $code
+      - name: Upload typecheck failure diagnostics
+        if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: updainium-frontend-typecheck
+          path: ${{ runner.temp }}/updainium-typecheck.txt
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Test frontend
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm.cmd test
+      - name: Test native Windows modules
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Build and verify Windows portable distribution
+        id: package
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli
+      - name: Test Windows portable transactions
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium.exe"
+      - name: Test Windows CLI contract
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium-cli.exe"
+      - name: Verify pinned Ghost ZIP regression
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./tests/ghost-zip-integration.ps1 -ExtractorPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium.exe"
+      - name: Stage exact verified release ZIP and checksum
+        id: stage
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'Updainium_2.0.1_x64_portable.zip'
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable'
+          $files = @(Get-ChildItem -LiteralPath $bundle -File)
+          if ($files.Count -ne 1 -or $files[0].Name -cne $zip) { throw 'Unexpected release package set.' }
+          $stage = Join-Path $env:RUNNER_TEMP ("updainium-release-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $stage) { throw 'Release staging directory already exists.' }
+          [IO.Directory]::CreateDirectory($stage) | Out-Null
+          Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $stage $zip)
+          $hash = (Get-FileHash -LiteralPath (Join-Path $stage $zip) -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS'), "$hash  $zip`n", [Text.UTF8Encoding]::new($false))
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}
+      - name: Upload the tested package for publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: updainium-windows-release
+          path: ${{ steps.stage.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove disposable staging files
+        if: ${{ always() && steps.stage.outcome == 'success' }}
+        env:
+          STAGE: ${{ steps.stage.outputs.directory }}
+        run: |
+          if ($env:STAGE -and (Test-Path -LiteralPath $env:STAGE)) { Remove-Item -LiteralPath $env:STAGE -Recurse -Force }
+
+  publish:
+    name: Merge exact verified tree and publish Windows ZIP
+    needs: verify
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: updainium-windows-release
+          path: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Merge verified source and publish without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_TREE: ${{ needs.verify.outputs.tree }}
+          VERIFIED_ZIP_SHA256: ${{ needs.verify.outputs.zip_sha256 }}
+          VERIFIED_CHECKSUMS_SHA256: ${{ needs.verify.outputs.checksums_sha256 }}
+          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          node.exe scripts/publish-windows-release.mjs "$env:PACKAGE_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Remove downloaded temporary package
+        if: always()
+        env:
+          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          if (Test-Path -LiteralPath $env:PACKAGE_DIR) { Remove-Item -LiteralPath $env:PACKAGE_DIR -Recurse -Force }
+ -or $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
+              $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
+            throw 'The release request must be an isolated commit authorizing the exact preceding Windows candidate.'
+          }
+          $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -LiteralPath 'src-tauri/Cargo.toml' -Pattern '^version = "([^"]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($version -cne '2.0.0' -or $tauri -cne $version -or $cargo -cne $version) { throw 'Version mismatch.' }
+      - name: Check existing Windows toolchain (no installation)
+        run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
+      - name: Cache Rust dependencies and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: windows-portable-dev-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-portable-dev-rust-
+            x86_64-pc-windows-msvc-rust-
+      - name: Clear previous portable bundles
+        run: |
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
+          if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force -ErrorAction Stop }
+      - name: Install frontend dependencies
+        id: dependencies
+        run: npm.cmd ci
+      - name: Typecheck frontend
+        id: typecheck
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'updainium-typecheck.txt'
+          # Preserve compiler output immediately, even when later tests time out.
+          # Windows PowerShell wraps native stderr as ErrorRecord objects.
+          $ErrorActionPreference = 'Continue'
+          npm.cmd run check 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
+          exit $code
+      - name: Upload typecheck failure diagnostics
+        if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: updainium-frontend-typecheck
+          path: ${{ runner.temp }}/updainium-typecheck.txt
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Test frontend
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm.cmd test
+      - name: Test native Windows modules
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Build and verify Windows portable distribution
+        id: package
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli
+      - name: Test Windows portable transactions
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium.exe"
+      - name: Test Windows CLI contract
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./tests/external-cli-windows.ps1 -CliPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium-cli.exe"
+      - name: Verify packaged CLI contract
+        run: |
+          node.exe scripts/verify-cli.mjs "src-tauri/target/x86_64-pc-windows-msvc/release/updainium-cli.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage exact verified release ZIP and checksum
+        id: stage
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'Updainium_2.0.0_x64_portable.zip'
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable'
+          $files = @(Get-ChildItem -LiteralPath $bundle -File)
+          if ($files.Count -ne 1 -or $files[0].Name -cne $zip) { throw 'Unexpected release package set.' }
+          $stage = Join-Path $env:RUNNER_TEMP ("updainium-release-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $stage) { throw 'Release staging directory already exists.' }
+          [IO.Directory]::CreateDirectory($stage) | Out-Null
+          Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $stage $zip)
+          $hash = (Get-FileHash -LiteralPath (Join-Path $stage $zip) -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS'), "$hash  $zip`n", [Text.UTF8Encoding]::new($false))
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "directory=$stage`n", [Text.UTF8Encoding]::new($false))
+      - name: Upload the tested package for publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: updainium-windows-release
+          path: ${{ steps.stage.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove disposable staging files
+        if: ${{ always() && steps.stage.outcome == 'success' }}
+        env:
+          STAGE: ${{ steps.stage.outputs.directory }}
+        run: |
+          if ($env:STAGE -and (Test-Path -LiteralPath $env:STAGE)) { Remove-Item -LiteralPath $env:STAGE -Recurse -Force }
+
+  publish:
+    name: Publish exact tested Windows ZIP
+    needs: verify
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: updainium-windows-release
+          path: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish GitHub release without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          node.exe scripts/publish-windows-release.mjs "$env:PACKAGE_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Remove downloaded temporary package
+        if: always()
+        env:
+          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          if (Test-Path -LiteralPath $env:PACKAGE_DIR) { Remove-Item -LiteralPath $env:PACKAGE_DIR -Recurse -Force }
+) { throw 'Candidate tree unavailable.' }
+          $checksums = (Get-FileHash -LiteralPath (Join-Path $stage 'SHA256SUMS') -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "directory=$stage`ntree=$tree`nzip_sha256=$hash`nchecksums_sha256=$checksums`n", [Text.UTF8Encoding]::new($false))
+      - name: Upload the tested package for publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: updainium-windows-release
+          path: ${{ steps.stage.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove disposable staging files
+        if: ${{ always() && steps.stage.outcome == 'success' }}
+        env:
+          STAGE: ${{ steps.stage.outputs.directory }}
+        run: |
+          if ($env:STAGE -and (Test-Path -LiteralPath $env:STAGE)) { Remove-Item -LiteralPath $env:STAGE -Recurse -Force }
+
+  publish:
+    name: Publish exact tested Windows ZIP
+    needs: verify
+    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: updainium-windows-release
+          path: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish GitHub release without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          node.exe scripts/publish-windows-release.mjs "$env:PACKAGE_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Remove downloaded temporary package
+        if: always()
+        env:
+          PACKAGE_DIR: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          if (Test-Path -LiteralPath $env:PACKAGE_DIR) { Remove-Item -LiteralPath $env:PACKAGE_DIR -Recurse -Force }
+ -or $request.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
               $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
             throw 'The release request must be an isolated commit authorizing the exact preceding Windows candidate.'
           }
