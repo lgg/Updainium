@@ -80,7 +80,7 @@ export async function runSync(force=false):Promise<void>{
         });
         if(!current(identity,attempt)||!isSettingsFileValid())throw Error("Gist write review was superseded.");
       },
-      upload:async(content,expectedRevision)=>{await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});},
+      upload:async(content,expectedRevision)=>{const written=await invoke<{revision:string}>("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});return written.revision;},
       hash:backupHash,
       privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider||source.privateCatalogOrigin),
     },!force);
@@ -90,14 +90,14 @@ export async function runSync(force=false):Promise<void>{
   try{await running;}finally{running=undefined;busy=false;}
 }
 
-export async function acknowledgeManualUploadLocked(login:string,gistId:string,content:string){
+export async function acknowledgeManualUploadLocked(login:string,gistId:string,content:string,writtenRevision?:string|null){
   const config=getSyncConfig();
   if(!config||config.login!==login.toLowerCase()||config.gistId!==gistId.toLowerCase())return;
   if(!syncTargetsMain(config,getSettings().mainBackups))return;
   const identity=syncIdentity(config),attempt=++generation;
   try{
     const remote=await invoke<SyncSnapshot>("github_sync_snapshot",{id:gistId,accountLogin:login});
-    if(!/^[a-f0-9]{40}$/i.test(remote.revision))throw Error("Invalid Gist revision.");
+    if(!writtenRevision||!/^[a-f0-9]{40}$/i.test(writtenRevision)||remote.revision.toLowerCase()!==writtenRevision.toLowerCase())throw Error("The verified Gist write revision changed or is unavailable.");
     const [localHash,remoteHash]=await Promise.all([backupHash(content),backupHash(remote.content)]);
     if(localHash===remoteHash)await patch(identity,attempt,{baselineHash:localHash,baselineRevision:remote.revision,pendingWrite:undefined,lastChecked:Date.now(),lastSync:Date.now(),status:"synced",failures:0,error:undefined});
     else await patch(identity,attempt,{status:"conflict",pendingWrite:undefined,lastChecked:Date.now()});

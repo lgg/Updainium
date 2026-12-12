@@ -561,9 +561,9 @@ import { locale, locales, t } from "#lib/i18n";
     if (attempt !== githubAttempt) return;
     const allowPrivateSources=uploadPrivateConsent;
     uploadPrivateConsent=false;
-    const gist = await invoke<Gist>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
+    const gist = await invoke<Gist & {revision?:string|null}>("github_write_backup", { id, content, isPublic: gistVisibility === "public", expectedRevision: id ? expectedRevision : null,allowPrivateSources });
     if (attempt !== githubAttempt) return;
-    try{await acknowledgeManualUploadLocked(login,gist.id,content);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
+    try{await acknowledgeManualUploadLocked(login,gist.id,content,gist.revision);}catch(error){showSnackbar(t("gistSync.baselineFailed",{error:messageOf(error)}),8000,"error");}
     if (attempt !== githubAttempt) return;
     confirmUpload = false;
     await selectMainBackupLocked(gist.id);

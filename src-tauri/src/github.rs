@@ -189,6 +189,13 @@ pub struct GistSummary {
     public: bool,
 }
 
+#[derive(Serialize)]
+pub struct WrittenGist {
+    #[serde(flatten)]
+    gist:GistSummary,
+    revision:Option<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct GistRevision {
     version: String,
@@ -891,13 +898,13 @@ pub async fn github_write_backup(
     is_public: bool,
     expected_revision: Option<String>,
     allow_private_sources:Option<bool>,
-) -> Result<GistSummary, String> {
+) -> Result<WrittenGist, String> {
     let admission=crate::admit_gui_mutation(&app)?;
     github_operation(&state, write_backup(&state,id,content,is_public,expected_revision,allow_private_sources==Some(true),None,admission)).await
 }
 
 #[tauri::command]
-pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<GistSummary,String>{
+pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>,sync:State<'_,GistSyncRequest>,id:String,account_login:String,content:String,expected_revision:String,allow_private_sources:Option<bool>)->Result<WrittenGist,String>{
     let admission=crate::admit_gui_mutation(&app)?;
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     sync_operation(&sync,&state,async {
@@ -909,7 +916,7 @@ pub async fn github_sync_upload(app:tauri::AppHandle,state:State<'_,GithubState>
     }).await
 }
 
-async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool,sync_target:Option<(&Path,&str)>,admission:crate::shutdown_gate::MutationLease)->Result<GistSummary,String>{
+async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_public:bool,expected_revision:Option<String>,allow_private_sources:bool,sync_target:Option<(&Path,&str)>,admission:crate::shutdown_gate::MutationLease)->Result<WrittenGist,String>{
     let admission=Arc::new(admission);
     let lease=Arc::new(crate::gist_git::WriteLease::acquire()?);
     let content_digest=backup_content_digest(&content);
@@ -917,7 +924,7 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
     ensure_gist_private_consent(&content,allow_private_sources)?;
     let token = token(&state)?;
     let body = gist_write_payload(&content, id.is_none().then_some(is_public));
-    let value = if let Some(id) = id {
+    let (value,revision) = if let Some(id) = id {
         gist_id(&id)?;
         let expected = expected_revision
             .as_deref()
@@ -963,11 +970,14 @@ async fn write_backup(state:&GithubState,id:Option<String>,content:String,is_pub
             return Err("Gist update was sent but the latest remote revision differs. Refresh before retrying.".into());
         }
         verify_no_interleaving(&updated, expected)?;
-        updated
+        revision_id(&written)?;
+        (updated,Some(written))
     } else {
-        api(&token, Method::POST, "/gists", Some(body)).await?
+        let created=api(&token, Method::POST, "/gists", Some(body)).await?;
+        let revision=created["history"][0]["version"].as_str().filter(|v|revision_id(v).is_ok()).map(str::to_owned);
+        (created,revision)
     };
-    summary(value)
+    Ok(WrittenGist{gist:summary(value)?,revision})
 }
 
 #[cfg(test)]
