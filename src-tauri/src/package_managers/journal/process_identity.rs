@@ -37,7 +37,23 @@ fn observed(pid:u32)->Result<Option<String>,String>{
     let value=(u64::from(created.dwHighDateTime)<<32)|u64::from(created.dwLowDateTime);
     if value==0{return Err("Invalid process creation time.".into());}Ok(Some(value.to_string()))
 }
-#[cfg(not(any(windows,target_os="linux")))]
+#[cfg(target_os="macos")]
+fn observed(pid:u32)->Result<Option<String>,String>{
+    let pid:i32=pid.try_into().map_err(|_|"Invalid process identity.")?;
+    if pid<=0{return Err("Invalid process identity.".into());}
+    let mut info:libc::proc_bsdinfo=unsafe{std::mem::zeroed()};
+    let size=std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let got=unsafe{libc::proc_pidinfo(pid,libc::PROC_PIDTBSDINFO,0,(&mut info as *mut libc::proc_bsdinfo).cast(),size)};
+    if got!=size{
+        // A failed inspection alone does not establish process exit: the
+        // process may belong to another user or have become inaccessible.
+        if unsafe{libc::kill(pid,0)}==-1&&std::io::Error::last_os_error().raw_os_error()==Some(libc::ESRCH){return Ok(None);}
+        return Err("Process identity unavailable.".into());
+    }
+    if info.pbi_pid!=pid as u32||info.pbi_start_tvsec==0||info.pbi_start_tvusec>=1_000_000{return Err("Invalid process creation time.".into());}
+    Ok(Some(format!("macos:{}:{}",info.pbi_start_tvsec,info.pbi_start_tvusec)))
+}
+#[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn observed(_:u32)->Result<Option<String>,String>{Err("Process identity unsupported on this platform.".into())}
 pub(super) fn capture(pid:u32)->Option<Identity>{observed(pid).ok().flatten().map(|creation|Identity{pid,creation})}
 pub(super) fn status(identity:Option<&Identity>)->State{
@@ -52,7 +68,7 @@ mod tests{
         assert_eq!(parse_start(&text),Some("345"));
         assert_eq!(parse_start("123 (broken) S"),None);
     }
-    #[cfg(any(windows,target_os="linux"))]
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]
     #[test]fn current_identity_and_pid_reuse(){
         let mut current=capture(std::process::id()).unwrap();
         assert_eq!(status(Some(&current)),State::Running);
