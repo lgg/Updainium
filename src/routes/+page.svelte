@@ -12,6 +12,7 @@
   import { onMount,tick } from "svelte";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
   import {libraryObservations} from "#lib/libraryObservations";
+  import {publicRepositoryIcons} from "#lib/optionalIconQueue";
   import {scheduleLibraryFilters,flushLibraryFilters,reviewedLibraryFilters} from "#lib/libraryFilterPersistence";
   import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
   import { beforeNavigate,goto } from "$app/navigation";
@@ -2009,7 +2010,19 @@ const downloadStatusLabel = $derived(
         trustedSelfRepository:isSelfPortable(source)?selfPortable?.sourceUrl:undefined,
         fetchReleaseMetadata:(apiUrls,privateAccess)=>invoke("fetch_release_metadata",{apiUrls,privateAccess}),
         selectBuiltinRelease:(payload,source,platform)=>invoke("select_builtin_release",{payload,source,os:platform.os,arch:platform.arch}),
-        fetchRepositoryIcon:(apiUrl,privateAccess)=>invoke<string|null>("fetch_repository_icon",{apiUrl,privateAccess}),
+        fetchRepositoryIcon:async(apiUrl,privateAccess)=>{
+          if(privateAccess||source.privateProvider)return null;
+          void publicRepositoryIcons.request(apiUrl,()=>invoke<string|null>("fetch_repository_icon",{apiUrl})).then(icon=>{
+            if(!icon||pageDisposed)return;
+            let changed=false;
+            sources=sources.map(item=>{
+              if(item.id!==source.id||item.url!==source.url||item.privateProvider||item.iconUrl)return item;
+              changed=true;return {...item,iconUrl:icon};
+            });
+            if(changed)scheduleStatusSave();
+          });
+          return null;
+        },
       });
       if(!observation||!isCurrent())return;
       const {release,asset,normalizedVersion,downloadUrl,releasePageUrl,iconUrl,checkedAt}=observation;
