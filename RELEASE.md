@@ -17,3 +17,5 @@ After publication, use the exact release checkout to build the static Pages site
 The first Windows-only release was published from the tested development commit before merge, under the superseded schema 2 flow. Do not repeat this workflow or move the existing tag. Earlier mixed-platform CI failed due to a Windows WSL Bash invocation and Unix fixture issues; native macOS/Linux checks remain deferred.
 
 Keep package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock and src-tauri/tauri.conf.json synchronized.
+
+On a publisher failure, rerun only the failed publication job while the verified artifact remains available. The artifact name is tied to the verification attempt and both digest outputs; do not rebuild merely to retry a network or publication error. A full rerun after successful publication is rejected during preflight. If retention expires, a new authorized build of the exact candidate is required. Draft asset URLs are not treated as public URLs until stable publication readback. The release gate checks for the latest stable release after publishing.

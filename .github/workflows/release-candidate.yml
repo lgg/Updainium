@@ -25,6 +25,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      artifact_name: ${{ steps.stage.outputs.artifact_name }}
       tree: ${{ steps.stage.outputs.tree }}
       zip_sha256: ${{ steps.stage.outputs.zip_sha256 }}
       checksums_sha256: ${{ steps.stage.outputs.checksums_sha256 }}
@@ -89,7 +90,7 @@ jobs:
           # Preserve compiler output immediately, even when later tests time out.
           # Windows PowerShell wraps native stderr as ErrorRecord objects.
           $ErrorActionPreference = 'Continue'
-          npm.cmd run check 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+          npm.cmd run check -- --fail-on-warnings 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
           if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
           exit $code
@@ -132,17 +133,23 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP ("updainium-release-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
           if (Test-Path -LiteralPath $stage) { throw 'Release staging directory already exists.' }
           [IO.Directory]::CreateDirectory($stage) | Out-Null
+          try {
           Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $stage $zip)
           $hash = (Get-FileHash -LiteralPath (Join-Path $stage $zip) -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS'), "$hash  $zip`n", [Text.UTF8Encoding]::new($false))
           $tree = (git rev-parse 'HEAD^{tree}').Trim()
           if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$') { throw 'Candidate tree unavailable.' }
           $checksums = (Get-FileHash -LiteralPath (Join-Path $stage 'SHA256SUMS') -Algorithm SHA256).Hash.ToLowerInvariant()
-          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "directory=$stage`ntree=$tree`nzip_sha256=$hash`nchecksums_sha256=$checksums`n", [Text.UTF8Encoding]::new($false))
+          $artifact = "updainium-windows-release-" + $env:GITHUB_RUN_ATTEMPT
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "directory=$stage`nartifact_name=$artifact`ntree=$tree`nzip_sha256=$hash`nchecksums_sha256=$checksums`n", [Text.UTF8Encoding]::new($false))
+          } catch {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop
+            throw
+          }
       - name: Upload the tested package for publication
         uses: actions/upload-artifact@v4
         with:
-          name: updainium-windows-release
+          name: ${{ steps.stage.outputs.artifact_name }}
           path: ${{ steps.stage.outputs.directory }}
           if-no-files-found: error
           retention-days: 1
@@ -171,7 +178,7 @@ jobs:
       - name: Download the verified package
         uses: actions/download-artifact@v4
         with:
-          name: updainium-windows-release
+          name: ${{ needs.verify.outputs.artifact_name }}
           path: ${{ runner.temp }}/updainium-publish-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Merge verified source and publish without rebuilding
         env:

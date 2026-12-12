@@ -304,3 +304,5 @@ Shared website chrome now has one source of truth (stable routes and locale/UI m
 Recheck: 208 isolated JS assertions at 727723c (four generated pages, 113 local links/assets/anchors, 25 search sections, publication transform with synthetic release, locale metadata); no native or CI run. Corrected stale plugin examples link and added source-doc link checks. Full site filesystem build and live deployment still pending.
 
 Stage 5 targeted recheck: corrected shared semantic prerelease comparison, stricter GUI durable claim parity, and visible catalog notification failures. Shared regression fixtures added; final execution gates remain open.
+
+Stage 6 preparation: v2.0.1 synchronized, verified-tree release workflow and publisher source, current verification guide, no trigger/request commit. Four mocked release gate tests executed in isolated JS. Release preparation is not final gate acceptance; original matrix criteria remain open where execution or full audit is required.

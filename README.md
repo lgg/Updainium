@@ -34,7 +34,7 @@ Inspired by [Obtainium](https://github.com/ImranR98/Obtainium), Updainium brings
 
 ## Features
 
-The library includes repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md), [native managers](docs/native-managers.md) and [verification guide](docs/verification-2.0.0.md) for supported operations and platform-specific checks.
+The library includes repository search (token-backed by default; anonymous search opt-in), paginated release history, version pins and skips, bounded release/asset filtering and extraction templates, categories/tags/favorites, local operation history, configurable portable install roots and retained snapshots, and optional notification and verified pre-download preferences. Identified Windows portable builds can stage a verified self-update after confirmation. See [features](docs/features.md), [native managers](docs/native-managers.md) and [verification guide](docs/verification-2.0.1.md) for supported operations and platform-specific checks.
 
 Top features:
 
@@ -264,7 +264,7 @@ Release checks and downloads require network access. Your catalog, settings, and
 
 ## Startup and application storage
 
-Use the Startup view for explicitly requested adapter inventories. Linux XDG entries and eligible reviewed user systemd services support enable/disable; unsupported sources and system services remain read-only. The Storage view measures managed application and retained package sizes, checks local file integrity and previews safe, selected cache cleanup. See [startup adapters](docs/startup-adapters.md), [storage management](docs/storage-management.md) and [2.0.0 verification](docs/verification-2.0.0.md).
+Use the Startup view for explicitly requested adapter inventories. Linux XDG entries and eligible reviewed user systemd services support enable/disable; unsupported sources and system services remain read-only. The Storage view measures managed application and retained package sizes, checks local file integrity and previews safe, selected cache cleanup. See [startup adapters](docs/startup-adapters.md), [storage management](docs/storage-management.md) and [2.0.1 verification](docs/verification-2.0.1.md).
 
 ## Managed Windows portable ZIP applications
 

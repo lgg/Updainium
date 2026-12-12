@@ -1,5 +1,7 @@
 # Verification for 2.0.0 (development candidate)
 
+> Historical v2.0.0 verification checklist. For current v2.0.1 release authorization, runner policy, publication and acceptance, use [verification-2.0.1.md](verification-2.0.1.md) and [RELEASE.md](../RELEASE.md). Preserve the substantive regression cases below; the older hosted and owner-before-merge procedure is superseded.
+
 This document is a release gate, not evidence that checks have passed. Use one complete CI matrix on the code candidate after the approved implementation and code audit, not intermediate checks on every change. Do not merge or publish before the matrix and owner acceptance succeed.
 
 - Preserve all 1.8.0 and 1.9.0 regression and release gates: [verification 1.8.0](verification-1.8.0.md) and [verification 1.9.0](verification-1.9.0.md).
