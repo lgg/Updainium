@@ -460,3 +460,8 @@ Source range `590a7e7..1949120` plus the current checkpoint adds persistent mode
 ## Follow-up audit evidence — website publication input, backup parity and manual confirmation
 
 Source range `593fd3a..4f7a390` adds actual filesystem regression evidence for bounded website source admission (18-68), stricter native outbound backup identity/policy validation (14-05), exact manual Gist confirmation and five isolated mocked I/O tests (15-05), and release detail accessibility improvements (10-05). Six exact-blob Node tests passed; strict TS passed for manual confirmation. The eight missing criteria retain their original acceptance boundaries; native and mounted integration, complete backup/Gist suite, pinned Ghost archive, full website and live release verification remain outstanding. No CI or release gate bypass; no classification promotion.
+
+
+## Follow-up audit evidence — recovery and exact identity/consent boundaries
+
+Source range `d9014aa..92db650` adds interrupted archive stage retirement recovery and durability checks (9-04), consistent Windows startup identity ambiguity and journal gating (18-96), and tested Gist pre-write privacy revalidation (15-05). Six local exact-blob tests and strict TS passed; full native, backup/Gist and mounted UI gates remain pending. No classification promotion, CI, merge or release. The eight remaining criteria are 18-68, 18-89, 18-96, 18-110, 9-04, 10-05, 14-05 and 15-05; 13 additional owner-dependent native criteria remain.
