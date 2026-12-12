@@ -2,7 +2,8 @@
 use serde::{Deserialize,Serialize};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},time::{Duration,Instant}};
 const MAX:u64=4096;
-const LIFETIME:u64=15_000;
+const LIFETIME:u64=8_000;
+const RETENTION:u64=600_000;
 const PREFIX:&str="delivery-";
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
@@ -43,12 +44,31 @@ fn write_new(path:&Path,row:&Receipt)->Result<(),String>{
     let mut opts=fs::OpenOptions::new();opts.write(true).create_new(true);
     #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
     let mut file=opts.open(path).map_err(|_|"Cannot create CLI receipt.")?;
-    file.write_all(&serde_json::to_vec(row).map_err(|_|"Cannot encode CLI receipt.")?).and_then(|_|file.sync_all()).map_err(|_|"Cannot write CLI receipt.".into())
+    let result=(||{
+        file.write_all(&serde_json::to_vec(row).map_err(|_|"Cannot encode CLI receipt.")?).and_then(|_|file.sync_all()).map_err(|_|"Cannot write CLI receipt.".to_owned())
+    })();
+    drop(file);
+    // Only remove a file that this invocation successfully created.
+    if result.is_err(){let _=fs::remove_file(path);}
+    result
 }
 fn replace(path:&Path,row:&Receipt)->Result<(),String>{
-    let stage=path.with_extension(format!("{}.pending",row.status));
-    let result=(||{write_new(&stage,row)?;crate::external_store::replace_file(&stage,path).map_err(|_|"Cannot publish CLI receipt.".into())})();
-    if result.is_err(){let _=fs::remove_file(stage);}result
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let stage=path.with_extension(format!("{}.{}-{}-{}.pending",row.status,std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    write_new(&stage,row)?;
+    let result=crate::external_store::replace_file(&stage,path).map_err(|_|"Cannot publish CLI receipt.".to_owned());
+    if result.is_err(){let _=fs::remove_file(stage);}
+    result
+}
+fn stage_identity(name:&str)->Option<(&str,&str)>{
+    let rest=name.strip_prefix(PREFIX)?.strip_suffix(".pending")?;
+    let mut parts=rest.split('.');
+    let id=parts.next().filter(|v|id_valid(v))?;
+    let status=parts.next().filter(|v|matches!(*v,"claimed"|"accepted"|"rejected"))?;
+    // Accept the old deterministic stage names as well as new unique stages.
+    if let Some(nonce)=parts.next(){if !id_valid(nonce)||parts.next().is_some(){return None;}}
+    Some((id,status))
 }
 fn prune(dir:&Path)->Result<(),String>{
     let now=crate::external_store::now_ms();
@@ -56,8 +76,14 @@ fn prune(dir:&Path)->Result<(),String>{
     let mut count=entries.len();
     for entry in entries{
         let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
-        let Some(id)=name.strip_prefix(PREFIX).and_then(|name|name.strip_suffix(".json")).filter(|id|id_valid(id))else{continue;};
-        if let Ok(row)=read(&entry.path(),id){if now.saturating_sub(row.created)>600_000&&fs::remove_file(entry.path()).is_ok(){count=count.saturating_sub(1);}}
+        let receipt_id=name.strip_prefix(PREFIX).and_then(|name|name.strip_suffix(".json")).filter(|id|id_valid(id));
+        let identity=receipt_id.map(|id|(id,None)).or_else(||stage_identity(name).map(|(id,status)|(id,Some(status))));
+        let Some((id,stage_status))=identity else{continue;};
+        // Valid old staging receipts cannot be published by a live request
+        // after the retention window. Malformed/unknown files are preserved.
+        if let Ok(row)=read(&entry.path(),id){
+            if now.saturating_sub(row.created)>RETENTION&&stage_status.is_none_or(|status|status==row.status)&&fs::remove_file(entry.path()).is_ok(){count=count.saturating_sub(1);}
+        }
     }
     if count>=128{return Err("CLI receipt directory is full. Review expired delivery records.".into());}Ok(())
 }
@@ -72,7 +98,7 @@ impl Request{
                 "rejected"=>{let _=fs::remove_file(&self.path);return Ok("rejected");},
                 _=>(),
             }}
-            if started.elapsed()>=Duration::from_secs(8){return Ok("timeout");}
+            if started.elapsed()>=Duration::from_millis(LIFETIME){return Ok("timeout");}
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -106,6 +132,25 @@ pub(crate) fn finish(config:&Path,id:&str,accepted:bool)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn expired_receipt_cannot_be_claimed_and_owned_stages_are_pruned(){
+        let config=std::env::temp_dir().join(format!("updainium-cli-expiry-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        let folder=dir(&config,true).unwrap();
+        let uri="updainium://action/open";
+        let request=begin_at(&folder,uri).unwrap();
+        let mut row=read(&request.path,request.id()).unwrap();
+        row.created=crate::external_store::now_ms()-RETENTION-1;
+        replace(&request.path,&row).unwrap();
+        assert!(claim(&config,request.id(),uri).is_err());
+        row.status="claimed".into();
+        let stage=request.path.with_extension("claimed.123-456-0.pending");
+        write_new(&stage,&row).unwrap();
+        let unknown=folder.join("unknown.pending");fs::write(&unknown,b"keep").unwrap();
+        assert!(write_new(&unknown,&row).is_err());
+        assert_eq!(fs::read(&unknown).unwrap(),b"keep");
+        prune(&folder).unwrap();
+        assert!(!request.path.exists());assert!(!stage.exists());assert!(unknown.exists());
+        fs::remove_dir_all(config).unwrap();
+    }
     #[test]fn receipt_is_bound_to_exact_uri_and_claim_is_not_replayed(){
         let config=std::env::temp_dir().join(format!("updainium-cli-receipt-{}-{}",std::process::id(),crate::external_store::now_ms()));
         let folder=dir(&config,true).unwrap();
