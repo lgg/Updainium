@@ -340,11 +340,15 @@ mod windows {
         }
         drop(catalog);drop(guard);
         let mut child=Command::new(root.join("updainium.exe")).current_dir(root).spawn().map_err(err)?;
+        await_replacement(txn,&plan,&mut child,Duration::from_secs(90))
+    }
+    fn await_replacement(txn:&Path,plan:&Plan,child:&mut std::process::Child,timeout:Duration)->Result<(),String>{
         let started=Instant::now();
+        let created=creation_time(child.as_raw_handle() as HANDLE)?;
         loop{
-            if let Some(ready)=readiness(txn,&plan)?{if ready.pid==child.id(){return Ok(());}}
+            if let Some(ready)=readiness(txn,plan)?{if ready.pid==child.id()&&ready.created==created{return Ok(());}}
             if child.try_wait().map_err(err)?.is_some(){return Err("The replacement GUI exited before readiness. Verified old and new packages were retained in .updainium-self-update; close Updainium before manual recovery.".into());}
-            if started.elapsed()>=Duration::from_secs(90){return Err("Replacement GUI readiness was not confirmed. No process was terminated; verified recovery packages were retained in .updainium-self-update.".into());}
+            if started.elapsed()>=timeout{return Err("Replacement GUI readiness was not confirmed. No process was terminated; verified recovery packages were retained in .updainium-self-update.".into());}
             std::thread::sleep(Duration::from_millis(250));
         }
     }
@@ -363,6 +367,21 @@ mod windows {
             assert!(!process_exited(&plan,0).unwrap());
             plan.parent_created=Some(created.saturating_add(1));assert!(process_exited(&plan,0).unwrap());
             plan.schema=1;plan.parent_created=None;assert!(!process_exited(&plan,0).unwrap());
+        }
+        #[test]
+        fn replacement_exit_without_readiness_retains_transaction(){
+            let root=std::env::temp_dir().join(format!("updainium-readiness-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("old-package"),b"recovery").unwrap();
+            let plan=Plan{schema:2,repository:String::new(),parent_pid:std::process::id(),parent_created:None,old:Default::default(),new:Default::default()};
+            let system=std::env::var_os("SystemRoot").expect("Windows system directory");
+            let mut child=Command::new(std::path::PathBuf::from(system).join("System32").join("cmd.exe")).args(["/d","/c","exit","7"]).spawn().unwrap();
+            assert!(await_replacement(&root,&plan,&mut child,Duration::from_secs(10)).is_err());
+            assert_eq!(child.wait().unwrap().code(),Some(7));
+            assert_eq!(fs::read(root.join("old-package")).unwrap(),b"recovery");
+            fs::write(root.join("ready.json"),b"{}").unwrap();
+            assert!(readiness(&root,&plan).is_err());
+            fs::remove_dir_all(root).unwrap();
         }
         #[test]
         fn atomic_replacement_does_not_change_other_files(){
