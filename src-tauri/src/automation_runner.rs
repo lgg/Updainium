@@ -16,6 +16,32 @@ fn save(config:&Path,root:&Value,expected:&mut String)->Result<(),String>{
     Ok(())
 }
 fn field<'a>(row:&'a Value,key:&str)->Result<&'a str,String>{row[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||"Incomplete managed source binding.".into())}
+fn prune_history(entries:&mut Vec<Value>)->Result<(),String>{
+    if entries.len()<=200{return Ok(());}
+    let mut latest=std::collections::HashMap::new();
+    for (i,row) in entries.iter().enumerate(){if row["operation"]!="predownload"{if let Some(id)=row["sourceId"].as_str(){latest.insert(id.to_owned(),i);}}}
+    let mut keep=std::collections::HashSet::new();
+    for (i,row) in entries.iter().enumerate(){
+        if row["outcome"]=="reconciliation-required"||row["sourceId"].as_str().and_then(|id|latest.get(id))==Some(&i)&&
+            (row["outcome"]=="installer-opened"||row["operation"]=="self-update"&&row["outcome"]=="downloaded"){keep.insert(i);}
+    }
+    if keep.len()>200{return Err("Operation history is full of unresolved attempts.".into());}
+    for i in (0..entries.len()).rev(){if keep.len()>=200{break;}keep.insert(i);}
+    let mut index=0usize;
+    entries.retain(|_|{let selected=keep.contains(&index);index+=1;selected});
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn prune_history_preserves_unresolved_installers(){
+    let pending=json!({"id":"pending","sourceId":"a","operation":"install","outcome":"installer-opened"});
+    let uncertain=json!({"id":"uncertain","sourceId":"b","operation":"install","outcome":"reconciliation-required"});
+    let mut entries=vec![pending.clone(),uncertain.clone()];
+    for i in 0..250{entries.push(json!({"id":i,"sourceId":"other","operation":"predownload","outcome":"downloaded"}));}
+    prune_history(&mut entries).unwrap();
+    assert_eq!(entries.len(),200);assert!(entries.contains(&pending)&&entries.contains(&uncertain));
+    let mut saturated=vec![uncertain;201];assert!(prune_history(&mut saturated).is_err());assert_eq!(saturated.len(),201);
+}
 fn history_source(row:&Value)->Option<String>{
     let url=crate::external::repository_url(row["url"].as_str()?).ok()?;
     let host=url.host_str()?;
@@ -71,7 +97,7 @@ fn install(config:&Path,cache:&Path,root:&mut Value,expected_catalog:&mut String
     if entries.iter().any(|entry|entry["id"].as_str()==Some(attempt.as_str())){return Err("Duplicate installation attempt.".into());}
     let reference=history_source(&row).ok_or("Cannot bind automatic installation history to its repository.")?;
     entries.push(json!({"id":attempt,"sourceId":id,"sourceRef":reference,"operation":"update","outcome":"reconciliation-required","at":external_store::now_ms(),"from":from,"to":version}));
-    if entries.len()>200{entries.drain(..entries.len()-200);}
+    prune_history(entries)?;
     crate::automatic_updates::begin_attempt(&mut claimed,&request,&attempt)?;
     save(config,&claimed,expected_catalog)?;
     *root=claimed;

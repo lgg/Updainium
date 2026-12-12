@@ -53,3 +53,9 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 
 - A40 (source implementation): journal bytes are staged and flushed before atomic no-replace publication on Linux, macOS and Windows. Existing pending evidence is never overwritten; incomplete stages are not interpreted as dispatched operations. Corrupt legacy final files still fail closed. Added stage/no-clobber regression. Native crash/disk-full tests and platform execution remain required.
 - A45 (partial): per-provider/origin bounded weak registry and generation-checked serialized keychain mutations; a slow verification cannot overwrite a subsequently admitted clear/save. Added ordering and origin-isolation regression. UI pending-state continuity across remount and actual keychain tests remain open.
+
+## Eighth implementation batch — preserve pending history, weekly drafts and time-based views
+
+- A51 (partial): retain unresolved intent and latest unverified direct installer/self-update when pruning the 200-row history; refuse new attempts at saturated capacity rather than evict protected intent. Same pruning in headless runner. Regression cases cover 250 unrelated predownloads, persistence round-trip, capacity and reconciliation. Separate unresolved ledger, explicit resolution for all uncertain attempts and full restart integration remain pending.
+- A100 (source implementation): weekly job draft snapshot and reviewed job revision, single-flight saving, form and navigation interlock. Actual component concurrency tests remain pending.
+- A50/A63/A65 (source implementation): refresh inventory review and library ignored/recent evidence at 30-second intervals while visible and on focus; use true ignore state for badges; name filter matches app name instead of owner/host. Native visual acceptance pending.

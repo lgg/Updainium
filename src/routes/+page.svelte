@@ -79,7 +79,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { createDownloadManager, type DownloadResult, type DownloadStatus } from "#lib/downloadFlow";
   import {mergeDownloadCache,downloadedCache,recheckedCache,uncheckedCache,downloadVerificationFailure,cacheFields,type CacheFields} from "#lib/downloadCache";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
-  import { historyEntry, historyLimit, normalizeHistory, reconcileHistory, historyError, historySource, directInstallationBinding, pendingInstaller, type OperationOutcome } from "#lib/operationHistory";
+  import { historyEntry, appendHistory, normalizeHistory, reconcileHistory, historyError, historySource, directInstallationBinding, pendingInstaller, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
   import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
@@ -284,7 +284,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     await invoke("open_cached_installer",{path,sha256,...binding});
   }
   async function recordOperation(source:TrackedSource,kind:OperationKind,outcome:OperationOutcome,from?:string|null,to?:string|null,error?:unknown) {
-    try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)})); }
+    try { const entry=historyEntry(source,kind,outcome,from,to,error);await updateSettings(current=>({...current,operationHistory:appendHistory(normalizeHistory(current.operationHistory),entry)})); }
     catch(error){showSnackbar(t("operations.historyError"),6000,"error");}
   }
   async function beginOperationAttempt(source:TrackedSource,kind:OperationKind,from?:string|null,to?:string|null,automaticFrom?:string):Promise<string>{
@@ -294,7 +294,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       if(!row||executionBinding(row)!==executionBinding(source))throw Error(t("operations.notCompleted"));
       if(automaticFrom&&(kind!=="update"||from!==automaticFrom||!sameReleaseAsset(row,source)||!automaticCandidate(current.plugins.automaticUpdates,row,automaticFrom,platform?.os)))throw Error(t("operations.notCompleted"));
       const plugins=automaticFrom?{...current.plugins,automaticUpdates:beginAutomaticAttempt(current.plugins.automaticUpdates,row,entry.id,automaticFrom)}:current.plugins;
-      return {...current,plugins,operationHistory:[...normalizeHistory(current.operationHistory),entry].slice(-historyLimit)};
+      return {...current,plugins,operationHistory:appendHistory(normalizeHistory(current.operationHistory),entry)};
     });
     return entry.id;
   }
@@ -389,26 +389,34 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let weeklyCancelled=false;
   let jobTime=$state("23:00"),jobWeekday=$state(1),jobMissed=$state<"skip"|"within-day">("skip"),jobInstall=$state(false),jobEnabled=$state(true);
   let jobEditorSource=$state("");
+  let jobSaving=$state(false);
+  let jobReview="";
   let jobClock=$state(Date.now());
   function weeklyJob(source:TrackedSource):WeeklyJob|undefined{return normalizeJobs(getSettings().plugins.automationJobs).find(j=>j.sourceId===source.id&&j.url===source.url);}
   function hasScheduledInstall(source:TrackedSource):boolean{const job=weeklyJob(source);return job?.enabled===true&&job.install===true;}
   function openJobEditor(source:TrackedSource){
+    if(jobSaving)return;
     const job=weeklyJob(source);
+    jobReview=JSON.stringify(job??null);
     jobEditorSource=source.id;jobWeekday=job?.weekday??1;jobTime=[job?.hour??23,job?.minute??0].map(n=>String(n).padStart(2,"0")).join(":");
     jobMissed=job?.missed??"skip";jobInstall=job?.install??false;jobEnabled=job?.enabled??true;
   }
   async function saveWeeklyJob(source:TrackedSource){
-    if(weeklyRunning||scheduledCheckRunning||anyOperationInFlight()||!/^\d{2}:\d{2}$/.test(jobTime))return;
+    if(jobSaving||jobEditorSource!==source.id||weeklyRunning||scheduledCheckRunning||anyOperationInFlight()||!/^\d{2}:\d{2}$/.test(jobTime))return;
     const [hour,minute]=jobTime.split(":").map(Number);
+    const draft={enabled:jobEnabled,weekday:jobWeekday,hour,minute,missed:jobMissed,install:jobInstall};
+    const reviewed=jobReview;
+    jobSaving=true;
     try{
       await updateSettings(current=>{
         const item=current.sources.find(item=>item.id===source.id&&item.url===source.url);
         if(!item)throw Error(t("operations.notCompleted"));
-        if(jobInstall&&!automaticConsent(current.plugins.automaticUpdates,item))throw Error(t("jobs.needsConsent"));
-        return {...current,plugins:{...current.plugins,automationJobs:editJob(current.plugins.automationJobs,item,{enabled:jobEnabled,weekday:jobWeekday,hour,minute,missed:jobMissed,install:jobInstall},Date.now(),crypto.randomUUID())}};
+        if(JSON.stringify(normalizeJobs(current.plugins.automationJobs).find(j=>j.sourceId===source.id&&j.url===source.url)??null)!==reviewed)throw Error(t("operations.notCompleted"));
+        if(draft.install&&!automaticConsent(current.plugins.automaticUpdates,item))throw Error(t("jobs.needsConsent"));
+        return {...current,plugins:{...current.plugins,automationJobs:editJob(current.plugins.automationJobs,item,draft,Date.now(),crypto.randomUUID())}};
       });
-      jobEditorSource="";jobClock=Date.now();
-    }catch(error){showSnackbar(messageOf(error),6000,"error");}
+      if(jobEditorSource===source.id)jobEditorSource="";jobClock=Date.now();
+    }catch(error){showSnackbar(messageOf(error),6000,"error");}finally{jobSaving=false;}
   }
   async function removeWeeklyJob(id:string){
     if(weeklyRunning||scheduledCheckRunning||anyOperationInFlight())return;
@@ -550,7 +558,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let filterSystemCategory = $state(cachedLibraryView?.filterSystemCategory??"");
   const localLibrary=$derived.by(()=>{try{return {entries:parseLocalInventory(getSetting("plugins.localInventory")).entries,error:""};}catch(error){return {entries:[] as LocalEntry[],error:messageOf(error)};}});
   let observationReviewTime=$state(Date.now());
-  onMount(()=>{const refresh=()=>{observationReviewTime=Date.now();};window.addEventListener("focus",refresh);return()=>window.removeEventListener("focus",refresh);});
+  onMount(()=>{const refresh=()=>{if(!document.hidden)observationReviewTime=Date.now();};const timer=setInterval(refresh,30_000);window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);return()=>{clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};});
   const localReviews=$derived(reconcileInventory(localLibrary.entries,observationReviewTime).byId);
   const systemCategoryOptions = $derived(systemCategories(sources,localLibrary.entries,localReviews));
   let primaryView = $state<"all" | "ignored">(cachedLibraryView?.primaryView??"all");
@@ -707,7 +715,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (filter.trim() && !source.repo.toLowerCase().includes(filter.trim().toLowerCase())) {
           return false;
         }
-        if (filterName && !source.repo.toLowerCase().includes(filterName.toLowerCase())) {
+        if (filterName && !appNameFor(source).toLowerCase().includes(filterName.trim().toLowerCase())) {
           return false;
         }
         const author = source.repo.split("/").slice(0, -1).join("/");
@@ -738,13 +746,13 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
           return false;
         }
         if (filterTag && !matchesLabel(organization.tags[source.id] ?? [],filterTag)) return false;
-        const ignored = isIgnored(source);
+        const ignored = isIgnored(source,new Date(observationReviewTime));
         if (primaryView === "ignored" && !ignored) return false;
         if (filterIntelOnly && !isIntelOnlySource(source)) return false;
         if (filterDiscontinued && !isDiscontinuedSource(source)) return false;
         if (filterCheckFailures && !hasCheckFailure(source)) return false;
         if (filterFavorites && !favoriteIds.has(source.id)) return false;
-        if (filterRecent && !isRecentSource(source, { now: new Date() })) return false;
+        if (filterRecent && !isRecentSource(source, { now: new Date(observationReviewTime) })) return false;
         return true;
       })
       .sort((a, b) => {
@@ -2913,11 +2921,11 @@ const downloadStatusLabel = $derived(
   }
 
   function operationInFlight(source: TrackedSource): boolean {
-    return resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
+    return jobSaving || resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || updateAllInProgress || downloading === source.id || uninstalling === source.id || verifying === source.id || launchingApp === source.id;
   }
 
   function anyOperationInFlight(): boolean {
-    return resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
+    return jobSaving || resumeLaunching || catalogMutationInProgress || nativeActionId!==null || prefetching || checkingInstalledSignature!==null || downloading !== null || uninstalling !== null || verifying !== null || launchingApp !== null;
   }
 
   function needsManualVersionReview(source:TrackedSource):boolean{
@@ -3727,6 +3735,7 @@ const downloadStatusLabel = $derived(
               <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>openJobEditor(detailSource)}>{t("jobs.create")}</button>
             {/if}
             {#if jobEditorSource===detailSource.id}
+              <fieldset disabled={jobSaving} style="display:contents">
               <label class="filter-field"><span>{t("automation.enabled")}</span><input type="checkbox" bind:checked={jobEnabled}/></label>
               <label class="filter-field"><span>{t("jobs.weekday")}</span><select bind:value={jobWeekday}>{#each [1,2,3,4,5,6,0] as day}<option value={day}>{t("jobs.day."+day)}</option>{/each}</select></label>
               <label class="filter-field"><span>{t("jobs.time")}</span><input type="time" bind:value={jobTime}/></label>
@@ -3734,6 +3743,7 @@ const downloadStatusLabel = $derived(
               {#if automaticPreference(detailSource)}<label class="filter-field"><span>{t("jobs.install")}</span><input type="checkbox" bind:checked={jobInstall}/></label>{/if}
               <button type="button" class="mark-current-button" disabled={!!weeklyRunning||scheduledCheckRunning||anyOperationInFlight()} onclick={()=>saveWeeklyJob(detailSource)}>{t("actions.save")}</button>
               <button type="button" class="mark-current-button" onclick={()=>jobEditorSource=""}>{t("actions.cancel")}</button>
+              </fieldset>
             {/if}
             {#each (detailSource.packageIdentity ? ["notify"] : ["notify","prefetch"]) as key}
               <label class="filter-field"><span>{t("automation."+key)}</span><select value={appPreference(detailSource.id)[key as "notify"|"prefetch"]===undefined?"inherit":String(appPreference(detailSource.id)[key as "notify"|"prefetch"])} onchange={e=>saveAppPreference(detailSource.id,{[key]:e.currentTarget.value==="inherit"?undefined:e.currentTarget.value==="true"})}><option value="inherit">{t("automation.inherit")}</option><option value="true">{t("automation.enabled")}</option><option value="false">{t("automation.disabled")}</option></select></label>
@@ -4602,7 +4612,7 @@ aria-label={t("dialogs.checkForUpdates")}
                       <span class="menu-section-title">{t("menus.views")}</span>
                       <div class="segmented" role="group" aria-label={t("menus.viewsLabel")}>
                         <button type="button" class:active={primaryView === "all"} aria-pressed={primaryView === "all"} onclick={() => { setPrimaryView("all"); }}>{t("menus.all", { count: sources.length })}</button>
-                        <button type="button" class:active={primaryView === "ignored"} aria-pressed={primaryView === "ignored"} onclick={() => { setPrimaryView("ignored"); }}>{t("menus.ignored", { count: sources.filter((s) => isIgnored(s)).length })}</button>
+                        <button type="button" class:active={primaryView === "ignored"} aria-pressed={primaryView === "ignored"} onclick={() => { setPrimaryView("ignored"); }}>{t("menus.ignored", { count: sources.filter((s) => isIgnored(s,new Date(observationReviewTime))).length })}</button>
                       </div>
                     </div>
                     <div class="menu-section">
@@ -4611,7 +4621,7 @@ aria-label={t("dialogs.checkForUpdates")}
                       <label><input type="checkbox" bind:checked={filterDiscontinued} /><span class="filter-name">{t("menus.discontinued")}</span><span class="filter-count">{sources.filter((s) => isDiscontinuedSource(s)).length}</span></label>
                       <label><input type="checkbox" bind:checked={filterCheckFailures} /><span class="filter-name">{t("menus.checkFailures")}</span><span class="filter-count">{sources.filter((s) => hasCheckFailure(s)).length}</span></label>
                       <label><input type="checkbox" bind:checked={filterFavorites} /><span class="filter-name">{t("menus.favorites")}</span><span class="filter-count">{favoriteIds.size}</span></label>
-                      <label><input type="checkbox" bind:checked={filterRecent} /><span class="filter-name">{t("menus.recent")}</span><span class="filter-count">{sources.filter((s) => isRecentSource(s, { now: new Date() })).length}</span></label>
+                      <label><input type="checkbox" bind:checked={filterRecent} /><span class="filter-name">{t("menus.recent")}</span><span class="filter-count">{sources.filter((s) => isRecentSource(s, { now: new Date(observationReviewTime) })).length}</span></label>
                     </div>
                   </div>
                 {/if}
@@ -4675,7 +4685,7 @@ aria-label={t("dialogs.checkForUpdates")}
                     <span class="app-title-row">
                       <span class="app-name">{source.repo.split("/").at(-1)}</span>
                       {#if hasUpdate(source)}<span class="update-badge">{t("library.updateAvailable")}</span>{/if}
-                      {#if source.ignoreIndefinitely || source.ignoredUntil}<span class="update-badge" style="background:#9e9e9e;">{t("library.ignored")}</span>{/if}
+                      {#if isIgnored(source,new Date(observationReviewTime))}<span class="update-badge" style="background:#9e9e9e;">{t("library.ignored")}</span>{/if}
                       {#if source.pinnedVersion}<span class="category-badge">{t("detail.pinnedVersion", { version: source.pinnedVersion })}</span>{/if}
                       {#if isVersionSkipped(source, releaseIdentity(source))}<span class="update-badge" style="background:#ff9800;">{t("library.skippedVersion", { version: releaseIdentity(source) })}</span>{/if}
                       {#if appCategories[source.id]?.length}
