@@ -1715,33 +1715,6 @@ const downloadStatusLabel = $derived(
   });
 
   onMount(() => {
-    let disposed = false;
-    const unlisteners: (() => void)[] = [];
-    const register = (promise: Promise<() => void>): void => {
-      void promise.then((stopListening) => {
-        if (disposed) stopListening();
-        else unlisteners.push(stopListening);
-      });
-    };
-    register(
-      listen("tray-show-updates", () => {
-        void (async()=>{
-          if(navigationBlocked()){showSnackbar(t("operations.finishBeforeNavigation"),4000);return;}
-          if(!await mayLeaveEditor())return;
-          clearEditor();
-          selectedSourceId = null;
-          filterUpdatedOnly = true;
-        })();
-      }),
-    );
-    register(listen("tray-check-updates", () => void runUpdateCheck({ notify: true })));
-    return () => {
-      disposed = true;
-      unlisteners.forEach((stopListening) => stopListening());
-    };
-  });
-
-  onMount(() => {
     const disposers = [
       registerCommand({
         id: "app.add",
