@@ -21,13 +21,15 @@ pub struct PendingNative {
     pub(super) to_revision:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(super) process:Option<process_identity::Identity>,
+    #[serde(default)]
+    pub(super) exit_observed:bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct PendingReview {pub(super) record:PendingNative,pub(super) token:String,pub(super) process_status:&'static str}
 fn valid(record:&PendingNative)->bool{
     let version=|v:&str|!v.is_empty()&&v.len()<=256&&v.trim()==v&&!v.chars().any(char::is_control);
-    matches!(record.schema,1|2)&&record.process.as_ref().is_none_or(|p|record.schema==2&&p.pid>0&&!p.creation.is_empty()&&p.creation.len()<=128&&!p.creation.chars().any(char::is_control))&&crate::external::valid_id(&record.attempt_id)&&crate::external::valid_id(&record.source_id)&&
+    matches!(record.schema,1|2)&&(!record.exit_observed||record.schema==2)&&record.process.as_ref().is_none_or(|p|record.schema==2&&p.pid>0&&!p.creation.is_empty()&&p.creation.len()<=128&&!p.creation.chars().any(char::is_control))&&crate::external::valid_id(&record.attempt_id)&&crate::external::valid_id(&record.source_id)&&
         adapters::valid_identity(&record.identity)&&record.from.as_deref().is_none_or(version)&&record.to.as_deref().is_none_or(version)&&
         match (&record.from_revision,&record.to_revision){(None,None)=>true,(Some(from),Some(to))=>record.schema==2&&record.kind==Kind::Update&&from!=to&&super::actions::valid_revision(&record.identity.manager,from)&&super::actions::valid_revision(&record.identity.manager,to),_=>false}&&
         match record.kind{Kind::Install=>record.from.is_none(),Kind::Update=>record.from.is_some()&&record.to.is_some(),Kind::Uninstall=>record.from.is_some()&&record.to.is_none()}
@@ -53,7 +55,7 @@ pub(super) fn read(dir:&Path)->Result<Option<PendingReview>,String>{
     let content=String::from_utf8(bytes).map_err(|_|"Native operation journal is damaged.")?;
     let record:PendingNative=serde_json::from_str(&content).map_err(|_|"Native operation journal needs manual recovery; its format is damaged or unsupported.")?;
     if !valid(&record){return Err("Native operation journal is invalid.".into());}
-    let process_status=process_identity::status(record.process.as_ref()).label();
+    let process_status=if record.exit_observed{"exited"}else{process_identity::status(record.process.as_ref()).label()};
     Ok(Some(PendingReview{record,token:crate::external_store::content_revision(&content),process_status}))
 }
 pub(super) fn require_idle(dir:&Path)->Result<(),String>{
@@ -145,17 +147,26 @@ pub(super) fn begin(dir:&Path,record:&PendingNative)->Result<String,String>{
     Ok(crate::external_store::content_revision(&content))
 }
 pub(super) fn record_child(dir:&Path,token:&str,pid:u32)->Result<String,String>{
+    update_process_evidence(dir,token,|record|{record.process=process_identity::capture(pid);record.exit_observed=false;})
+}
+/// Only called after a successful wait on the original owned child handle.
+pub(super) fn record_exit(dir:&Path,token:&str)->Result<String,String>{
+    update_process_evidence(dir,token,|record|record.exit_observed=true)
+}
+fn update_process_evidence(dir:&Path,token:&str,change:impl FnOnce(&mut PendingNative))->Result<String,String>{
     let pending=read(dir)?.ok_or("Native launch intent disappeared.")?;
     if pending.token!=token{return Err("Native launch intent changed.".into());}
     let mut record=pending.record;record.schema=2;
-    record.process=process_identity::capture(pid);
+    change(&mut record);
     let content=serde_json::to_string(&record).map_err(|_|"Cannot encode native process evidence.")?;
     if !valid(&record)||content.len() as u64>MAX{return Err("Invalid native process evidence.".into());}
-    let stage=dir.join(format!(".native-package-process-{}-{}.tmp",std::process::id(),crate::external_store::now_ms()));
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let stage=dir.join(format!(".native-package-process-{}-{}-{}.tmp",std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
     let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
     #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(&stage).map_err(|_|"Cannot stage native process evidence.")?;
     let result=(||->Result<(),String>{
-        let mut file=options.open(&stage).map_err(|_|"Cannot stage native process evidence.")?;
         file.write_all(content.as_bytes()).and_then(|_|file.sync_all()).map_err(|_|"Cannot flush native process evidence.")?;
         drop(file);
         if read(dir)?.is_none_or(|row|row.token!=token){return Err("Native launch intent changed.".into());}
@@ -176,7 +187,7 @@ pub(super) fn clear(dir:&Path,token:&str)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into()),from_revision:None,to_revision:None,process:None}}
+    fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into()),from_revision:None,to_revision:None,process:None,exit_observed:false}}
     #[test]fn catalog_cannot_erase_or_reassign_pending_native_evidence(){
         let pending=record();
         let data=serde_json::json!({"sources":[{"id":"app","packageIdentity":{"manager":"apt","id":"curl:amd64","source":"apt","scope":"system"}}],"operationHistory":[{"id":"attempt","sourceId":"app","sourceRef":"apt / apt / curl:amd64 / system","operation":"update","outcome":"reconciliation-required","from":"1","to":"2"}]});
@@ -201,6 +212,32 @@ mod tests{
         assert!(stage.exists());
         clear(&dir,&token).unwrap();
         assert!(require_idle(&dir).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn observed_exit_is_durable_and_requires_new_review_token(){
+        let dir=std::env::temp_dir().join(format!("updainium-native-exit-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let token=begin(&dir,&record()).unwrap();
+        assert_eq!(read(&dir).unwrap().unwrap().process_status,"unknown");
+        let exit=record_exit(&dir,&token).unwrap();
+        assert_ne!(exit,token);
+        let reopened=read(&dir).unwrap().unwrap();
+        assert_eq!(reopened.process_status,"exited");
+        assert!(reopened.record.exit_observed);
+        assert!(clear(&dir,&token).is_err());
+        assert!(record_exit(&dir,&token).is_err());
+        clear(&dir,&exit).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]
+    #[test]fn known_running_process_cannot_be_acknowledged(){
+        let dir=std::env::temp_dir().join(format!("updainium-native-running-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let token=begin(&dir,&record()).unwrap();
+        let token=record_child(&dir,&token,std::process::id()).unwrap();
+        assert_eq!(read(&dir).unwrap().unwrap().process_status,"running");
+        assert!(clear(&dir,&token).is_err());
+        assert!(require_idle(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn journal_survives_restart_and_requires_exact_review(){
