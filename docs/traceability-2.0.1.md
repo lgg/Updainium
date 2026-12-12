@@ -438,3 +438,15 @@ Source range `862d0cc..a328410` advances A20, A26, A27, A41, A42, A43, A67, A88 
 | 26-09 / 18-110 | Six isolated exact-source Node tests, strict TS for scope merge, twelve isolated Chromium fixture combinations | Full repository/Windows/WebView regression and release gates |
 
 No final acceptance increase, no intermediate CI, merge or release.
+
+## Follow-up — Gist receipt, site search and native mutation admission
+
+Source range `c565755..ff3c423` extends the existing evidence without changing the original 115-row classifications or 39 child criteria.
+
+| Requirement | Additional evidence | Remaining acceptance |
+|---|---|---|
+| 15-05 / 14-05 | Exact Gist written revision, post-write local projection, owned blocking-worker lease; 23/23 isolated Gist cycle tests and strict TS | Native credential/Git operations, complete backup and mounted sync regression |
+| 18-68 | Bounded search index with known route anchors, stale-query protection, pinned Markdown heading validation; two isolated extracted-function tests | Full build and live deployment verification |
+| 18-89 / 18-96 / 18-110 / 26-01 / 26-07 / 26-08 | Additional native worker admission including recovery-capable status and detached credential/cache/Gist writes | Native compile, runtime exit and full regression; no owner-specific acceptance inferred |
+
+9-04 and 10-05 retain previous evidence; actual Ghost archive and mounted detail acceptance remain pending. No intermediate CI, merge, release or roadmap promotion.
