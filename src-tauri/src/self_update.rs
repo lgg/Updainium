@@ -325,8 +325,17 @@ mod windows {
         pub(crate) fn launch(self)->Result<(),String>{
             let receipt=Ready{schema:1,plan_revision:plan_revision(&self.plan)?,pid:self.plan.parent_pid,created:self.plan.parent_created.ok_or("Missing parent identity.")?};
             publish_evidence(&self.txn,"authorized.json",&receipt,false)?;
-            Command::new(self.txn.join("helper.exe")).arg("--internal-self-update").creation_flags(0x08000000).spawn().map_err(err)?;
-            Ok(())
+            match Command::new(self.txn.join("helper.exe")).arg("--internal-self-update").creation_flags(0x08000000).spawn(){
+                Ok(_)=>Ok(()),
+                Err(error)=>{
+                    let path=self.txn.join("authorized.json");
+                    if read_evidence(&self.txn,&self.plan,"authorized.json")?.as_ref()==Some(&receipt){
+                        regular(&path)?;
+                        fs::remove_file(path).map_err(err)?;
+                    }
+                    Err(err(error))
+                }
+            }
         }
     }
     fn authorized(txn:&Path,plan:&Plan)->Result<bool,String>{
@@ -517,6 +526,55 @@ mod windows {
             fs::write(root.join("ready.json"),b"{}").unwrap();
             assert!(readiness(&root,&plan).is_err());
             fs::remove_dir_all(root).unwrap();
+        }
+        #[test]
+        fn replacement_fixture_child(){
+            let Some(root)=std::env::var_os("UPDAINIUM_TEST_READY_ROOT")else{return;};
+            let root=std::path::PathBuf::from(root);
+            let mode=std::env::var("UPDAINIUM_TEST_READY_MODE").unwrap();
+            let plan:Plan=bounded_json(&root.join("plan.json"),8192).unwrap();
+            let receipt=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:if mode=="wrong-pid"{plan.parent_pid}else{std::process::id()},created:creation_time(unsafe{GetCurrentProcess()}).unwrap()};
+            publish_evidence(&root,"ready.json",&receipt,false).unwrap();
+            if mode=="early-exit"{return;}
+            let deadline=Instant::now()+Duration::from_secs(12);
+            while Instant::now()<deadline&&!root.join("stop-fixture").exists(){std::thread::sleep(Duration::from_millis(40));}
+        }
+        #[test]
+        fn real_child_receipt_requires_stable_exact_process(){
+            struct Fixture{root:std::path::PathBuf,child:std::process::Child}
+            impl Drop for Fixture{
+                fn drop(&mut self){
+                    let _=fs::write(self.root.join("stop-fixture"),b"stop");
+                    // Only terminate the disposable test harness child.
+                    if self.child.try_wait().ok().flatten().is_none(){let _=self.child.kill();}
+                    let _=self.child.wait();let _=fs::remove_dir_all(&self.root);
+                }
+            }
+            for mode in ["success","early-exit","wrong-pid"]{
+                let root=std::env::temp_dir().join(format!("updainium-live-ready-{}-{}-{mode}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+                fs::create_dir(&root).unwrap();
+                fs::write(root.join("old-package"),b"keep").unwrap();
+                let plan=Plan{schema:4,repository:String::new(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()}).unwrap()),old:Default::default(),new:Default::default()};
+                fs::write(root.join("plan.json"),serde_json::to_vec(&plan).unwrap()).unwrap();
+                let name=format!("{}::replacement_fixture_child",module_path!().split_once("::").unwrap().1);
+                let child=Command::new(std::env::current_exe().unwrap()).args(["--exact",&name,"--nocapture"])
+                    .env("UPDAINIUM_TEST_READY_ROOT",&root).env("UPDAINIUM_TEST_READY_MODE",mode).spawn().unwrap();
+                let mut fixture=Fixture{root,child};
+                let budget=if mode=="wrong-pid"{Duration::from_secs(4)}else{Duration::from_secs(10)};
+                let result=await_replacement(&fixture.root,&plan,&mut fixture.child,budget);
+                if mode=="success"{
+                    assert!(result.is_ok(),"{result:?}");
+                    let confirmed=confirmation(&fixture.root,&plan).unwrap().unwrap();
+                    assert_eq!(confirmed.pid,fixture.child.id());
+                }else{
+                    assert!(result.is_err(),"{mode} must not confirm readiness");
+                    assert!(confirmation(&fixture.root,&plan).unwrap().is_none());
+                }
+                assert_eq!(fs::read(fixture.root.join("old-package")).unwrap(),b"keep");
+                fs::write(fixture.root.join("stop-fixture"),b"stop").unwrap();
+                assert!(fixture.child.wait().unwrap().success());
+                assert!(readiness(&fixture.root,&plan).unwrap().is_some(),"child fixture must actually publish its receipt");
+            }
         }
         #[test]
         fn rollback_restores_exact_package_and_preserves_user_data(){
