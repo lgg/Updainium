@@ -102,6 +102,7 @@
     void Promise.all([
       register(listen("deep-link://action", () => { void consumer.wake(); })),
       register(listen("external-command-error", () => showSnackbar(t("external.rejected"), 6000, "error"))),
+      register(listen<string>("shutdown-blocked", ({payload}) => showSnackbar(t("shutdown."+([ "transfer","native","startup","settings" ].includes(payload)?payload:"settings")), 8000, "error"))),
     ]).then(() => { if (!disposed) void consumer.wake(); });
     const window = getCurrentWindow();
     void register(window.onFocusChanged(({ payload }) => { if (payload) void consumer.wake(); }));
