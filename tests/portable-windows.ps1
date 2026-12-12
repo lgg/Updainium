@@ -24,6 +24,35 @@ function New-Zip([string]$name, [hashtable]$entries) {
     } finally { $zip.Dispose() }
     return $path
 }
+# Match the production worker contract: stdout is JSON; stderr is diagnostics.
+# Read both pipes concurrently so a diagnostic cannot block the child or corrupt JSON.
+function Invoke-PortableWorker([string]$workerScript) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $info.Arguments = '-NoLogo -NoProfile -NonInteractive -Command "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        # Write UTF-8 bytes directly (StreamWriter's default encoding may be different).
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($workerScript)
+        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $process.StandardInput.Close()
+        if (!$process.WaitForExit(600000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw 'Portable integration worker timed out.'
+        }
+        return @{ code = $process.ExitCode; stdout = $stdoutTask.GetAwaiter().GetResult(); stderr = $stderrTask.GetAwaiter().GetResult() }
+    } finally { $process.Dispose() }
+}
 function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '', [bool]$standaloneExe = $false) {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
@@ -32,23 +61,23 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
     $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; catalogPath = $catalogPath; revision = $revision; standaloneExe = $standaloneExe } | ConvertTo-Json -Compress
-    $old = $ErrorActionPreference
-    $oldEncoding = $OutputEncoding
-    $ErrorActionPreference = 'Continue'
-    $OutputEncoding = [Text.UTF8Encoding]::new($false)
-    try {
-        $output = $script | & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))' 2>&1
-        $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $old; $OutputEncoding = $oldEncoding }
+    $result = Invoke-PortableWorker $script
     if ($shouldFail) {
-        Assert ($code -ne 0) "Expected $operation to fail for $target"
-        if ($expectedError) { Assert (($output | Out-String) -match [regex]::Escape($expectedError)) "Unexpected failure for $operation at $target (expected '$expectedError'): $output" }
+        Assert ($result.code -ne 0) "Expected $operation to fail for $target"
+        if ($expectedError) { Assert ($result.stderr -match [regex]::Escape($expectedError)) "Unexpected failure for $operation at $target (expected '$expectedError'): $($result.stderr); stdout: $($result.stdout)" }
         return
     }
-    Assert ($code -eq 0) "Operation $operation failed: $output"
-    return ($output | Out-String | ConvertFrom-Json)
+    Assert ($result.code -eq 0) "Operation $operation failed at $target (exit $($result.code)): $($result.stderr); stdout: $($result.stdout)"
+    if ($result.stderr.Trim()) { Write-Host "Portable $operation diagnostic: $($result.stderr.Trim())" }
+    try { return (ConvertFrom-Json -InputObject $result.stdout -ErrorAction Stop) }
+    catch { throw "Invalid JSON for portable $operation at ${target}: $($_.Exception.Message); stdout: $($result.stdout); stderr: $($result.stderr)" }
 }
 try {
+    # Regression: successful stderr is not JSON, and a failed worker preserves its diagnostic.
+    $probe = Invoke-PortableWorker '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Error.WriteLine("diagnostic"); [Console]::WriteLine(''{"version":"probe"}''); exit 0'
+    Assert ($probe.code -eq 0 -and $probe.stderr.Trim() -eq 'diagnostic' -and (ConvertFrom-Json -InputObject $probe.stdout).version -eq 'probe') 'Worker stream separation failed'
+    $probe = Invoke-PortableWorker '[Console]::Error.WriteLine("expected failure"); exit 7'
+    Assert ($probe.code -eq 7 -and $probe.stderr.Trim() -eq 'expected failure' -and !$probe.stdout.Trim()) 'Worker exit status or diagnostic lost'
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
     # Disposable bytes from the build's own executable; never launch the fixture.
