@@ -234,7 +234,7 @@ fn run_windows_worker<T:serde::de::DeserializeOwned>(input:serde_json::Value)->R
         return Err(format!("Could not configure portable worker job: {}",std::io::Error::last_os_error()));
     }
     let (stdout,out)=Capture::new()?;let (stderr,err)=Capture::new()?;
-    let deadline=Instant::now()+Duration::from_secs(match input["operation"].as_str(){Some("status"|"open-folder"|"launch"|"relocate")=>240,_=>600});
+    let deadline=Instant::now()+Duration::from_secs(match input["operation"].as_str(){Some("status"|"open-folder"|"launch"|"relocate"|"startup-review")=>240,_=>600});
     let mut child=Command::new(powershell)
         .args(["-NoLogo","-NoProfile","-NonInteractive","-Command","[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
         .stdin(Stdio::piped()).stdout(Stdio::from(out)).stderr(Stdio::from(err))
@@ -855,18 +855,41 @@ pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_i
     }).await.map_err(|e| e.to_string())?
 }
 
-pub(crate) fn check_startup_installation(directory:&str,id:&str,url:&str)->Result<(),String>{
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct StartupDataReview{pub revision:Option<String>,pub files:Vec<StartupDataFile>}
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct StartupDataFile{path:String,bytes:u64,sha256:String,text:String}
+pub(crate) fn startup_data_review(directory:&str,id:&str,url:&str)->Result<Option<StartupDataReview>,String>{
+    #[cfg(windows)]{
+        if !crate::external::valid_id(id){return Err("Invalid managed source ID.".into());}
+        crate::external::repository_url(url)?;
+        ensure_not_current_directory(directory)?;
+        let lock=directory_lock(directory)?;let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
+        let review:StartupDataReview=run_windows_worker(serde_json::json!({"operation":"startup-review","directory":directory,"sourceId":id,"sourceUrl":url}))?;
+        if review.files.len()>32||review.files.iter().any(|f|f.path.is_empty()||f.path.len()>4096||f.bytes>16384||f.text.len()>65536||!valid_startup_data_revision(&f.sha256))||
+           review.files.iter().map(|f|f.bytes).sum::<u64>()>65536||review.revision.as_ref().is_some_and(|r|!valid_startup_data_revision(r))||
+           review.files.is_empty()!=review.revision.is_none(){return Err("Invalid startup data review.".into());}
+        Ok(Some(review))
+    }
+    #[cfg(not(windows))]{let _=(directory,id,url);Ok(None)}
+}
+pub(crate) fn valid_startup_data_revision(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+pub(crate) fn check_startup_installation(directory:&str,id:&str,url:&str,data_revision:Option<&str>)->Result<(),String>{
     if !cfg!(any(windows,target_os="linux",target_os="macos")){return Err("Managed startup unavailable.".into());}
     ensure_not_current_directory(directory)?;
-    let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
+    if data_revision.is_some_and(|r|!cfg!(windows)||!valid_startup_data_revision(r)){return Err("Invalid or unsupported startup data revision.".into());}
+    let state=run(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true,"startupDataRevision":data_revision}))?;
     if state.version.is_none()||state.executable.is_none(){return Err("No verified managed executable.".into());}Ok(())
 }
 #[cfg(any(windows,target_os="linux",target_os="macos"))]
-pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,authorized:impl FnOnce()->Result<(),String>)->Result<(),String>{
+pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,data_revision:Option<&str>,authorized:impl FnOnce()->Result<(),String>)->Result<(),String>{
+    if data_revision.is_some_and(|r|!cfg!(windows)||!valid_startup_data_revision(r)){return Err("Invalid or unsupported startup data revision.".into());}
     crate::external::repository_url(url)?;
     ensure_not_current_directory(directory)?;
     let lock=directory_lock(directory)?;let _guard=lock.try_lock().map_err(|_|"Managed directory is busy.")?;
-    let state=run_locked(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true}))?;
+    let state=run_locked(serde_json::json!({"operation":"launch","directory":directory,"sourceId":id,"sourceUrl":url,"startupVerified":true,"startupDataRevision":data_revision}))?;
     let executable=state.executable.ok_or("No verified managed executable.")?;
     if state.running==Some(true){return Ok(());}
     authorized()?;

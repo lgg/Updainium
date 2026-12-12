@@ -1044,18 +1044,41 @@ function Reclaim-Managed([string]$root,[string]$backup){
         return $preview
     }finally{if($destLocked){$destMutex.ReleaseMutex()};$destMutex.Dispose()}
 }
-function Verify-StartupPackage([string]$root,$manifest) {
-    if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { return $false }
+function Review-StartupPackage([string]$root,$manifest,[bool]$preview=$false) {
+    if (!$manifest -or !$manifest.version -or !$manifest.executable -or !$manifest.sourceUrl -or !$manifest.directoryKey) { Fail 'Login launch requires a complete source-bound managed package.' }
     $moveClock=[Diagnostics.Stopwatch]::StartNew()
     $owned=@{}
     foreach($f in $manifest.files){$owned[(Relative-Path ([string]$f.path))]=[string]$f.sha256}
-    $seen=0
+    $seen=0;$total=0L;$data=@()
     foreach($item in @(Move-Inventory $root)){
         if($item.kind -ne 'file' -or $item.path -ieq $marker){continue}
-        if(!$owned.ContainsKey($item.path) -or $item.hash -ine $owned[$item.path]){return $false}
-        $seen++
+        if($owned.ContainsKey($item.path)){
+            if($item.hash -ine $owned[$item.path]){Fail "Managed package file changed: $($item.path)"}
+            $seen++;continue
+        }
+        # Extra bytes are not package authority. Accept only individually
+        # reviewed bounded UTF-8 data, never unknown binary or script files.
+        $ext=[IO.Path]::GetExtension([string]$item.path).ToLowerInvariant()
+        if($ext -notin @('.json','.ini','.cfg','.conf','.txt','.log','.yaml','.yml','.xml','.toml','.csv')){Fail "Unknown non-data file prevents login launch: $($item.path)"}
+        $total += [long]$item.bytes
+        if($data.Count -ge 32 -or $item.bytes -gt 16384 -or $total -gt 65536){Fail 'Extra login data exceeds the review budget.'}
+        $path=Join-Path $root (Relative-Path ([string]$item.path))
+        $text=Read-BoundedText $path 16384
+        if($text -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'){Fail "Non-text or ambiguous login data: $($item.path)"}
+        if((Move-Hash $path) -cne $item.hash){Fail "Login data changed during review: $($item.path)"}
+        $data+= [pscustomobject][ordered]@{path=[string]$item.path;bytes=[long]$item.bytes;sha256=([string]$item.hash).ToLowerInvariant();text=$(if($preview){$text}else{''})}
     }
-    return ($seen -eq $owned.Count)
+    if($seen -ne $owned.Count){Fail 'Managed package files are missing.'}
+    $data=@($data|Sort-Object -Property path -CaseSensitive)
+    $identity=@($data|ForEach-Object{[pscustomobject][ordered]@{path=$_.path;bytes=$_.bytes;sha256=$_.sha256}})
+    $revision=if($data.Count){(Move-TextHash (ConvertTo-Json -InputObject $identity -Depth 4 -Compress)).ToLowerInvariant()}else{$null}
+    return [pscustomobject]@{revision=$revision;files=$data}
+}
+function Verify-StartupPackage([string]$root,$manifest) {
+    $review=Review-StartupPackage $root $manifest
+    $expected=$inputData.startupDataRevision
+    if($null -eq $review.revision){return ($null -eq $expected)}
+    return ($expected -is [string] -and $expected -cmatch '^[a-f0-9]{64}$' -and $review.revision -ceq $expected)
 }
 function Prepare-Launch([string]$root, [string]$backup) {
     $state = State $root $backup
@@ -1121,6 +1144,9 @@ try {
             $state = State $root $backup
             if ($inputData.checkRunning -eq $true -and $state.executable) { $state.running = @(Running-Processes $root).Count -gt 0 }
             $state | ConvertTo-Json -Depth 5 -Compress; exit 0
+        }
+        if ($inputData.operation -eq 'startup-review') {
+            Review-StartupPackage $root $old $true | ConvertTo-Json -Depth 5 -Compress; exit 0
         }
         if ($inputData.operation -eq 'launch') { Prepare-Launch $root $backup | ConvertTo-Json -Depth 5 -Compress; exit 0 }
         if ($inputData.operation -eq 'relocate') { Move-Managed $root $backup $old | ConvertTo-Json -Depth 5 -Compress; exit 0 }

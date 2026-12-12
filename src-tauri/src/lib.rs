@@ -539,6 +539,7 @@ pub fn run() {
             shortcuts::shortcut_locations,
             shortcuts::shortcut_status,
             shortcuts::shortcut_apply,
+            shortcuts::shortcut_startup_review,
             shortcuts::leftover_scan,
             shortcuts::leftover_remove,
             installer_location::inspect_installer_location,
