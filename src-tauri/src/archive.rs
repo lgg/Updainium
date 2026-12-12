@@ -214,6 +214,7 @@ fn extract_into_control<R: Read + Seek>(reader: R, stage: &Path, max_entries: us
         output.flush()?;
         drop(output);
         #[cfg(unix)] if unix_exec&&!directory { set_unix_mode(&target, (attrs>>16)&0o111!=0)?; }
+        if !directory { OpenOptions::new().write(true).open(&target)?.sync_all()?; }
     }
     Ok(())
 }
