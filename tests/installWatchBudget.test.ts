@@ -31,3 +31,19 @@ test("installer watch discards a matching response received at the deadline",asy
   assert.equal(result.installedVersion,null);
   assert.equal(result.source,source);
 });
+
+test("a hung native observation stops the watch without dispatching further queries",async()=>{
+  let calls=0;
+  let finish!:(value:unknown)=>void;
+  const native=new Promise(resolve=>{finish=resolve;});
+  const result=await watchForInstalledVersion(source,{
+    invoke:<T>()=>{calls++;return native as Promise<T>;},
+    expectedVersion:"2.0.0",attempts:64,intervalMs:1,maxDurationMs:1000,maxQueryDurationMs:10,
+  });
+  assert.equal(calls,1);
+  assert.equal(result.timedOut,true);
+  assert.equal(result.detected,false);
+  assert.equal(result.installedVersion,null);
+  finish("2.0.0");
+  assert.equal(result.source,source);
+});
