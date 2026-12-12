@@ -40,6 +40,9 @@ impl Drop for RequestLease<'_>{
 impl SingleRequestRegistry{
     pub(crate) fn start(&self,id:String)->Result<RequestLease<'_>,String>{self.admit(Some(id))}
     pub(crate) fn start_internal(&self)->Result<RequestLease<'_>,String>{self.admit(None)}
+    pub(crate) fn internal_active(&self)->bool{
+        self.0.try_lock().map_or(true,|state|state.active.as_ref().is_some_and(|(id,_)|id.is_none()))
+    }
     fn admit(&self,id:Option<String>)->Result<RequestLease<'_>,String>{
         let mut state=self.0.lock().map_err(|_|"Request registry unavailable.")?;
         if let Some(id)=&id{state.early.check(id)?;}
@@ -69,9 +72,12 @@ mod tests{
         registry.cancel("current").unwrap();
         assert!(active.flag.load(Ordering::Acquire));drop(active);
         assert!(registry.start("current".into()).is_err());
+        assert!(!registry.internal_active());
         let internal=registry.start_internal().unwrap();
+        assert!(registry.internal_active());
         registry.cancel("mutation").unwrap();
         assert!(!internal.flag.load(Ordering::Acquire));
+        drop(internal);assert!(!registry.internal_active());
     }
     #[test]fn capacity_does_not_evict_unexpired_cancel(){
         let mut early=EarlyCancellation::default();
