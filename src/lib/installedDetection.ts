@@ -107,6 +107,10 @@ export type InstallWatchDependencies = InstalledDetectionDependencies & {
   sleep?: (ms: number) => Promise<void>;
   isCancelled?: () => boolean;
   expectedVersion?: string;
+  /** Optional absolute watch budget, independent of the number of polls. */
+  maxDurationMs?: number;
+  maxIntervalMs?: number;
+  now?: () => number;
 };
 
 export type InstallWatchResult = {
@@ -132,16 +136,22 @@ export async function watchForInstalledVersion(
   // Repository-name discovery is a hint, never a new executable binding.
   const appNames = dependencies.appNames ?? [source.repo.split("/").at(-1)??""].filter(name=>name.length>=2);
   const isCancelled = dependencies.isCancelled ?? (() => false);
+  const now=dependencies.now??(()=>performance.now());
+  const deadline=dependencies.maxDurationMs===undefined?Infinity:now()+Math.max(0,dependencies.maxDurationMs);
+  const expired=()=>now()>=deadline;
+  const maxInterval=Math.max(intervalMs,dependencies.maxIntervalMs??intervalMs);
   let lastError:string|undefined;
   const result=(attempts:number,cancelled=false):InstallWatchResult=>({
     source,detected:false,installedVersion:null,identifier:source.appIdentifier,attempts,cancelled,error:lastError,
   });
   for(let attempt=1;attempt<=attempts;attempt++){
     if(isCancelled())return result(attempt-1,true);
+    if(expired())return result(attempt-1);
     if(source.appIdentifier){
       try{
         const version=await dependencies.invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
         if(isCancelled())return result(attempt,true);
+        if(expired())return result(attempt);
         const normalized=(version??"").trim();
         if(version!==null&&!validVersionIdentity(version))throw Error("Installed application returned no usable version.");
         if(normalized&&(!dependencies.expectedVersion||versionsEqual(normalized,dependencies.expectedVersion))){
@@ -152,23 +162,30 @@ export async function watchForInstalledVersion(
       const candidates=new Set<string>();
       for(const appName of appNames.slice(0,8)){
         if(isCancelled())return result(attempt,true);
+        if(expired())return result(attempt);
         try{
           const id=await dependencies.invoke<string|null>("identify_installed_app_identifier",{appName});
           if(id?.trim())candidates.add(id.trim());
         }catch(error){lastError=error instanceof Error?error.message:String(error);}
       }
       if(isCancelled())return result(attempt,true);
+      if(expired())return result(attempt);
       if(candidates.size===1&&dependencies.expectedVersion){
         const identifier=[...candidates][0];
         try{
           const version=(await dependencies.invoke<string|null>("get_installed_app_version",{identifier}))?.trim();
           if(isCancelled())return result(attempt,true);
+          if(expired())return result(attempt);
           if(version&&versionsEqual(version,dependencies.expectedVersion))return {...result(attempt),suggestion:{identifier,version}};
         }catch(error){lastError=error instanceof Error?error.message:String(error);}
       }
     }
     if(isCancelled())return result(attempt,true);
-    if(attempt<attempts)await sleep(intervalMs);
+    if(expired())return result(attempt);
+    if(attempt<attempts){
+      const delay=Math.min(maxInterval,intervalMs*2**Math.min(16,Math.floor((attempt-1)/2)),deadline-now());
+      if(delay>0)await sleep(delay);
+    }
   }
   return result(attempts);
 }
