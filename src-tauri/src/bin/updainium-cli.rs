@@ -46,7 +46,7 @@ fn dispatch(action: external::Action) -> Result<&'static str,String> {
     let mut cmd = Command::new(gui);
     let uri=action.to_uri();
     let receipt=if std::env::var_os("UPDAINIUM_GUI").is_some(){None}else{Some(updainium_lib::cli_delivery::begin(&uri)?)};
-    if let Some(request)=&receipt{cmd.arg("--internal-cli-delivery").arg(request.id()).arg(&uri);}else{cmd.arg(&uri);}
+    if let Some(request)=&receipt{cmd.arg("--internal-cli-delivery").arg(request.id()).arg(format!("receipt-{uri}"));}else{cmd.arg(&uri);}
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
     cmd.spawn().map_err(|_| "Could not start Updainium.".to_owned())?;
