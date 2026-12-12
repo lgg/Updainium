@@ -59,7 +59,7 @@ fn plugin_source(config:&Path,relative:&str)->Result<String,String>{
         return Err("Invalid plugin path.".into());
     }
     let last=parts.last().ok_or("Invalid plugin path.")?.to_ascii_lowercase();
-    if ![".js",".mjs",".json"].iter().any(|suffix|last.ends_with(suffix)){return Err("Unsupported plugin file type.".into());}
+    if ![".js",".mjs",".json"].iter().any(|suffix|last.ends_with(*suffix)){return Err("Unsupported plugin file type.".into());}
     crate::appearance::checked_dir(config)?;
     let mut path=config.join("plugins");
     crate::appearance::checked_dir(&path)?;
