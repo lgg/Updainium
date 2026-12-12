@@ -13,25 +13,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Inspect exact worker transport and exit semantics
+      - name: Verify corrected portable worker transport
         shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $source = Get-Content tests/portable-windows.ps1 -Raw
-          $ast = [System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
-          $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-PortableWorker'},$true)
-          . ([scriptblock]::Create($fn.Extent.Text))
-          $probes = @(
-            '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Error.WriteLine("diagnostic"); [Console]::WriteLine(''{"version":"probe"}''); exit 0',
-            '[Console]::Error.WriteLine("expected failure"); exit 7'
-          )
-          foreach ($probe in $probes) {
-            $r = Invoke-PortableWorker $probe
-            Write-Output (ConvertTo-Json -InputObject $r -Compress)
-          }
-          $source = $fn.Extent.Text.Replace('$process.StandardInput.Close()', '$process.StandardInput.BaseStream.Close()')
-          . ([scriptblock]::Create($source))
-          foreach ($probe in $probes) {
-            $r = Invoke-PortableWorker $probe
-            Write-Output (ConvertTo-Json -InputObject $r -Compress)
-          }
+        run: ./tests/portable-windows.ps1 -TransportOnly

@@ -1,5 +1,8 @@
-param([Parameter(Mandatory=$true)][string]$ExtractorPath)
-$env:UPDAINIUM_EXTRACTOR = (Resolve-Path -LiteralPath $ExtractorPath).Path
+param([string]$ExtractorPath, [switch]$TransportOnly)
+if (!$TransportOnly) {
+    if (!$ExtractorPath) { throw "ExtractorPath is required for the transaction suite." }
+    $env:UPDAINIUM_EXTRACTOR = (Resolve-Path -LiteralPath $ExtractorPath).Path
+}
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell must use its own built-in modules, not a parent pwsh module path.
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
@@ -37,7 +40,13 @@ function Invoke-PortableWorker([string]$workerScript) {
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    $process = [Diagnostics.Process]::Start($info)
+    # .NET Framework creates the redirected stdin writer from Console.InputEncoding.
+    # Its preamble must be empty before Start, even when writing via BaseStream.
+    $oldInputEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        $process = [Diagnostics.Process]::Start($info)
+    } finally { [Console]::InputEncoding = $oldInputEncoding }
     try {
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -75,9 +84,10 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
 try {
     # Regression: successful stderr is not JSON, and a failed worker preserves its diagnostic.
     $probe = Invoke-PortableWorker '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Error.WriteLine("diagnostic"); [Console]::WriteLine(''{"version":"probe"}''); exit 0'
-    Assert ($probe.code -eq 0 -and $probe.stderr.Trim() -eq 'diagnostic' -and (ConvertFrom-Json -InputObject $probe.stdout).version -eq 'probe') 'Worker stream separation failed'
+    Assert ($probe.code -eq 0 -and $probe.stderr.Trim() -eq 'diagnostic' -and (ConvertFrom-Json -InputObject $probe.stdout).version -eq 'probe') "Worker stream separation failed: $(ConvertTo-Json -InputObject $probe -Compress)"
     $probe = Invoke-PortableWorker '[Console]::Error.WriteLine("expected failure"); exit 7'
-    Assert ($probe.code -eq 7 -and $probe.stderr.Trim() -eq 'expected failure' -and !$probe.stdout.Trim()) 'Worker exit status or diagnostic lost'
+    Assert ($probe.code -eq 7 -and $probe.stderr.Trim() -eq 'expected failure' -and !$probe.stdout.Trim()) "Worker exit status or diagnostic lost: $(ConvertTo-Json -InputObject $probe -Compress)"
+    if ($TransportOnly) { Write-Output 'Portable worker transport checks passed.'; return }
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
     # Disposable bytes from the build's own executable; never launch the fixture.
