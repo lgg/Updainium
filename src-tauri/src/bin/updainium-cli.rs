@@ -40,14 +40,17 @@ fn gui_path(current: &Path) -> Result<PathBuf,String> {
     names.iter().map(|name|parent.join(name)).find(|path|distinct_gui(path,current))
         .ok_or_else(|| "Updainium GUI not found beside CLI. Set UPDAINIUM_GUI to its executable.".into())
 }
-fn dispatch(action: external::Action) -> Result<(),String> {
+fn dispatch(action: external::Action) -> Result<&'static str,String> {
     let current = std::env::current_exe().map_err(|_|"Cannot locate CLI executable.")?;
     let gui = gui_path(&current)?;
     let mut cmd = Command::new(gui);
-    cmd.arg(action.to_uri()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let uri=action.to_uri();
+    let receipt=if std::env::var_os("UPDAINIUM_GUI").is_some(){None}else{Some(updainium_lib::cli_delivery::begin(&uri)?)};
+    if let Some(request)=&receipt{cmd.arg("--internal-cli-delivery").arg(request.id()).arg(&uri);}else{cmd.arg(&uri);}
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
     cmd.spawn().map_err(|_| "Could not start Updainium.".to_owned())?;
-    Ok(())
+    match receipt{Some(request)=>request.await_status(),None=>Ok("dispatched-unconfirmed")}
 }
 #[cfg(windows)]
 fn protocol_status(gui: &Path) -> Result<&'static str,String> {
@@ -203,7 +206,13 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Cli::Interactive(action) => if let Err(err) = dispatch(action) { eprintln!("{err}"); return ExitCode::from(3); },
+        Cli::Interactive(action) => match dispatch(action){
+            Ok(status)=>{
+                println!("{}",serde_json::json!({"delivery":status,"operationCompleted":false}));
+                match status{"accepted"=>(),"rejected"=>return ExitCode::from(6),_=>return ExitCode::from(5)}
+            },
+            Err(err)=>{eprintln!("{err}");return ExitCode::from(3);}
+        },
     }
     ExitCode::SUCCESS
 }
