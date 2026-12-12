@@ -1,4 +1,4 @@
-name: Release pipeline contract validation
+name: Release pipeline contract validation (CRLF regression)
 on:
   push:
     branches: [ci/resumable-release-pipeline]

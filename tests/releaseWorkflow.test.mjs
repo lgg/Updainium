@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {cargoPackageVersion,stableVersion} from "../scripts/release-gate.mjs";
 import {readFileSync} from "node:fs";
 const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
-const workflow=read(".github/workflows/release-candidate.yml");
+const workflow=read(".github/workflows/release-candidate.yml").replaceAll("\r\n","\n");
 const sections=Object.fromEntries([...workflow.matchAll(/^  ([a-z]+):\n([\s\S]*?)(?=^  [a-z]+:\n|(?![\s\S]))/gm)].map(([,name,body])=>[name,body]));
 test("release manifests stay synchronized without pinning a specific release",()=>{
  const pkg=JSON.parse(read("package.json")),lock=JSON.parse(read("package-lock.json")),tauri=JSON.parse(read("src-tauri/tauri.conf.json"));
