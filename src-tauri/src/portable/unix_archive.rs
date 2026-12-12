@@ -189,16 +189,21 @@ fn check(deadline:Instant)->Result<(),String>{if Instant::now()>=deadline{Err("A
 fn read_bounded(path:&Path,limit:u64)->Result<Vec<u8>,String>{
     let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !m.is_file()||m.file_type().is_symlink()||m.uid()!=uid()?||m.nlink()!=1||m.mode()&0o022!=0||m.len()>limit{return Err("Unsafe or oversized managed record.".into());}
-    let mut raw=vec![];crate::open_regular_file(path)?.take(limit+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
-    if raw.len() as u64>limit{return Err("Managed record exceeds limit.".into());}Ok(raw)
+    let mut file=crate::open_regular_file(path)?;
+    let before=file.metadata().map_err(|e|e.to_string())?;
+    let same=|a:&fs::Metadata,b:&fs::Metadata|a.dev()==b.dev()&&a.ino()==b.ino()&&a.uid()==b.uid()&&a.mode()==b.mode()&&a.nlink()==b.nlink()&&a.len()==b.len()&&a.mtime()==b.mtime()&&a.mtime_nsec()==b.mtime_nsec()&&a.ctime()==b.ctime()&&a.ctime_nsec()==b.ctime_nsec();
+    if !same(&m,&before){return Err("Managed record changed before reading.".into());}
+    let mut raw=vec![];(&mut file).take(limit+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    let after=file.metadata().map_err(|e|e.to_string())?;
+    if raw.len() as u64!=before.len()||!same(&before,&after){return Err("Managed record changed during reading.".into());}Ok(raw)
 }
 fn write_atomic(path:&Path,raw:&[u8])->Result<(),String>{
     if raw.len() as u64>MAX_RECORD{return Err("Managed record exceeds limit.".into());}
     let parent=path.parent().ok_or("Missing record parent.")?;
     let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
     let temp=parent.join(format!(".updainium-record-{}-{nonce}",std::process::id()));
+    let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
     let result=(||->Result<(),String>{
-        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
         f.write_all(raw).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;drop(f);
         fs::rename(&temp,path).map_err(|e|e.to_string())?;
         fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
@@ -243,6 +248,11 @@ fn clear_preparation(store:&Path,digest_value:&str)->Result<(),String>{
     }
     Ok(())
 }
+#[cfg(target_os="macos")]
+fn dmg_attachment_pending(stage:&Path)->Result<bool,String>{
+    for name in ["mount","attach-request","attach.plist"]{if !super::relocate_unix::absent(&stage.join(name))?{return Ok(true);}}
+    Ok(false)
+}
 /// Quarantine a proven interrupted staging directory without deleting its
 /// contents. An unknown legacy stage or attached volume requires manual review.
 fn begin_preparation(store:&Path,digest_value:&str)->Result<(),String>{
@@ -258,9 +268,7 @@ fn begin_preparation(store:&Path,digest_value:&str)->Result<(),String>{
             super::appimage::reject_nested_mounts(&stage)?;
             #[cfg(target_os="macos")]
             {
-                if ["mount","attach-request","attach.plist"].iter().any(|name|fs::symlink_metadata(stage.join(name)).is_ok()){
-                    return Err("Interrupted DMG attachment needs native recovery before retrying.".into());
-                }
+                if dmg_attachment_pending(&stage)?{return Err("Interrupted DMG attachment needs native recovery before retrying.".into());}
                 reject_nested_mounts(&stage)?;
             }
             let prefix=format!(".quarantine-{digest_value}-");
@@ -278,7 +286,7 @@ fn begin_preparation(store:&Path,digest_value:&str)->Result<(),String>{
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
         Err(e)=>return Err(e.to_string()),
     }
-    if !known{write_atomic(&preparation_path(store,digest_value),&serde_json::to_vec(&Preparation{schema:1,digest:digest_value.into()}).map_err(|e|e.to_string())?)?;}
+    if !known{super::relocate_unix::initialize_record(&preparation_path(store,digest_value),&serde_json::to_vec(&Preparation{schema:1,digest:digest_value.into()}).map_err(|e|e.to_string())?)?;}
     Ok(())
 }
 fn inventory(root:&Path,deadline:Instant)->Result<Vec<TreeEntry>,String>{inventory_control(root,deadline,&||Ok(()))}
@@ -522,7 +530,7 @@ fn prepare_control(store:&Path,archive:&Path,digest_value:&str,version:&str,form
     })();
     if result.is_err(){
         #[cfg(target_os="macos")]
-        if format=="dmg"&&(fs::symlink_metadata(stage.join("mount")).is_ok()||stage.join("attach.plist").exists()||stage.join("attach-request").exists()){return result;}
+        if format=="dmg"&&!matches!(dmg_attachment_pending(&stage),Ok(false)){return result;}
         let _=fs::remove_dir_all(&stage);
     }result
 }
@@ -577,9 +585,20 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
     let actual=inventory(&payload,deadline)?;
     let found:BTreeMap<_,_>=actual.iter().map(|e|(&e.path,e)).collect();
     if tree.entries.iter().any(|e|found.get(&e.path).is_some_and(|v|*v!=e)){return Err("Modified package files must be reviewed before repair; none were overwritten.".into());}
-    if tree.entries.iter().all(|e|found.contains_key(&e.path)){return Ok(());}
     let stage=stage_dir(store,&p.digest);
-    if !super::relocate_unix::absent(&stage)?{verify(&stage,p,deadline,true)?;}else{
+    let known=preparation_exists(store,&p.digest)?;
+    if tree.entries.iter().all(|e|found.contains_key(&e.path)){
+        if known{
+            // A previous repair may have completed before its verified stage was retired.
+            if !super::relocate_unix::absent(&stage)?{retire_repair_stage(store,p,deadline)?;}
+            else{clear_preparation(store,&p.digest)?;}
+        }
+        return Ok(());
+    }
+    let staged=!super::relocate_unix::absent(&stage)?;
+    if !staged||verify(&stage,p,deadline,true).is_err(){
+        // Unknown legacy stages still fail closed; only an owned interrupted preparation may be quarantined.
+        begin_preparation(store,&p.digest)?;
         let prepared=prepare(store,archive,&p.digest,&p.version,&p.format,&p.launch,deadline)?;
         if prepared.tree_digest!=p.tree_digest||prepared.bytes!=p.bytes{return Err("Release does not match the installed tree manifest.".into());}
     }
@@ -596,24 +615,33 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
             let mut input=crate::open_regular_file(&stage.join("payload").join(&rel))?;
             let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
             let temp=parent.join(format!(".updainium-repair-{}-{nonce}",std::process::id()));
+            let mut out=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
             let result=(||->Result<(),String>{
-                let mut out=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
                 let mut sha=Sha256::new();let mut bytes=0u64;let mut buf=[0u8;65536];
                 loop{check(deadline)?;let n=input.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}bytes+=n as u64;if bytes>e.bytes{return Err("Staged repair source changed.".into());}sha.update(&buf[..n]);out.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
                 if bytes!=e.bytes||e.digest.as_deref()!=Some(format!("{:x}",sha.finalize()).as_str()){return Err("Staged repair checksum mismatch.".into());}
                 out.set_permissions(fs::Permissions::from_mode(if e.executable{0o700}else{0o600})).and_then(|_|out.sync_all()).map_err(|e|e.to_string())?;drop(out);
-                fs::hard_link(&temp,&target).map_err(|_|"Repair destination appeared; no file was overwritten.")?;
-                fs::remove_file(&temp).map_err(|e|e.to_string())?;
+                super::relocate_unix::publish(&temp,&target)?;
                 fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
             })();
             let _=fs::remove_file(&temp);result?;
         }
     }
     verify(&dir,p,deadline,false)?;
+    retire_repair_stage(store,p,deadline)
+}
+fn retire_repair_stage(store:&Path,p:&Package,deadline:Instant)->Result<(),String>{
+    let stage=stage_dir(store,&p.digest);
     verify(&stage,p,deadline,true)?;
     let items=fs::read_dir(&stage).map_err(|e|e.to_string())?.take(3).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-    if items.len()==2&&items.iter().all(|e|matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){fs::remove_dir_all(&stage).map_err(|e|e.to_string())?;}
-    Ok(())
+    if items.len()!=2||!items.iter().all(|e|matches!(e.file_name().to_str(),Some("payload"|"tree.json"))){return Err("Unknown repair stage data retained for review.".into());}
+    #[cfg(target_os="linux")]
+    super::appimage::reject_nested_mounts(&stage)?;
+    #[cfg(target_os="macos")]
+    reject_nested_mounts(&stage)?;
+    fs::remove_dir_all(&stage).map_err(|e|e.to_string())?;
+    fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+    clear_preparation(store,&p.digest)
 }
 fn promote(m:&mut Manifest,p:Package,retention:u8,budget:u16){
     m.packages.retain(|v|v.digest!=p.digest);m.retired.retain(|v|v.digest!=p.digest);m.current=Some(p.digest.clone());m.packages.insert(0,p);m.pending=None;
@@ -884,7 +912,10 @@ mod tests{
         write_manifest(&root,&m).unwrap();recover(&root,&store,&mut m,deadline).unwrap();
         assert_eq!(m.current.as_deref(),Some(package.digest.as_str()));assert!(m.pending.is_none());
         let payload=package_dir(&store,&package.digest).join("payload");fs::write(payload.join("user"),b"keep").unwrap();fs::remove_file(payload.join("data")).unwrap();
+        begin_preparation(&store,&package.digest).unwrap();let interrupted=stage_dir(&store,&package.digest);fs::create_dir(&interrupted).unwrap();fs::write(interrupted.join("partial"),b"keep interrupted").unwrap();
         restore_missing(&store,&package,&archive,deadline).unwrap();assert_eq!(fs::read(payload.join("data")).unwrap(),b"original");assert_eq!(fs::read(payload.join("user")).unwrap(),b"keep");
+        assert!(!preparation_exists(&store,&package.digest).unwrap());
+        let quarantined=fs::read_dir(&store).unwrap().flatten().find(|e|e.file_name().to_string_lossy().starts_with(".quarantine-")).unwrap();assert_eq!(fs::read(quarantined.path().join("partial")).unwrap(),b"keep interrupted");
         fs::write(payload.join("data"),b"modified").unwrap();fs::remove_file(payload.join("app")).unwrap();
         assert!(restore_missing(&store,&package,&archive,deadline).is_err());assert!(!payload.join("app").exists());assert_eq!(fs::read(payload.join("data")).unwrap(),b"modified");
     }

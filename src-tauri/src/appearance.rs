@@ -111,7 +111,7 @@ fn snapshot(dir:&Path)->Result<Appearance,String>{
 #[tauri::command]
 pub async fn read_appearance_files(app:tauri::AppHandle)->Result<Appearance,String>{
     let dir=app.path().app_config_dir().map_err(|e|e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move||{let _guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Appearance transaction unavailable.")?;snapshot(&dir)}).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{let _guard=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Appearance transaction unavailable.")?;if load_restore(&dir)?.is_some(){return Err("Appearance restore needs recovery before export.".into());}snapshot(&dir)}).await.map_err(|e|e.to_string())?
 }
 pub(crate) fn atomic(path:&Path,data:&[u8])->Result<(),String>{
     let dir=path.parent().ok_or("Invalid appearance destination.")?;checked_dir(dir)?;
