@@ -1,5 +1,6 @@
-param([string]$ExtractorPath, [switch]$TransportOnly)
-if (!$TransportOnly) {
+param([string]$ExtractorPath, [switch]$TransportOnly, [switch]$ReclaimOnly)
+if ($TransportOnly -and $ReclaimOnly) { throw "Select only one targeted test mode." }
+if (!$TransportOnly -and !$ReclaimOnly) {
     if (!$ExtractorPath) { throw "ExtractorPath is required for the transaction suite." }
     $env:UPDAINIUM_EXTRACTOR = (Resolve-Path -LiteralPath $ExtractorPath).Path
 }
@@ -81,6 +82,26 @@ function Run-Operation([string]$operation, [string]$archive = '', [string]$versi
     try { return (ConvertFrom-Json -InputObject $result.stdout -ErrorAction Stop) }
     catch { throw "Invalid JSON for portable $operation at ${target}: $($_.Exception.Message); stdout: $($result.stdout); stderr: $($result.stderr)" }
 }
+# Normalize only disposable fixture trees, never real application data.
+# Set-Acl can rewrite inherited ACEs as explicit rules on moved NTFS trees.
+function Initialize-ReclaimFixtureAcl([string[]]$folders) {
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    foreach($folder in $folders){
+        Assert ($folder.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) 'ACL fixture escaped its private test root'
+        $output=& $icacls $folder /reset /T /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture ACL reset failed: $output"
+        $output=& $icacls $folder /setowner ('*'+$sid.Value) /T /Q
+        Assert ($LASTEXITCODE -eq 0) "Fixture owner update failed: $output"
+        foreach($entry in (@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force))){
+            $acl=Get-Acl -LiteralPath $entry.FullName
+            Assert ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $sid.Value -and !$acl.AreAccessRulesProtected -and !(@($acl.Access|Where-Object {!$_.IsInherited}).Count)) "Unsupported fixture ACL at $($entry.FullName): $($acl.Sddl)"
+        }
+    }
+}
+function Install-ReclaimFixture([string]$archive,[string]$version,[string]$target) {
+    Run-Operation -operation install -archive $archive -version $version -target $target -standaloneExe ([bool]$ReclaimOnly)
+}
 try {
     # Regression: successful stderr is not JSON, and a failed worker preserves its diagnostic.
     $probe = Invoke-PortableWorker '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Error.WriteLine("diagnostic"); [Console]::WriteLine(''{"version":"probe"}''); exit 0'
@@ -90,6 +111,15 @@ try {
     if ($TransportOnly) { Write-Output 'Portable worker transport checks passed.'; return }
     $v1 = New-Zip 'v1.zip' @{ 'App/App.exe' = 'version 1'; 'App/obsolete.txt' = 'old'; 'App/config.ini' = 'default' }
     $v2 = New-Zip 'v2.zip' @{ 'App.exe' = 'version 2'; 'config.ini' = 'default' }
+    if ($ReclaimOnly) {
+        # Use a real system PE as inert bytes, not a fake extractor or a rebuilt app.
+        $v1=Join-Path $root 'reclaim-v1.exe'
+        $v2=Join-Path $root 'reclaim-v2.exe'
+        [IO.File]::Copy((Join-Path $env:SystemRoot 'System32\where.exe'),$v1)
+        [IO.File]::Copy($v1,$v2)
+        $stream=[IO.File]::Open($v2,[IO.FileMode]::Append)
+        try {$stream.WriteByte(42)} finally {$stream.Dispose()}
+    } else {
     # Disposable bytes from the build's own executable; never launch the fixture.
     $singleDir=Join-Path $root 'Standalone'
     $single1=Join-Path $root 'portable-v1.exe'
@@ -315,20 +345,23 @@ try {
     Set-Content -LiteralPath (Join-Path $collision 'unrelated.txt') -Value 'do not touch'
     Run-Operation relocate '' '' $snapDir $true '' 'App.exe' 'Destination or recovery path already exists' 1 '' $collision
     Assert ((Get-Content -LiteralPath (Join-Path $collision 'unrelated.txt')) -eq 'do not touch') 'Relocation overwrote unrelated destination'
+    }
     # Reclamation is an explicit, journal-bound action. Unique data is never removed.
     $sourceUrl='https://github.com/example/reclaim-test';$sourceId='reclaim-test'
     $oldClean=Join-Path $root 'CleanOld';$newClean=Join-Path $root 'CleanNew'
-    $null=Run-Operation install $v2 'v2' $oldClean
+    $null=Install-ReclaimFixture $v2 'v2' $oldClean
     $null=Run-Operation relocate '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean
     $catalogPath=Join-Path $root 'settings.json'
     @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newClean})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
-    # A disposable fixture may run under an administrator account whose default owner is Administrators.
-    # Set only its owner to the current test account so the current-user policy is exercised.
+    Initialize-ReclaimFixtureAcl @($oldClean,$newClean)
+    # An explicit ACE must block deletion even when all bytes are identical.
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-    foreach($folder in @($oldClean,$newClean)){
-        $paths=@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force)
-        foreach($entry in $paths){$acl=Get-Acl -LiteralPath $entry.FullName;$acl.SetOwner($sid);Set-Acl -LiteralPath $entry.FullName -AclObject $acl}
-    }
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $output=& $icacls (Join-Path $oldClean 'App.exe') /grant ('*'+$sid.Value+':(R)') /Q
+    Assert ($LASTEXITCODE -eq 0) "Explicit ACL fixture failed: $output"
+    Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'Explicit, shared or protected ownership metadata' 1 '' $newClean $false $catalogPath
+    Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Explicit ACL protection lost source'
+    Initialize-ReclaimFixtureAcl @($oldClean,$newClean)
     $review=Run-Operation reclaim-preview '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath
     Assert ($review.files -ge 2 -and $review.bytes -gt 0) 'Exact original recovery review failed'
     Run-Operation reclaim-commit '' '' $oldClean $true '' 'App.exe' 'Recovery review changed' 1 '' $newClean $false $catalogPath ('A'*64)
@@ -348,7 +381,7 @@ try {
     $null=Run-Operation reclaim-commit '' '' $oldClean $false '' 'App.exe' '' 1 '' $newClean $false $catalogPath $review.revision
     Assert (Test-Path -LiteralPath (Join-Path $stage 'reclaim.done')) 'Completion receipt not restored'
     Remove-Item -LiteralPath (Join-Path $stage 'reclaim.done')
-    $null=Run-Operation install $v2 'v2' $oldClean
+    $null=Install-ReclaimFixture $v2 'v2' $oldClean
     # Even a harmless change to serialized bytes must invalidate the journal.
     $pendingPath=Join-Path $stage 'reclaim.pending'
     $pendingBytes=[IO.File]::ReadAllBytes($pendingPath)
@@ -362,20 +395,18 @@ try {
     # The pending plan must also round-trip multiple independent owned trees.
     $sourceUrl='https://github.com/example/reclaim-multiple';$sourceId='reclaim-multiple'
     $oldMulti=Join-Path $root 'MultiOld';$newMulti=Join-Path $root 'MultiNew'
-    $null=Run-Operation install $v1 'v1' $oldMulti
-    $null=Run-Operation install $v2 'v2' $oldMulti
+    $null=Install-ReclaimFixture $v1 'v1' $oldMulti
+    $null=Install-ReclaimFixture $v2 'v2' $oldMulti
     $null=Run-Operation relocate '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti
     @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newMulti})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
     $oldManifest=Get-Content -LiteralPath (Join-Path $oldMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
     $newManifest=Get-Content -LiteralPath (Join-Path $newMulti '.updainium-portable.json') -Raw|ConvertFrom-Json
     $oldPrevious=Join-Path $root ('.updainium-previous-'+$oldManifest.directoryKey)
     $newPrevious=Join-Path $root ('.updainium-previous-'+$newManifest.directoryKey)
-    foreach($folder in @($oldMulti,$newMulti,$oldPrevious,$newPrevious)){
-        $paths=@(Get-Item -LiteralPath $folder)+@(Get-ChildItem -LiteralPath $folder -Recurse -Force)
-        foreach($entry in $paths){$acl=Get-Acl -LiteralPath $entry.FullName;$acl.SetOwner($sid);Set-Acl -LiteralPath $entry.FullName -AclObject $acl}
-    }
+    Initialize-ReclaimFixtureAcl @($oldMulti,$newMulti,$oldPrevious,$newPrevious)
     $multiReview=Run-Operation reclaim-preview '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath
-    Assert ($multiReview.files -ge 5) 'Multiple original trees were not reviewed'
+    if ($ReclaimOnly) { Assert ($multiReview.files -eq 4) 'Both standalone ownership trees must be reviewed' }
+    else { Assert ($multiReview.files -ge 5) 'Multiple original trees were not reviewed' }
     $null=Run-Operation reclaim-commit '' '' $oldMulti $false '' 'App.exe' '' 1 '' $newMulti $false $catalogPath $multiReview.revision
     Assert (!(Test-Path -LiteralPath $oldMulti) -and !(Test-Path -LiteralPath $oldPrevious)) 'Multi-tree reclamation left originals'
     $multiStage=Join-Path $root ('.updainium-move-'+$newManifest.directoryKey)
@@ -386,7 +417,8 @@ try {
     $multiState=Run-Operation status '' '' $newMulti
     Assert ($multiState.version -eq 'v2' -and $multiState.rollback) 'Reclamation lost relocated rollback'
     Assert ((Run-Operation rollback '' '' $newMulti).version -eq 'v1') 'Relocated rollback did not survive reclamation'
-    Write-Output 'Portable integration checks passed.'
+    if ($ReclaimOnly) { Write-Output 'Portable reclamation checks passed.' }
+    else { Write-Output 'Portable integration checks passed.' }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
     Remove-Item Env:UPDAINIUM_PORTABLE_INPUT -ErrorAction SilentlyContinue

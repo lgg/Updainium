@@ -71,6 +71,8 @@ jobs:
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - name: Verify portable worker transport before compilation
         run: ./tests/portable-windows.ps1 -TransportOnly
+      - name: Verify reclamation safety before compilation
+        run: ./tests/portable-windows.ps1 -ReclaimOnly
       - name: Cache Rust dependencies and build output
         uses: actions/cache@v4
         with:
