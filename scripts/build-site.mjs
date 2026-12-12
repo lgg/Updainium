@@ -3,9 +3,23 @@ import {tmpdir} from "node:os";
 import {dirname,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {execFileSync} from "node:child_process";
-import {selectPackage} from "../site/site-model.js";
+import {selectPackage,localeMetadata,siteRoutes,uiText} from "../site/site-model.js";
 const root=fileURLToPath(new URL("../",import.meta.url));
-const pages=["index.html","guide/index.html","developers/index.html","catalogs/index.html"];
+const pages=siteRoutes.map(row=>row.path+"index.html");
+const htmlEscape=s=>String(s).replace(/[&<>\x22\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+export function renderSharedChrome(html,path){
+ const current=siteRoutes.find(row=>row.path+"index.html"===path);
+ if(!current)throw Error("Unknown documentation route: "+path);
+ const base=current.path?"../":"./";
+ if(!html.includes(`data-base="${base}"`))throw Error("Incorrect page base: "+path);
+ const txt=key=>htmlEscape(uiText("en",key));
+ const options=localeMetadata.map(row=>`<option value="${htmlEscape(row.id)}">${htmlEscape(row.label)}</option>`).join("");
+ const links=siteRoutes.map(row=>`<a data-local href="${base}${row.path}"${row.id===current.id?' aria-current="page"':""}>${txt(row.id)}</a>`).join("");
+ const header=`<header><nav class="nav" aria-label="${txt("mainNav")}"><a class="brand" data-local href="${base}">Updainium</a><div class="navlinks">${links}<a href="https://github.com/lgg/Updainium/releases">${txt("releases")}</a></div><div class="controls"><label>${txt("theme")}<select id="theme"><option value="system">${txt("system")}</option><option value="light">${txt("light")}</option><option value="dark">${txt("dark")}</option></select></label><label>${txt("language")}<select id="language">${options}</select></label></div></nav></header>`;
+ const footer=`<footer><div><span>${txt("footer")}</span><span><a href="https://github.com/lgg/Updainium">${txt("repository")}</a> · <a href="https://github.com/lgg/Updainium/issues">${txt("issues")}</a> · <a href="https://github.com/lgg/Updainium/releases">${txt("changelog")}</a></span></div></footer>`;
+ if(!html.includes("<header data-site-chrome></header>")||!html.includes("<footer data-site-chrome></footer>"))throw Error("Missing shared chrome slots: "+path);
+ return html.replace("<header data-site-chrome></header>",header).replace("<footer data-site-chrome></footer>",footer);
+}
 const strip=x=>x.replace(/<[^>]*>/g," ").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/\s+/g," ").trim();
 export function makeIndex(htmlPages){
  const rows=[];
@@ -98,7 +112,9 @@ export async function buildSite(source=root,{releaseTag=null}={}){
   const htmlPages={};let links=0;
   for(const path of pages){
    const from=join(out,path);let html=await readFile(from,"utf8");
-   if(releaseTag){html=renderPublishedPage(html,releaseTag);await writeFile(from,html);}
+   html=renderSharedChrome(html,path);
+   if(releaseTag)html=renderPublishedPage(html,releaseTag);
+   await writeFile(from,html);
    htmlPages[path]=html;
    const ids=[...html.matchAll(/\bid=["']([^"']+)["']/g)].map(m=>m[1]);
    if(new Set(ids).size!==ids.length)throw Error("Duplicate ID: "+path);

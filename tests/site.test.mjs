@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {resolveLocale,localLink,selectPackage,suggestPlatform} from "../site/site-model.js";
-import {buildSite,checkPublishedRelease,renderPublishedPage} from "../scripts/build-site.mjs";
+import {resolveLocale,localLink,selectPackage,suggestPlatform,localeMetadata,siteRoutes,uiText} from "../site/site-model.js";
+import {buildSite,checkPublishedRelease,renderPublishedPage,renderSharedChrome} from "../scripts/build-site.mjs";
 const tag="v2.0.1";
 const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
 const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_2.0.1_x64_portable.zip"),asset("SHA256SUMS")]});
@@ -43,4 +43,19 @@ test("published rendering requires release identity and removes candidate wordin
   assert.match(await readFile(join(out,"guide/index.html"),"utf8"),/blob\/v2\.0\.1\/docs\/themes\.md/);
   assert.doesNotMatch(await readFile(join(out,"search.json"),"utf8"),/candidate|v2\.0\.0/i);
  }finally{await rm(out,{recursive:true,force:true});}
+});
+
+test("all shared routes use the same accessible chrome and full locale metadata",()=>{
+ assert.equal(localeMetadata.length,15);
+ assert.equal(localeMetadata.find(row=>row.id==="ur").dir,"rtl");
+ assert.equal(uiText("ru","home"),"Home");
+ assert.match(uiText("ru","missingTranslation",{value:"ru"}),/English content/);
+ for(const route of siteRoutes){
+  const html=renderSharedChrome('<html lang="en"><body data-base="'+(route.path?"../":"./")+'"><header data-site-chrome></header><footer data-site-chrome></footer></body></html>',route.path+"index.html");
+  assert.equal((html.match(/aria-current="page"/g)??[]).length,1);
+  assert.equal((html.match(/<option value="/g)??[]).length,18);
+  assert.equal((html.match(/<a data-local href="/g)??[]).length,5);
+  assert.match(html,/<html lang="en">/);
+  assert.doesNotMatch(html,/data-site-chrome/);
+ }
 });

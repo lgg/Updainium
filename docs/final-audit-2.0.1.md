@@ -21,3 +21,5 @@ Additional findings and gates:
 PR patch inventory: 402 changed paths, 364 available text patches and 38 paths without patch text. Scanned added lines for TODO/FIXME/HACK, skipped tests, empty catches and ignored results; this is triage, not a full semantic review. Existing site storage fallbacks and translation abort cleanup were not classified as suppressed test failures. Do not infer coverage of files without patches.
 
 Website publication mode now exists as an explicit command, not an automatic deployment. It verifies clean checkout, manifest version, public stable asset identity and tag commit before rendering reviewed release wording and immutable links. Added release-mode regression fixtures. Stage 7 live deployment remains blocked until v2.0.1 release exists.
+
+Website i18n architecture: shared build-generated navigation/footer, central locale metadata and English UI dictionary with explicit fallback. Added route/locale parity fixture; full translated content remains #19.

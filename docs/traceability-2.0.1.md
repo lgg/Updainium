@@ -298,3 +298,5 @@ Stable inherited matrix: 92/115 source-implemented (+1 this pass), 8 missing (si
 Further audit: PR #20 patch inventory (402 paths, 364 text patches); local JS plugin import no longer grants arbitrary filesystem copy, and legacy init.js has no direct webview file scopes. Added native bounded/no-clobber and symlink-destination fixtures. No CI or native test execution.
 
 Website source also includes explicit release rendering (`--published`): clean tag checkout, actual stable release metadata, exact digested assets, tag commit check, immutable doc links and regenerated search. No publication or CI.
+
+Shared website chrome now has one source of truth (stable routes and locale/UI metadata); all four pages use generated header/footer slots. Source-only change; fixture added, full build pending.

@@ -1,4 +1,23 @@
-export const locales=Object.freeze(["en","ar","arz","bn","de","es","fr","hi","id","ja","pcm","pt","ru","ur","zh-CN"]);
+// Locale IDs match the desktop application. Content availability is independent of selection.
+export const localeMetadata=Object.freeze([
+ ["en","English","ltr"],["ru","Русский","ltr"],["de","Deutsch","ltr"],["es","Español","ltr"],["fr","Français","ltr"],["pt","Português","ltr"],["ja","日本語","ltr"],["zh-CN","简体中文","ltr"],["ar","العربية","rtl"],["arz","العربية المصرية","rtl"],["bn","বাংলা","ltr"],["hi","हिन्दी","ltr"],["id","Indonesia","ltr"],["pcm","Naijá","ltr"],["ur","اردو","rtl"]
+].map(([id,label,dir])=>Object.freeze({id,label,dir})));
+export const locales=Object.freeze(localeMetadata.map(row=>row.id));
+export const siteRoutes=Object.freeze([
+ {id:"home",path:""},{id:"guide",path:"guide/"},{id:"developers",path:"developers/"},{id:"catalogs",path:"catalogs/"}
+].map(Object.freeze));
+const uiStrings=Object.freeze({en:Object.freeze({
+ home:"Home",guide:"User guide",developers:"Developer docs",catalogs:"Catalogs",releases:"Releases",theme:"Theme",system:"System",light:"Light",dark:"Dark",language:"Language",mainNav:"Main",footer:"Updainium fork · English documentation",repository:"Repository",issues:"Issues",changelog:"Changelog & Releases",
+ missingTranslation:"English content is shown. Full {value} translation is not yet available (#19).",
+ emptySearch:"Enter a search term.",noSearchResults:"No matching sections.",searchFailed:"Search is unavailable. Use the navigation links.",
+ checkingRelease:"Checking the latest public release…",noPackage:"No verified package for this selection. See Releases for availability; macOS/Linux builds are deferred.",releaseFailed:"Could not verify the current release. Open GitHub Releases directly.",stablePackage:"Stable {value} · Windows x64 Portable",download:"Download {value}"
+})});
+export function uiText(locale,key,values={}){
+ const template=uiStrings[locale]?.[key]??uiStrings.en[key];
+ if(typeof template!=="string")throw Error("Unknown site UI key: "+key);
+ return template.replace(/\{([a-zA-Z]+)\}/g,(_,name)=>String(values[name]??""));
+}
+
 export function resolveLocale(explicit,stored){const value=explicit??stored??"en";return locales.includes(value)?value:"en";}
 export function localLink(href,locale){const url=new URL(href);url.searchParams.set("lang",resolveLocale(locale,null));return url.href;}
 export function suggestPlatform(agent,touches=0){const ua=agent.toLowerCase();const mobile=/android|iphone|ipad|ipod/.test(ua)||(/macintosh/.test(ua)&&touches>1);return {os:mobile?"other":/windows/.test(ua)?"windows":/mac/.test(ua)?"macos":/linux/.test(ua)?"linux":"other",arch:/arm64|aarch64/.test(ua)?"arm64":/win64|x86_64/.test(ua)?"x64":"unknown"};}
