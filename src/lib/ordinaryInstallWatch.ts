@@ -8,9 +8,7 @@ import {notifyObserver} from "./progressObservers";
 import {showSnackbar} from "./snackbar.svelte";
 import {t} from "./i18n";
 import type {TrackedSource} from "./catalog";
-import {createInstallWatchRegistry} from "./installWatchRegistry";
-
-const budget=600_000;
+import {createInstallWatchRegistry,installWatchWindow} from "./installWatchRegistry";
 const listeners=new Set<(source:TrackedSource)=>void>();
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 const reportError=(error:unknown)=>showSnackbar(t("download.installCheckError",{error:errorText(error)}),10000,"error");
@@ -25,7 +23,7 @@ export function onOrdinaryInstallVerified(listener:(source:TrackedSource)=>void)
 export const cancelOrdinaryInstallWatch=registry.cancel;
 export const stopOrdinaryInstallWatches=registry.stop;
 
-export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?:string){
+export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?:string,recovering=false){
   if(!isSettingsFileValid()||!eligible(reviewed))return;
   const settings=getSettings(),row=settings.sources.find(source=>source.id===reviewed.id);
   if(!row||!eligible(row)||binding(row)!==binding(reviewed))return;
@@ -33,8 +31,9 @@ export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?
   if(!pending?.to||expectedTarget!==undefined&&pending.to!==expectedTarget||
     pending.installationBinding!==(directInstallationBinding(row)??undefined))return;
   const source=JSON.parse(JSON.stringify(row)) as TrackedSource;
-  const target=pending.to,deadline=pending.at+budget;
-  if(pending.at>Date.now()||Date.now()>=deadline)return;
+  const target=pending.to,window=installWatchWindow(pending.at,Date.now(),recovering,!!directInstallationBinding(source));
+  if(!window)return;
+  const {mode,deadline}=window;
   registry.submit(source.id,JSON.stringify([pending.id,binding(source)]),async(cancelled)=>{
     const current=(settings=getSettings())=>{
       if(cancelled()||!isSettingsFileValid())return undefined;
@@ -44,27 +43,31 @@ export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?
       return latest?.id===pending.id&&latest.to===target&&latest.installationBinding===pending.installationBinding?row:undefined;
     };
     const unconfirmed=(error?:string)=>{
-      if(!current())return;
+      if(!current()||mode==="readback")return;
       showSnackbar(t("download.installUnconfirmed",{name:source.repo.split("/").at(-1)??source.repo,version:target})+(error?"\n"+t("download.installCheckError",{error}):""),10000,error?"error":undefined);
     };
     if(!current()||Date.now()>=deadline)return;
     const remaining=()=>Math.max(0,deadline-Date.now());
-    const result=await watchForInstalledVersion(source,{
-      invoke,attempts:64,intervalMs:2500,maxIntervalMs:30000,maxDurationMs:remaining(),
-      expectedVersion:target,isCancelled:()=>!current(),
-    });
-    if(!current()||result.cancelled)return;
-    if(result.suggestion){
-      showSnackbar(t("download.identitySuggestion",{id:result.suggestion.identifier,version:result.suggestion.version}),10000);
-      return;
+    if(mode==="poll"){
+      const result=await watchForInstalledVersion(source,{
+        invoke,attempts:64,intervalMs:2500,maxIntervalMs:30000,maxDurationMs:remaining(),
+        expectedVersion:target,isCancelled:()=>!current(),
+      });
+      if(!current()||result.cancelled)return;
+      if(result.suggestion){
+        showSnackbar(t("download.identitySuggestion",{id:result.suggestion.identifier,version:result.suggestion.version}),10000);
+        return;
+      }
+      if(!result.detected||!source.appIdentifier||result.identifier!==source.appIdentifier||remaining()<=0){
+        unconfirmed(result.error);return;
+      }
     }
-    if(!result.detected||!source.appIdentifier||result.identifier!==source.appIdentifier||remaining()<=0){
-      unconfirmed(result.error);return;
-    }
+    const identifier=source.appIdentifier;
+    if(!identifier||!current()||remaining()<=0)return;
     try{
       // The poll is only a hint. Require an independent, bounded readback
       // before certifying the exact persisted attempt, even off-route.
-      const observed=await boundedObservation(()=>invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier}),Math.min(30000,remaining()));
+      const observed=await boundedObservation(()=>invoke<string|null>("get_installed_app_version",{identifier}),Math.min(30000,remaining()));
       const observedAt=Date.now();
       if(!current())return;
       if(remaining()<=0||!confirmedInstallReadback(observed,target,observedAt,false)||!observed){unconfirmed();return;}
@@ -93,5 +96,7 @@ export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?
 
 export function resumeOrdinaryInstallWatches(){
   if(!isSettingsFileValid())return;
-  for(const source of getSettings().sources)startOrdinaryInstallWatch(source);
+  const settings=getSettings();
+  const candidates=new Set(normalizeHistory(settings.operationHistory).filter(entry=>entry.outcome==="installer-opened").map(entry=>entry.sourceId));
+  for(const source of settings.sources)if(candidates.has(source.id))startOrdinaryInstallWatch(source,undefined,true);
 }

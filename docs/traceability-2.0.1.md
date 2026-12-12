@@ -385,3 +385,16 @@ The source range 8d41972..68a77be adds 15 commits across 14 paths; see the twent
 | 26-08 | A07 no additional native poll after hung observation; A41 process evidence | App-lifetime/restart watch and real ordinary/native installer lifecycle |
 
 No new final acceptance, no intermediate CI, no merge or release.
+
+
+## Follow-up audit evidence — installer ownership and UI safety
+
+Source range `6aaab14..bd54616` (plus the follow-up in this checkpoint) addresses A66 revision-fenced filter writes and failure restoration, A58 visible shortcut conflicts, A59 native palette modal ownership, and A07 app-lifetime installer observation and durable exact-attempt reconciliation. The original 115-row classifications and 39 child criteria remain unchanged; this is source evidence, not final acceptance.
+
+| Relevant requirement | New evidence | Remaining acceptance |
+|---|---|---|
+| 26-04 / 26-07 | A66 serialized filter comparison and restored view; A58 live effective shortcut review | Mounted settings/library behavior, concurrent backup and native quit handshake |
+| 26-01 / 26-03 / 26-09 | A59 native modal focus scope, keyboard and IME guards | Real Windows/WebView focus, keyboard and visual acceptance; other custom dialogs |
+| 26-08 / 18-110 | A07 bounded app-lifetime watcher, recent restart resume and older bound readback, exact persisted attempt verification | Native process observation, actual route and restart lifecycle, full integration suite |
+
+No CI, merge or release; no final acceptance increase.

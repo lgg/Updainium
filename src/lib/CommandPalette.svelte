@@ -11,6 +11,7 @@
   let input = $state<HTMLInputElement>();
   let dialog = $state<HTMLDialogElement>();
   let previousFocus:HTMLElement|null=null;
+  let composing=false;
 
   let registryRevision=$state(0);
   const commands = $derived.by(()=>{
@@ -29,6 +30,7 @@
 
   function closePalette(): void {
     open = false;
+    composing=false;
     if(dialog?.open)dialog.close();
     if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});
     previousFocus=null;
@@ -54,7 +56,7 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if(event.isComposing||event.keyCode===229)return;
+    if(composing||event.isComposing||event.keyCode===229)return;
     if(event.repeat&&event.key==="Enter"){event.preventDefault();return;}
     if(event.key==="Tab"){event.preventDefault();input?.focus({preventScroll:true});return;}
     if (event.key === "Escape") {
@@ -73,6 +75,7 @@
       return;
     }
     if (event.key === "Enter") {
+      if(event.target!==input)return;
       event.preventDefault();
       const command = commands[selected];
       if (command) void runCommand(command);
@@ -113,7 +116,8 @@
     bind:this={dialog}
     class="palette-backdrop"
     aria-label={t("commandPalette.title")}
-    oncancel={(event)=>{event.preventDefault();closePalette();}}
+    oncancel={(event)=>{event.preventDefault();if(!composing)closePalette();}}
+    onkeydown={onKeydown}
     onclick={(event) => {
       if (event.target === event.currentTarget) closePalette();
     }}
@@ -135,7 +139,8 @@
           bind:this={input}
           bind:value={query}
           oninput={onInput}
-          onkeydown={onKeydown}
+          oncompositionstart={()=>{composing=true;}}
+          oncompositionend={()=>{composing=false;}}
           placeholder={t("commandPalette.placeholder")}
           aria-label={t("commandPalette.search")}
           role="combobox"

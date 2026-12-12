@@ -30,3 +30,13 @@ export function createInstallWatchRegistry(limit:number,onError:(error:unknown)=
   }
   return {submit,cancel,stop};
 }
+
+/** A restart does not renew the original ten-minute polling budget.
+ * An older bound attempt may receive one independently bounded readback. */
+export function installWatchWindow(at:number,now:number,recovering:boolean,bound:boolean):{mode:"poll"|"readback";deadline:number}|undefined{
+  if(!Number.isSafeInteger(at)||at<0||!Number.isSafeInteger(now)||now<at)return undefined;
+  const deadline=at+600_000;
+  if(now<deadline)return {mode:"poll",deadline};
+  if(recovering&&bound)return {mode:"readback",deadline:now+30_000};
+  return undefined;
+}

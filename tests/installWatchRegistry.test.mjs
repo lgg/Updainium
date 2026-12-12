@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createInstallWatchRegistry} from "../src/lib/installWatchRegistry.ts";
+import {createInstallWatchRegistry,installWatchWindow} from "../src/lib/installWatchRegistry.ts";
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 test("same attempt coalesces and replacement waits for original worker to settle",async()=>{
@@ -29,4 +29,14 @@ test("application shutdown invalidates active work and drops pending work",async
   registry.submit("a","one",async cancelled=>{await gate.promise;assert.equal(cancelled(),true);});
   registry.submit("b","two",async()=>assert.fail("queued work after stop"));
   await settle();registry.stop();gate.resolve();await settle();
+});
+
+test("restart preserves original polling budget and allows only one short bound readback for an expired attempt",()=>{
+  assert.deepEqual(installWatchWindow(1000,2000,true,true),{mode:"poll",deadline:601000});
+  assert.deepEqual(installWatchWindow(1000,600999,true,true),{mode:"poll",deadline:601000});
+  assert.equal(installWatchWindow(1000,601000,false,true),undefined);
+  assert.equal(installWatchWindow(1000,601000,true,false),undefined);
+  assert.deepEqual(installWatchWindow(1000,601000,true,true),{mode:"readback",deadline:631000});
+  assert.equal(installWatchWindow(1000,999,true,true),undefined);
+  assert.equal(installWatchWindow(NaN,1000,true,true),undefined);
 });
