@@ -1230,6 +1230,7 @@
     "finishBeforeNavigation": "Finish or cancel the current operation before leaving the library."
   },
   "nativeManagers": {
+    "processStatus": {"running":"Original manager is still running. Wait before reconciliation.","exited":"Original manager process has exited. Verify that no detached installer remains active.","unknown":"Process termination could not be established. Manually verify the manager and all installers have stopped."},
     "title": "Native package managers",
     "description": "Explicit discovery, inventory and supported native operations. Packages are never installed, removed, imported or updated automatically.",
     "discover": "Detect local managers",
