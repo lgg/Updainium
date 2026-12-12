@@ -67,6 +67,7 @@ const ADAPTERS:&[Adapter]=&[
 ];
 static ACTIVE:OnceLock<crate::request_registry::SingleRequestRegistry>=OnceLock::new();
 fn active()->&'static crate::request_registry::SingleRequestRegistry{ACTIVE.get_or_init(Default::default)}
+pub(crate) fn internal_operation_active()->bool{active().internal_active()}
 pub(super) fn clean(value:&str)->bool{!value.is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)}
 fn managed_reserved(adapter:&Adapter,id:&str)->bool{
     let Some(prefix)=adapter.association_prefix else{return false;};
