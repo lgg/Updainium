@@ -798,6 +798,7 @@
       "js": "JavaScript plugin"
     }
   },
+  "operationCenter": {"title":"Downloads and operations","transfer":"Current file download","idle":"No active downloads","review":"Review application","reviewInstall":"Review installation"},
   "themes": {
     "installedList": "Installed themes:\n{list}",
     "noneInstalled": "No custom themes are installed.",

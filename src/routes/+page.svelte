@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {publishCenter,clearCenter,type CenterControl} from "#lib/operationCenter.svelte";
   import {transferPercent,transferFor} from "#lib/transferPresentation";
   import type {DownloadProgress} from "#lib/downloadFlow";
   import {editorReviewKey,reviewIsCurrent,editedIgnoreDeadline} from "#lib/editorIntegrity";
@@ -192,6 +193,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
   let batchTransfer=$state<DownloadProgress|null>(null);
   let batchTransferStatus=$state<DownloadStatus>("idle");
+  const centerOwner=Symbol("library-downloads");
   function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
   let queueExpanded=$state(false);
   let migrationReviewId=$state<string|null>(null);
@@ -886,6 +888,34 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       ? `${t(`os.${platform.os}`)} · ${platform.arch}`
       : t("status.detectingSystem"),
   );
+  $effect(()=>{
+    const batch=updateAllProgress;
+    if(updateAllInProgress){
+      const manager=activeUpdateAll,id=batch?.currentId??null;
+      const progress=transferFor(id,batchTransfer),status=batchTransferStatus;
+      const controls:CenterControl[]=[];
+      const attempt=id?manager?.downloadManager.activeAttempt(id):undefined;
+      const canTransfer=!!attempt?.transferring;
+      if(canTransfer&&status==="downloading")controls.push("pause","cancel");
+      if(canTransfer&&status==="paused")controls.push("resume","cancel");
+      const canPause=!!batch&&Object.entries(batch.statuses??{}).some(([key,value])=>key!==id&&value==="pending");
+      if(!updateAllCancelling&&manager){if(batch?.paused)controls.push("resume-queue");else if(canPause)controls.push("pause-queue");controls.push("cancel-queue");}
+      publishCenter(centerOwner,{id,name:sources.find(s=>s.id===id)?.repo??"",progress,status,queue:batch?{done:batch.completed+batch.failed+batch.skipped+batch.cancelled,total:batch.total,paused:!!batch.paused}:undefined,controls,control:async action=>{
+        if(pageDisposed||manager!==activeUpdateAll||!manager||updateAllCancelling)return;
+        if(action==="pause-queue"){manager.pause();return;}if(action==="resume-queue"){manager.resume();return;}if(action==="cancel-queue"){cancelUpdateAll();return;}
+        if(!id||updateAllProgress?.currentId!==id||!attempt||manager.downloadManager.activeAttempt(id)!==attempt)return;
+        await manager.downloadManager[action](id);
+      }});
+    }else if(downloading){
+      const id=downloading,source=sources.find(s=>s.id===id),status=downloadStatus,attempt=downloadManager.activeAttempt(id);
+      const controls:CenterControl[]=attempt?.transferring&&status==="downloading"?["pause","cancel"]:attempt?.transferring&&status==="paused"?["resume","cancel"]:attempt?.transferring&&status==="control-unknown"?["pause","resume","cancel"]:[];
+      publishCenter(centerOwner,{id,name:source?.repo??id,progress:downloadProgress,status,controls,control:async action=>{
+        if(!source||pageDisposed||downloading!==id||downloadManager.activeAttempt(id)!==attempt||!(action==="pause"||action==="resume"||action==="cancel"))return;
+        await requestDownloadControl(source,action);
+      }});
+    }else publishCenter(centerOwner,null);
+  });
+  onMount(()=>()=>clearCenter(centerOwner));
   const downloadPercent = $derived(transferPercent(downloadProgress));
   const batchPercent=$derived(transferPercent(transferFor(updateAllProgress?.currentId,batchTransfer)));
 const downloadStatusLabel = $derived(

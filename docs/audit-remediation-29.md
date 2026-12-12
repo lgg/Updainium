@@ -22,3 +22,7 @@ Run focused editorIntegrity regressions and full existing checks only at the aut
 ## Third implementation batch — transfer events
 
 - A81/A89: byte percentages only during transfer/paused phase (floor until complete); batch emits attempt-bound transfer events separately from queue counters and routes native progress to owning manager. Added transferPresentation and updateAll regression tests, not executed. Global presentation and route-owned lifetime still open (A80/A01).
+
+## Fourth implementation batch — operation center
+
+- A80 (partial): root-level Downloads and operations panel, current transfer with controls, batch counters, persisted recent history and safe application/installation review handoff. Existing route-owned operation lifetime and navigation guards are deliberately retained pending A01/A80 architecture work; no claim that active transfers can yet survive route destruction. No direct mutation bypass or new installer authority. A54/A55 remain open for complete batch outcomes and selected batch lifecycle. UI not rendered or platform-tested. English labels added, remaining locales use existing fallback until the localization pass.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OperationCenter from "#lib/OperationCenter.svelte";
   import { onMount, untrack } from "svelte";
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
   import {isPermissionGranted as catalogNotificationPermission,sendNotification as sendCatalogNotification} from "@tauri-apps/plugin-notification";
@@ -341,6 +342,7 @@
 </script>
 
 <div class="workspace-shell">
+<OperationCenter />
 {#if isSettingsRestartRequired()}<div class="catalog-blocked" role="alert">{t("settings.restartRequired")}</div>{/if}
 <div class="workspace-content">{@render children()}</div>
 </div>
