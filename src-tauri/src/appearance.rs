@@ -43,6 +43,7 @@ pub(crate) fn css_valid(css:&str)->bool{
 }
 fn key_valid(command:&str,binding:&str)->bool{
     if command.is_empty()||command.len()>128||!command.as_bytes()[0].is_ascii_alphanumeric()||!command.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||matches!(command,"__proto__"|"constructor"|"prototype"){return false;}
+    if binding.is_empty(){return true;}
     let parts:Vec<_>=binding.split('+').collect();
     if parts.is_empty()||parts.len()>5{return false;}
     let last=parts[parts.len()-1];

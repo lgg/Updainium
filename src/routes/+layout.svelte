@@ -18,7 +18,8 @@
   import { exists, mkdir, remove, writeTextFile } from "@tauri-apps/plugin-fs";
   import { appConfigDir, BaseDirectory } from "@tauri-apps/api/path";
   import CommandPalette from "#lib/CommandPalette.svelte";
-  import { registerCommand, executeCommand } from "#lib/commands";
+  import { registerCommand, executeCommand,listCommands } from "#lib/commands";
+  import {hasBlockingModal} from "#lib/modalScope";
   import { listInstalledPlugins, loadUserPlugins } from "#lib/registry";
   import { hideSnackbar, showSnackbar, snackbar } from "#lib/snackbar.svelte";
   import {
@@ -112,11 +113,12 @@
 
   onMount(() => {
     function onWindowKeydown(event: KeyboardEvent): void {
-      if (event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||document.querySelector("dialog[open], .mdc-dialog--open")) return;
+      if (event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||hasBlockingModal()) return;
       const command = findCommandForKeymap(getActiveKeymap(), eventToCombo(event));
-      if (!command) return;
+      const reviewed=command?listCommands().find(item=>item.id===command):undefined;
+      if (!reviewed) return;
       event.preventDefault();
-      void executeCommand(command).catch(error=>showSnackbar(String(error),6000,"error"));
+      void executeCommand(reviewed.id,reviewed).catch(error=>showSnackbar(String(error),6000,"error"));
     }
     window.addEventListener("keydown", onWindowKeydown);
     void initKeymap();

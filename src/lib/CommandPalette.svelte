@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import {hasBlockingModal} from "./modalScope.ts";
   import { executeCommand, findCommands, onCommandsChanged, registerCommand, type Command } from "./commands";
   import { showSnackbar } from "./snackbar.svelte";
   import { t } from "./i18n.ts";
@@ -18,7 +19,7 @@
   });
 
   function openPalette(): void {
-    if(document.querySelector("dialog[open], .mdc-dialog--open")||Array.from(document.querySelectorAll<HTMLElement>("[role=dialog][aria-modal=true]")).some(node=>node.getClientRects().length>0&&getComputedStyle(node).visibility!=="hidden"&&node.getAttribute("aria-hidden")!=="true"))return;
+    if(hasBlockingModal())return;
     previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     query = "";
     selected = 0;
@@ -51,6 +52,8 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    if(event.isComposing||event.keyCode===229)return;
+    if(event.repeat&&event.key==="Enter"){event.preventDefault();return;}
     if(event.key==="Tab"){event.preventDefault();return;}
     if (event.key === "Escape") {
       event.preventDefault();

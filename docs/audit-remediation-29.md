@@ -74,3 +74,9 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 - A14 (source implementation): bound macOS launch helper to 15 seconds; timeout reports uncertain handoff, kills only the helper, not the launched application.
 - A71 (partial): Windows exact process detection rejects missing path evidence for plausible same-name candidates, validates returned process rows and collects matches before requesting closure. Actual elevated/exit/PID-reuse tests remain required.
 - A76 (partial): share one 15-second deadline across Windows quit inspection, close request and polling. Exact launch path registry observation still needs end-to-end native timing evidence. Added strict process evidence parser regression; Rust tests not executed.
+
+## Eleventh implementation batch — logical shortcuts and modal suppression
+
+- A57: retain logical mod in stored defaults and edits; explicit empty binding overrides defaults; resolve physical modifiers for dispatch only, preserve legacy physical bindings, allow empty binding in portable TS and Rust validation. Added cross-platform pure regression.
+- A58 (partial): disable ambiguous collisions irrespective of insertion order, expose conflict mapping to consumers, resolve available reviewed command before consuming the keystroke. Conflict review UI and reserved-shortcut platform tests remain open.
+- A59 (partial): central visible native/ARIA modal guard for layout and palette, suppress composing Enter and repeated Enter in palette. Full focus ownership and native keyboard tests remain open.
