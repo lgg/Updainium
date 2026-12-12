@@ -1,29 +1,43 @@
-# Release procedure — GitHub-hosted Windows
+# Stable Windows release — resumable CI
 
-GitHub Releases is the distribution channel. Use GitHub-hosted windows-2022 runners for the authorized Windows candidate; provision Node 24 and stable Rust x64 explicitly. No duplicate builds. Other platforms remain paused. Artifacts expire after one day.
+The active pipeline is `.github/workflows/release-candidate.yml`. It publishes only stable numeric `vMAJOR.MINOR.PATCH` Windows x64 portable releases. macOS/Linux remain deferred. Historical release tags/assets must never be modified.
 
-## v2.0.1 candidate
+## Authorize a candidate
 
-After the complete audit, reconcile PR #20 with current master and mark it ready. Verify the base is an ancestor of the candidate. Only after explicit authorization, make an isolated commit changing **only** `.github/release-request.json` with schema 3, profile windows-portable, pr 20, tag v2.0.1, sourceSha equal to the exact preceding source commit and baseSha equal to the current master SHA. Use the existing release trigger marker. Do not edit the request file during ordinary source work; do not dispatch the development CI for the same candidate.
+1. Finish code, audit and documentation; synchronize package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock and src-tauri/tauri.conf.json.
+2. Use branch `release/vMAJOR.MINOR.PATCH`, PR targeting master, with master an ancestor and PR ready. Keep master and the release branch frozen until publication completes.
+3. After explicit authorization, push one isolated commit changing only `.github/release-request.json`:
+```json
+{"schema":4,"profile":"windows-portable","pr":123,"tag":"v3.4.5","branch":"release/v3.4.5","sourceSha":"<exact preceding commit SHA>","baseSha":"<current master SHA>"}
+```
+Use commit marker `[verify windows release]`. Do not dispatch legacy workflows or run a second release for the same candidate. Schema 3 requests are historical.
 
-The dedicated release workflow verifies the isolated request, current ready PR, exact head/base, ancestry, manifest version and absent conflicting tag/release before compilation. All frontend, Rust, static-site, Windows transaction, CLI and pinned Ghost ZIP checks run on GitHub-hosted windows-2022. The package is built once; the extracted CLI is verified. The verified job emits the Git tree and independent ZIP/checksum digests. The publication job compares those outputs to the downloaded one-day artifact before mutation.
+## Job graph and checkpoints
 
-The publisher merges with the verified head SHA and merge-commit method. It requires the exact two authorized parents, identical tested tree and master at the merged commit. If the base moves or the merged tree differs, it refuses publication. GitHub must permit merge commits and the workflow token needs contents/pull-requests write permission for the publisher. A scoped Actions token may omit the repository merge preference; an explicitly disabled setting blocks preflight, while an omitted field defers enforcement to the explicit merge-method API and mandatory exact merged-tree/parent verification. No extra administration permission is requested. Repository protection may require owner action; do not bypass it. A retry of an already merged candidate verifies the same tree and parents; an existing public release is read-only, never overwritten. The new tag points to the merged commit; the ZIP is not rebuilt. Verify remote uploaded asset digests, names, tag and stable published status. v2.0.0 is immutable.
+| Job | Inputs | Durable output / retry |
+| --- | --- | --- |
+| preflight | Authorized request, ready PR, exact base, manifests, absent conflicting tag/release | Exact tree/version |
+| frontend | Exact checkout | Typecheck and frontend tests |
+| native | Exact checkout | Locked Rust tests, transport and reclamation safety probes |
+| build | Successful checks | Compiled GUI and CLI, independent SHA-256, tree; retained 14 days |
+| package | Verified binary artifact | ZIP + SHA256SUMS, independent digests; retained 14 days |
+| integration | Verified ZIP | Independent portable, CLI and Ghost tests against extracted release binaries |
+| publish | All mandatory checks successful | Exact merge, stable release, verified latest readback |
 
-After publication, use the exact release checkout to build the static Pages site with the explicit published mode; see docs/website.md. Manual GUI acceptance, real self-update and native macOS/Linux verification remain #24. Windows binaries are not Authenticode-signed.
+Frontend and native checks run in parallel. The compilation job runs once; packaging never compiles. The integration jobs download the exact ZIP and independently check both digests before and after each suite. The publisher never builds or runs tests. All checkpoints are scoped to the same workflow run and exact source tree; job outputs carry the artifact names from the producing attempt, so retries do not accidentally select another attempt.
 
-## Historical v2.0.0
+## Recovery
 
-The first Windows-only release was published from the tested development commit before merge, under the superseded schema 2 flow. Do not repeat this workflow or move the existing tag. Earlier mixed-platform CI failed due to a Windows WSL Bash invocation and Unix fixture issues; native macOS/Linux checks remain deferred.
+In the existing GitHub Actions run choose **Re-run failed jobs**, or rerun only a specific failed job and its dependents. Never choose Re-run all jobs merely because a later job failed. A failed package uses the retained binaries; a failed integration or publication uses the retained ZIP. An upload failure before a checkpoint exists or an expired/missing artifact may require re-executing the producing job. A new source commit requires new verification under the exact-tree policy; this workflow does not silently reuse proof from a different commit. Do not edit the source or request file for transient runner/network failures.
 
-Keep package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock and src-tauri/tauri.conf.json synchronized.
+If publication was interrupted after merge, rerun only the publisher: it verifies existing merge parents, exact tree, tag and asset digests, resumes a matching draft, or verifies a matching public release without mutation. All stages enforce clean checkout; unexpected source changes are errors, never reset or ignored. Keep Tauri CLI manifest formatting canonical.
 
-On a publisher failure, rerun only the failed publication job while the verified artifact remains available. The artifact name is tied to the verification attempt and both digest outputs; do not rebuild merely to retry a network or publication error. A full rerun after successful publication is rejected during preflight. If retention expires, a new authorized build of the exact candidate is required. Draft asset URLs are not treated as public URLs until stable publication readback. The release gate checks for the latest stable release after publishing.
+## Stable publication and safeguards
 
-The source checkout must remain clean before packaging and after Windows checks, with the original commit still checked out. The package digest captured immediately after ZIP verification must match the staged ZIP after all native tests; the publisher also checks its clean checkout before any mutations. The merge API accepts an exact head SHA but does not support a base-SHA compare-and-swap; keep master frozen during the authorized run. A concurrent base change is rejected on preflight or post-merge verification and cannot authorize publication. Do not retry by weakening the tree/parent gate.
+Only the publisher receives contents/pull-requests write permission. It merges the exact tested head using a merge commit, checks both authorized parents and identical tree, then uploads exact ZIP and checksums to a temporary draft with prerelease=false. After verifying assets and tag it sets draft=false, prerelease=false and make_latest=true; readback must confirm latest stable status, digest, asset set and URLs. The draft is not a public prerelease. Historical releases remain immutable.
 
-The Windows portable worker transport regression checks run before compilation. The full portable transaction suite still runs against the built candidate; redirected stdin must use UTF-8 without a preamble, stdout must be valid JSON, and stderr/exit status are verified separately.
+GitHub does not expose a base-SHA compare-and-swap merge operation; the exact parent/tree checks remain mandatory. If master moves, reconcile before another authorized candidate. Manual GUI acceptance, real self-update and native macOS/Linux verification remain #24. Windows binaries are not Authenticode-signed. Pages publication is separate; see docs/website.md.
 
-The early reclamation regression uses a clean generated PE fixture and the real Windows worker, including explicit ACL rejection, successful reclamation, stale journal rejection and one-tree/multi-tree recovery. Only disposable test ACLs are normalized. The full ZIP-based transaction suite remains mandatory after packaging.
+## Pipeline maintenance
 
-Keep the Windows feature list in Cargo.toml in Tauri CLI canonical formatting (comma followed by a space). The build tool rewrites noncanonical manifests even when feature values are unchanged. The clean-checkout gate remains mandatory and prints changed paths instead of reverting or ignoring source changes.
+The manual `Release pipeline smoke (no build or publish)` workflow runs release-contract unit tests and the real artifact handoff/package-only path with inert fixture files on separate Windows runners. It never compiles the application or publishes anything. Run it only when changing release infrastructure; normal source releases already run their own mandatory checks. Do not use the smoke result as application release authorization.

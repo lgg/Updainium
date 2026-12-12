@@ -23,7 +23,7 @@ concurrency:
 jobs:
   portable-development:
     name: Windows portable development
-    if: ${{ github.ref == 'refs/heads/develop/v1.8.0-core-management' && ((github.event_name == 'workflow_dispatch' && inputs.profile == 'portable') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify portable]'))) }}
+    if: ${{ false }} # Retired duplicate Windows build; use the resumable release-candidate workflow.
     runs-on: windows-2022
     timeout-minutes: 60
     defaults:

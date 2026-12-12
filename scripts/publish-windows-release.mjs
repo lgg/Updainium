@@ -9,7 +9,6 @@ const repo = process.env.GITHUB_REPOSITORY;
 const sha = process.env.GITHUB_SHA;
 const token = process.env.GH_TOKEN;
 assert.equal(repo, "lgg/Updainium");
-assert.equal(process.env.GITHUB_REF, "refs/heads/develop/v1.8.0-core-management");
 assert.match(sha ?? "", /^[0-9a-f]{40}$/);
 assert.ok(token, "Missing scoped release token");
 const request = JSON.parse(await readFile(".github/release-request.json", "utf8"));
@@ -22,6 +21,7 @@ const cargoLock = await readFile("src-tauri/Cargo.lock","utf8");
 assert.equal(lock.version,version);assert.equal(lock.packages[""].version,version);assert.equal(tauri.version,version);
 for(const manifest of [cargo,cargoLock])assert.equal(cargoPackageVersion(manifest),version);
 validateRequest(request,version);
+assert.equal(process.env.GITHUB_REF,"refs/heads/"+request.branch);
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
 const localTree=verifyCheckout(git,sha);
 const zip = `Updainium_${version}_x64_portable.zip`;
@@ -107,8 +107,8 @@ if (release) {
   assert.equal(release.prerelease,false);
 } else {
   release = await api(root + "/releases", { method:"POST", json:{
-    tag_name:tag, target_commitish:mergeSha, name:"Updainium 2.0.1 — Windows x64 Portable",
-    body:"Windows x64 portable ZIP (GUI + CLI) only. Adds shared catalogs, theme management, library and safety improvements. Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Native macOS/Linux builds remain deferred. Published from the verified merged tree of PR #20; see the roadmap and release documentation.",
+    tag_name:tag, target_commitish:mergeSha, name:`Updainium ${version} — Windows x64 Portable`,
+    body:`Windows x64 portable ZIP (GUI + CLI). Extract into a separate directory and keep the updainium.portable marker beside both executables. Verify SHA256SUMS before running. Windows binaries are not Authenticode-signed. Published from the verified merged tree of PR #${request.pr}; see the release documentation and changelog.`,
     draft:true, prerelease:false
   }});
 }
@@ -130,7 +130,7 @@ if(release.draft===false){
  assert.deepEqual(uploaded.map(a=>a.name).sort(),[...fileNames].sort());
  uploaded.forEach(row=>verifyAsset(row,true));
  await verifyTag(false,mergeSha);
- await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
+ await verifyMerged(api,sha,localTree,request.baseSha,mergeSha,request);
  assert.equal((await api(root+"/releases/latest")).id,release.id,"Existing release is not the latest public stable release");
  console.log("Existing public release verified without mutation: "+release.html_url);
  process.exit(0);
@@ -145,12 +145,12 @@ for (const name of fileNames) {
 const uploaded = await assets();
 assert.deepEqual(uploaded.map(a=>a.name).sort(), fileNames.sort());
 uploaded.forEach(row=>verifyAsset(row));
-await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
+await verifyMerged(api,sha,localTree,request.baseSha,mergeSha,request);
 if (!(await verifyTag(true,mergeSha))) {
   await api(root + "/git/refs", { method:"POST", json:{ref:"refs/tags/"+tag,sha:mergeSha} });
 }
 await verifyTag(false,mergeSha);
-await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
+await verifyMerged(api,sha,localTree,request.baseSha,mergeSha,request);
 const published = await api(root + `/releases/${release.id}`, { method:"PATCH", json:{draft:false, prerelease:false, make_latest:"true"} });
 assert.equal(published.draft, false);
 assert.equal(published.prerelease, false);

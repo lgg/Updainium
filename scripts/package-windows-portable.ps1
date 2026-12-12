@@ -3,7 +3,12 @@ param(
     [ValidateSet('x86_64-pc-windows-msvc','aarch64-pc-windows-msvc')]
     [string]$Target,
     [string]$Repository = $env:GITHUB_REPOSITORY,
-    [switch]$VerifyCli
+    [switch]$VerifyCli,
+    [switch]$BuildOnly,
+    [string]$BinaryDirectory,
+    [string]$OutputDirectory,
+    [string]$ExpectedGuiSha256,
+    [string]$ExpectedCliSha256
 )
 $ErrorActionPreference = 'Stop'
 if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
@@ -14,22 +19,30 @@ Push-Location -LiteralPath $root
 $previousRepository = $env:GITHUB_REPOSITORY
 try {
     $env:GITHUB_REPOSITORY = $Repository
-    $bin = Join-Path $root "src-tauri\target\$Target\release"
+    if ($BuildOnly -and ($BinaryDirectory -or $VerifyCli -or $OutputDirectory)) { throw "BuildOnly cannot be combined with packaging options." }
+    if ($BinaryDirectory -and (!$OutputDirectory -or $ExpectedGuiSha256 -cnotmatch "^[a-f0-9]{64}$" -or $ExpectedCliSha256 -cnotmatch "^[a-f0-9]{64}$")) { throw "Packaging prebuilt binaries requires independent digest proof and output directory." }
+    $bin = if ($BinaryDirectory) { (Resolve-Path -LiteralPath $BinaryDirectory).Path } else { Join-Path $root "src-tauri\target\$Target\release" }
     $gui = Join-Path $bin 'updainium.exe'
     $cli = Join-Path $bin 'updainium-cli.exe'
-    # Cached dependencies are useful; stale top-level binaries are not valid
-    # evidence of a successful build of this exact portable configuration.
-    foreach ($path in @($gui,$cli)) {
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+    if (!$BinaryDirectory) {
+        # Cached dependencies are useful; stale top-level binaries are not valid
+        # evidence of a successful build of this exact portable configuration.
+        foreach ($path in @($gui,$cli)) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+        }
+        & npm.cmd run tauri -- build --no-bundle --target $Target --config src-tauri/tauri.portable.conf.json
+        if ($LASTEXITCODE -ne 0) { throw "Portable build failed for $Target (exit $LASTEXITCODE)." }
     }
-    & npm.cmd run tauri -- build --no-bundle --target $Target --config src-tauri/tauri.portable.conf.json
-    if ($LASTEXITCODE -ne 0) { throw "Portable build failed for $Target (exit $LASTEXITCODE)." }
     foreach ($path in @($gui,$cli)) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required portable binary is missing: $path" }
     }
+    if ($BuildOnly) { return }
+    if ($BinaryDirectory) {
+        if ((Get-FileHash -LiteralPath $gui -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedGuiSha256 -or (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedCliSha256) { throw "Prebuilt binaries differ from the verified build." }
+    }
     $version = (Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
     $arch = if ($Target.StartsWith('aarch64')) { 'arm64' } else { 'x64' }
-    $out = Join-Path $bin 'bundle\portable'
+    $out = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $bin 'bundle\portable' }
     [IO.Directory]::CreateDirectory($out) | Out-Null
     $archive = Join-Path $out "Updainium_$($version)_$($arch)_portable.zip"
     $stage = Join-Path ([IO.Path]::GetTempPath()) ('updainium-package-' + [Guid]::NewGuid().ToString('N'))

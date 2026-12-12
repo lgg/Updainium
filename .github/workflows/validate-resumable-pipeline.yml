@@ -1,0 +1,114 @@
+name: Release pipeline smoke (no build or publish)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    outputs:
+      tree: ${{ steps.identity.outputs.tree }}
+      artifact_name: ${{ steps.raw.outputs.artifact_name }}
+      gui_sha256: ${{ steps.raw.outputs.gui_sha256 }}
+      cli_sha256: ${{ steps.raw.outputs.cli_sha256 }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Execute focused release and artifact unit tests
+        run: node.exe --test tests/releaseGate.test.mjs tests/releaseWorkflow.test.mjs tests/releaseArtifacts.test.mjs
+      - name: Check PowerShell syntax
+        run: |
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows-portable.ps1'),[ref]$tokens,[ref]$errors)|Out-Null
+          if ($errors.Count) { throw ($errors|Out-String) }
+      - name: Emit exact tree
+        id: identity
+        run: node.exe scripts/release-artifacts.mjs preflight-output
+      - name: Create inert compiled-file fixtures (not a release)
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'pipeline-test-source'
+          [IO.Directory]::CreateDirectory($source)|Out-Null
+          [IO.File]::WriteAllText((Join-Path $source 'updainium.exe'),'inert GUI fixture')
+          [IO.File]::WriteAllText((Join-Path $source 'updainium-cli.exe'),'inert CLI fixture')
+      - name: Stage fixture binaries
+        id: raw
+        env:
+          EXPECTED_TREE: ${{ steps.identity.outputs.tree }}
+        run: node.exe scripts/release-artifacts.mjs stage-raw "$env:RUNNER_TEMP/pipeline-test-source" "$env:RUNNER_TEMP/pipeline-test-raw"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.raw.outputs.artifact_name }}
+          path: ${{ runner.temp }}/pipeline-test-raw
+          if-no-files-found: error
+          retention-days: 1
+  package:
+    needs: contracts
+    runs-on: windows-2022
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    outputs:
+      artifact_name: ${{ steps.seal.outputs.artifact_name }}
+      tree: ${{ steps.seal.outputs.tree }}
+      zip_sha256: ${{ steps.seal.outputs.zip_sha256 }}
+      checksums_sha256: ${{ steps.seal.outputs.checksums_sha256 }}
+    env:
+      EXPECTED_TREE: ${{ needs.contracts.outputs.tree }}
+      GUI_SHA256: ${{ needs.contracts.outputs.gui_sha256 }}
+      CLI_SHA256: ${{ needs.contracts.outputs.cli_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.contracts.outputs.artifact_name }}
+          path: ${{ runner.temp }}/pipeline-test-raw
+      - run: node.exe scripts/release-artifacts.mjs check-raw "$env:RUNNER_TEMP/pipeline-test-raw"
+      - name: Exercise package-only mode with inert files
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BinaryDirectory "$env:RUNNER_TEMP/pipeline-test-raw" -OutputDirectory "$env:RUNNER_TEMP/pipeline-test-package" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
+      - name: Seal fixture archive
+        id: seal
+        run: node.exe scripts/release-artifacts.mjs seal-package "$env:RUNNER_TEMP/pipeline-test-package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.seal.outputs.artifact_name }}
+          path: ${{ runner.temp }}/pipeline-test-package
+          if-no-files-found: error
+          retention-days: 1
+  verify:
+    needs: [contracts, package]
+    runs-on: windows-2022
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    env:
+      EXPECTED_TREE: ${{ needs.contracts.outputs.tree }}
+      VERIFIED_TREE: ${{ needs.package.outputs.tree }}
+      VERIFIED_ZIP_SHA256: ${{ needs.package.outputs.zip_sha256 }}
+      VERIFIED_CHECKSUMS_SHA256: ${{ needs.package.outputs.checksums_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/pipeline-test-package
+      - run: node.exe scripts/release-artifacts.mjs check-package "$env:RUNNER_TEMP/pipeline-test-package"

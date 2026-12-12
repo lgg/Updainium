@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,verifyCheckout,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
+import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,verifyCheckout,root,repository,baseBranch} from "../scripts/release-gate.mjs";
 const sha="a".repeat(40),base="b".repeat(40),parent="c".repeat(40),tree="d".repeat(40),merged="e".repeat(40);
-const request={schema:3,profile:"windows-portable",pr:20,tag,sourceSha:parent,baseSha:base};
+const tag="v2.0.1",branch="release/"+tag;
+const request={schema:4,profile:"windows-portable",pr:20,tag,branch,sourceSha:parent,baseSha:base};
 function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false,deletedBranch=false,hiddenMergeSetting=false,mergeSetting=true}={}){
  let done=alreadyMerged,calls=[];
  const api=async(path,options={})=>{
@@ -21,7 +22,7 @@ function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,
 }
 test("request requires new immutable version and authorized base",()=>{
  validateRequest(request,"2.0.1");
- for(const bad of [{schema:2},{tag:"v2.0.0"},{baseSha:null},{sourceSha:"master"},{pr:19}])assert.throws(()=>validateRequest({...request,...bad},"2.0.1"));
+ for(const bad of [{schema:2},{tag:"v2.0.0"},{baseSha:null},{sourceSha:"master"},{pr:0},{pr:"20"},{branch:"master"},{branch:"release/v2.0.0"},{tag:"v2.0.1-beta"}])assert.throws(()=>validateRequest({...request,...bad},"2.0.1"));
 });
 test("preflight is read-only and refuses draft, changed base or missing ancestry",async()=>{
  const good=fixture();assert.equal((await inspectCandidate(good.api,request,sha,tree)).tree,tree);
@@ -69,4 +70,10 @@ test("scoped Actions token may omit merge preferences, but never bypasses exact 
  assert.equal(await mergeVerified(scoped.api,request,sha,tree),merged);
  for(const value of [false,null,"true"]){const blocked=fixture({mergeSetting:value});await assert.rejects(mergeVerified(blocked.api,request,sha,tree));assert.ok(blocked.calls.every(([,method])=>method==="GET"));}
  for(const opts of [{wrongTree:true},{wrongParent:true}])await assert.rejects(mergeVerified(fixture({...opts,hiddenMergeSetting:true}).api,request,sha,tree));
+});
+
+test("future stable versions and PRs are not hardcoded",()=>{
+ const future={...request,pr:79,tag:"v3.4.5",branch:"release/v3.4.5"};
+ validateRequest(future,"3.4.5");
+ for(const version of ["3.4.5-beta.1","3.4.5+meta","03.4.5"])assert.throws(()=>validateRequest({...future,tag:"v"+version,branch:"release/v"+version},version));
 });
