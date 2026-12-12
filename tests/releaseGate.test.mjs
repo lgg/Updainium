@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
+import {validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,verifyCheckout,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
 const sha="a".repeat(40),base="b".repeat(40),parent="c".repeat(40),tree="d".repeat(40),merged="e".repeat(40);
 const request={schema:3,profile:"windows-portable",pr:20,tag,sourceSha:parent,baseSha:base};
 function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false,deletedBranch=false}={}){
@@ -41,4 +41,13 @@ test("artifact digest proof is independent of the downloaded checksum file",()=>
  validateArtifactProof(files,zip,env);
  assert.throws(()=>validateArtifactProof(files,zip,{...env,VERIFIED_ZIP_SHA256:sum}));
  assert.throws(()=>validateArtifactProof(files,zip,{...env,VERIFIED_TREE:""}));
+});
+
+test("checkout proof rejects a different head, tree or dirty source",()=>{
+ const git=(...args)=>args[0]==="status"?"":args[1]==="HEAD"?sha:tree;
+ assert.equal(verifyCheckout(git,sha,tree),tree);
+ assert.throws(()=>verifyCheckout(git,base,tree));
+ assert.throws(()=>verifyCheckout(git,sha,base));
+ assert.throws(()=>verifyCheckout((...args)=>args[0]==="status"?" M src/lib/catalog.ts":git(...args),sha,tree));
+ assert.throws(()=>verifyCheckout((...args)=>args[0]==="status"?"?? injected.ts":git(...args),sha,tree));
 });

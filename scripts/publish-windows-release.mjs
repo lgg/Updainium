@@ -2,7 +2,7 @@ import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import {validateRequest,inspectCandidate,mergeVerified,verifyMerged,validateArtifactProof,root} from "./release-gate.mjs";
+import {validateRequest,inspectCandidate,mergeVerified,verifyMerged,validateArtifactProof,verifyCheckout,root} from "./release-gate.mjs";
 import {execFileSync} from "node:child_process";
 
 const repo = process.env.GITHUB_REPOSITORY;
@@ -22,8 +22,8 @@ const cargoLock = await readFile("src-tauri/Cargo.lock","utf8");
 assert.equal(lock.version,version);assert.equal(lock.packages[""].version,version);assert.equal(tauri.version,version);
 for(const manifest of [cargo,cargoLock])assert.equal(manifest.match(/(?:^|\n)name = "updainium"\nversion = "([^"]+)"/)?.[1],version);
 validateRequest(request,version);
-assert.equal(execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),sha);
-const localTree=execFileSync("git",["rev-parse","HEAD^{tree}"],{encoding:"utf8"}).trim();
+const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
+const localTree=verifyCheckout(git,sha);
 const zip = `Updainium_${version}_x64_portable.zip`;
 async function api(path, { method = "GET", json, bytes, optional = false, upload = false } = {}) {
   const host = upload ? "https://uploads.github.com" : "https://api.github.com";
@@ -131,6 +131,7 @@ if(release.draft===false){
  uploaded.forEach(row=>verifyAsset(row,true));
  await verifyTag(false,mergeSha);
  await verifyMerged(api,sha,localTree,request.baseSha,mergeSha);
+ assert.equal((await api(root+"/releases/latest")).id,release.id,"Existing release is not the latest public stable release");
  console.log("Existing public release verified without mutation: "+release.html_url);
  process.exit(0);
 }

@@ -111,7 +111,14 @@ jobs:
         run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
       - name: Build and verify Windows portable distribution
         id: package
-        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dirty = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Source checkout changed before packaging.' }
+          ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli
+          $zip = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable/Updainium_2.0.1_x64_portable.zip'
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "zip_sha256=$hash`n", [Text.UTF8Encoding]::new($false))
       - name: Test Windows portable transactions
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./tests/portable-windows.ps1 -ExtractorPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium.exe"
@@ -124,8 +131,14 @@ jobs:
         run: ./tests/ghost-zip-integration.ps1 -ExtractorPath "src-tauri/target/x86_64-pc-windows-msvc/release/updainium.exe"
       - name: Stage exact verified release ZIP and checksum
         id: stage
+        env:
+          BUILT_ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Candidate checkout changed after testing.' }
+          $dirty = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Source checkout changed after testing.' }
           $zip = 'Updainium_2.0.1_x64_portable.zip'
           $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable'
           $files = @(Get-ChildItem -LiteralPath $bundle -File)
@@ -136,6 +149,7 @@ jobs:
           try {
           Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $stage $zip)
           $hash = (Get-FileHash -LiteralPath (Join-Path $stage $zip) -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:BUILT_ZIP_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $hash -cne $env:BUILT_ZIP_SHA256) { throw 'Portable ZIP changed after package verification.' }
           [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS'), "$hash  $zip`n", [Text.UTF8Encoding]::new($false))
           $tree = (git rev-parse 'HEAD^{tree}').Trim()
           if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$') { throw 'Candidate tree unavailable.' }

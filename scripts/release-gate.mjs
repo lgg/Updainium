@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 export const repository="lgg/Updainium",branch="develop/v1.8.0-core-management",baseBranch="master",tag="v2.0.1",prNumber=20;
 export const root="/repos/"+repository;
 export const shaPattern=/^[a-f0-9]{40}$/;
+export function verifyCheckout(git,sha,expectedTree){
+ assert.match(sha??"",shaPattern);
+ assert.equal(git("rev-parse","HEAD"),sha,"Checkout does not match the authorized commit");
+ const tree=git("rev-parse","HEAD^{tree}");
+ assert.match(tree,shaPattern);
+ if(expectedTree!==undefined)assert.equal(tree,expectedTree,"Checkout tree differs from verified tree");
+ assert.equal(git("status","--porcelain","--untracked-files=all"),"","Release checkout contains uncommitted source files");
+ return tree;
+}
 export function validateRequest(request,version){
  assert.equal(request.schema,3);
  assert.equal(request.profile,"windows-portable");

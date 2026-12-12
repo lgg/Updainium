@@ -16,4 +16,7 @@ test("release manifests and locks are synchronized and release request is isolat
  assert.equal((workflow.match(/scripts\/package-windows-portable\.ps1/g)??[]).length,1);
  assert.match(workflow,/tests\/ghost-zip-integration\.ps1/);assert.match(workflow,/--fail-on-warnings/);
  assert.match(workflow,/name: \$\{\{ needs\.verify\.outputs\.artifact_name \}\}/);
+ assert.equal((workflow.match(/git status --porcelain --untracked-files=all/g)??[]).length,2);
+ assert.match(workflow,/BUILT_ZIP_SHA256: \$\{\{ steps\.package\.outputs\.zip_sha256 \}\}/);
+ assert.match(workflow,/\$hash -cne \$env:BUILT_ZIP_SHA256/);
 });
