@@ -423,3 +423,18 @@ Source range `43aa459..454fd9d` and this checkpoint advance A01, A31, A36, A38 a
 | 18-68 / 9-04 / 10-05 / 14-05 / 15-05 | Existing source and prior fixtures retained; no new final acceptance this checkpoint | Live Pages, actual Ghost archive, detail accessibility, backup/Gist complete suites remain pending |
 
 9/9 isolated tests on changed shutdown module, strict TypeScript pass and six static workflow checks. Windows fixtures and native coverage unexecuted. No intermediate CI, merge, release or roadmap promotion.
+
+
+## Follow-up audit evidence — private scope, native recovery and exit admission
+
+Source range `862d0cc..a328410` advances A20, A26, A27, A41, A42, A43, A67, A88 and remaining A01/A80/A74 safeguards. Original 115-row classifications and 39 child criteria remain unchanged.
+
+| Relevant requirement | New source evidence | Remaining acceptance |
+|---|---|---|
+| 22-04 / 22-09 | Scope-wide private cache invalidation, serialized global credentials, conflicting provenance/auth import review | Actual provider/keyring/cache lifecycle and restore integration |
+| 18-63 / 18-107 | Exact CLI claim, original deadline and queue tail rollback | Cold/secondary GUI, saturation and crash/retry acceptance |
+| 18-89 / 18-96 / 26-08 | Owned child identity, durable native completion and exact history, lease identity and subprocess fixtures | Native build/process/manager/restart/descendant cases |
+| 26-01 / 26-03 / 26-07 / 26-08 | Atomic final shutdown admission for core native workers, shared control styling | Real window/tray/route lifecycle, remaining IPC admission coverage and mounted UI |
+| 26-09 / 18-110 | Six isolated exact-source Node tests, strict TS for scope merge, twelve isolated Chromium fixture combinations | Full repository/Windows/WebView regression and release gates |
+
+No final acceptance increase, no intermediate CI, merge or release.
