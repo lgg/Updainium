@@ -44,6 +44,7 @@ pub(crate) fn device_config_dir()->Result<PathBuf,String>{
 /// One writer per device catalog. The operating system releases the lease when
 /// the process exits, including crashes. Never unlink the lease file.
 pub(crate) struct CatalogLease { _file: fs::File }
+pub(crate) const CATALOG_BUSY:&str="Catalog writer is busy.";
 impl CatalogLease {
     pub(crate) fn acquire_wait(directory:&Path,budget:std::time::Duration)->Result<Self,String>{
         let started=std::time::Instant::now();
@@ -52,7 +53,7 @@ impl CatalogLease {
                 Ok(lease)=>return Ok(lease),
                 Err(error) if error=="Catalog writer is busy."=>{
                     let remaining=budget.saturating_sub(started.elapsed());
-                    if remaining.is_zero(){return Err("Another Updainium process is using the catalog. Let its active installation or update finish, then reopen Updainium. No operation was interrupted.".into());}
+                    if remaining.is_zero(){return Err(CATALOG_BUSY.into());}
                     std::thread::sleep(remaining.min(std::time::Duration::from_millis(250)));
                 },
                 Err(error)=>return Err(error),
@@ -566,6 +567,18 @@ pub fn history(directory: &Path, id: Option<&str>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(unix,windows))]
+    #[test]
+    fn bounded_lease_retry_does_not_replace_an_active_writer(){
+        let dir=std::env::temp_dir().join(format!("updainium-lease-retry-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let owner=CatalogLease::acquire(&dir).unwrap();
+        assert_eq!(CatalogLease::acquire_wait(&dir,std::time::Duration::ZERO).err().as_deref(),Some(CATALOG_BUSY));
+        assert!(dir.join(".catalog-writer.lock").is_file());
+        drop(owner);
+        let next=CatalogLease::acquire_wait(&dir,std::time::Duration::ZERO).unwrap();
+        drop(next);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn projection_is_whitelisted_and_stale_is_not_up_to_date() {
         let s = json!({"id":"app-1","repo":"github.com/a/b","url":"https://github.com/a/b",
