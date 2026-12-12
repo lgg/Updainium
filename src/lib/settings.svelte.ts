@@ -186,12 +186,13 @@ export async function updateSettings(updater: (current: Settings) => Settings, a
   });
 }
 
-export async function restoreInvalidSettings(next: Settings,appearance?:PortableAppearance): Promise<string | null> {
+export async function restoreInvalidSettings(next: Settings,appearance?:PortableAppearance,reviewed?:Settings): Promise<string | null> {
   let recovery: string | null = null;
   await enqueueSettingsWrite(async () => {
     await loadSettings();
     const expected=diskRevision;
     if(!isSettingsRecoveryAllowed()||expected===undefined)throw Error(t(isSettingsRestartRequired()?"settings.restartRequired":"settings.invalid"));
+    if(reviewed!==undefined&&settings!==reviewed)throw Error(t("settingsPage.backupReviewChanged"));
     const validated=parseSettings(JSON.parse(JSON.stringify(next)));
     const content=JSON.stringify(validated,null,2);
     try{

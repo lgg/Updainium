@@ -15,7 +15,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, type Backup } from "#lib/backup";
+  import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, sourceKey, type Backup } from "#lib/backup";
   import { portableBackupContent } from "#lib/portableBackup.svelte";
   import { loadActiveTheme,loadCustomStyles } from "#lib/themes";
   import ThemeManager from "#lib/ThemeManager.svelte";
@@ -183,6 +183,13 @@ import { locale, locales, t } from "#lib/i18n";
     else if (!githubBusy && githubDialog.open) githubDialog.close();
   });
   let pendingBackup = $state<Backup | null>(null);
+  let reviewedSettings = $state.raw<Settings | null>(null);
+  const backupReviewStale = $derived(!!pendingBackup && reviewedSettings !== getSettings());
+  const removedByBackup = $derived.by(() => {
+    if (!pendingBackup || !reviewedSettings || importMode !== "replace") return [];
+    const retained = new Set(pendingBackup.sources.map(source => sourceKey(source.url)));
+    return reviewedSettings.sources.filter(source => {try{return !retained.has(sourceKey(source.url));}catch{return true;}});
+  });
   let importMode = $state<"merge" | "replace">("merge");
   let applyPreferences = $state(true);
   let applySchedule=$state(false);
@@ -356,6 +363,7 @@ import { locale, locales, t } from "#lib/i18n";
   function previewImport(content: string, preferences = true): void {
     if(isSettingsRestartRequired())throw Error(t("settings.restartRequired"));
     pendingBackup = parseBackup(content);
+    reviewedSettings = getSettings();
     importMode = isSettingsFileValid() ? "merge" : "replace";
     applyPreferences = preferences;
     applyAppearance = false;
@@ -368,39 +376,52 @@ import { locale, locales, t } from "#lib/i18n";
     if (content !== null) previewImport(content);
   }
 
-  async function applyImport(): Promise<void> {await withManualSync(()=>applyImportLocked());}
-  async function applyImportLocked(): Promise<void> {
-    if (!pendingBackup) return;
+  async function applyImport(): Promise<void> {
     const backup = pendingBackup;
+    const reviewed = reviewedSettings;
+    const mode = importMode;
+    const preferences = applyPreferences;
+    const schedule = preferences && applySchedule;
+    const restoreAppearance = applyAppearance;
+    if (!backup || !reviewed) return;
+    await withManualSync(()=>applyImportLocked(backup,reviewed,mode,preferences,schedule,restoreAppearance));
+  }
+  async function applyImportLocked(backup: Backup, reviewed: Settings, mode: "merge" | "replace", preferences: boolean, schedule: boolean, restoreAppearance: boolean): Promise<void> {
+    const requireReview = () => {if (pendingBackup !== backup || reviewedSettings !== reviewed || getSettings() !== reviewed) throw Error(t("settingsPage.backupReviewChanged"));};
+    requireReview();
     const recovering = !isSettingsFileValid();
     if(recovering&&!isSettingsRecoveryAllowed())throw Error(t("settings.restartRequired"));
-    if (recovering && importMode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
+    if (recovering && mode !== "replace") throw new Error(t("settings.recoveryRequiresReplace"));
     const oldSettings = JSON.parse(JSON.stringify(getSettings())) as Settings;
     const apply = (current: Settings): Settings => {
-      const sources = restoreSources(backup, current.sources, importMode);
-      const plugins=restoreLibraryPreferences(backup,sources,current.plugins,importMode,applySchedule,applyPreferences);
+      requireReview();
+      const sources = restoreSources(backup, current.sources, mode);
+      const plugins=restoreLibraryPreferences(backup,sources,current.plugins,mode,schedule,preferences);
       return {
         ...current,
         sources,
-        portableRollbackRetention: applyPreferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
-        portableRollbackBudgetGiB:applyPreferences?backup.settings.portableRollbackBudgetGiB??current.portableRollbackBudgetGiB:current.portableRollbackBudgetGiB,
+        portableRollbackRetention: preferences ? backup.settings.portableRollbackRetention ?? current.portableRollbackRetention : current.portableRollbackRetention,
+        portableRollbackBudgetGiB:preferences?backup.settings.portableRollbackBudgetGiB??current.portableRollbackBudgetGiB:current.portableRollbackBudgetGiB,
         plugins: Object.hasOwn(plugins,"gistSync")?{...plugins,gistSync:syncAfterRestore(plugins.gistSync)}:plugins,
       };
     };
-    const appearance=applyAppearance?backup.settings.appearance:undefined;
+    const appearance=restoreAppearance?backup.settings.appearance:undefined;
     if (recovering) {
-      const recovery = await restoreInvalidSettings(apply(oldSettings),appearance);
+      const recovery = await restoreInvalidSettings(apply(oldSettings),appearance,reviewed);
       if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
     } else await updateSettings(apply,appearance,true);
+    // The catalog has committed. Do not leave an already-applied destructive review actionable if appearance reload fails.
+    pendingBackup = null;
+    reviewedSettings = null;
     if(appearance){
       if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
-      await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);
+      try{await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);}
+      catch(error){showSnackbar(t("settingsPage.backupAppearanceReloadFailed"),10000,"error"); console.error("Restored appearance reload failed",error);}
     }
     const nextSources = getSettings().sources;
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
     updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
-    pendingBackup = null;
     showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
   }
 
@@ -1005,15 +1026,21 @@ import { locale, locales, t } from "#lib/i18n";
               <option value="replace">{t("settingsPage.replaceOption")}</option>
             </select>
           </label>
-          {#if importMode === "replace"}<p class="warning">{t("settingsPage.replaceWarning")}</p>{/if}
+          {#if importMode === "replace"}
+            <p class="warning">{t("settingsPage.replaceWarning")}</p>
+            <details><summary>{t("settingsPage.backupRemovedApps", {count:removedByBackup.length})}</summary>
+              <ul>{#each removedByBackup as source (source.id)}<li>{source.repo} — {source.id}</li>{/each}</ul>
+            </details>
+          {/if}
+          {#if backupReviewStale}<p class="warning" role="status">{t("settingsPage.backupReviewChanged")}</p><button class="secondary" disabled={busy} onclick={()=>reviewedSettings=getSettings()}>{t("settingsPage.backupReviewAgain")}</button>{/if}
           <label class="check-field"><input type="checkbox" bind:checked={applyPreferences} disabled={busy} />{t("settingsPage.applyPreferences")}</label>
           <p>{t("settingsPage.backupPrefs")}</p>
           {#if pendingBackup.settings.plugins?.updateChecks}<label class="check-field"><input type="checkbox" bind:checked={applySchedule} disabled={busy||!applyPreferences}/>{t("settingsPage.restoreSchedule")}</label><p>{t("settingsPage.scheduleWarning")}</p>{/if}
           {#if pendingBackup.settings.appearance}<label class="check-field"><input type="checkbox" bind:checked={applyAppearance} disabled={busy}/>{t("settingsPage.restoreAppearance")}</label><p>{t("settingsPage.appearanceWarning")}</p>{/if}
           <p>{t("settingsPage.identifiersPreserved")}</p>
           <div class="actions">
-            <button disabled={busy||isSettingsRestartRequired()} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
-            <button class="secondary" disabled={busy} onclick={() => pendingBackup = null}>{t("settingsPage.cancel")}</button>
+            <button disabled={busy||backupReviewStale||isSettingsRestartRequired()} onclick={() => run(applyImport)}>{t("settingsPage.confirmImport")}</button>
+            <button class="secondary" disabled={busy} onclick={() => {pendingBackup = null;reviewedSettings = null;}}>{t("settingsPage.cancel")}</button>
           </div>
         </div>
       </section>

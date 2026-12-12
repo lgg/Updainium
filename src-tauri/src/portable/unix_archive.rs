@@ -272,8 +272,7 @@ fn begin_preparation(store:&Path,digest_value:&str)->Result<(),String>{
             }
             let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
             let quarantine=store.join(format!("{prefix}{}-{nonce}",std::process::id()));
-            if fs::symlink_metadata(&quarantine).is_ok(){return Err("Archive recovery destination already exists.".into());}
-            fs::rename(&stage,&quarantine).map_err(|e|e.to_string())?;
+            super::relocate_unix::publish(&stage,&quarantine)?;
             fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
         }
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
@@ -580,7 +579,7 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
     if tree.entries.iter().any(|e|found.get(&e.path).is_some_and(|v|*v!=e)){return Err("Modified package files must be reviewed before repair; none were overwritten.".into());}
     if tree.entries.iter().all(|e|found.contains_key(&e.path)){return Ok(());}
     let stage=stage_dir(store,&p.digest);
-    if fs::symlink_metadata(&stage).is_ok(){verify(&stage,p,deadline,true)?;}else{
+    if !super::relocate_unix::absent(&stage)?{verify(&stage,p,deadline,true)?;}else{
         let prepared=prepare(store,archive,&p.digest,&p.version,&p.format,&p.launch,deadline)?;
         if prepared.tree_digest!=p.tree_digest||prepared.bytes!=p.bytes{return Err("Release does not match the installed tree manifest.".into());}
     }
@@ -631,11 +630,11 @@ fn trim(m:&mut Manifest,retention:u8,budget:u16){
 fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
     let Some(p)=m.pending.clone()else{return Ok(());};
     let stage=stage_dir(store,&p.package.digest);let target=package_dir(store,&p.package.digest);
-    let staged=fs::symlink_metadata(&stage).is_ok();let promoted=fs::symlink_metadata(&target).is_ok();
+    let staged=!super::relocate_unix::absent(&stage)?;let promoted=!super::relocate_unix::absent(&target)?;
     if staged==promoted{return Err("Archive transaction has missing or ambiguous trees; original selection retained.".into());}
     if staged{
         verify(&stage,&p.package,deadline,true)?;
-        fs::rename(&stage,&target).map_err(|e|e.to_string())?;
+        super::relocate_unix::publish(&stage,&target)?;
         fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     }
     verify(&target,&p.package,deadline,true)?;
@@ -712,8 +711,9 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
     let root=directory(field("directory")?,op=="install")?;
     if !root.exists(){return if op=="status"{Ok(empty())}else{Err("Managed archive directory unavailable.".into())};}
     let store=root.join(STORE);
-    if input["freshImport"].as_bool()==Some(true)&&fs::symlink_metadata(root.join(MARKER)).is_ok(){return Err("Import destination is already managed.".into());}
-    if !root.join(MARKER).exists(){
+    let marker_absent=super::relocate_unix::absent(&root.join(MARKER))?;
+    if input["freshImport"].as_bool()==Some(true)&&!marker_absent{return Err("Import destination is already managed.".into());}
+    if marker_absent{
         if fs::read_dir(&root).map_err(|e|e.to_string())?.next().is_some(){return Err("Non-empty directory is not owned by managed archives.".into());}
         if op=="status"{return Ok(empty());}
         if op!="install"{return Err("No managed archive installed.".into());}
@@ -799,7 +799,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
             p.version=version.into();promote(&mut m,p,retention,budget);write_manifest(&root,&m)?;
         }else{
             if m.packages.len()+m.retired.len()>=MAX_PACKAGES{return Err("Retired packages need review before another update.".into());}
-            if fs::symlink_metadata(package_dir(&store,&digest_value)).is_ok(){return Err("Unrecognized package directory; no overwrite allowed.".into());}
+            if !super::relocate_unix::absent(&package_dir(&store,&digest_value))?{return Err("Unrecognized package directory; no overwrite allowed.".into());}
             begin_preparation(&store,&digest_value)?;
             let p=prepare(&store,archive,&digest_value,version,format,launch,deadline)?;
             m.pending=Some(Pending{package:p,retention,budget});write_manifest(&root,&m)?;
@@ -906,6 +906,15 @@ mod tests{
         let quarantined=fs::read_dir(&root).unwrap().flatten().find(|e|e.file_name().to_string_lossy().starts_with(".quarantine-")).unwrap();
         assert_eq!(fs::read(quarantined.path().join("partial")).unwrap(),b"preserve");
         clear_preparation(&root,&d).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn archive_publication_never_replaces_even_an_empty_directory(){
+        let root=std::env::temp_dir().join(format!("updainium-archive-publish-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let stage=root.join("stage");let target=root.join("target");fs::create_dir(&stage).unwrap();fs::create_dir(&target).unwrap();
+        fs::write(stage.join("package"),b"preserve").unwrap();
+        let result=super::super::relocate_unix::publish(&stage,&target);
+        assert!(result.is_err());assert!(target.is_dir());assert_eq!(fs::read(stage.join("package")).unwrap(),b"preserve");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]fn launch_path_rejects_escape_and_internal_state(){for s in ["../app","/app","a//b","a/../b","a\\b",".updainium-archive.json"]{assert!(relative(s).is_err());}assert!(relative("wrapper/app").is_ok());}

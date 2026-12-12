@@ -13,7 +13,7 @@ struct Plan{schema:u32,source:String,destination:String,source_url:String,marker
 fn check(deadline:Instant)->Result<(),String>{if Instant::now()>=deadline{Err("Relocation time budget exceeded; original files retained.".into())}else{Ok(())}}
 fn hash(raw:&[u8])->String{format!("{:x}",Sha256::digest(raw))}
 fn text(p:&Path)->Result<&str,String>{p.to_str().ok_or("Non-UTF-8 relocation path.".into())}
-fn absent(p:&Path)->Result<bool,String>{match fs::symlink_metadata(p){Ok(_)=>Ok(false),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(true),Err(e)=>Err(e.to_string())}}
+pub(super) fn absent(p:&Path)->Result<bool,String>{match fs::symlink_metadata(p){Ok(_)=>Ok(false),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(true),Err(e)=>Err(e.to_string())}}
 /// Missing storage is only recoverable automatically before the first package
 /// transaction. Never recreate a missing store that contains journaled evidence.
 pub(super) fn ensure_package_store(path:&Path,operation:&str,has_records:bool)->Result<bool,String>{
@@ -142,7 +142,7 @@ fn mkdir(path:&Path,mode:u32,dev:u64)->Result<(),String>{
     if absent(path)?{fs::DirBuilder::new().mode(mode).create(path).map_err(|e|e.to_string())?;fs::set_permissions(path,fs::Permissions::from_mode(mode)).map_err(|e|e.to_string())?;}
     directory(path,dev)
 }
-fn publish(from:&Path,to:&Path)->Result<(),String>{
+pub(super) fn publish(from:&Path,to:&Path)->Result<(),String>{
     let from=CString::new(from.as_os_str().as_bytes()).map_err(|_|"Invalid stage path.")?;
     let to=CString::new(to.as_os_str().as_bytes()).map_err(|_|"Invalid destination path.")?;
     #[cfg(target_os="linux")]
