@@ -44,7 +44,7 @@ test("isolated authorization and independently retryable stages remain mandatory
   const job=sections[name];
   assert.match(job,/needs\.package\.outputs\.artifact_name/);
   assert.match(job,/VERIFIED_TREE: /);assert.match(job,/VERIFIED_ZIP_SHA256: /);assert.match(job,/VERIFIED_CHECKSUMS_SHA256: /);
-  assert.doesNotMatch(job,/cargo test|npm\.cmd test|package-windows-portable|tauri -- build/);
+  assert.doesNotMatch(job,/cargo test|npm\.cmd (?:test\b|run test:coverage)|package-windows-portable|tauri -- build/);
  }
  assert.equal((workflow.match(/-BuildOnly/g)??[]).length,1);
  assert.equal((workflow.match(/retention-days: 14/g)??[]).length,2);

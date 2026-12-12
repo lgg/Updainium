@@ -671,6 +671,17 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
 }
 #[cfg(test)]mod startup_tests{use super::*;
+#[test]fn startup_outcome_is_bound_to_exact_reviewed_data_not_only_shortcut_bytes(){
+    let mut record=Record{schema:1,id:"app".into(),location:"startup".into(),path:"entry".into(),source_url:"https://github.com/a/b".into(),digest:"a".repeat(64),pending:None,startup_directory:Some("/home/me/app".into()),startup_revoked:false,startup_data_revision:None};
+    let previous=startup_outcome_binding(&record);
+    record.startup_data_revision=Some("b".repeat(64));
+    let reviewed=startup_outcome_binding(&record);
+    assert_ne!(previous,reviewed);assert_eq!(record.digest,"a".repeat(64));
+    record.startup_data_revision=Some("c".repeat(64));
+    assert_ne!(reviewed,startup_outcome_binding(&record));
+    record.startup_data_revision=Some("b".repeat(64));assert_eq!(reviewed,startup_outcome_binding(&record));
+    record.startup_revoked=true;assert_ne!(reviewed,startup_outcome_binding(&record));
+}
 #[test]fn catalog_changes_revoke_startup_consent_without_losing_ownership(){
     let root=std::env::temp_dir().join(format!("updainium-startup-consent-{}-{}",std::process::id(),nonce().unwrap()));
     fs::create_dir(&root).unwrap();

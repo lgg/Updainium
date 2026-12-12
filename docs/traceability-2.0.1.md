@@ -410,3 +410,16 @@ Source range `4afe914..a2faa5c` and this checkpoint advance A01, A80, A74, A31, 
 | 26-08 / 18-110 | Exact replacement-process readiness and confirmation, durable helper/old package; NTFS metadata-bound promotion | Windows helper lifecycle, NTFS ACL and interruption fixtures, complete build and regression suite |
 
 13 isolated regressions pass; strict standalone TypeScript pass for three dependency-free modules. No CI, merge, release or final acceptance increase.
+
+
+## Follow-up audit evidence — authorized update exit and startup consent
+
+Source range `43aa459..454fd9d` and this checkpoint advance A01, A31, A36, A38 and A74. The inherited 115-row classifications and 39 child criteria remain unchanged.
+
+| Open requirement | Additional source evidence | Remaining acceptance |
+|---|---|---|
+| 18-96 / 26-08 | Explicit Windows extra-text review, exact device-local consent and changed-data refusal; outcome revision binding | Native login, permission/revocation, modified package and filesystem race tests |
+| 18-89 / 18-110 / 26-01 / 26-07 | Exact approved self-update exit, bounded child readiness fixture, one-pass native coverage, application activity leases | Full mounted GUI and packaged old/new helper tests, real native coverage baseline, complete audit sign-off |
+| 18-68 / 9-04 / 10-05 / 14-05 / 15-05 | Existing source and prior fixtures retained; no new final acceptance this checkpoint | Live Pages, actual Ghost archive, detail accessibility, backup/Gist complete suites remain pending |
+
+9/9 isolated tests on changed shutdown module, strict TypeScript pass and six static workflow checks. Windows fixtures and native coverage unexecuted. No intermediate CI, merge, release or roadmap promotion.
