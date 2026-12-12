@@ -387,7 +387,10 @@ pub fn run() {
                     "quit" => {
                         let transfers=app.state::<DownloadsState>();
                         if let Ok(_transfer)=transfers.transfer.try_lock() {
-                            if let Ok(_settings)=SETTINGS_TRANSACTION.try_lock() {
+                            if package_managers::native_action_active(){
+                                show_main_window(app);
+                                let _=app.emit("external-command-error","Native package manager is still active; retry Quit after it completes.");
+                            }else if let Ok(_settings)=SETTINGS_TRANSACTION.try_lock() {
                                 app.exit(0);
                             }else{
                                 show_main_window(app);
