@@ -16,6 +16,10 @@ pub struct PendingNative {
     pub(super) from:Option<String>,
     pub(super) to:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(super) from_revision:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(super) to_revision:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
     pub(super) process:Option<process_identity::Identity>,
 }
 #[derive(Serialize)]
@@ -25,6 +29,7 @@ fn valid(record:&PendingNative)->bool{
     let version=|v:&str|!v.is_empty()&&v.len()<=256&&v.trim()==v&&!v.chars().any(char::is_control);
     matches!(record.schema,1|2)&&record.process.as_ref().is_none_or(|p|record.schema==2&&p.pid>0&&!p.creation.is_empty()&&p.creation.len()<=128&&!p.creation.chars().any(char::is_control))&&crate::external::valid_id(&record.attempt_id)&&crate::external::valid_id(&record.source_id)&&
         adapters::valid_identity(&record.identity)&&record.from.as_deref().is_none_or(version)&&record.to.as_deref().is_none_or(version)&&
+        match (&record.from_revision,&record.to_revision){(None,None)=>true,(Some(from),Some(to))=>record.schema==2&&record.kind==Kind::Update&&from!=to&&super::actions::valid_revision(&record.identity.manager,from)&&super::actions::valid_revision(&record.identity.manager,to),_=>false}&&
         match record.kind{Kind::Install=>record.from.is_none(),Kind::Update=>record.from.is_some()&&record.to.is_some(),Kind::Uninstall=>record.from.is_some()&&record.to.is_none()}
 }
 fn sync_directory(dir:&Path)->Result<(),String>{
@@ -70,7 +75,7 @@ fn preserves_pending(record:&PendingNative,next:&serde_json::Value)->bool{
     let exact=|value:&serde_json::Value,expected:Option<&str>|match expected{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
     entries.next().is_none()&&entry["sourceId"].as_str()==Some(record.source_id.as_str())&&entry["sourceRef"].as_str()==Some(reference.as_str())&&
        entry["operation"].as_str()==Some(record.kind.name())&&entry["outcome"]=="reconciliation-required"&&
-       exact(&entry["from"],record.from.as_deref())&&exact(&entry["to"],record.to.as_deref())
+       exact(&entry["from"],record.from.as_deref())&&exact(&entry["to"],record.to.as_deref())&&exact(&entry["fromRevision"],record.from_revision.as_deref())&&exact(&entry["toRevision"],record.to_revision.as_deref())
 }
 pub(super) fn guard_catalog_write(dir:&Path,next:&serde_json::Value)->Result<(),String>{
     let Some(pending)=read(dir)?else{return Ok(());};
@@ -171,7 +176,7 @@ pub(super) fn clear(dir:&Path,token:&str)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into()),process:None}}
+    fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into()),from_revision:None,to_revision:None,process:None}}
     #[test]fn catalog_cannot_erase_or_reassign_pending_native_evidence(){
         let pending=record();
         let data=serde_json::json!({"sources":[{"id":"app","packageIdentity":{"manager":"apt","id":"curl:amd64","source":"apt","scope":"system"}}],"operationHistory":[{"id":"attempt","sourceId":"app","sourceRef":"apt / apt / curl:amd64 / system","operation":"update","outcome":"reconciliation-required","from":"1","to":"2"}]});
