@@ -307,11 +307,17 @@ pub async fn query_package_manager(app:tauri::AppHandle,manager: String, request
 #[tauri::command]
 pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionRequest,attempt_id:String)->Result<NativeActionResult,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    tauri::async_runtime::spawn_blocking(move||{
+    let worker=tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<crate::DownloadsState>();
         let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         actions::execute(&directory,request,&attempt_id)
-    }).await.map_err(|_|"Native package operation worker failed.".to_owned())?
+    });
+    // Dropping the join handle does not stop the blocking worker or release its
+    // mutation lock; it continues observing the original native process.
+    match tokio::time::timeout(std::time::Duration::from_secs(120),worker).await{
+        Ok(result)=>result.map_err(|_|"Native package operation worker failed.".to_owned())?,
+        Err(_)=>Err("Native operation is still being supervised. Do not retry until the original manager and any installer have stopped; refresh recovery status.".into())
+    }
 }
 #[tauri::command]
 pub async fn pending_package_action(app:tauri::AppHandle)->Result<Option<PendingReview>,String>{
