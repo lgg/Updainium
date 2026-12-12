@@ -219,6 +219,69 @@ fn read_manifest(root:&Path,url:&str)->Result<Manifest,String>{
 fn write_manifest(root:&Path,m:&Manifest)->Result<(),String>{validate_manifest(m,root,&m.source_url)?;write_atomic(&root.join(MARKER),&serde_json::to_vec(m).map_err(|e|e.to_string())?)}
 fn package_dir(store:&Path,digest:&str)->PathBuf{store.join(digest)}
 fn stage_dir(store:&Path,digest:&str)->PathBuf{store.join(format!(".stage-{digest}"))}
+fn preparation_path(store:&Path,digest:&str)->PathBuf{store.join(format!(".prepare-{digest}.json"))}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preparation{schema:u8,digest:String}
+fn preparation_exists(store:&Path,digest_value:&str)->Result<bool,String>{
+    let path=preparation_path(store,digest_value);
+    match fs::symlink_metadata(&path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e.to_string()),
+        Ok(_)=>{
+            let raw=read_bounded(&path,4096)?;
+            let record:Preparation=serde_json::from_slice(&raw).map_err(|_|"Invalid archive preparation intent.")?;
+            if record.schema!=1||record.digest!=digest_value||!valid_digest(&record.digest){return Err("Archive preparation intent does not match the reviewed release.".into());}
+            Ok(true)
+        }
+    }
+}
+fn clear_preparation(store:&Path,digest_value:&str)->Result<(),String>{
+    if preparation_exists(store,digest_value)?{
+        fs::remove_file(preparation_path(store,digest_value)).map_err(|e|e.to_string())?;
+        fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+/// Quarantine a proven interrupted staging directory without deleting its
+/// contents. An unknown legacy stage or attached volume requires manual review.
+fn begin_preparation(store:&Path,digest_value:&str)->Result<(),String>{
+    if !valid_digest(digest_value){return Err("Invalid archive preparation digest.".into());}
+    let known=preparation_exists(store,digest_value)?;
+    let stage=stage_dir(store,digest_value);
+    match fs::symlink_metadata(&stage){
+        Ok(_)=>{
+            if !known{return Err("Unrecognized archive stage; preserve it for manual review.".into());}
+            let dev=fs::metadata(store).map_err(|e|e.to_string())?.dev();
+            owned_dir(&stage,dev)?;
+            #[cfg(target_os="linux")]
+            super::appimage::reject_nested_mounts(&stage)?;
+            #[cfg(target_os="macos")]
+            {
+                if ["mount","attach-request","attach.plist"].iter().any(|name|fs::symlink_metadata(stage.join(name)).is_ok()){
+                    return Err("Interrupted DMG attachment needs native recovery before retrying.".into());
+                }
+                reject_nested_mounts(&stage)?;
+            }
+            let prefix=format!(".quarantine-{digest_value}-");
+            let mut slots=0;
+            for (index,entry) in fs::read_dir(store).map_err(|e|e.to_string())?.enumerate(){
+                if index>=1024{return Err("Archive recovery inventory limit exceeded.".into());}
+                if entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().starts_with(&prefix){slots+=1;}
+                if slots>=4{return Err("Four interrupted archive stages are retained; review them before retrying.".into());}
+            }
+            let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
+            let quarantine=store.join(format!("{prefix}{}-{nonce}",std::process::id()));
+            if fs::symlink_metadata(&quarantine).is_ok(){return Err("Archive recovery destination already exists.".into());}
+            fs::rename(&stage,&quarantine).map_err(|e|e.to_string())?;
+            fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.to_string()),
+    }
+    if !known{write_atomic(&preparation_path(store,digest_value),&serde_json::to_vec(&Preparation{schema:1,digest:digest_value.into()}).map_err(|e|e.to_string())?)?;}
+    Ok(())
+}
 fn inventory(root:&Path,deadline:Instant)->Result<Vec<TreeEntry>,String>{inventory_control(root,deadline,&||Ok(()))}
 fn inventory_control(root:&Path,deadline:Instant,control:&impl Fn()->Result<(),String>)->Result<Vec<TreeEntry>,String>{
     let dev=fs::symlink_metadata(root).map_err(|e|e.to_string())?.dev();owned_dir(root,dev)?;let user=uid()?;
@@ -577,7 +640,9 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
     }
     verify(&target,&p.package,deadline,true)?;
     launch_evidence(&target.join("payload"),&p.package.launch,deadline)?;
-    promote(m,p.package,p.retention,p.budget);write_manifest(root,m)
+    let prepared_digest=p.package.digest.clone();
+    promote(m,p.package,p.retention,p.budget);write_manifest(root,m)?;
+    clear_preparation(store,&prepared_digest)
 }
 fn retired_evidence(store:&Path,p:&Package,deadline:Instant)->Result<(u64,String),String>{
     let dir=package_dir(store,&p.digest);
@@ -735,6 +800,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         }else{
             if m.packages.len()+m.retired.len()>=MAX_PACKAGES{return Err("Retired packages need review before another update.".into());}
             if fs::symlink_metadata(package_dir(&store,&digest_value)).is_ok(){return Err("Unrecognized package directory; no overwrite allowed.".into());}
+            begin_preparation(&store,&digest_value)?;
             let p=prepare(&store,archive,&digest_value,version,format,launch,deadline)?;
             m.pending=Some(Pending{package:p,retention,budget});write_manifest(&root,&m)?;
             recover(&root,&store,&mut m,deadline)?;
@@ -821,6 +887,26 @@ mod tests{
         restore_missing(&store,&package,&archive,deadline).unwrap();assert_eq!(fs::read(payload.join("data")).unwrap(),b"original");assert_eq!(fs::read(payload.join("user")).unwrap(),b"keep");
         fs::write(payload.join("data"),b"modified").unwrap();fs::remove_file(payload.join("app")).unwrap();
         assert!(restore_missing(&store,&package,&archive,deadline).is_err());assert!(!payload.join("app").exists());assert_eq!(fs::read(payload.join("data")).unwrap(),b"modified");
+    }
+    #[test]fn preparation_quarantines_only_a_known_interrupted_stage(){
+        let root=std::env::temp_dir().join(format!("updainium-preparation-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let root=fs::canonicalize(root).unwrap();
+        let d="a".repeat(64);let stage=stage_dir(&root,&d);
+        fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+        fs::write(stage.join("partial"),b"preserve").unwrap();
+        assert!(begin_preparation(&root,&d).is_err());
+        assert_eq!(fs::read(stage.join("partial")).unwrap(),b"preserve");
+        fs::remove_dir_all(&stage).unwrap();
+        begin_preparation(&root,&d).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+        fs::write(stage.join("partial"),b"preserve").unwrap();
+        begin_preparation(&root,&d).unwrap();
+        assert!(!stage.exists());
+        let quarantined=fs::read_dir(&root).unwrap().flatten().find(|e|e.file_name().to_string_lossy().starts_with(".quarantine-")).unwrap();
+        assert_eq!(fs::read(quarantined.path().join("partial")).unwrap(),b"preserve");
+        clear_preparation(&root,&d).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]fn launch_path_rejects_escape_and_internal_state(){for s in ["../app","/app","a//b","a/../b","a\\b",".updainium-archive.json"]{assert!(relative(s).is_err());}assert!(relative("wrapper/app").is_ok());}
 }
