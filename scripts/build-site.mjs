@@ -2,6 +2,8 @@ import {cp,mkdir,mkdtemp,readFile,stat,lstat,writeFile,rm} from "node:fs/promise
 import {tmpdir} from "node:os";
 import {dirname,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
+import {execFileSync} from "node:child_process";
+import {selectPackage} from "../site/site-model.js";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const pages=["index.html","guide/index.html","developers/index.html","catalogs/index.html"];
 const strip=x=>x.replace(/<[^>]*>/g," ").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/\s+/g," ").trim();
@@ -29,7 +31,56 @@ async function checkLink(out,from,raw){
   if(!ids.includes(decodeURIComponent(hash)))throw Error("Missing anchor: "+raw+" in "+from);
  }
 }
-export async function buildSite(source=root){
+const documentationTag="v2.0.1";
+const publicationEdits=[
+ ["Documentation · v2.0.1 candidate (not yet released)","Documentation · v2.0.1"],
+ ["The v2.0.1 candidate supports reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. These features require the follow-up verified release, not the published v2.0.0.","Updainium v2.0.1 supports reviewed shared catalogs, subscriptions, local CSS and public GitHub themes."],
+ ["Public and private JSON catalogs. Development feature, not in v2.0.0.","Public and private JSON catalogs."],
+ ["existing project screenshot; interface may differ from v2.0.0.","historical project screenshot; interface may differ from the current release."],
+ ["Existing project screenshot, not a new screenshot of v2.0.0.","Historical project screenshot; interface may differ from the current release."],
+ ["The public v2.0.0 build predates catalog subscriptions. The v2.0.1 candidate supports reviewed JSON collections.","Updainium v2.0.1 supports reviewed JSON collections."],
+ ["current development contract and limitations","current contract and limitations"],
+ ["Candidate feature: open Settings","Open Settings"],
+ ["The dedicated theme manager belongs to this candidate; full localization","The dedicated theme manager is available; full localization"],
+ ["The catalog contract is under development; see the","See the"],
+ [" Do not advertise catalog installation on the current v2.0.0 release.",""],
+ ["Development feature (#22). The public v2.0.0 release does not contain Catalogs yet. The initial implementation is not acceptance-tested.","Available in v2.0.1. Catalog previews and subscriptions never grant automatic installation."],
+ ["In the development app, open Catalogs","In Updainium, open Catalogs"],
+ ["current development scope","catalog feature scope"]
+];
+export function renderPublishedPage(html,tag){
+ if(tag!==documentationTag)throw Error("Documentation must be reviewed for the requested release.");
+ for(const [before,after] of publicationEdits)html=html.replaceAll(before,after);
+ html=html.replaceAll("/blob/develop/v1.8.0-core-management/","/blob/"+tag+"/").replaceAll("/tree/develop/v1.8.0-core-management/","/tree/"+tag+"/");
+ if(/\bcandidate\b|\bv2\.0\.0\b|not yet released|\/develop\/v1\.8\.0-core-management\//i.test(html))throw Error("Unreviewed candidate wording or development link in published page.");
+ return html;
+}
+export function checkPublishedRelease(version,release,head,tagCommit){
+ if("v"+version!==documentationTag||release?.tag_name!==documentationTag||!selectPackage(release,"windows","x64"))throw Error("Expected public stable release with exact digested ZIP and checksums.");
+ if(!/^[a-f0-9]{40}$/.test(head)||head!==tagCommit)throw Error("Checkout does not match the released tag commit.");
+ return documentationTag;
+}
+async function publishedTag(source){
+ const git=(...args)=>execFileSync("git",args,{cwd:source,encoding:"utf8"}).trim();
+ if(git("status","--porcelain","--untracked-files=all"))throw Error("Published site requires a clean release checkout.");
+ const head=git("rev-parse","HEAD");
+ const version=JSON.parse(await readFile(join(source,"package.json"),"utf8")).version;
+ if("v"+version!==documentationTag)throw Error("Wrong documentation version.");
+ const get=async path=>{
+  const response=await fetch("https://api.github.com/repos/lgg/Updainium/"+path,{headers:{Accept:"application/vnd.github+json"},redirect:"error",signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error("Release verification failed: "+response.status);
+  return response.json();
+ };
+ const release=await get("releases/tags/"+documentationTag);
+ let target=(await get("git/ref/tags/"+documentationTag)).object;
+ for(let depth=0;target?.type==="tag"&&depth<4;depth++){
+  if(!/^[a-f0-9]{40}$/.test(target.sha))throw Error("Invalid annotated tag.");
+  target=(await get("git/tags/"+target.sha)).object;
+ }
+ if(target?.type!=="commit")throw Error("Release tag does not resolve to a commit.");
+ return checkPublishedRelease(version,release,head,target.sha);
+}
+export async function buildSite(source=root,{releaseTag=null}={}){
  const out=await mkdtemp(join(tmpdir(),"updainium-site-"));
  try{
   // Publish an explicit allowlist, not the entire source directory.
@@ -46,7 +97,9 @@ export async function buildSite(source=root){
   const example=join(source,"examples/theme/updainium-theme.json");if(!(await lstat(example)).isFile())throw Error("Unsafe theme example.");await cp(example,join(out,"example-theme.json"));
   const htmlPages={};let links=0;
   for(const path of pages){
-   const from=join(out,path),html=await readFile(from,"utf8");htmlPages[path]=html;
+   const from=join(out,path);let html=await readFile(from,"utf8");
+   if(releaseTag){html=renderPublishedPage(html,releaseTag);await writeFile(from,html);}
+   htmlPages[path]=html;
    const ids=[...html.matchAll(/\bid=["']([^"']+)["']/g)].map(m=>m[1]);
    if(new Set(ids).size!==ids.length)throw Error("Duplicate ID: "+path);
    for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);links++;}
@@ -58,4 +111,9 @@ export async function buildSite(source=root){
   return {out,links,sections:index.length};
  }catch(error){await rm(out,{recursive:true,force:true});throw error;}
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))console.log(await buildSite());
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ const args=process.argv.slice(2);
+ if(args.length===0)console.log(await buildSite());
+ else if(args.length===1&&args[0]==="--published")console.log(await buildSite(root,{releaseTag:await publishedTag(root)}));
+ else throw Error("Usage: node scripts/build-site.mjs [--published]");
+}

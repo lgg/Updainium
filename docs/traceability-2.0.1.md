@@ -296,3 +296,5 @@ Stable inherited matrix: 92/115 source-implemented (+1 this pass), 8 missing (si
 - See docs/final-audit-2.0.1.md for the partial eight-area audit and explicit outstanding evidence. 18-68 remains missing end-to-end because live publication is required; 18-110 remains missing until the full finite audit exit criteria are met. Stable inherited matrix remains 92/115 source-implemented, 8 missing, 13 owner-dependent native verification, 2 conditional feasibility. No intermediate CI or release request.
 
 Further audit: PR #20 patch inventory (402 paths, 364 text patches); local JS plugin import no longer grants arbitrary filesystem copy, and legacy init.js has no direct webview file scopes. Added native bounded/no-clobber and symlink-destination fixtures. No CI or native test execution.
+
+Website source also includes explicit release rendering (`--published`): clean tag checkout, actual stable release metadata, exact digested assets, tag commit check, immutable doc links and regenerated search. No publication or CI.

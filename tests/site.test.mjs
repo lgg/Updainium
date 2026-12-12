@@ -4,7 +4,7 @@ import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {resolveLocale,localLink,selectPackage,suggestPlatform} from "../site/site-model.js";
-import {buildSite} from "../scripts/build-site.mjs";
+import {buildSite,checkPublishedRelease,renderPublishedPage} from "../scripts/build-site.mjs";
 const tag="v2.0.1";
 const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
 const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_2.0.1_x64_portable.zip"),asset("SHA256SUMS")]});
@@ -24,4 +24,23 @@ test("static publication excludes unlisted source files",async()=>{
   ({out}=await buildSite(source));
   await assert.rejects(access(join(out,".env")));
  }finally{if(out)await rm(out,{recursive:true,force:true});await rm(source,{recursive:true,force:true});}
+});
+
+test("published rendering requires release identity and removes candidate wording and mutable links",async()=>{
+ const sha="a".repeat(40);
+ assert.equal(checkPublishedRelease("2.0.1",release(),sha,sha),tag);
+ assert.throws(()=>checkPublishedRelease("2.0.0",release(),sha,sha));
+ assert.throws(()=>checkPublishedRelease("2.0.1",release(),sha,"b".repeat(40)));
+ const draft=release();draft.draft=true;assert.throws(()=>checkPublishedRelease("2.0.1",draft,sha,sha));
+ assert.throws(()=>renderPublishedPage("New unreviewed candidate wording",tag));
+ assert.throws(()=>renderPublishedPage("Documentation","v2.0.2"));
+ const {out}=await buildSite(undefined,{releaseTag:tag});
+ try{
+  for(const path of ["index.html","guide/index.html","developers/index.html","catalogs/index.html"]){
+   const html=await readFile(join(out,path),"utf8");
+   assert.doesNotMatch(html,/candidate|v2\.0\.0|\/develop\/v1\.8\.0-core-management\//i);
+  }
+  assert.match(await readFile(join(out,"guide/index.html"),"utf8"),/blob\/v2\.0\.1\/docs\/themes\.md/);
+  assert.doesNotMatch(await readFile(join(out,"search.json"),"utf8"),/candidate|v2\.0\.0/i);
+ }finally{await rm(out,{recursive:true,force:true});}
 });
