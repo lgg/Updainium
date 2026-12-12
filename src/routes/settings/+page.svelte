@@ -16,6 +16,7 @@
   import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { parseBackup, parseGistId, restoreSources, restoreLibraryPreferences, sourceKey, type Backup } from "#lib/backup";
+  import {backupReplacementRemovals,backupReviewMatches,captureBackupRestoreChoices,type BackupRestoreChoices} from "#lib/backupRestoreReview";
   import { portableBackupContent } from "#lib/portableBackup.svelte";
   import { loadActiveTheme,loadCustomStyles } from "#lib/themes";
   import ThemeManager from "#lib/ThemeManager.svelte";
@@ -187,8 +188,7 @@ import { locale, locales, t } from "#lib/i18n";
   const backupReviewStale = $derived(!!pendingBackup && reviewedSettings !== getSettings());
   const removedByBackup = $derived.by(() => {
     if (!pendingBackup || !reviewedSettings || importMode !== "replace") return [];
-    const retained = new Set(pendingBackup.sources.map(source => sourceKey(source.url)));
-    return reviewedSettings.sources.filter(source => {try{return !retained.has(sourceKey(source.url));}catch{return true;}});
+    return backupReplacementRemovals(reviewedSettings.sources,pendingBackup.sources,sourceKey);
   });
   let importMode = $state<"merge" | "replace">("merge");
   let applyPreferences = $state(true);
@@ -379,15 +379,13 @@ import { locale, locales, t } from "#lib/i18n";
   async function applyImport(): Promise<void> {
     const backup = pendingBackup;
     const reviewed = reviewedSettings;
-    const mode = importMode;
-    const preferences = applyPreferences;
-    const schedule = preferences && applySchedule;
-    const restoreAppearance = applyAppearance;
+    const choices=captureBackupRestoreChoices(importMode,applyPreferences,applySchedule,applyAppearance);
     if (!backup || !reviewed) return;
-    await withManualSync(()=>applyImportLocked(backup,reviewed,mode,preferences,schedule,restoreAppearance));
+    await withManualSync(()=>applyImportLocked(backup,reviewed,choices));
   }
-  async function applyImportLocked(backup: Backup, reviewed: Settings, mode: "merge" | "replace", preferences: boolean, schedule: boolean, restoreAppearance: boolean): Promise<void> {
-    const requireReview = () => {if (pendingBackup !== backup || reviewedSettings !== reviewed || getSettings() !== reviewed) throw Error(t("settingsPage.backupReviewChanged"));};
+  async function applyImportLocked(backup: Backup, reviewed: Settings, choices: BackupRestoreChoices): Promise<void> {
+    const {mode,preferences,schedule,appearance:restoreAppearance}=choices;
+    const requireReview = () => {if (!backupReviewMatches(backup,reviewed,pendingBackup,reviewedSettings,getSettings())) throw Error(t("settingsPage.backupReviewChanged"));};
     requireReview();
     const recovering = !isSettingsFileValid();
     if(recovering&&!isSettingsRecoveryAllowed())throw Error(t("settings.restartRequired"));
@@ -406,23 +404,26 @@ import { locale, locales, t } from "#lib/i18n";
       };
     };
     const appearance=restoreAppearance?backup.settings.appearance:undefined;
-    if (recovering) {
-      const recovery = await restoreInvalidSettings(apply(oldSettings),appearance,reviewed);
-      if (recovery) showSnackbar(t("settings.recoveredOriginal", { file: recovery }), 10000);
-    } else await updateSettings(apply,appearance,true);
+    let recovery:string|null=null;
+    if (recovering) recovery = await restoreInvalidSettings(apply(oldSettings),appearance,reviewed);
+    else await updateSettings(apply,appearance,true);
     // The catalog has committed. Do not leave an already-applied destructive review actionable if appearance reload fails.
     pendingBackup = null;
     reviewedSettings = null;
+    let appearanceFailed=false;
     if(appearance){
-      if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
-      try{await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);}
-      catch(error){showSnackbar(t("settingsPage.backupAppearanceReloadFailed"),10000,"error"); console.error("Restored appearance reload failed",error);}
+      try{
+        if(appearance.locale && locales.some(item=>item.value===appearance.locale))locale.set(appearance.locale);
+        await Promise.all([loadActiveTheme(),loadCustomStyles(),initKeymap()]);
+      }catch(error){appearanceFailed=true;console.error("Restored appearance reload failed",error);}
     }
     const nextSources = getSettings().sources;
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
     updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
-    showSnackbar(t("settingsPage.importComplete", { count: nextSources.length }));
+    const notice=recovery?t("settings.recoveredOriginal",{file:recovery}):t("settingsPage.importComplete",{count:nextSources.length});
+    if(appearanceFailed)showSnackbar(`${notice} ${t("settingsPage.backupAppearanceReloadFailed")}`,10000,"error");
+    else showSnackbar(notice,recovery?10000:undefined);
   }
 
   async function loadGists(): Promise<void> {

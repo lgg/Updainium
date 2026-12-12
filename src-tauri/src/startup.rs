@@ -251,12 +251,20 @@ pub(crate) async fn startup_acknowledge_history(app:tauri::AppHandle,attempt:Str
     }).await.map_err(|_|"Startup history worker failed.".to_owned())?
 }
 #[tauri::command]
-pub async fn startup_open_native_settings()->Result<(),String>{
+pub async fn startup_open_native_settings(app:tauri::AppHandle)->Result<(),String>{
     // Fixed platform-native settings destination; no arbitrary commands or mutation.
-    tauri::async_runtime::spawn_blocking(||{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         #[cfg(target_os="macos")]{
-            let status=std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension").status().map_err(|e|e.to_string())?;
-            if !status.success(){return Err("Could not open Login Items settings.".into());}Ok(())
+            use std::process::Stdio;
+            let deadline=Instant::now()+Duration::from_secs(15);
+            let mut child=std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+            loop{match child.try_wait(){
+                Ok(Some(status))=>return if status.success(){Ok(())}else{Err("Could not open Login Items settings.".into())},
+                Ok(None) if Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now()))),
+                Ok(None)=>{let _=child.kill();let _=child.wait();return Err("Native settings handoff timed out; settings may already have opened.".into());},
+                Err(error)=>{let _=child.kill();let _=child.wait();return Err(format!("Native settings handoff could not be confirmed: {error}"));}
+            }}
         }
         #[cfg(windows)]{
             use std::os::windows::process::CommandExt;
