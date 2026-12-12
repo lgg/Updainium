@@ -86,3 +86,14 @@ test("alternate release candidates cannot reuse another release's metadata",asyn
   assert.equal(isUpdateEligible({...fixture,releasePrerelease:true},"v3.0.0",installed),true);
   assert.equal(shouldConsiderRelease({...fixture,pinnedVersion:"v1.0.0"},"v2.0.0"),false);
 });
+
+test("numeric raw tags and matching asset-derived evidence precede display-version fallback",async()=>{
+ const {comparableInstalledVersion,hasTrackedVersionUpdate}=await import("../src/lib/versionComparison.ts");
+ const source={version:"2026.4.3",normalizedVersion:"4.3",versionExtractionPattern:"^2026\\.(\\d+\\.\\d+)$",versionExtractionSource:"tag"};
+ assert.equal(comparableInstalledVersion(source,"2026.4.2"),"4.2");
+ assert.equal(hasTrackedVersionUpdate(source,"2026.4.2"),true);
+ assert.equal(comparableInstalledVersion(source,"4.2"),"4.2");
+ const asset={...source,versionExtractionSource:"asset",installedNormalization:{tag:"2026.4.2",version:"4.2",pattern:source.versionExtractionPattern,source:"asset"}};
+ assert.equal(comparableInstalledVersion(asset,"2026.4.2"),"4.2");
+ assert.equal(comparableInstalledVersion(asset,"2026.4.3"),"4.3");
+});

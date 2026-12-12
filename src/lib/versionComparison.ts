@@ -209,15 +209,14 @@ export function isReleaseBlocked(source: VersionPolicy): boolean {
 export type InstalledNormalization = { tag: string; version: string; pattern: string; source: "tag" | "asset" };
 export function comparableInstalledVersion(source: VersionPolicy & ReleasePreferences & {normalizedVersion?:string; installedNormalization?:InstalledNormalization}, installed:string|null|undefined): string | null {
   if (!installed?.trim()) return null;
-  if (comparableVersion(installed)) return installed;
-  if (!source.versionExtractionPattern) return null;
+  if (!source.versionExtractionPattern) return comparableVersion(installed) ? installed : null;
   if (installed === releaseIdentity(source) && comparableVersion(source.normalizedVersion)) return source.normalizedVersion!;
   const known=source.installedNormalization;
   if (known && known.tag === installed && known.pattern === source.versionExtractionPattern && known.source === (source.versionExtractionSource ?? "tag") && comparableVersion(known.version)) return known.version;
   if (source.versionExtractionSource !== "asset") {
-    try { return normalizedReleaseVersion(source,installed,"") ?? null; } catch { return null; }
+    try { const extracted=normalizedReleaseVersion(source,installed,""); if(extracted)return extracted; } catch { return null; }
   }
-  return null;
+  return comparableVersion(installed) ? installed : null;
 }
 
 /** A tracked source's channel and version policy govern update eligibility. */

@@ -341,3 +341,18 @@ test("backup rejects private repository routes the native credential scope canno
  const bad={...raw.sources[0],privateProvider:"other"};
  assert.throws(()=>restoreSources(raw,[bad],"replace"));
 });
+
+test("replacement retains matching local installed normalization but never imports it or reuses stale evidence",()=>{
+ const pattern="(\\d+\\.\\d+)";
+ const source={...fixture().sources[0],versionExtractionSource:"asset",versionExtractionPattern:pattern};
+ const backup=parseBackup(JSON.stringify({...fixture(),sources:[source]}));
+ const known={tag:"build-old",version:"4.2",pattern,source:"asset"};
+ const local={...source,id:"local",appIdentifier:"vendor.app",lastKnownInstalledVersion:"build-old",installedNormalization:known};
+ assert.deepEqual(restoreSources(backup,[local],"replace")[0].installedNormalization,known);
+ assert.deepEqual(restoreSources(backup,[local],"merge")[0].installedNormalization,known);
+ assert.equal(restoreSources(backup,[],"replace")[0].installedNormalization,undefined);
+ assert.equal(restoreSources(backup,[{...local,lastKnownInstalledVersion:"other"}],"replace")[0].installedNormalization,undefined);
+ assert.equal(restoreSources(backup,[{...local,appIdentifier:undefined}],"replace")[0].installedNormalization,undefined);
+ const changed=parseBackup(JSON.stringify({...fixture(),sources:[{...source,versionExtractionPattern:"(\\d+)"}]}));
+ assert.equal(restoreSources(changed,[local],"replace")[0].installedNormalization,undefined);
+});

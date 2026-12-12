@@ -10,7 +10,7 @@ import { normalizeOrganization } from "./libraryOrganization.ts";
 import { packageIdentity, validPackageSource, validNativeOptions, type PackageIdentity } from "./packageIdentity.ts";
 import { isPrivateProvider,privateRepositoryUrl, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions } from "./versionComparison.ts";
-import { isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
+import { comparableVersion,isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 import { isValidAssetPattern, normalizeAssetPatternMode } from "./assets.ts";
 import {updateCheckIntervals} from "./updateSchedule.ts";
 
@@ -318,7 +318,16 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
       ...(local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{}),
       ...(local&&validOrigin(local.installationOrigin)?{installationOrigin:local.installationOrigin}:{})
     };
-    result.push({ ...source, ...localOnly, ...identity, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" });
+    const restored={ ...source, ...localOnly, ...identity, ...binding, ...managedSelection,...classification, id, version: "", assetName: "", assetUrl: "", checkedAt: "", error: "" };
+    const known=local?.installedNormalization;
+    const policy={...source,...managedSelection};
+    if(local&&!source.packageIdentity&&(local.appIdentifier||local.portableDirectory)&&record(known)&&
+       validVersionIdentity(known.tag)&&known.tag===local.lastKnownInstalledVersion&&
+       typeof known.version==="string"&&comparableVersion(known.version)&&
+       typeof known.pattern==="string"&&known.pattern===local.versionExtractionPattern&&known.pattern===policy.versionExtractionPattern&&
+       (known.source==="tag"||known.source==="asset")&&known.source===(local.versionExtractionSource??"tag")&&known.source===(policy.versionExtractionSource??"tag")){
+      result.push({...restored,installedNormalization:{tag:known.tag,version:known.version,pattern:known.pattern,source:known.source}});
+    }else result.push(restored);
   }
   if(result.length>maxBackupSources)throw new Error(t("backup.tooManyApps",{max:maxBackupSources}));
   return result;

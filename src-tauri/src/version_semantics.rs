@@ -64,8 +64,7 @@ pub(crate) fn template_extract(pattern:&str,input:&str)->Option<String>{
     comparable(value).then(||value.to_owned())
 }
 pub(crate) fn normalized_installed(source:&serde_json::Value,installed:&str)->Option<String>{
-    if comparable(installed){return Some(installed.to_owned());}
-    let pattern=source["versionExtractionPattern"].as_str()?;
+    let Some(pattern)=source["versionExtractionPattern"].as_str() else{return comparable(installed).then(||installed.to_owned());};
     if !template_supported(pattern){return None;}
     let tag=source["releaseTag"].as_str().or(source["version"].as_str());
     if tag==Some(installed){
@@ -76,7 +75,8 @@ pub(crate) fn normalized_installed(source:&serde_json::Value,installed:&str)->Op
     if known["tag"].as_str()==Some(installed)&&known["pattern"].as_str()==Some(pattern)&&known["source"].as_str()==Some(kind){
         if let Some(value)=known["version"].as_str().filter(|v|comparable(v)){return Some(value.to_owned());}
     }
-    if kind=="tag"{template_extract(pattern,installed)}else{None}
+    if kind=="tag"{if let Some(value)=template_extract(pattern,installed){return Some(value);}}
+    comparable(installed).then(||installed.to_owned())
 }
 pub(crate) fn compare(a:&str,b:&str)->Option<Ordering>{
     let (ac,ap)=parse(a)?;let (bc,bp)=parse(b)?;
@@ -167,6 +167,9 @@ pub(crate) fn policy_ignored(row:&serde_json::Value,now:u64)->bool{
         assert_eq!(normalized_installed(&source,"unknown"),None);
         assert_eq!(normalized_installed(&source,"build-new").as_deref(),Some("4.0.0.9"));
         assert!(template_extract(pattern,"版本1.2").is_none());
+        let numeric=serde_json::json!({"version":"2026.4.3","normalizedVersion":"4.3","versionExtractionPattern":pattern,"versionExtractionSource":"asset","installedNormalization":{"tag":"2026.4.2","version":"4.2","pattern":pattern,"source":"asset"}});
+        assert_eq!(normalized_installed(&numeric,"2026.4.2").as_deref(),Some("4.2"));
+        assert_eq!(normalized_installed(&numeric,"2026.4.3").as_deref(),Some("4.3"));
     }
     #[test]fn shared_prerelease_precedence_is_independent_of_channel_eligibility(){
         let cases:Vec<(String,String,i8)>=serde_json::from_str(include_str!("../../tests/fixtures/prerelease-precedence.json")).unwrap();
