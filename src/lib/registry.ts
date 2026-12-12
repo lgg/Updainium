@@ -1,5 +1,6 @@
 import { BaseDirectory } from "@tauri-apps/api/path";
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs";
 import { registerCommand, type Command } from "./commands";
 import { pluginRelativePath, compatiblePluginManifest, activateContributions,pluginDirectoryEntries } from "./pluginContract.ts";
@@ -53,6 +54,18 @@ type PluginLocation = {
   options?: { baseDir?: BaseDirectory };
 };
 
+const MAX_PLUGIN_BYTES=1024*1024;
+type PluginBudget={bytes:number;files:number};
+async function readPluginSource(path:string,options:PluginLocation["options"],budget:PluginBudget):Promise<string>{
+  if(++budget.files>128)throw Error("Plugin source count limit exceeded.");
+  const source=options?.baseDir===BaseDirectory.AppConfig
+    ? await invoke<string>("plugin_read_source",{relative:pluginRelativePath(path.slice("plugins/".length))})
+    : await readTextFile(path);
+  const bytes=new TextEncoder().encode(source).length;
+  budget.bytes+=bytes;
+  if(bytes>MAX_PLUGIN_BYTES||budget.bytes>8*MAX_PLUGIN_BYTES)throw Error("Plugin source byte limit exceeded.");
+  return source;
+}
 const loadedPlugins = new Map<string, (() => void)[]>();
 
 
@@ -125,13 +138,12 @@ async function loadManifestPlugin(
   manifest: PluginManifest,
   options: { baseDir?: BaseDirectory } | undefined,
   disposers: (() => void)[],
+  budget:PluginBudget,
 ): Promise<void> {
   async function readSource(relativePath: string): Promise<string> {
     const cleanPath = pluginRelativePath(relativePath);
     const fullPath = `${pluginDir}/${cleanPath}`;
-    return options?.baseDir
-      ? readTextFile(fullPath, { baseDir: options.baseDir })
-      : readTextFile(fullPath);
+    return readPluginSource(fullPath,options,budget);
   }
 
   let mainExports: unknown = undefined;
@@ -304,6 +316,7 @@ async function activatePlugin(id:string,activate:(disposers:(()=>void)[])=>Promi
 async function findPluginsInLocation(
   location: PluginLocation,
   appVersion: string,
+  budget:PluginBudget,
 ): Promise<{ id: string; load: () => Promise<void> }[]> {
   const { dir, options } = location;
   const dirExists = options?.baseDir
@@ -320,14 +333,12 @@ async function findPluginsInLocation(
 
   if (hasSelfManifest) {
     try {
-      const text = options?.baseDir
-        ? await readTextFile(selfManifestPath, { baseDir: options.baseDir })
-        : await readTextFile(selfManifestPath);
+      const text = await readPluginSource(selfManifestPath,options,budget);
       const manifest = JSON.parse(text) as PluginManifest;
       if (compatiblePluginManifest(manifest,appVersion)) {
         results.push({
           id: manifest.id,
-          load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(dir,manifest,options,disposers)),
+          load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(dir,manifest,options,disposers,budget)),
         });
       } else throw Error("Incompatible or invalid root plugin manifest");
     } catch (error) { console.error("Plugin operation failed", error); }
@@ -346,14 +357,12 @@ async function findPluginsInLocation(
 
     if (hasSubManifest) {
       try {
-        const text = options?.baseDir
-          ? await readTextFile(subManifestPath, { baseDir: options.baseDir })
-          : await readTextFile(subManifestPath);
+        const text = await readPluginSource(subManifestPath,options,budget);
         const manifest = JSON.parse(text) as PluginManifest;
         if (compatiblePluginManifest(manifest,appVersion)) {
           results.push({
             id: manifest.id,
-            load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(`${dir}/${entry.name}`,manifest,options,disposers)),
+            load: () => activatePlugin(manifest.id,disposers=>loadManifestPlugin(`${dir}/${entry.name}`,manifest,options,disposers,budget)),
           });
           continue;
         }
@@ -365,9 +374,7 @@ async function findPluginsInLocation(
       results.push({
         id: entry.name,
         load: () => activatePlugin(entry.name,async disposers => {
-          const source = options?.baseDir
-            ? await readTextFile(`${dir}/${entry.name}`, { baseDir: options.baseDir })
-            : await readTextFile(`${dir}/${entry.name}`);
+          const source = await readPluginSource(`${dir}/${entry.name}`,options,budget);
           const mod: unknown = await importPlugin(source);
           const candidate = (mod as { default?: unknown })?.default ?? mod;
           registerPluginModule(candidate, disposers);
@@ -392,9 +399,10 @@ export async function listInstalledPlugins(): Promise<string[]> {
 
   const pluginIds: string[] = [];
 
+  const budget:PluginBudget={bytes:0,files:0};
   for (const location of locations) {
     try {
-      const plugins = await findPluginsInLocation(location, appVersion);
+      const plugins = await findPluginsInLocation(location, appVersion,budget);
       for (const plugin of plugins) {
         if (!pluginIds.includes(plugin.id)) {
           pluginIds.push(plugin.id);
@@ -443,9 +451,10 @@ async function reloadUserPlugins(): Promise<void> {
 
   const seenIds = new Set<string>();
 
+  const budget:PluginBudget={bytes:0,files:0};
   for (const location of locations) {
     try {
-      const plugins = await findPluginsInLocation(location, appVersion);
+      const plugins = await findPluginsInLocation(location, appVersion,budget);
       for (const plugin of plugins) {
         if (seenIds.has(plugin.id)) continue;
         try {
