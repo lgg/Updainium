@@ -349,8 +349,8 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
 
 #[tauri::command]
 pub async fn fetch_provider_page(api_urls: Vec<String>, private_access: Option<PrivateAccess>, token_state: tauri::State<'_, ApiTokenState>,
-    cache: tauri::State<'_, PageCache>) -> Result<Page,String> {
-    fetch_page(&cache,&token_state,api_urls,Mode::History,private_access).await
+    cache: tauri::State<'_, PageCache>,request_id:Option<String>,requests:tauri::State<'_,MetadataRequests>) -> Result<Page,String> {
+    requests.run(request_id,fetch_page(&cache,&token_state,api_urls,Mode::History,private_access)).await
 }
 
 fn search_permission(root:&Value, requested_anonymous:bool)->Result<bool,String>{
@@ -399,6 +399,40 @@ impl SearchRequests{
         Ok(())
     }
 }
+#[derive(Default)]
+struct MetadataRegistry{
+    active:HashMap<String,AbortHandle>,
+    early:crate::request_registry::EarlyCancellation,
+}
+#[derive(Default)]
+pub(crate) struct MetadataRequests(StdMutex<MetadataRegistry>);
+struct MetadataLease<'a>{requests:&'a MetadataRequests,id:String}
+impl Drop for MetadataLease<'_>{
+    fn drop(&mut self){if let Ok(mut state)=self.requests.0.lock(){state.active.remove(&self.id);}}
+}
+impl MetadataRequests{
+    fn start(&self,id:String)->Result<(MetadataLease<'_>,AbortRegistration),String>{
+        let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
+        state.early.check(&id)?;
+        if state.active.len()>=8||state.active.contains_key(&id){return Err("Too many active or duplicate metadata requests.".into());}
+        let (abort,registration)=AbortHandle::new_pair();
+        state.active.insert(id.clone(),abort);
+        Ok((MetadataLease{requests:self,id},registration))
+    }
+    fn cancel(&self,id:&str)->Result<(),String>{
+        let mut state=self.0.lock().map_err(|_|"Metadata request registry unavailable.")?;
+        state.early.remember(id)?;
+        if let Some(abort)=state.active.get(id){abort.abort();}
+        Ok(())
+    }
+    pub(crate) async fn run<T>(&self,id:Option<String>,work:impl std::future::Future<Output=Result<T,String>>)->Result<T,String>{
+        let Some(id)=id else{return work.await;};
+        let (_lease,registration)=self.start(id)?;
+        Abortable::new(work,registration).await.unwrap_or_else(|_|Err("Metadata request cancelled.".into()))
+    }
+}
+#[tauri::command]
+pub(crate) fn cancel_metadata_request(request_id:String,requests:tauri::State<'_,MetadataRequests>)->Result<(),String>{requests.cancel(&request_id)}
 #[tauri::command]
 pub fn cancel_github_repository_search(request_id:String,requests:tauri::State<'_,SearchRequests>)->Result<(),String>{
     requests.cancel(request_id)
@@ -434,6 +468,19 @@ pub async fn search_github_repositories(app:tauri::AppHandle, query: String, pag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_cancellation_isolated_and_early_cancel_is_sticky(){
+        let requests=MetadataRequests::default();
+        requests.cancel("early").unwrap();
+        assert!(requests.start("early".into()).is_err());
+        let (one,reg)=requests.start("one".into()).unwrap();
+        let (_two,other)=requests.start("two".into()).unwrap();
+        assert!(requests.start("one".into()).is_err());
+        requests.cancel("one").unwrap();
+        assert!(tauri::async_runtime::block_on(Abortable::new(async{42},reg)).is_err());
+        assert_eq!(tauri::async_runtime::block_on(Abortable::new(async{42},other)).unwrap(),42);
+        drop(one);assert!(requests.start("one".into()).is_err());
+    }
     #[test]
     fn search_registry_bounds_cancellation_and_early_cancel(){
         let requests=SearchRequests::default();
