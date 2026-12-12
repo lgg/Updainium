@@ -26,3 +26,9 @@ Run focused editorIntegrity regressions and full existing checks only at the aut
 ## Fourth implementation batch — operation center
 
 - A80 (partial): root-level Downloads and operations panel, current transfer with controls, batch counters, persisted recent history and safe application/installation review handoff. Existing route-owned operation lifetime and navigation guards are deliberately retained pending A01/A80 architecture work; no claim that active transfers can yet survive route destruction. No direct mutation bypass or new installer authority. A54/A55 remain open for complete batch outcomes and selected batch lifecycle. UI not rendered or platform-tested. English labels added, remaining locales use existing fallback until the localization pass.
+
+## Fifth implementation batch — native responsiveness and service review
+
+- A02 (partial): release the shared cache mutex before network and credential operations, retain per-provider rate-budget serialization, recheck public cache after acquiring the budget, reuse clients with separate redirect policies and bound network fallback requests. Full multi-provider integration test remains required.
+- A04: move pending native journal read and acknowledgment (including settings lock) to blocking workers, preserving the original lock order and token checks.
+- A72 (partial): review systemd NeedDaemonReload, include it in revision and deny runtime actions until manager definition is current; enablement inspection remains available. Added fail-closed regression test. Actual systemd integration remains pending.

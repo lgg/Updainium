@@ -58,14 +58,19 @@ fn validated_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 fn client(private: bool) -> Result<Client,String> {
-    Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+    static PUBLIC:OnceLock<Client>=OnceLock::new();
+    static PRIVATE:OnceLock<Client>=OnceLock::new();
+    let slot=if private{&PRIVATE}else{&PUBLIC};
+    if let Some(client)=slot.get(){return Ok(client.clone());}
+    let built=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if !private && attempt.previous().len() < 4 && attempt.url().scheme() == "https" &&
                 attempt.url().username().is_empty() && attempt.url().password().is_none() &&
                 attempt.previous().first().is_some_and(|url| url.origin() == attempt.url().origin()) {
                 attempt.follow()
             } else { attempt.stop() }
-        })).build().map_err(|_| "Could not initialize provider HTTP client.".into())
+        })).build().map_err(|_| "Could not initialize provider HTTP client.".to_owned())?;
+    Ok(slot.get_or_init(||built).clone())
 }
 fn github_url(url: &Url) -> bool { url.host_str() == Some("api.github.com") && url.port().is_none() }
 fn github_credential_endpoint(url:&Url)->bool{
@@ -200,17 +205,26 @@ fn public_search_payload(payload:Value)->Result<Value,Failure>{
     Ok(serde_json::json!({"items":public,"incomplete_results":dropped||payload.get("incomplete_results").and_then(Value::as_bool)==Some(true)}))
 }
 
-async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
+async fn fetch_one(cache: &PageCache, client: &Client, url: Url, credential: Option<&Credential>, search: bool,private:bool) -> Result<Page,Failure> {
     let token=credential.map(|value|value.token.as_str());
     let key = format!("{}|{}|{}|{:?}",url.as_str(),auth_scope(token),private,credential.map(|value|value.provider));
     let budget = rate_key(&url,token,search);
-    if let Some((_,entry)) = state.pages.iter().find(|(old,_)| old == &key) {
-        if !private && entry.time.elapsed() < TTL {
-            let mut page = entry.page.clone(); page.cached = true; return Ok(page);
+    if !private {
+        let state=cache.0.lock().await;
+        if let Some((_,entry))=state.pages.iter().find(|(old,_)|old==&key&&entry.time.elapsed()<TTL){
+            let mut page=entry.page.clone();page.cached=true;return Ok(page);
         }
     }
-    let _budget_lease=acquire_rate_budget(&budget).await.map_err(Failure::Other)?;
-    let old = state.pages.iter().find(|(old,_)| old == &key).map(|(_,entry)| entry.clone());
+    let _budget_lease=tokio::time::timeout(Duration::from_secs(30),acquire_rate_budget(&budget)).await
+        .map_err(|_|Failure::Other("Provider request queue is busy; retry later.".into()))?.map_err(Failure::Other)?;
+    let old={
+        let state=cache.0.lock().await;
+        let old=state.pages.iter().find(|(old,_)|old==&key).map(|(_,entry)|entry.clone());
+        if let Some(entry)=&old{
+            if !private&&entry.time.elapsed()<TTL{let mut page=entry.page.clone();page.cached=true;return Ok(page);}
+        }
+        old
+    };
     let mut request = client.get(url.clone()).header("User-Agent","Updainium").header("Accept","application/json");
     if let Some(credential) = credential { request = private_provider::apply(request,credential).map_err(Failure::Other)?; }
     if let Some(entry) = &old {
@@ -232,7 +246,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
                 }
             }
             let page = entry.page.clone();
-            put_cache(state,key,entry);
+            put_cache(&mut *cache.0.lock().await,key,entry);
             return Ok(page);
         }
         return Err(Failure::Other("Provider returned an unexpected not-modified response.".into()));
@@ -241,7 +255,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
         // Authorization may have changed across pages or repositories.
         // Remove all private pages for this credential, not just this URL.
         let suffix=format!("|{}|true|{:?}",auth_scope(token),credential.map(|value|value.provider));
-        state.pages.retain(|(old,_)|!old.ends_with(&suffix));
+        cache.0.lock().await.pages.retain(|(old,_)|!old.ends_with(&suffix));
     }
     if status.as_u16() == 404 { return Err(Failure::NotFound); }
     if status.as_u16() == 401 { return Err(Failure::Unauthorized); }
@@ -274,7 +288,7 @@ async fn fetch_one(state: &mut State, client: &Client, url: Url, credential: Opt
     let payload: Value = serde_json::from_slice(&body).map_err(|_| Failure::Other("Provider returned invalid JSON.".into()))?;
     let payload=if search{public_search_payload(payload)?}else{payload};
     let page = Page { payload, has_next: has_next(&headers,&url), fetched_at: now_epoch(), cached:false };
-    put_cache(state,key,Cached {page:page.clone(),time:Instant::now(),etag:headers.get(ETAG).cloned(),last_modified:headers.get(LAST_MODIFIED).cloned()});
+    put_cache(&mut *cache.0.lock().await,key,Cached {page:page.clone(),time:Instant::now(),etag:headers.get(ETAG).cloned(),last_modified:headers.get(LAST_MODIFIED).cloned()});
     Ok(page)
 }
 
@@ -305,9 +319,8 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
     }
     let public_credential=token.map(|token|Credential{provider:Provider::Github,token});
     let client = client(private_scope.is_some()||public_credential.is_some())?;
-    // One bounded request at a time: duplicate callers use the cached page, and concurrent
-    // refreshes cannot race past the provider's recorded rate-limit state.
-    let mut state = tokio::time::timeout(Duration::from_secs(30),cache.0.lock()).await.map_err(|_|"Provider request queue is busy; retry later.")?;
+    // Rate-budget leases serialize requests within their scope, not across unrelated providers.
+    let deadline=tokio::time::Instant::now()+Duration::from_secs(60);
     for url in urls {
         // A public release endpoint can return private repository metadata
         // when called with a broad GitHub token. Only explicitly private
@@ -317,7 +330,7 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
         }
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
-        let result = fetch_one(&mut state,&client,url,credential,search,private_scope.is_some()).await;
+        let result = tokio::time::timeout_at(deadline,fetch_one(cache,&client,url,credential,search,private_scope.is_some())).await.map_err(|_|"Provider request deadline exceeded.".to_owned())?;
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
         if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}

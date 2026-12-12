@@ -307,12 +307,13 @@ pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionReq
     }).await.map_err(|_|"Native package operation worker failed.".to_owned())?
 }
 #[tauri::command]
-pub fn pending_package_action(app:tauri::AppHandle)->Result<Option<PendingReview>,String>{
+pub async fn pending_package_action(app:tauri::AppHandle)->Result<Option<PendingReview>,String>{
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
-    journal::read(&directory)
+    tauri::async_runtime::spawn_blocking(move||journal::read(&directory)).await.map_err(|_|"Native journal worker failed.".to_owned())?
 }
 #[tauri::command]
-pub fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+pub async fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
     let state=app.state::<crate::DownloadsState>();
     let _transfer=state.transfer.try_lock().map_err(|_|"An installer is still active.")?;
     let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
@@ -321,6 +322,7 @@ pub fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Result<(),
     // Explicit acknowledgment is not installation success. The next action
     // must independently refresh inventory and obtain a new review.
     journal::clear(&directory,&token)
+    }).await.map_err(|_|"Native journal acknowledgement worker failed.".to_owned())?
 }
 #[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{
