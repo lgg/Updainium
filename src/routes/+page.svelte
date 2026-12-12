@@ -3300,7 +3300,7 @@ const downloadStatusLabel = $derived(
       if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier){
         if(!result.cancelled){
           const current=sources.find(item=>item.id===source.id);
-          if(current?.appIdentifier&&isCurrent()){await checkInstalled(current,true);if(!isCurrent())return;await persistSources();}
+          if(!result.timedOut&&current?.appIdentifier&&isCurrent()){await checkInstalled(current,true);if(!isCurrent())return;await persistSources();}
           showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
         }
         return;
