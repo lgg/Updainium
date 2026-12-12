@@ -38,6 +38,7 @@ export type BackupSource = {
   repo: string;
   url: string;
   privateProvider?: PrivateProvider;
+  privateCatalogOrigin?: true;
   packageIdentity?: PackageIdentity;
   trackingOnly?: boolean;
   installationOrigin?: Origin;
@@ -144,6 +145,7 @@ export function parseBackup(text: string): Backup {
     if(source.installationOrigin!==undefined){if(!validOrigin(source.installationOrigin))throw Error(t("backup.invalidApp"));result.installationOrigin=source.installationOrigin;}
     if(source.updateAuthority!==undefined){if(!validAuthority(source.updateAuthority))throw Error(t("backup.invalidApp"));result.updateAuthority=source.updateAuthority;}
     if(source.trackingOnly!==undefined){if(typeof source.trackingOnly!=="boolean"||native&&source.trackingOnly)throw new Error(t("backup.invalidApp"));if(source.trackingOnly)result.trackingOnly=true;}
+    if(source.privateCatalogOrigin!==undefined){if(source.privateCatalogOrigin!==true)throw Error(t("backup.invalidApp"));result.privateCatalogOrigin=true;}
     if (source.privateProvider !== undefined) {
       if (native||!isPrivateProvider(source.privateProvider)||!privateRepositoryUrl(source.url,source.privateProvider)) throw new Error(t("backup.invalidField", {field:"privateProvider"}));
       result.privateProvider=source.privateProvider;
@@ -237,7 +239,7 @@ export function parseBackup(text: string): Backup {
 
 export function createBackup(config: BackupConfig, _startOnLogin?: boolean): Backup {
   if(!Array.isArray(config.sources))throw new Error(t("backup.invalidCatalogExport"));
-  const fields=["id","repo","url","privateProvider","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
+  const fields=["id","repo","url","privateProvider","privateCatalogOrigin","packageIdentity","trackingOnly","installationOrigin","updateAuthority","assetExtension","assetArchitecture","assetPattern","assetPatternMode","updateChannel","releaseTagPattern","versionExtractionPattern","versionExtractionSource","skippedVersion","skippedVersions","pinnedVersion","ignoredUntil","ignoreIndefinitely"];
   const sources=config.sources.map(source=>{
     if(!record(source))throw new Error(t("backup.invalidApp"));
     if(source.packageIdentity!==undefined&&!validPackageSource(source))throw new Error(t("backup.invalidApp"));
@@ -315,6 +317,7 @@ export function restoreSources(backup: Backup, current: unknown, mode: "merge" |
           ? {versionExtractionSource:local.versionExtractionSource,versionExtractionPattern:local.versionExtractionPattern}: {})}
       : {};
     const classification={
+      ...(local?.privateCatalogOrigin===true||source.privateCatalogOrigin===true?{privateCatalogOrigin:true as const}:{}),
       ...(local&&validAuthority(local.updateAuthority)?{updateAuthority:local.updateAuthority}:{}),
       ...(local&&validOrigin(local.installationOrigin)?{installationOrigin:local.installationOrigin}:{})
     };
