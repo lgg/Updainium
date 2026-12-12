@@ -1,6 +1,7 @@
 <script lang="ts">
  import {onDestroy,onMount,tick} from "svelte";
  import {guiShutdown} from "#lib/guiShutdown";
+ import {inventoryResponseAllowed} from "#lib/inventoryRequest";
  import {page as routePage} from "$app/state";
  import {startupViewCache,startupRowsForView,acceptStartupScan,type StartupSection} from "#lib/startupView";
  import {invoke} from "@tauri-apps/api/core";
@@ -12,6 +13,7 @@
  let stale=$state(!!cached?.result),cancelledRefresh=$state(false),scrollArea=$state<HTMLDivElement>();
  let scrollTop=cached?.scrollTop??0;
  let disposed=false;
+ let cancelling=$state(false);
  onMount(()=>guiShutdown.register({check:()=>mutating?"busy":undefined}));
  type StartupHistory={attempt:string;adapter:string;entryId:string;action:string;before:string;after:string;at:number;outcome:string};
  let historyOpen=$state(false),historyBusy=$state(false),historyRows=$state<StartupHistory[]>([]),historyError=$state("");
@@ -20,7 +22,7 @@
  async function acknowledgeHistory(row:StartupHistory){if(historyBusy||mutating||request||row.outcome!=="reconciliation-required")return;mutating=true;historyError="";try{if(!await confirm(t("startup.historyAcknowledgeConfirm"),{title:t("startup.historyTitle")} )||disposed)return;await invoke("startup_acknowledge_history",{attempt:row.attempt});}catch(e){if(!disposed)historyError=String(e);}finally{mutating=false;if(!disposed)void loadHistory();}}
  let nativeSettings=$state(false),includeDiagnostics=$state(cached?.includeDiagnostics??false);
  onMount(()=>{void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=cached?.scrollTop??0;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
- async function openNativeSettings(){stale=!!result;try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}}
+ async function openNativeSettings(){if(request||mutating||disposed)return;mutating=true;stale=!!result;error="";try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}finally{mutating=false;}}
  let page=$state(cached?.page??1);const pageSize=100;
  let filters=$state<StartupFilters>(cached?.filters??{});
  let previousFilterKey:string|undefined;
@@ -34,12 +36,12 @@
  $effect(()=>{if(page>Math.max(1,Math.ceil(rows.length/pageSize)))page=Math.max(1,Math.ceil(rows.length/pageSize));});
  async function refresh(){
   if(request||mutating)return;
-  const id=crypto.randomUUID();request=id;error="";cancelledRefresh=false;stale=!!result;
-  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(!disposed&&request===id){if(response?.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));const next=acceptStartupScan(result,response);result=next.result;stale=next.stale;cancelledRefresh=next.cancelled&&next.stale;}}
-  catch(e){if(!disposed&&request===id)error=String(e);}
-  finally{if(request===id)request=null;}
+  const id=crypto.randomUUID();request=id;error="";cancelling=false;cancelledRefresh=false;stale=!!result;
+  try{const response=await invoke<StartupInventory>("startup_inventory",{requestId:id,includeDiagnostics});if(inventoryResponseAllowed(request,id,cancelling,disposed)){if(response?.contractVersion!==startupContractVersion)throw Error(t("startup.unsupported"));const next=acceptStartupScan(result,response);result=next.result;stale=next.stale;cancelledRefresh=next.cancelled&&next.stale;}}
+  catch(e){if(inventoryResponseAllowed(request,id,cancelling,disposed))error=String(e);}
+  finally{if(request===id){request=null;cancelling=false;}}
  }
- async function cancel(){if(request)await invoke("cancel_startup_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+ async function cancel(){const id=request;if(!id||cancelling)return;cancelling=true;cancelledRefresh=true;stale=!!result;await invoke("cancel_startup_inventory",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});}
  onDestroy(()=>{disposed=true;startupViewCache.save({result:$state.snapshot(result),query,section,filters:$state.snapshot(filters),page,scrollTop,includeDiagnostics});void cancel();});
  async function review(row:StartupEntry){
   if(request||mutating||stale||!row.canReview)return;mutating=true;error="";
@@ -70,7 +72,7 @@
  }
 </script>
 <main class="startup native-controls">
- <header><div class="heading"><a class="back" href="/" aria-label={t("dialogs.backToApps")}><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1></div><div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}</div></header>
+ <header><div class="heading"><a class="back" href="/" aria-label={t("dialogs.backToApps")}><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1></div><div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if request}<button type="button" disabled={cancelling} onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t(cancelling?"settingsPage.cancelling":"settingsPage.working")}</span>{/if}</div></header>
  <div class="content" bind:this={scrollArea} onscroll={event=>{scrollTop=event.currentTarget.scrollTop;}}>
  <p class="status">{t("startup.description")}</p>
  <button type="button" aria-expanded={historyOpen} onclick={toggleHistory}>{t("startup.historyTitle")}</button>

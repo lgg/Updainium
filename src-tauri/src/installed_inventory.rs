@@ -294,6 +294,7 @@ fn workspace_scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
 pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Result<Inventory,String>{
     let lease=active().start(request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     let worker=tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{cancel:&lease.flag,deadline:Instant::now()+Duration::from_secs(30)};
         let (mut rows,complete,error)=match if workspace==Some(true){workspace_scan(&ctx)}else{scan(&ctx)}{Ok((rows,complete))=>(rows,complete,None),Err(e)=>(vec![],false,Some(e))};
@@ -301,6 +302,8 @@ pub async fn installed_inventory(request_id:String,workspace:Option<bool>)->Resu
         let complete=complete&&ctx.check().is_ok();
         mark_ambiguity(&mut rows,complete&&!cancelled);
         rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)).then(a.scope.cmp(&b.scope)));
+        let cancelled=lease.flag.load(Ordering::Acquire);
+        if cancelled{mark_ambiguity(&mut rows,false);}
         Inventory{rows,complete:complete&&!cancelled,cancelled,error}
     });
     match tokio::time::timeout(Duration::from_secs(32),worker).await{

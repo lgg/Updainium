@@ -1,6 +1,7 @@
 <script lang="ts">
  import {onMount,onDestroy} from "svelte";
  import {guiShutdown} from "#lib/guiShutdown";
+ import {inventoryResponseAllowed} from "#lib/inventoryRequest";
  import {invoke} from "@tauri-apps/api/core";
  import {listen} from "@tauri-apps/api/event";
  import {confirm} from "@tauri-apps/plugin-dialog";
@@ -8,18 +9,19 @@
  import {t} from "#lib/i18n";
  let result=$state<StorageInventory|null>(null),preview=$state<CachePreview|null>(null),request=$state<string|null>(null),busy=$state(false),selected=$state<string[]>([]),error=$state(""),message=$state(""),progress=$state({completed:0,total:0});
  let disposed=false;
+ let cancelling=$state(false);
  onMount(()=>guiShutdown.register({check:()=>busy?"busy":undefined}));
  const totals=$derived(storageTotals(result?.apps??[]));
  const chosen=$derived(preview?.entries.filter(e=>selected.includes(e.fileName))??[]);
  let cacheQuery=$state(""),cachePageNumber=$state(1),selectedOnly=$state(false);
  const visibleCache=$derived(cachePage(selectedOnly?chosen:preview?.entries??[],selectedOnly?"":cacheQuery,cachePageNumber));
  $effect(()=>{cacheQuery;selectedOnly;cachePageNumber=1;});
- onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;completed:number;total:number}>("storage-progress",e=>{if(e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(e=>{if(!disposed)error=String(e);});return()=>stop?.();});
- async function cancel(){if(request)await invoke("cancel_storage_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+ onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;completed:number;total:number}>("storage-progress",e=>{if(!disposed&&!cancelling&&e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(e=>{if(!disposed)error=String(e);});return()=>stop?.();});
+ async function cancel(){const id=request;if(!id||cancelling)return;cancelling=true;if(!disposed)result={apps:[],complete:false,cancelled:true};await invoke("cancel_storage_inventory",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});}
  onDestroy(()=>{disposed=true;void cancel();});
  async function scan(verifyFiles:boolean){
-  if(request||busy)return;const id=crypto.randomUUID();request=id;result=null;error="";progress={completed:0,total:0};
-  try{const data=await invoke<StorageInventory>("storage_inventory",{requestId:id,verifyFiles});if(!disposed&&request===id)result=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
+  if(request||busy)return;const id=crypto.randomUUID();request=id;cancelling=false;result=null;error="";progress={completed:0,total:0};
+  try{const data=await invoke<StorageInventory>("storage_inventory",{requestId:id,verifyFiles});if(inventoryResponseAllowed(request,id,cancelling,disposed)){if(!data||!Array.isArray(data.apps)||typeof data.complete!=="boolean"||typeof data.cancelled!=="boolean")throw Error("Invalid storage inventory response.");result=data.cancelled?{...data,complete:false}:data;}}catch(e){if(inventoryResponseAllowed(request,id,cancelling,disposed))error=String(e);}finally{if(request===id){request=null;cancelling=false;}}
  }
  async function cache(){
   if(request||busy)return;busy=true;error="";message="";preview=null;selected=[];selectedOnly=false;cacheQuery="";cachePageNumber=1;
@@ -32,7 +34,7 @@
  }
 </script>
 <main class="storage"><header><a href="/"><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("storage.title")}</h1></header><p>{t("storage.description")}</p>
- <section><h2>{t("storage.apps")}</h2><div class="controls"><button type="button" disabled={!!request||busy} onclick={()=>scan(false)}>{t("storage.measure")}</button><button type="button" disabled={!!request||busy} onclick={()=>scan(true)}>{t("storage.verify")}</button>{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{progress.completed}/{progress.total||"?"}</span>{/if}</div>
+ <section><h2>{t("storage.apps")}</h2><div class="controls"><button type="button" disabled={!!request||busy} onclick={()=>scan(false)}>{t("storage.measure")}</button><button type="button" disabled={!!request||busy} onclick={()=>scan(true)}>{t("storage.verify")}</button>{#if request}<button type="button" disabled={cancelling} onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{cancelling?t("settingsPage.cancelling"):`${progress.completed}/${progress.total||"?"}`}</span>{/if}</div>
  {#if result}<p role="status">{result.cancelled?t("storage.cancelledScan"):result.complete?t("startup.complete"):t("startup.partial")} · {t("storage.unknown",{count:totals.unknown})} · {t("storage.unassigned",{count:totals.unassigned})}</p>
   {#each totals.volumes as v}<p><strong>{v.volume}</strong> · {t("storage.managed")}: {storageBytes(v.managed)} · {t("storage.rollback")}: {storageBytes(v.rollback)} · {t("storage.nativeMeasured")}: {storageBytes(v.nativeMeasured)} · {t("storage.nativeEstimated")}: {storageBytes(v.nativeEstimated)} {v.partial?t("startup.partial"):""}</p>{/each}
   {#each result.apps as app (app.sourceId)}<article><strong>{app.name}</strong><p>{t("storage.managed")}: {app.managed?storageBytes(app.managed.bytes):"—"} {app.managed&&!app.managed.complete?t("startup.partial"):""} · {t("storage.rollback")}: {app.rollback?storageBytes(app.rollback.bytes):"—"} {app.rollback&&!app.rollback.complete?t("startup.partial"):""}</p>{#if app.nativeMeasured}<p>{t("storage.nativeMeasured")}: {storageBytes(app.nativeMeasured.bytes)} {app.nativeMeasured.complete?"":t("startup.partial")}</p>{/if}{#if app.nativeEstimatedBytes!=null}<p>{t("storage.nativeEstimated")}: {storageBytes(app.nativeEstimatedBytes)}</p>{/if}{#if app.integrity}<p>{t("storage.integrity",{checked:app.integrity.checked,missing:app.integrity.missing,modified:app.integrity.modified})} {app.integrity.complete?"":t("startup.partial")}</p>{/if}{#if app.error}<p role="status">{app.error}</p>{/if}</article>{/each}

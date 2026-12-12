@@ -30,6 +30,12 @@ struct State{active:Option<(Option<String>,Arc<AtomicBool>)>,early:EarlyCancella
 #[derive(Default)]
 pub(crate) struct SingleRequestRegistry(Mutex<State>);
 pub(crate) struct RequestLease<'a>{registry:&'a SingleRequestRegistry,pub(crate) flag:Arc<AtomicBool>}
+/// Read-only IPC waiters may disappear while a blocking worker still owns its
+/// lease. Signal cancellation on waiter drop without releasing worker ownership.
+pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
+impl Drop for CancelOnDrop{
+    fn drop(&mut self){self.0.store(true,Ordering::Release);}
+}
 impl Drop for RequestLease<'_>{
     fn drop(&mut self){
         if let Ok(mut state)=self.registry.0.lock(){
@@ -78,6 +84,16 @@ mod tests{
         registry.cancel("mutation").unwrap();
         assert!(!internal.flag.load(Ordering::Acquire));
         drop(internal);assert!(!registry.internal_active());
+    }
+    #[test]fn dropped_waiter_cancels_but_does_not_release_worker_ownership(){
+        let registry=SingleRequestRegistry::default();
+        let lease=registry.start("first".into()).unwrap();
+        let waiter=CancelOnDrop(lease.flag.clone());
+        drop(waiter);
+        assert!(lease.flag.load(Ordering::Acquire));
+        assert!(registry.start("second".into()).is_err());
+        drop(lease);
+        assert!(registry.start("second".into()).is_ok());
     }
     #[test]fn capacity_does_not_evict_unexpired_cancel(){
         let mut early=EarlyCancellation::default();

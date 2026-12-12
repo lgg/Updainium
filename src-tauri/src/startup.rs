@@ -161,6 +161,7 @@ pub async fn startup_inventory(app:tauri::AppHandle,request_id:String,include_di
     let diagnostic=include_diagnostics.unwrap_or(false);
     let lease=active().start(request_id)?;
     let flag=lease.flag.clone();
+    let _cancel_on_drop=crate::request_registry::CancelOnDrop(flag.clone());
     let worker=tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app),diagnostic));
     let timeout=TIMEOUT+Duration::from_secs(if diagnostic{17}else{2});
     match tokio::time::timeout(timeout,worker).await{
