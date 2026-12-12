@@ -37,3 +37,14 @@ Run focused editorIntegrity regressions and full existing checks only at the aut
 
 - A52 (partial): release channel, skip/unskip, version pin and ignore/restore policy use revision-checked durable catalog mutations, not optimistic UI changes. Confirmation feedback is shown only after persistence. Additional concurrent observation and restart tests remain pending.
 - A53: selection is intersected with currently visible sources, delete confirmation lists exact repositories and rechecks visibility after confirmation. Added pure selection regression test.
+
+## Checkpoint acceptance status
+
+Source changes cover 26 findings in whole or in part; these are not accepted or closed findings. All remaining 83 findings have no remediation claim at this checkpoint.
+
+- Touched: A02, A04, A52, A53, A62, A72, A77, A78, A79, A80, A81, A82, A83, A84, A87, A89, A90, A91, A92, A93, A94, A95, A97, A101, A102, A103.
+- Remaining: A01, A03, A05, A06, A07, A08, A09, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19, A20, A21, A22, A23, A24, A25, A26, A27, A28, A29, A30, A31, A32, A33, A34, A35, A36, A37, A38, A39, A40, A41, A42, A43, A44, A45, A46, A47, A48, A49, A50, A51, A54, A55, A56, A57, A58, A59, A60, A61, A63, A64, A65, A66, A67, A68, A69, A70, A71, A73, A74, A75, A76, A85, A86, A88, A96, A98, A99, A100, A104, A105, A106, A107, A108, A109.
+
+Local focused verification: Node 22.16.0, `node --experimental-strip-types --test` on editorIntegrity, transferPresentation, visibleSelection, themePreview. 10 tests passed, zero failures. The nine source/test files were copied from GitHub and their Git blob SHA-1 hashes matched exactly before execution. These are isolated pure-module tests, not application integration tests. Full checkout unavailable from the local sandbox (GitHub DNS failure); no Rust toolchain available there. Native regressions and full Svelte/Tauri build are unverified. No remote CI triggered. Do not merge or publish yet.
+
+The global center still needs app-lifetime scheduling/ownership (A01/A80); native durability, backup and recovery, IPC, self-update, package-manager coverage, full localization, accessibility, responsive UI and three-platform acceptance remain required. Keep every Issue #29 criterion and roadmap obligation open until evidence exists.
