@@ -36,7 +36,21 @@ const platformManagers:Record<string,string[]>={windows:["winget","scoop","choco
 export function compatible(v:Variant,os:string,arch:string,enabled:readonly string[]):boolean{return ["windows","macos","linux"].includes(os)&&v.provider!=="metadata"&&(v.platform===os||v.platform==="any")&&(v.arch===arch||v.arch==="any")&&(!v.packageIdentity||(enabled.includes(v.packageIdentity.manager)&&(platformManagers[os]??[]).includes(v.packageIdentity.manager)));}
 export function variantsFor(c:Catalog,group:string){const ids=collectionApps(c,group);return c.apps.filter(a=>ids.has(a.id)).flatMap(app=>app.variants.map(variant=>({app,variant,key:app.id+"/"+variant.id})));}
 export function selectedSources(c:Catalog,keys:ReadonlySet<string>,os:string,arch:string,enabled:readonly string[],nextId:()=>string):TrackedSource[]{const rows=variantsFor(c,"").filter(row=>keys.has(row.key));if(rows.length!==keys.size||rows.length>100)throw Error("Review at most 100 current entries.");const seen=new Set<string>(),logical=new Set<string>();return rows.flatMap(({app,variant:v}):TrackedSource[]=>{if(logical.has(app.id))throw Error("Choose one variant per logical application.");logical.add(app.id);if(!compatible(v,os,arch,enabled))throw Error("Selected package is unavailable on this device.");const key=variantKey(v);if(seen.has(key))return [];seen.add(key);const base={id:nextId(),repo:v.packageIdentity?v.packageIdentity.manager+"/"+v.packageIdentity.id:new URL(v.url!).hostname+new URL(v.url!).pathname,url:v.packageIdentity?packageUrl(v.packageIdentity):v.url!,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};if(v.packageIdentity)return [{...base,packageIdentity:v.packageIdentity}];return [{...base,assetExtension:v.extension,assetPattern:v.asset,assetPatternMode:v.asset?"exact" as const:undefined,updateChannel:v.channel,assetArchitecture:["x86_64","aarch64","x86","arm"].includes(v.arch)?v.arch as TrackedSource["assetArchitecture"]:undefined}];});}
-export function diffCatalog(old:Catalog,next:Catalog){if(old.id!==next.id)throw Error("Publisher changed catalog identity; review a new subscription.");const snapshot=(c:Catalog)=>new Map(variantsFor(c,"").map(r=>[r.key,JSON.stringify({variant:r.variant,name:r.app.name,description:r.app.description,tags:r.app.tags,collections:c.collections.filter(g=>g.apps.includes(r.app.id)).map(g=>g.id)})]));const a=snapshot(old),b=snapshot(next);return {added:[...b.keys()].filter(k=>!a.has(k)),removed:[...a.keys()].filter(k=>!b.has(k)),changed:[...b.keys()].filter(k=>a.has(k)&&a.get(k)!==b.get(k)),metadata:JSON.stringify(old)!==JSON.stringify(next)};}
+export function diffCatalog(old:Catalog,next:Catalog){
+  if(old.id!==next.id)throw Error("Publisher changed catalog identity; review a new subscription.");
+  const snapshot=(c:Catalog)=>{
+    const memberships=new Map<string,string[]>();
+    for(const group of c.collections){
+      for(const appId of collectionApps(c,group.id)){
+        const ids=memberships.get(appId)??[];
+        ids.push(group.id);memberships.set(appId,ids);
+      }
+    }
+    return new Map(variantsFor(c,"").map(r=>[r.key,JSON.stringify({variant:r.variant,name:r.app.name,description:r.app.description,tags:r.app.tags,collections:(memberships.get(r.app.id)??[]).sort()})]));
+  };
+  const a=snapshot(old),b=snapshot(next);
+  return {added:[...b.keys()].filter(k=>!a.has(k)),removed:[...a.keys()].filter(k=>!b.has(k)),changed:[...b.keys()].filter(k=>a.has(k)&&a.get(k)!==b.get(k)),metadata:JSON.stringify(old)!==JSON.stringify(next)};
+}
 function parseChanges(value:unknown):Subscription["changes"]{
   if(!value||typeof value!=="object")return;
   const r=value as Obj;

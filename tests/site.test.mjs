@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readFile,rm} from "node:fs/promises";
+import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {resolveLocale,localLink,selectPackage,suggestPlatform} from "../site/site-model.js";
 import {buildSite} from "../scripts/build-site.mjs";
@@ -11,3 +12,14 @@ test("explicit English overrides stored Russian and preserves deep links",()=>{a
 test("only exact stable Windows x64 assets with digests are selectable",()=>{assert.ok(selectPackage(release(),"windows","x64"));for(const [os,arch] of [["windows","arm64"],["macos","x64"],["linux","x64"],["other","x64"]])assert.equal(selectPackage(release(),os,arch),null);for(const mutate of [r=>r.draft=true,r=>r.prerelease=true,r=>r.assets[0].digest=null,r=>r.assets[0].browser_download_url="https://evil.example/zip",r=>r.assets.push(r.assets[0]),r=>r.assets.pop(),r=>r.tag_name="v2.0.2"]){const r=release();mutate(r);assert.equal(selectPackage(r,"windows","x64"),null);}});
 test("mobile and ambiguous architecture do not select a desktop package",()=>{assert.equal(suggestPlatform("Mozilla Android Linux aarch64").os,"other");assert.equal(suggestPlatform("Mozilla Macintosh Intel Mac OS X",5).os,"other");assert.equal(suggestPlatform("Mozilla Windows NT 10.0").arch,"unknown");});
 test("static output has valid local assets, routes and synchronized search",async()=>{const {out,links,sections}=await buildSite();try{assert.ok(links>=50);assert.ok(sections>=20);const index=await readFile(join(out,"search.json"),"utf8");assert.equal(index,await readFile(new URL("../site/search.json",import.meta.url),"utf8"));assert.ok(JSON.parse(index).some(x=>x.path==="guide/#themes"));await readFile(join(out,".nojekyll"));}finally{await rm(out,{recursive:true,force:true});}});
+
+test("static publication excludes unlisted source files",async()=>{
+ const source=await mkdtemp(join(tmpdir(),"updainium-site-fixture-"));
+ let out;
+ try{
+  for(const directory of ["site","static","examples/theme"]){const target=join(source,directory);await mkdir(target,{recursive:true});await cp(new URL("../"+directory+"/",import.meta.url),target,{recursive:true});}
+  await writeFile(join(source,"site",".env"),"SYNTHETIC_SECRET=not-public");
+  ({out}=await buildSite(source));
+  await assert.rejects(access(join(out,".env")));
+ }finally{if(out)await rm(out,{recursive:true,force:true});await rm(source,{recursive:true,force:true});}
+});

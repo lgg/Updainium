@@ -90,3 +90,17 @@ test("private reference restores only an inert location and rejects credential f
  assert.throws(()=>parsePrivateCatalogReference(JSON.stringify({kind:"public",url:"https://example.com/feed.json"})));
  assert.throws(()=>parsePrivateCatalogReference(" ".repeat(4097)));
 });
+
+test("diff includes effective nested collection memberships without treating reordering as variant changes",()=>{
+ const raw=fixture();
+ raw.collections.push({id:"parent",name:"Parent",apps:[],groups:["vpn"]});
+ const old=parseCatalog(JSON.stringify(raw));
+ raw.collections.find(g=>g.id==="parent").groups=["recommended"];
+ const next=parseCatalog(JSON.stringify(raw));
+ const changed=diffCatalog(old,next);
+ assert.deepEqual(changed.changed,["editor/win","editor/mac","editor/linux"]);
+ assert.deepEqual(changed.added,[]);assert.deepEqual(changed.removed,[]);
+ raw.collections.reverse();
+ const reordered=diffCatalog(next,parseCatalog(JSON.stringify(raw)));
+ assert.deepEqual(reordered.changed,[]);assert.equal(reordered.metadata,true);
+});

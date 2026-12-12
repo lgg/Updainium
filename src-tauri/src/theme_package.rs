@@ -113,7 +113,11 @@ fn release(source:&str,value:&Value)->Result<Option<Release>,String>{
     let expected=format!("{source}/releases/download/{tag}/updainium-theme.json");
     let actual=Url::parse(asset["browser_download_url"].as_str().ok_or("Theme release download is missing.")?).map_err(|_|"Invalid theme release download.")?;
     let target=Url::parse(&expected).map_err(|_|"Invalid theme release identity.")?;
-    if actual.origin()!=target.origin()||actual.query().is_some()||actual.fragment().is_some()||!actual.username().is_empty()||actual.password().is_some()||!actual.path().eq_ignore_ascii_case(target.path()){return Err("Theme release download identity changed.".into());}
+    let actual_parts:Vec<_>=actual.path().split('/').collect();
+    let target_parts:Vec<_>=target.path().split('/').collect();
+    // GitHub owner/repository names are case-insensitive, but release tags and asset names are exact identities.
+    let exact_path=actual_parts.len()==target_parts.len()&&actual_parts.len()>=3&&actual_parts[1].eq_ignore_ascii_case(target_parts[1])&&actual_parts[2].eq_ignore_ascii_case(target_parts[2])&&actual_parts[3..]==target_parts[3..];
+    if actual.origin()!=target.origin()||actual.query().is_some()||actual.fragment().is_some()||!actual.username().is_empty()||actual.password().is_some()||!exact_path{return Err("Theme release download identity changed.".into());}
     let digest=match asset.get("digest"){
         None|Some(Value::Null)=>None,
         Some(v)=>Some(v.as_str().and_then(|s|s.strip_prefix("sha256:")).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Invalid publisher checksum.")?.to_ascii_lowercase()),
@@ -269,6 +273,12 @@ pub(crate) async fn theme_install_remote(app:tauri::AppHandle,source:String,tag:
         let source="https://github.com/example/updainium-theme";
         let mut value=serde_json::json!({"draft":false,"prerelease":false,"tag_name":"v1.0.0","assets":[{"name":"updainium-theme.json","size":100,"browser_download_url":format!("{source}/releases/download/v1.0.0/updainium-theme.json"),"digest":format!("sha256:{}","a".repeat(64))}]});
         assert!(release(source,&value).unwrap().is_some());
+        value["assets"][0]["browser_download_url"]="https://github.com/Example/Updainium-Theme/releases/download/v1.0.0/updainium-theme.json".into();
+        assert!(release(source,&value).unwrap().is_some());
+        for path in ["V1.0.0/updainium-theme.json","v1.0.0/Updainium-theme.json"]{
+            value["assets"][0]["browser_download_url"]=format!("{source}/releases/download/{path}").into();
+            assert!(release(source,&value).is_err());
+        }
         value["assets"][0]["browser_download_url"]="https://evil.example/updainium-theme.json".into();
         assert!(release(source,&value).is_err());
     }

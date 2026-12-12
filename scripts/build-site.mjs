@@ -1,4 +1,4 @@
-import {cp,mkdir,mkdtemp,readFile,stat,writeFile,rm} from "node:fs/promises";
+import {cp,mkdir,mkdtemp,readFile,stat,lstat,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -32,10 +32,18 @@ async function checkLink(out,from,raw){
 export async function buildSite(source=root){
  const out=await mkdtemp(join(tmpdir(),"updainium-site-"));
  try{
-  await cp(join(source,"site"),out,{recursive:true});
+  // Publish an explicit allowlist, not the entire source directory.
+  for(const name of [...pages,"site.css","site.js","site-model.js","catalog-schema.json","example-catalog.json","robots.txt","sitemap.xml"]){
+   const dest=join(out,name);
+   await mkdir(dirname(dest),{recursive:true});
+   const input=join(source,"site",name);
+   const meta=await lstat(input);
+   if(!meta.isFile()||meta.isSymbolicLink())throw Error("Unsafe static source: "+name);
+   await cp(input,dest);
+  }
   await mkdir(join(out,"assets"),{recursive:true});
-  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"])await cp(join(source,"static",name),join(out,"assets",name));
-  await cp(join(source,"examples/theme/updainium-theme.json"),join(out,"example-theme.json"));
+  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"]){const input=join(source,"static",name);if(!(await lstat(input)).isFile())throw Error("Unsafe screenshot: "+name);await cp(input,join(out,"assets",name));}
+  const example=join(source,"examples/theme/updainium-theme.json");if(!(await lstat(example)).isFile())throw Error("Unsafe theme example.");await cp(example,join(out,"example-theme.json"));
   const htmlPages={};let links=0;
   for(const path of pages){
    const from=join(out,path),html=await readFile(from,"utf8");htmlPages[path]=html;
