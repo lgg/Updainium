@@ -7,6 +7,10 @@ test("release manifests and locks are synchronized and release request is isolat
  const pkg=JSON.parse(read("package.json")),lock=JSON.parse(read("package-lock.json")),tauri=JSON.parse(read("src-tauri/tauri.conf.json"));
  assert.equal(pkg.version,"2.0.1");assert.equal(lock.version,pkg.version);assert.equal(lock.packages[""].version,pkg.version);assert.equal(tauri.version,pkg.version);
  for(const path of ["src-tauri/Cargo.toml","src-tauri/Cargo.lock"])assert.equal(cargoPackageVersion(read(path)),pkg.version);
+ const manifest=read("src-tauri/Cargo.toml");
+ const windowsFeatures=manifest.split(/\r?\n/).find(line=>line.startsWith("windows-sys = "));
+ assert.ok(windowsFeatures,"Missing Windows dependency");
+ assert.doesNotMatch(windowsFeatures, /","/, "Tauri CLI would rewrite Cargo.toml during packaging");
  const workflow=read(".github/workflows/release-candidate.yml");
  assert.match(workflow,/paths: \[\.github\/release-request\.json\]/);
  assert.match(workflow,/\$request\.schema -ne 3/);

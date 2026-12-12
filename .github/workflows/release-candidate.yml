@@ -124,7 +124,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dirty = @(git status --porcelain --untracked-files=all)
-          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Source checkout changed before packaging.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify source checkout before packaging.' }
+          if ($dirty.Count -ne 0) {
+            $dirty | ForEach-Object { Write-Output "Changed source path: $_" }
+            throw 'Source checkout changed before packaging.'
+          }
           ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli
           $zip = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable/Updainium_2.0.1_x64_portable.zip'
           $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -148,7 +152,11 @@ jobs:
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Candidate checkout changed after testing.' }
           $dirty = @(git status --porcelain --untracked-files=all)
-          if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Source checkout changed after testing.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify source checkout after testing.' }
+          if ($dirty.Count -ne 0) {
+            $dirty | ForEach-Object { Write-Output "Changed source path: $_" }
+            throw 'Source checkout changed after testing.'
+          }
           $zip = 'Updainium_2.0.1_x64_portable.zip'
           $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable'
           $files = @(Get-ChildItem -LiteralPath $bundle -File)

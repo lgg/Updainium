@@ -25,3 +25,5 @@ The source checkout must remain clean before packaging and after Windows checks,
 The Windows portable worker transport regression checks run before compilation. The full portable transaction suite still runs against the built candidate; redirected stdin must use UTF-8 without a preamble, stdout must be valid JSON, and stderr/exit status are verified separately.
 
 The early reclamation regression uses a clean generated PE fixture and the real Windows worker, including explicit ACL rejection, successful reclamation, stale journal rejection and one-tree/multi-tree recovery. Only disposable test ACLs are normalized. The full ZIP-based transaction suite remains mandatory after packaging.
+
+Keep the Windows feature list in Cargo.toml in Tauri CLI canonical formatting (comma followed by a space). The build tool rewrites noncanonical manifests even when feature values are unchanged. The clean-checkout gate remains mandatory and prints changed paths instead of reverting or ignoring source changes.
