@@ -285,10 +285,14 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested{api,..}=event{
                 let app=window.app_handle();
                 let state=app.state::<WindowLifecycle>();
-                if !state.background.load(Ordering::Acquire){return;}
+                if !state.background.load(Ordering::Acquire){
+                    api.prevent_close();
+                    request_gui_exit(app);
+                    return;
+                }
                 // Do not trap the main window when a tray cannot be shown.
                 let available=app.tray_by_id("main").is_some_and(|tray|tray.set_visible(true).is_ok());
-                if !available{state.background.store(false,Ordering::Release);return;}
+                if !available{state.background.store(false,Ordering::Release);api.prevent_close();request_gui_exit(app);return;}
                 if window.hide().is_ok(){
                     api.prevent_close();
                     #[cfg(target_os="macos")]
@@ -397,23 +401,7 @@ pub fn run() {
                         deep_link::enqueue_tray_action(app,external::Kind::Refresh);
                     }
                     "safe-appearance" => {enable_safe_appearance(app);show_main_window(app);}
-                    "quit" => {
-                        let transfers=app.state::<DownloadsState>();
-                        if let Ok(_transfer)=transfers.transfer.try_lock() {
-                            if package_managers::native_action_active(){
-                                show_main_window(app);
-                                let _=app.emit("external-command-error","Native package manager is still active; retry Quit after it completes.");
-                            }else if let Ok(_settings)=SETTINGS_TRANSACTION.try_lock() {
-                                app.exit(0);
-                            }else{
-                                show_main_window(app);
-                                let _=app.emit("external-command-error","Settings transaction is active; retry Quit after it completes.");
-                            }
-                        }else{
-                            show_main_window(app);
-                            let _=app.emit("external-command-error","Installation or transfer is active; retry Quit after it completes.");
-                        }
-                    },
+                    "quit" => request_gui_exit(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -580,8 +568,35 @@ pub fn run() {
             storage::cache_cleanup_selected
         ])
         .manage(DownloadsState::default())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app,event|{
+            if let tauri::RunEvent::ExitRequested{api,..}=event{
+                if let Some(reason)=shutdown_blocker(app){
+                    api.prevent_exit();
+                    report_blocked_exit(app,reason);
+                }
+            }
+        });
+}
+
+// Shared guard for window close, tray Quit and runtime exit events. The
+// transfer guard is released before asking the event loop to exit.
+fn shutdown_blocker(app:&tauri::AppHandle)->Option<&'static str>{
+    let state=app.state::<DownloadsState>();
+    let Ok(_transfer)=state.transfer.try_lock()else{return Some("transfer");};
+    if package_managers::native_action_active(){return Some("native");}
+    if startup::internal_operation_active(){return Some("startup");}
+    if SETTINGS_TRANSACTION.try_lock().is_err(){return Some("settings");}
+    None
+}
+fn report_blocked_exit(app:&tauri::AppHandle,reason:&'static str){
+    show_main_window(app);
+    let _=app.emit("shutdown-blocked",reason);
+}
+fn request_gui_exit(app:&tauri::AppHandle){
+    if let Some(reason)=shutdown_blocker(app){report_blocked_exit(app,reason);}
+    else{app.exit(0);}
 }
 
 // Keep the verified file handle alive through the open request. On Windows it denies
