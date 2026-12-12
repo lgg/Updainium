@@ -30,6 +30,7 @@
     "zip": "Portable (ZIP, managed folder)",
     "folder": "Portable installation folder",
     "openFolder": "Open portable installation folder",
+    "folderUnavailable": "The managed installation has not been verified. Refresh its installed state before opening the folder.",
     "chooseFolder": "Choose folder",
     "useDefault": "Use default folder",
     "executable": "Executable relative to extracted folder (optional)",

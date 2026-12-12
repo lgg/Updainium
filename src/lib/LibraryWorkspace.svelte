@@ -4413,7 +4413,10 @@ const downloadStatusLabel = $derived(
               {#if selectedSource.portableDirectory}
                 <div class="detail-asset portable-folder-row">
                   <span>{t("portable.folder")}: {selectedSource.portableDirectory}</span>
-                  <button class="mark-current-button" type="button" disabled={!portableStates[selectedSource.id]?.version || anyOperationInFlight()} title={t("portable.openFolder")} aria-label={t("portable.openFolder")} onclick={() => openPortableFolder(selectedSource)}><span aria-hidden="true">↗</span></button>
+                  <button class="mark-current-button folder-open-button" type="button" disabled={!portableStates[selectedSource.id]?.version || anyOperationInFlight()} title={t("portable.openFolder")} aria-label={t("portable.openFolder")} aria-describedby={!portableStates[selectedSource.id]?.version||anyOperationInFlight()?"portable-folder-unavailable":undefined} onclick={() => openPortableFolder(selectedSource)}><span aria-hidden="true">↗</span></button>
+                  {#if !portableStates[selectedSource.id]?.version||anyOperationInFlight()}
+                    <small id="portable-folder-unavailable" class="folder-unavailable">{t(anyOperationInFlight()?"operations.finishBeforeNavigation":"portable.folderUnavailable")}</small>
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -4514,8 +4517,11 @@ const downloadStatusLabel = $derived(
                   </button>
                 {/if}
               </div>
+              {#if translationBusyKey === translationKey && translationProgress}
+                <p class="detail-hint" role="status">{translationProgress}</p>
+              {/if}
               {#if translationError && translationError.key === translationKey}
-                <p class="translation-error">{translationError.message}</p>
+                <p class="translation-error" role="alert">{translationError.message}</p>
               {/if}
               {#if selectedSource.releaseNotes?.trim()}
                 <div class="release-notes-content markdown-body" use:releaseNoteLinkOpener>{@html renderedReleaseNotes}</div>
@@ -4974,7 +4980,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .batch-progress progress {min-width:100px;flex:1;accent-color:var(--accent);}
   .batch-cancel {margin:0;white-space:nowrap;}
 
-  .detail-external-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
+  .detail-external-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; user-select: text; }
   .detail-external-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
   .portable-folder-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .portable-folder-row span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
@@ -5366,6 +5372,11 @@ aria-label={t("dialogs.checkForUpdates")}
   .native-recovery p { margin:0; }
   .detail-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; overflow: hidden; margin-top: 17px; border-radius: 22px; background: var(--surface, #f7f0f8); color: var(--text, #24212a); }
   .release-card { padding: 23px 24px; }
+  .detail-release { min-width: 0; user-select: text; overflow-wrap: anywhere; }
+  .detail-release .folder-open-button { margin: 0; min-width: 32px; min-height: 32px; flex: 0 0 auto; }
+  .detail-release .folder-open-button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  .detail-release .folder-open-button:disabled { opacity: .6; cursor: not-allowed; }
+  .detail-release .folder-unavailable { flex: 1 1 100%; color: var(--muted); line-height: 1.4; }
   .release-notes-card { padding: 21px 24px; }
   .release-notes-card h2 { margin: 0; color: var(--text, #24212a); font-size: 17px; font-weight: 500; }
   .release-notes-content { max-height: 360px; margin-top: 12px; overflow: auto; overflow-wrap: anywhere; }

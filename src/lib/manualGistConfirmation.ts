@@ -25,7 +25,7 @@ export async function confirmManualGistWrite(config:SyncConfig,content:string,wr
  if(uploadedHash!==remoteHash)return {status:"conflict",pendingWrite:undefined,lastChecked:checked,failures:0,error:undefined};
  const currentContent=await deps.local();
  if(!deps.active())return;
- const privateBlocked=!config.allowPrivateSources&&deps.privateSources(currentContent);
+ const privateBlocked=!config.allowPrivateSources&&(deps.privateSources(remote.content)||deps.privateSources(currentContent));
  const currentHash=await deps.hash(currentContent);
  if(!deps.active())return;
  if(!gistDigest(currentHash))throw Error("Invalid local backup hash.");

@@ -27,3 +27,10 @@ test("new private local source is not treated as an ordinary pending upload",asy
  const result=await confirmManualGistWrite(config,"a",revision,deps({local:async()=>"b",privateSources:()=>true}));
  assert.equal(result.status,"error");assert.equal(result.pendingChange,undefined);assert.equal(result.baselineHash,digest("a"));
 });
+
+test("a manual private backup does not enable automatic sync without separate consent",async()=>{
+ const result=await confirmManualGistWrite(config,"a",revision,deps({local:async()=>"b",privateSources:content=>content==="a"}));
+ assert.equal(result.status,"error");assert.equal(result.pendingChange,undefined);
+ const allowed=await confirmManualGistWrite({...config,allowPrivateSources:true},"a",revision,deps({privateSources:()=>true}));
+ assert.equal(allowed.status,"synced");
+});
