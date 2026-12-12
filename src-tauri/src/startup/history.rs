@@ -25,15 +25,23 @@ fn read_raw(dir:&Path)->Result<Option<String>,String>{
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
         Err(_)=>return Err("Cannot inspect startup history.".into()),Ok(_)=>{}
     }
-    let file=crate::open_regular_file(&path)?;
+    let mut file=crate::open_regular_file(&path)?;
     let meta=file.metadata().map_err(|_|"Cannot inspect startup history.")?;
     #[cfg(unix)]{
         use std::os::unix::fs::MetadataExt;
         if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o077!=0||meta.nlink()!=1{return Err("Startup history is not a private user-owned file.".into());}
     }
     let mut raw=String::new();
-    file.take(MAX+1).read_to_string(&mut raw).map_err(|_|"Cannot read startup history.")?;
-    if raw.len() as u64>MAX{return Err("Startup history exceeds its limit.".into());}
+    if meta.len()>MAX{return Err("Startup history exceeds its limit.".into());}
+    (&mut file).take(MAX+1).read_to_string(&mut raw).map_err(|_|"Cannot read startup history.")?;
+    let after=file.metadata().map_err(|_|"Cannot inspect startup history.")?;
+    if raw.len() as u64!=meta.len()||after.len()!=meta.len()||meta.modified().map_err(|_|"Cannot inspect startup history revision.")?!=after.modified().map_err(|_|"Cannot inspect startup history revision.")?{
+        return Err("Startup history changed while being read; refresh before retrying.".into());
+    }
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if after.uid()!=meta.uid()||after.mode()!=meta.mode()||after.nlink()!=meta.nlink()||after.ctime()!=meta.ctime()||after.ctime_nsec()!=meta.ctime_nsec(){return Err("Startup history ownership or revision changed.".into());}
+    }
     Ok(Some(raw))
 }
 fn parse(raw:Option<&str>)->Result<Journal,String>{
@@ -46,6 +54,14 @@ fn parse(raw:Option<&str>)->Result<Journal,String>{
     Ok(journal)
 }
 pub(super) fn read(dir:&Path)->Result<Vec<Record>,String>{Ok(parse(read_raw(dir)?.as_deref())?.rows)}
+pub(super) fn pending_for(rows:&[Record],adapter:&str,id:&str)->bool{
+    rows.iter().any(|row|row.outcome=="reconciliation-required"&&row.adapter==adapter&&
+        (row.entry_id==id||adapter.starts_with("windows-")&&row.entry_id.to_lowercase()==id.to_lowercase()))
+}
+fn require_reconciled(rows:&[Record],adapter:&str,id:&str)->Result<(),String>{
+    if pending_for(rows,adapter,id){return Err("A previous startup operation for this entry needs reconciliation. Inspect native state and acknowledge its history before retrying.".into());}
+    Ok(())
+}
 fn write(dir:&Path,journal:&Journal,expected:Option<&str>)->Result<(),String>{
     if !super::safe_directory(dir){return Err("Startup history directory is unsafe or unavailable.".into());}
     #[cfg(unix)]{
@@ -73,6 +89,7 @@ fn write(dir:&Path,journal:&Journal,expected:Option<&str>)->Result<(),String>{
 }
 fn begin(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str)->Result<String,String>{
     let raw=read_raw(dir)?;let mut journal=parse(raw.as_deref())?;
+    require_reconciled(&journal.rows,adapter,id)?;
     let at=crate::external_store::now_ms();
     let attempt=format!("startup-{}-{at}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed));
     let record=Record{attempt:attempt.clone(),adapter:adapter.into(),entry_id:id.into(),action:action.into(),before:before.into(),after:after.into(),at,outcome:"reconciliation-required".into()};
@@ -93,7 +110,7 @@ fn settle(dir:&Path,attempt:&str,outcome:&str)->Result<(),String>{
 pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,after:&str,work:impl FnOnce(&dyn Fn()->Result<(),String>)->Result<T,String>)->Result<T,String>{
     // Check journal integrity before review; publish uncertainty only at the
     // side-effect boundary, not for rejected or no-op reviews.
-    let _=read(dir)?;
+    require_reconciled(&read(dir)?,adapter,id)?;
     let attempt=std::cell::RefCell::new(None::<String>);
     let dispatch=||{
         if attempt.borrow().is_none(){
@@ -111,18 +128,28 @@ pub(super) fn perform<T>(dir:&Path,adapter:&str,id:&str,action:&str,before:&str,
 pub(super) fn acknowledge(dir:&Path,attempt:&str)->Result<(),String>{settle(dir,attempt,"reviewed")}
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn unresolved_windows_task_identity_is_case_insensitive(){
+        let row=Record{attempt:"fixture".into(),adapter:"windows-tasks".into(),entry_id:"\\Folder\\Task".into(),action:"disable".into(),before:"enabled".into(),after:"disabled".into(),at:1,outcome:"reconciliation-required".into()};
+        assert!(pending_for(&[row.clone()],"windows-tasks","\\folder\\task"));
+        assert!(!pending_for(&[row.clone()],"windows-tasks","\\folder\\other"));
+        assert!(!pending_for(&[row],"xdg","\\folder\\task"));
+    }
     #[test]fn uncertain_attempt_survives_restart_and_corrupt_history_prevents_mutation(){
         let dir=std::env::temp_dir().join(format!("updainium-startup-history-{}-{}",std::process::id(),crate::external_store::now_ms()));
         fs::create_dir(&dir).unwrap();let dir=fs::canonicalize(dir).unwrap();
         let failed=perform(&dir,"xdg","fixture.desktop","disable","enabled","disabled",|dispatch|{dispatch()?;Err::<(),_>("native error".into())});
         assert!(failed.is_err());assert_eq!(read(&dir).unwrap()[0].outcome,"reconciliation-required");
+        let unresolved=read(&dir).unwrap()[0].clone();
+        assert!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",|_|->Result<(),String>{panic!("unreconciled operation must prevent replay")}).is_err());
+        assert_eq!(perform(&dir,"xdg","unrelated.desktop","enable","disabled","enabled",|_|Ok(42)).unwrap(),42);
+        acknowledge(&dir,&unresolved.attempt).unwrap();
         assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",|dispatch|{dispatch()?;Ok(42)}).unwrap(),42);
         for _ in 0..250{
             assert!(perform(&dir,"xdg","fixture.desktop","disable","enabled","disabled",|_|Err::<(),_>("stale review".into())).is_err());
         }
         assert_eq!(perform(&dir,"xdg","fixture.desktop","enable","enabled","enabled",|_|Ok(7)).unwrap(),7);
         let rows=read(&dir).unwrap();assert_eq!(rows.len(),2);assert_eq!(rows[1].outcome,"completed");
-        acknowledge(&dir,&rows[0].attempt).unwrap();assert_eq!(read(&dir).unwrap()[0].outcome,"reviewed");
+        assert_eq!(read(&dir).unwrap()[0].outcome,"reviewed");
         assert!(acknowledge(&dir,&rows[0].attempt).is_err());
         fs::write(dir.join(FILE),b"{broken").unwrap();
         assert!(perform(&dir,"xdg","fixture.desktop","enable","disabled","enabled",|_|->Result<(),String>{panic!("corrupt history must prevent native mutation")}).is_err());

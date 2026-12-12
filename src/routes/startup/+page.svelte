@@ -17,9 +17,19 @@
  onMount(()=>guiShutdown.register({check:()=>mutating?"busy":undefined}));
  type StartupHistory={attempt:string;adapter:string;entryId:string;action:string;before:string;after:string;at:number;outcome:string};
  let historyOpen=$state(false),historyBusy=$state(false),historyRows=$state<StartupHistory[]>([]),historyError=$state("");
- async function loadHistory(){if(historyBusy)return;historyBusy=true;historyError="";try{const rows=await invoke<StartupHistory[]>("startup_history");if(!disposed)historyRows=rows.slice().reverse();}catch(e){if(!disposed)historyError=String(e);}finally{historyBusy=false;}}
+ let historyReload=false;
+ const historyPending=$derived(historyRows.filter(row=>row.outcome==="reconciliation-required").length);
+ async function loadHistory(){
+  if(disposed)return;
+  if(historyBusy){historyReload=true;return;}
+  historyBusy=true;historyError="";
+  try{const rows=await invoke<StartupHistory[]>("startup_history");if(!disposed)historyRows=rows.slice().reverse();}
+  catch(e){if(!disposed){historyError=String(e);historyOpen=true;}}
+  finally{historyBusy=false;if(historyReload&&!disposed){historyReload=false;void loadHistory();}}
+ }
+ onMount(()=>{void loadHistory();});
  function toggleHistory(){historyOpen=!historyOpen;if(historyOpen)void loadHistory();}
- async function acknowledgeHistory(row:StartupHistory){if(historyBusy||mutating||request||row.outcome!=="reconciliation-required")return;mutating=true;historyError="";try{if(!await confirm(t("startup.historyAcknowledgeConfirm"),{title:t("startup.historyTitle")} )||disposed)return;await invoke("startup_acknowledge_history",{attempt:row.attempt});}catch(e){if(!disposed)historyError=String(e);}finally{mutating=false;if(!disposed)void loadHistory();}}
+ async function acknowledgeHistory(row:StartupHistory){if(historyBusy||mutating||request||row.outcome!=="reconciliation-required")return;mutating=true;historyError="";try{if(!await confirm(t("startup.historyAcknowledgeConfirm"),{title:t("startup.historyTitle")} )||disposed)return;await invoke("startup_acknowledge_history",{attempt:row.attempt});if(!disposed)stale=!!result;}catch(e){if(!disposed)historyError=String(e);}finally{mutating=false;if(!disposed)void loadHistory();}}
  let nativeSettings=$state(false),includeDiagnostics=$state(cached?.includeDiagnostics??false);
  onMount(()=>{void tick().then(()=>{if(!disposed&&scrollArea)scrollArea.scrollTop=cached?.scrollTop??0;});void invoke<{os:string}>("get_platform").then(p=>{if(!disposed)nativeSettings=["windows","macos"].includes(p.os);}).catch(e=>{if(!disposed)error=String(e);});});
  async function openNativeSettings(){if(request||mutating||disposed)return;mutating=true;stale=!!result;error="";try{await invoke("startup_open_native_settings");}catch(e){if(!disposed)error=String(e);}finally{mutating=false;}}
@@ -57,7 +67,7 @@
    const updated=await invoke<StartupEntry>("startup_runtime_action",{adapter:row.adapter,id:row.id,revision:row.revision,expectedRuntime:row.runtime,action});
    if(!disposed&&result){if(updated.configured!==row.configured||updated.revision!==row.revision||updated.trigger!==row.trigger||updated.runtime!==(action==="stop"?"inactive":"active"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated);}
   }catch(e){if(!disposed){error=String(e);stale=!!result;}}
-  finally{mutating=false;if(historyOpen&&!disposed)void loadHistory();}
+  finally{mutating=false;if(!disposed)void loadHistory();}
  }
  async function toggle(row:StartupEntry){
   if(request||mutating||stale||!canToggleStartup(row))return;
@@ -68,14 +78,14 @@
    const updated=await invoke<StartupEntry>("startup_set_enabled",{adapter:row.adapter,id:row.id,revision:row.revision,enabled});
    if(!disposed&&result){if(updated.configured!==(enabled?"enabled":"disabled"))throw Error(t("operations.notCompleted"));result=replaceStartupEntry(result,row,updated,true);}
   }catch(e){if(!disposed){error=String(e);stale=!!result;}}
-  finally{mutating=false;if(historyOpen&&!disposed)void loadHistory();}
+  finally{mutating=false;if(!disposed)void loadHistory();}
  }
 </script>
 <main class="startup native-controls">
  <header><div class="heading"><a class="back" href="/" aria-label={t("dialogs.backToApps")}><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1></div><div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if request}<button type="button" disabled={cancelling} onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t(cancelling?"settingsPage.cancelling":"settingsPage.working")}</span>{/if}</div></header>
  <div class="content" bind:this={scrollArea} onscroll={event=>{scrollTop=event.currentTarget.scrollTop;}}>
  <p class="status">{t("startup.description")}</p>
- <button type="button" aria-expanded={historyOpen} onclick={toggleHistory}>{t("startup.historyTitle")}</button>
+ <button type="button" aria-expanded={historyOpen} onclick={toggleHistory}>{t("startup.historyTitle")}{#if historyPending} · {t("startup.historyUncertain")} ({historyPending}){/if}</button>
  {#if historyOpen}<section class="filter-panel"><p class="status">{t("startup.historyHint")}</p><button type="button" disabled={historyBusy||mutating} onclick={loadHistory}>{t("startup.historyRefresh")}</button>{#if historyError}<p role="alert">{historyError}</p>{/if}{#if historyBusy}<p role="status">{t("settingsPage.working")}</p>{:else if !historyRows.length&&!historyError}<p>{t("startup.historyEmpty")}</p>{/if}{#each historyRows as row (row.attempt)}<article><div><strong>{row.adapter} · {row.entryId}</strong><p>{new Date(row.at).toLocaleString()}</p></div><div><p>{row.action}: {row.before} → {row.after}</p><p>{t(row.outcome==="completed"?"startup.historyCompleted":row.outcome==="reviewed"?"startup.historyReviewed":"startup.historyUncertain")}</p>{#if row.outcome==="reconciliation-required"}<button type="button" disabled={historyBusy||mutating||!!request} onclick={()=>acknowledgeHistory(row)}>{t("startup.historyAcknowledge")}</button>{/if}</div></article>{/each}</section>{/if}
  <div class="controls">{#if nativeSettings}<button type="button" disabled={!!request||mutating} onclick={openNativeSettings}>{t("startup.nativeSettings")} ↗</button><label class="check"><input type="checkbox" checked={includeDiagnostics} onchange={event=>{includeDiagnostics=event.currentTarget.checked;stale=!!result;}} disabled={!!request||mutating}/>{t("startup.diagnostics")}</label>{/if}<input aria-label={t("startup.filter")} placeholder={t("startup.filter")} bind:value={query}/><select aria-label={t("startup.section")} bind:value={section}><option value="all">{t("startup.all")}</option><option value="application">{t("startup.applications")}</option><option value="service">{t("startup.services")}</option></select></div>
  {#if filters.sourceId}<p role="status">{t("startup.sourceFocus",{id:filters.sourceId})} <button type="button" onclick={()=>filters={...filters,sourceId:undefined}}>{t("startup.clearSourceFocus")}</button></p>{/if}

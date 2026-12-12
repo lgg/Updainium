@@ -132,6 +132,26 @@ fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagn
         };
         adapters.push(result);
     }
+    // A native scan is still useful for reconciliation when its local history
+    // is unreadable, but it must never advertise an actionable mutation.
+    if let Some(app)=app.filter(|_|!cancel.load(Ordering::Acquire)){
+        use tauri::Manager;
+        let history=app.path().app_config_dir().map_err(|_|"Startup history directory unavailable.".to_owned()).and_then(|dir|history::read(&dir));
+        for result in &mut adapters{
+            for row in &mut result.entries{
+                if !row.can_toggle&&!row.can_review&&row.runtime_actions.is_empty(){continue;}
+                let reason=match &history{
+                    Ok(rows) if history::pending_for(rows,&row.adapter,&row.id)=>Some("A previous operation needs reconciliation. Inspect native state and acknowledge its history before retrying."),
+                    Err(_)=>Some("Local startup history is unavailable; native changes are blocked until it can be reviewed."),
+                    _=>None,
+                };
+                if let Some(reason)=reason{
+                    row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();row.revision=None;
+                    row.limitation=Some(reason.into());
+                }
+            }
+        }
+    }
     let cancelled=cancel.load(Ordering::Acquire);
     if cancelled{for result in &mut adapters{result.complete=false;for row in &mut result.entries{row.can_toggle=false;row.can_review=false;row.runtime_actions.clear();}}}
     Inventory{contract_version:CONTRACT_VERSION,adapters,cancelled}
