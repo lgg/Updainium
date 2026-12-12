@@ -126,3 +126,12 @@ The preceding source checkpoint reports are historical and do not establish acce
 | Site/release/CI | JS coverage artifact step, early-exit/rollback fixtures, updated matrix | Whole-tree semantic recheck, native coverage baseline, full candidate CI, actual live Pages and exact release verification |
 
 **Executed evidence:** Node 22.16: 26/26 isolated checks of extracted native revision-state functions from packageIdentity.ts blob 8534f293481efac7e0eafa5180e83211cd7af561. Exact dependency blob hashes d600b73d4932a684f135d792ebb11aa856c58602 and 255e5f115547601e0aa2458e25f9ae4877418b85 verified. Standalone strict TypeScript passed. This is not a full repository test, Svelte or Rust build. New native and frontend repository fixtures remain unexecuted. Local checkout retry failed DNS; Cargo unavailable. No intermediate CI dispatched. Full audit exit criteria remain unmet; do not mark #29 or #18 complete.
+
+### Targeted recheck after 8d41972 (source checkpoint 68a77be)
+
+- A07 queues/automation: new boundedObservation module tested on exact Git blobs (4/4, standalone strict TypeScript passed); installer watcher stops on timeout without another query. Native operation is not forcibly cancelled; app-lifetime/restart integration remains outstanding.
+- A41 native recovery: macOS process creation identity and separate durable observed-exit phase; journal token changes invalidate stale recovery acknowledgment. Native tests added but unexecuted.
+- A67 CLI: aligned claim deadline with caller budget, unique stages and bounded safe stale-stage pruning; native delivery integration pending.
+- A74 lifecycle: window-close/tray/runtime exit share transfer, native manager, startup and settings interlocks; localized blocker notice. Full shutdown admission and frontend save drain still open.
+
+This is a targeted implementation/recheck, not the whole-project final acceptance. The 109 finding dispositions remain partial and the inherited roadmap classification remains 94/115 source/decision. Local GitHub DNS and unavailable Rust toolchain prevent a full local run; no intermediate remote CI dispatched.
