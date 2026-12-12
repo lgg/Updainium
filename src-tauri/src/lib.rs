@@ -413,6 +413,7 @@ pub fn run() {
             read_settings_snapshot,
             appearance::read_appearance_files,
             plugin_import::plugin_install_local,
+            plugin_import::plugin_read_source,
             safe_appearance_enabled,
             theme_manager::theme_state,
             theme_manager::theme_pick_import,
