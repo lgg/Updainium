@@ -9,9 +9,9 @@
  let disposed=false;
  const totals=$derived(storageTotals(result?.apps??[]));
  const chosen=$derived(preview?.entries.filter(e=>selected.includes(e.fileName))??[]);
- let cacheQuery=$state(""),cachePageNumber=$state(1);
- const visibleCache=$derived(cachePage(preview?.entries??[],cacheQuery,cachePageNumber));
- $effect(()=>{cacheQuery;cachePageNumber=1;});
+ let cacheQuery=$state(""),cachePageNumber=$state(1),selectedOnly=$state(false);
+ const visibleCache=$derived(cachePage(selectedOnly?chosen:preview?.entries??[],selectedOnly?"":cacheQuery,cachePageNumber));
+ $effect(()=>{cacheQuery;selectedOnly;cachePageNumber=1;});
  onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;completed:number;total:number}>("storage-progress",e=>{if(e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(e=>{if(!disposed)error=String(e);});return()=>stop?.();});
  async function cancel(){if(request)await invoke("cancel_storage_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
  onDestroy(()=>{disposed=true;void cancel();});
@@ -20,12 +20,12 @@
   try{const data=await invoke<StorageInventory>("storage_inventory",{requestId:id,verifyFiles});if(!disposed&&request===id)result=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
  async function cache(){
-  if(request||busy)return;busy=true;error="";message="";preview=null;selected=[];cacheQuery="";cachePageNumber=1;
+  if(request||busy)return;busy=true;error="";message="";preview=null;selected=[];selectedOnly=false;cacheQuery="";cachePageNumber=1;
   try{const data=await invoke<CachePreview>("cache_cleanup_preview");if(!disposed)preview=data;}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
  async function cleanup(){
-  if(!preview?.complete||!chosen.length||chosen.length>maxCacheCleanupSelection||request||busy)return;busy=true;error="";message="";
-  try{const reviewed=reviewedCacheSelection(preview,selected);if(!await confirm(t("storage.confirm",{count:reviewed.length,size:storageBytes(reviewed.reduce((sum,e)=>sum+e.bytes,0))}),{title:t("storage.cache")}))return;if(disposed)return;const data=await invoke<{removed:number;freedBytes:number;failed:number}>("cache_cleanup_selected",{entries:reviewed});if(!disposed){preview=null;selected=[];message=t("storage.cleaned",{count:data.removed,size:storageBytes(data.freedBytes),failed:data.failed});}}
+  if(!preview?.complete||!selectedOnly||!chosen.length||chosen.length>maxCacheCleanupSelection||request||busy)return;busy=true;error="";message="";
+  try{const reviewed=reviewedCacheSelection(preview,selected);if(!await confirm(t("storage.confirm",{count:reviewed.length,size:storageBytes(reviewed.reduce((sum,e)=>sum+e.bytes,0))})+"\n\n"+reviewed.map(e=>e.fileName+" · "+storageBytes(e.bytes)).join("\n"),{title:t("storage.cache")}))return;if(disposed)return;const data=await invoke<{removed:number;freedBytes:number;failed:number}>("cache_cleanup_selected",{entries:reviewed});if(!disposed){preview=null;selected=[];message=t("storage.cleaned",{count:data.removed,size:storageBytes(data.freedBytes),failed:data.failed});}}
   catch(e){if(!disposed){error=String(e);preview=null;selected=[];}}finally{busy=false;}
  }
 </script>
@@ -44,10 +44,10 @@
   {/each}
  </div>
  <p>{t("storage.selectionLimit",{count:selected.length,max:maxCacheCleanupSelection})} · {t("storage.protected",{size:storageBytes(preview.protectedBytes)})}</p>
- <div class="controls"><input aria-label={t("storage.cacheFilter")} placeholder={t("storage.cacheFilter")} bind:value={cacheQuery} disabled={busy}/><button type="button" disabled={busy||!selected.length} onclick={()=>selected=[]}>{t("storage.clearSelection")}</button><span>{t("nativeManagers.count",{count:visibleCache.total})}</span></div>
+ <div class="controls"><input aria-label={t("storage.cacheFilter")} placeholder={t("storage.cacheFilter")} bind:value={cacheQuery} disabled={busy||selectedOnly}/><button type="button" aria-pressed={selectedOnly} disabled={busy||!selected.length&&!selectedOnly} onclick={()=>selectedOnly=!selectedOnly}>{t("storage.reviewSelection",{count:chosen.length})}</button><button type="button" disabled={busy||!selected.length} onclick={()=>{selected=[];selectedOnly=false;}}>{t("storage.clearSelection")}</button><span>{t("nativeManagers.count",{count:visibleCache.total})}</span></div>
  {#if visibleCache.count>1}<div class="controls"><button type="button" disabled={visibleCache.current<=1||busy} onclick={()=>cachePageNumber=visibleCache.current-1}>{t("repositorySearch.previous")}</button><span>{visibleCache.current} / {visibleCache.count}</span><button type="button" disabled={visibleCache.current>=visibleCache.count||busy} onclick={()=>cachePageNumber=visibleCache.current+1}>{t("repositorySearch.next")}</button></div>{/if}
  {#each visibleCache.entries as e (e.fileName)}<label><input type="checkbox" disabled={busy||!preview.complete||selected.length>=maxCacheCleanupSelection&&!selected.includes(e.fileName)} checked={selected.includes(e.fileName)} onchange={event=>{selected=event.currentTarget.checked?[...selected,e.fileName]:selected.filter(name=>name!==e.fileName);}}/>{e.fileName} · {storageBytes(e.bytes)}{#if e.interruptedPrefetch} · {t("storage.interruptedPrefetch")}{/if}</label>{/each}
- <button type="button" disabled={busy||!!request||!chosen.length||chosen.length>maxCacheCleanupSelection||!preview.complete} onclick={cleanup}>{t("storage.cleanup")}</button>{/if}</section>
+ <button type="button" disabled={busy||!!request||!selectedOnly||!chosen.length||chosen.length>maxCacheCleanupSelection||!preview.complete} onclick={cleanup}>{t("storage.cleanup")}</button>{/if}</section>
  {#if error}<p role="alert">{error}</p>{/if}{#if message}<p role="status">{message}</p>{/if}
 </main>
 <style>.cache-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px}.cache-summary>div{display:grid;gap:4px;padding:10px;border:1px solid var(--border);border-radius:8px}.cache-summary small{color:var(--muted)}input:not([type=checkbox]){font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}.storage{max-width:980px;height:var(--workspace-height,100dvh);overflow:auto;scrollbar-gutter:stable;margin:auto;padding:20px;display:flex;flex-direction:column;gap:14px}.storage > :global(*){flex-shrink:0}section{display:grid;gap:8px}article,label{padding:10px;border:1px solid var(--border);border-radius:8px;overflow-wrap:anywhere}label{display:flex;align-items:center;gap:8px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}p{margin:4px 0}button{font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}button:disabled{opacity:.5}header{position:sticky;top:0;z-index:2;background:var(--page);padding:10px 0;border-bottom:1px solid var(--border)}header a{color:var(--accent);text-decoration:none}h1{margin:6px 0}section,article{min-width:0}button:not(:disabled){cursor:pointer}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}input[type=checkbox]{width:16px;height:16px;flex:none;accent-color:var(--accent)}</style>

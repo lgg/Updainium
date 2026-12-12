@@ -936,6 +936,7 @@
     "englishName": "English"
   },
   "repositorySearch": {
+    "discovering": "Checking repository credentials and available package managers…",
     "heading": "Search GitHub repositories",
     "mode": "Repository search",
     "tokenOnly": "Automatic with configured API token",
@@ -1375,6 +1376,7 @@
     "historyAcknowledgeConfirm": "Have you inspected the actual native state? This only acknowledges the uncertain record; it does not confirm success, change any startup entry or authorize another operation."
   },
   "storage": {
+    "reviewSelection": "Review selected files ({count})",
     "title": "Application storage",
     "description": "Measure tracked managed directories and retained versions on demand. Values are logical file sizes; unknown or partial results are not zero. Integrity checks compare package-owned files with the local manifest and do not overwrite user changes.",
     "apps": "Tracked applications and volumes",
