@@ -1,5 +1,6 @@
 <script lang="ts">
  import {confirm} from "@tauri-apps/plugin-dialog";
+ import {invoke} from "@tauri-apps/api/core";
  import {t} from "./i18n";
  import {discoverThemes,previewRemoteTheme,installRemoteTheme,type ThemeState,type ThemeDiscovery,type RemoteThemePreview} from "./themes";
  import {themePreview,compareThemeVersions} from "./themePreview";
@@ -7,12 +8,14 @@
  let source=$state(""),busy=$state(false),error=$state(""),message=$state(""),results=$state<ThemeDiscovery|null>(null),review=$state<RemoteThemePreview|null>(null);
  let generation=0,disposed=false;
  import {onDestroy} from "svelte";
- onDestroy(()=>{disposed=true;generation++;});
+ let activeRequest:string|undefined;
+ function cancelRead(){const id=activeRequest;activeRequest=undefined;generation++;if(id)void invoke("cancel_metadata_request",{requestId:id}).catch(console.error);}
+ onDestroy(()=>{disposed=true;cancelRead();});
  const palette=$derived(themePreview(review?.css??""));
  const installed=$derived(review?themeState?.themes.find(row=>row.name===review?.filename):undefined);
  const comparison=$derived(review&&installed?.descriptor?compareThemeVersions(review.descriptor.version,installed.descriptor.version):undefined);
- async function discover(value=source){if(busy||parentBusy)return;const request=++generation;busy=true;error="";message="";results=null;review=null;source=value;try{const data=await discoverThemes(value.trim());if(!disposed&&request===generation)results=data;}catch(e){if(!disposed&&request===generation)error=String(e);}finally{if(!disposed&&request===generation)busy=false;}}
- async function preview(tag:string){if(busy||parentBusy||!results)return;const request=++generation,repository=results.source;busy=true;error="";review=null;try{const data=await previewRemoteTheme(repository,tag);if(!disposed&&request===generation)review=data;}catch(e){if(!disposed&&request===generation)error=String(e);}finally{if(!disposed&&request===generation)busy=false;}}
+ async function discover(value=source){if(busy||parentBusy)return;const request=++generation;const requestId=crypto.randomUUID();activeRequest=requestId;busy=true;error="";message="";results=null;review=null;source=value;try{const data=await discoverThemes(value.trim(),requestId);if(!disposed&&request===generation)results=data;}catch(e){if(!disposed&&request===generation)error=String(e);}finally{if(activeRequest===requestId)activeRequest=undefined;if(!disposed&&request===generation)busy=false;}}
+ async function preview(tag:string){if(busy||parentBusy||!results)return;const request=++generation,repository=results.source;const requestId=crypto.randomUUID();activeRequest=requestId;busy=true;error="";review=null;try{const data=await previewRemoteTheme(repository,tag,requestId);if(!disposed&&request===generation)review=data;}catch(e){if(!disposed&&request===generation)error=String(e);}finally{if(activeRequest===requestId)activeRequest=undefined;if(!disposed&&request===generation)busy=false;}}
  async function install(){const selected=review,previous=installed;if(!selected||busy||parentBusy)return;busy=true;error="";message="";
   try{if(previous&&(!previous.descriptor||previous.descriptor.source!==selected.descriptor.source||previous.descriptor.id!==selected.descriptor.id))throw Error(t("themes.remoteConflict"));
    if(!await confirm(t(comparison===-1?"themes.remoteDowngradeConfirm":"themes.remoteConfirm",{name:selected.descriptor.name,version:selected.descriptor.version}),{title:t("themes.remoteTitle"),kind:"warning"})||disposed||review!==selected)return;
