@@ -134,6 +134,7 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
+          components: llvm-tools-preview
       - name: Report resolved toolchain identity
         run: |
           rustc -Vv
@@ -151,11 +152,33 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: windows-2022-debug-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: windows-2022-debug-rust-coverage-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            windows-2022-debug-rust-
+            windows-2022-debug-rust-coverage-
       - run: npm.cmd ci
-      - run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Execute native tests once with coverage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP 'updainium-native-coverage'
+          New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+          $env:RUSTFLAGS = '-C instrument-coverage'
+          $env:LLVM_PROFILE_FILE = Join-Path $evidence '%p-%m.profraw'
+          cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --message-format=json 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $evidence 'cargo-test.jsonl')
+          $testExit = $LASTEXITCODE
+          if ($null -eq $testExit -or $testExit -ne 0) { throw "Native test execution failed: $testExit" }
+          ./scripts/native-coverage.ps1 -Evidence $evidence
+      - name: Retain native coverage and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-coverage
+          path: |
+            ${{ runner.temp }}/updainium-native-coverage/cargo-test.jsonl
+            ${{ runner.temp }}/updainium-native-coverage/native-coverage.txt
+            ${{ runner.temp }}/updainium-native-coverage/native-coverage.lcov
+          if-no-files-found: warn
       - run: node.exe scripts/release-artifacts.mjs checkout
 
   build:

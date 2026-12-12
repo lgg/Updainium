@@ -24,6 +24,11 @@ test("isolated authorization and independently retryable stages remain mandatory
  assert.equal((workflow.match(/node-version: 24/g)??[]).length,7);
  assert.match(sections.frontend,/needs: preflight/);assert.match(sections.frontend,/--fail-on-warnings/);assert.match(sections.frontend,/npm\.cmd test/);
  assert.match(sections.native,/needs: preflight/);assert.match(sections.native,/cargo test --locked/);
+ assert.equal((sections.native.match(/cargo test --locked/g)||[]).length,1);
+ assert.match(sections.native,/instrument-coverage/);
+ assert.match(sections.native,/llvm-tools-preview/);
+ assert.match(sections.native,/scripts\/native-coverage\.ps1/);
+ assert.match(sections.native,/native-coverage\.lcov/);
  assert.match(sections.native,/tests\/portable-windows\.ps1 -TransportOnly/);assert.match(sections.native,/tests\/portable-windows\.ps1 -ReclaimOnly/);
  assert.match(sections.build,/needs: \[preflight, frontend, native\]/);
  assert.match(sections.build,/-BuildOnly/);assert.match(sections.build,/stage-raw/);assert.match(sections.build,/actions\/upload-artifact@v4/);
