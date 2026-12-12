@@ -1,4 +1,5 @@
 import type { TrackedSource } from "./catalog.ts";
+import {boundedObservation,ObservationTimeout} from "./boundedObservation.ts";
 import { resolveInstalledVersion, versionsEqual, validVersionIdentity } from "./versionComparison.ts";
 
 export type InstalledVersionOrigin = "detected" | "manual" | "upToDate" | "unknown";
@@ -110,6 +111,7 @@ export type InstallWatchDependencies = InstalledDetectionDependencies & {
   /** Optional absolute watch budget, independent of the number of polls. */
   maxDurationMs?: number;
   maxIntervalMs?: number;
+  maxQueryDurationMs?: number;
   now?: () => number;
 };
 
@@ -121,6 +123,7 @@ export type InstallWatchResult = {
   suggestion?: {identifier:string;version:string};
   attempts: number;
   cancelled: boolean;
+  timedOut?: true;
   error?: string;
 };
 
@@ -140,16 +143,19 @@ export async function watchForInstalledVersion(
   const deadline=dependencies.maxDurationMs===undefined?Infinity:now()+Math.max(0,dependencies.maxDurationMs);
   const expired=()=>now()>=deadline;
   const maxInterval=Math.max(intervalMs,dependencies.maxIntervalMs??intervalMs);
+  const queryBudget=Math.min(30_000,Math.max(1,dependencies.maxQueryDurationMs??30_000));
+  const invoke=<T>(command:string,args:Record<string,unknown>)=>boundedObservation(()=>dependencies.invoke<T>(command,args),Math.min(queryBudget,deadline-now()));
   let lastError:string|undefined;
   const result=(attempts:number,cancelled=false):InstallWatchResult=>({
     source,detected:false,installedVersion:null,identifier:source.appIdentifier,attempts,cancelled,error:lastError,
   });
+  const timeout=(attempt:number):InstallWatchResult=>({...result(attempt,isCancelled()),timedOut:true});
   for(let attempt=1;attempt<=attempts;attempt++){
     if(isCancelled())return result(attempt-1,true);
     if(expired())return result(attempt-1);
     if(source.appIdentifier){
       try{
-        const version=await dependencies.invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
+        const version=await invoke<string|null>("get_installed_app_version",{identifier:source.appIdentifier});
         if(isCancelled())return result(attempt,true);
         if(expired())return result(attempt);
         const normalized=(version??"").trim();
@@ -157,27 +163,27 @@ export async function watchForInstalledVersion(
         if(normalized&&(!dependencies.expectedVersion||versionsEqual(normalized,dependencies.expectedVersion))){
           return {...result(attempt),source:applyDetectedVersion(source,normalized),detected:true,installedVersion:normalized};
         }
-      }catch(error){lastError=error instanceof Error?error.message:String(error);}
+      }catch(error){lastError=error instanceof Error?error.message:String(error);if(error instanceof ObservationTimeout)return timeout(attempt);}
     }else{
       const candidates=new Set<string>();
       for(const appName of appNames.slice(0,8)){
         if(isCancelled())return result(attempt,true);
         if(expired())return result(attempt);
         try{
-          const id=await dependencies.invoke<string|null>("identify_installed_app_identifier",{appName});
+          const id=await invoke<string|null>("identify_installed_app_identifier",{appName});
           if(id?.trim())candidates.add(id.trim());
-        }catch(error){lastError=error instanceof Error?error.message:String(error);}
+        }catch(error){lastError=error instanceof Error?error.message:String(error);if(error instanceof ObservationTimeout)return timeout(attempt);}
       }
       if(isCancelled())return result(attempt,true);
       if(expired())return result(attempt);
       if(candidates.size===1&&dependencies.expectedVersion){
         const identifier=[...candidates][0];
         try{
-          const version=(await dependencies.invoke<string|null>("get_installed_app_version",{identifier}))?.trim();
+          const version=(await invoke<string|null>("get_installed_app_version",{identifier}))?.trim();
           if(isCancelled())return result(attempt,true);
           if(expired())return result(attempt);
           if(version&&versionsEqual(version,dependencies.expectedVersion))return {...result(attempt),suggestion:{identifier,version}};
-        }catch(error){lastError=error instanceof Error?error.message:String(error);}
+        }catch(error){lastError=error instanceof Error?error.message:String(error);if(error instanceof ObservationTimeout)return timeout(attempt);}
       }
     }
     if(isCancelled())return result(attempt,true);
