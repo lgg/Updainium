@@ -16,8 +16,8 @@ pub struct PendingAction { pub delivery_id: u64, pub action: Action, pub from_tr
 struct Queue { entries: VecDeque<PendingAction>, controls:VecDeque<PendingAction>, next: u64, bytes: usize }
 
 impl Queue {
-    fn push(&mut self, action: Action) -> Result<(), String> { self.push_origin(action,false) }
-    fn push_origin(&mut self, action: Action, from_tray: bool) -> Result<(), String> {
+    fn push(&mut self, action: Action) -> Result<(), String> { self.push_origin(action,false).map(|_|()) }
+    fn push_origin(&mut self, action: Action, from_tray: bool) -> Result<u64, String> {
         let size = action.payload.as_ref().map_or(0, String::len);
         let control=matches!(action.kind,Kind::QueueReview|Kind::QueuePause|Kind::QueueResume|Kind::QueueCancel|Kind::QueueSkip);
         if self.entries.len()+self.controls.len()>=MAX_PENDING||
@@ -30,7 +30,16 @@ impl Queue {
         self.bytes += size;
         let entry=PendingAction { delivery_id: self.next, action, from_tray };
         if control{self.controls.push_back(entry);}else{self.entries.push_back(entry);}
-        Ok(())
+        Ok(self.next)
+    }
+    // Only the just-admitted tail can be withdrawn, while the same queue
+    // mutex excludes consumers and other producers.
+    fn withdraw(&mut self,id:u64)->bool{
+        let entry=if self.controls.back().is_some_and(|entry|entry.delivery_id==id){self.controls.pop_back()}
+            else if self.entries.back().is_some_and(|entry|entry.delivery_id==id){self.entries.pop_back()}
+            else{return false;};
+        if let Some(entry)=entry{self.bytes-=entry.action.payload.as_ref().map_or(0,String::len);}
+        true
     }
     fn peek(&self) -> Option<PendingAction> { self.controls.front().or_else(||self.entries.front()).cloned() }
     fn ack(&mut self, id: u64) -> bool {
@@ -68,7 +77,7 @@ pub(crate) fn enqueue_tray_action<R:Runtime>(app:&tauri::AppHandle<R>,kind:Kind)
     let result=Action::new(kind,None).and_then(|action|{
         let pending=app.try_state::<PendingDeepLinks>().ok_or("External command queue unavailable.")?;
         let mut queue=pending.0.lock().map_err(|_|"External command queue unavailable.")?;
-        queue.push_origin(action,true)
+        queue.push_origin(action,true).map(|_|())
     });
     match result{
         Ok(())=>{let _=app.emit("deep-link://action",());},
@@ -83,13 +92,20 @@ pub fn handle_args<R:Runtime>(app:&tauri::AppHandle<R>,args:&[String]){
             let pending=app.try_state::<PendingDeepLinks>().ok_or("External command queue unavailable.")?;
             let mut queue=pending.0.lock().map_err(|_|"External command queue unavailable.")?;
             let uri=args[2].strip_prefix("receipt-").ok_or("Missing internal CLI payload envelope.")?;
-            crate::cli_delivery::claim(&config,&args[1],uri)?;
-            let result=parse_uri(uri).and_then(|action|queue.push(action));
-            let finished=crate::cli_delivery::finish(&config,&args[1],result.is_ok());
-            drop(queue);
-            if result.is_ok(){let _=app.emit("deep-link://action",());}
-            finished?;
-            result
+            let claim=crate::cli_delivery::claim(&config,&args[1],uri)?;
+            let result=parse_uri(uri).and_then(|action|queue.push_origin(action,false));
+            let finished=crate::cli_delivery::finish(claim,result.is_ok());
+            match result{
+                Ok(id) if matches!(finished,Ok(true))=>{
+                    drop(queue);let _=app.emit("deep-link://action",());Ok(())
+                }
+                Ok(id)=>{
+                    if !queue.withdraw(id){return Err("CLI admission rollback failed.".into());}
+                    finished?;
+                    Err("CLI delivery expired before queue admission.".into())
+                }
+                Err(error)=>{finished?;Err(error)}
+            }
         })();
         if let Err(error)=result{let _=app.emit("external-command-error",error);}
         return;
@@ -147,6 +163,19 @@ mod tests {
         assert_eq!(q.peek().unwrap().action.kind,Kind::QueueCancel);
         assert!(q.ack(in_flight+3));
         assert_eq!(q.peek().unwrap().action.kind,Kind::Add);
+    }
+    #[test]
+    fn failed_receipt_withdraws_only_new_tail_without_reordering_lanes(){
+        let mut q=Queue::default();
+        q.push(Action::new(Kind::Open,None).unwrap()).unwrap();
+        let first=q.peek().unwrap().delivery_id;
+        let action=Action::new(Kind::Add,Some("https://github.com/a/b".into())).unwrap();
+        let failed=q.push_origin(action,false).unwrap();
+        let control=q.push_origin(Action::new(Kind::QueuePause,None).unwrap(),false).unwrap();
+        assert!(!q.withdraw(first));assert!(q.withdraw(failed));assert!(!q.withdraw(failed));
+        assert_eq!(q.bytes,0);assert_eq!(q.peek().unwrap().delivery_id,control);
+        assert!(q.ack(control));assert!(q.ack(first));assert!(q.peek().is_none());
+        let next=q.push_origin(Action::new(Kind::Open,None).unwrap(),false).unwrap();assert!(next>control);
     }
     #[test]
     fn queue_bounded_and_recovers_capacity() {

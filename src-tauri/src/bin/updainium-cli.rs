@@ -49,7 +49,7 @@ fn dispatch(action: external::Action) -> Result<&'static str,String> {
     if let Some(request)=&receipt{cmd.arg("--internal-cli-delivery").arg(request.id()).arg(format!("receipt-{uri}"));}else{cmd.arg(&uri);}
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
-    cmd.spawn().map_err(|_| "Could not start Updainium.".to_owned())?;
+    if cmd.spawn().is_err(){if let Some(request)=&receipt{request.abandon();}return Err("Could not start Updainium.".into());}
     match receipt{Some(request)=>request.await_status(),None=>Ok("dispatched-unconfirmed")}
 }
 #[cfg(windows)]

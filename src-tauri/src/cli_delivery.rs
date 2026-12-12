@@ -87,20 +87,28 @@ fn prune(dir:&Path)->Result<(),String>{
     }
     if count>=128{return Err("CLI receipt directory is full. Review expired delivery records.".into());}Ok(())
 }
-pub struct Request{id:String,path:PathBuf}
+pub struct Request{id:String,path:PathBuf,digest:String,created:u64}
 impl Request{
     pub fn id(&self)->&str{&self.id}
     pub fn await_status(&self)->Result<&'static str,String>{
         let started=Instant::now();
+        let budget=Duration::from_millis(LIFETIME.saturating_sub(crate::external_store::now_ms().saturating_sub(self.created)));
         loop{
-            if let Ok(row)=read(&self.path,&self.id){match row.status.as_str(){
+            if let Ok(row)=read(&self.path,&self.id){
+                if row.digest!=self.digest||row.created!=self.created{return Err("CLI receipt identity changed; delivery is uncertain.".into());}
+                match row.status.as_str(){
                 "accepted"=>{let _=fs::remove_file(&self.path);return Ok("accepted");},
                 "rejected"=>{let _=fs::remove_file(&self.path);return Ok("rejected");},
                 _=>(),
             }}
-            if started.elapsed()>=Duration::from_millis(LIFETIME){return Ok("timeout");}
+            if started.elapsed()>=budget{return Ok("timeout");}
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+    /// Spawn failed before the GUI could receive the envelope. Remove only
+    /// this request's still-pending record, never another owner's receipt.
+    pub fn abandon(&self){
+        if read(&self.path,&self.id).is_ok_and(|row|row.status=="pending"&&row.digest==self.digest&&row.created==self.created){let _=fs::remove_file(&self.path);}
     }
 }
 pub fn begin(uri:&str)->Result<Request,String>{
@@ -109,25 +117,33 @@ pub fn begin(uri:&str)->Result<Request,String>{
 }
 fn begin_at(dir:&Path,uri:&str)->Result<Request,String>{
     prune(dir)?;
-    let id=format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos());
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let id=format!("{}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos(),NEXT.fetch_add(1,Ordering::Relaxed));
     let path=path(dir,&id)?;
     let row=Receipt{schema:1,id:id.clone(),digest:crate::external_store::content_revision(uri),created:crate::external_store::now_ms(),status:"pending".into()};
     write_new(&path,&row)?;
-    Ok(Request{id,path})
+    Ok(Request{id,path,digest:row.digest,created:row.created})
 }
 // Called under the GUI queue mutex, so replay cannot claim the same request twice.
-pub(crate) fn claim(config:&Path,id:&str,uri:&str)->Result<(),String>{
+pub(crate) struct Claim{path:PathBuf,row:Receipt}
+fn live(row:&Receipt,now:u64)->bool{now>=row.created&&now-row.created<=LIFETIME}
+pub(crate) fn claim(config:&Path,id:&str,uri:&str)->Result<Claim,String>{
     let path=path(&dir(config,false)?,id)?;
     let mut row=read(&path,id)?;
-    let now=crate::external_store::now_ms();
-    if row.status!="pending"||row.digest!=crate::external_store::content_revision(uri)||now<row.created||now-row.created>LIFETIME{return Err("CLI delivery expired, changed or already claimed.".into());}
-    row.status="claimed".into();replace(&path,&row)
+    if row.status!="pending"||row.digest!=crate::external_store::content_revision(uri)||!live(&row,crate::external_store::now_ms()){return Err("CLI delivery expired, changed or already claimed.".into());}
+    row.status="claimed".into();replace(&path,&row)?;
+    Ok(Claim{path,row})
 }
-pub(crate) fn finish(config:&Path,id:&str,accepted:bool)->Result<(),String>{
-    let path=path(&dir(config,false)?,id)?;
-    let mut row=read(&path,id)?;
-    if row.status!="claimed"{return Err("CLI delivery was not claimed.".into());}
-    row.status=if accepted{"accepted"}else{"rejected"}.into();replace(&path,&row)
+/// Return true only if the exact claimed request was admitted within its
+/// original delivery window. A late admission becomes an explicit rejection.
+pub(crate) fn finish(claim:Claim,accepted:bool)->Result<bool,String>{
+    let mut row=read(&claim.path,&claim.row.id)?;
+    if row.status!="claimed"||row.digest!=claim.row.digest||row.created!=claim.row.created{return Err("CLI delivery claim changed.".into());}
+    let accepted=accepted&&live(&row,crate::external_store::now_ms());
+    row.status=if accepted{"accepted"}else{"rejected"}.into();
+    replace(&claim.path,&row)?;
+    Ok(accepted)
 }
 #[cfg(test)]
 mod tests{
@@ -157,13 +173,32 @@ mod tests{
         let uri="updainium://action/open";
         let request=begin_at(&folder,uri).unwrap();
         assert!(claim(&config,request.id(),"updainium://action/library").is_err());
-        claim(&config,request.id(),uri).unwrap();
+        let claimed=claim(&config,request.id(),uri).unwrap();
         assert!(claim(&config,request.id(),uri).is_err());
-        finish(&config,request.id(),true).unwrap();
+        assert!(finish(claimed,true).unwrap());
         assert_eq!(request.await_status().unwrap(),"accepted");
         assert!(claim(&config,request.id(),uri).is_err());
-        let rejected=begin_at(&folder,uri).unwrap();claim(&config,rejected.id(),uri).unwrap();finish(&config,rejected.id(),false).unwrap();
+        let rejected=begin_at(&folder,uri).unwrap();let claimed=claim(&config,rejected.id(),uri).unwrap();assert!(!finish(claimed,false).unwrap());
         assert_eq!(rejected.await_status().unwrap(),"rejected");
+        fs::remove_dir_all(config).unwrap();
+    }
+    #[test]fn late_claim_and_changed_receipt_cannot_authorize_admission(){
+        let config=std::env::temp_dir().join(format!("updainium-cli-claim-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let folder=dir(&config,true).unwrap();let uri="updainium://action/open";
+        let request=begin_at(&folder,uri).unwrap();
+        let mut row=read(&request.path,request.id()).unwrap();
+        row.created=crate::external_store::now_ms()-LIFETIME-1;row.status="claimed".into();
+        replace(&request.path,&row).unwrap();
+        let claim=Claim{path:request.path.clone(),row:row.clone()};
+        assert!(!finish(claim,true).unwrap());
+        assert_eq!(read(&request.path,request.id()).unwrap().status,"rejected");
+        let next=begin_at(&folder,uri).unwrap();
+        let claimed=claim(&config,next.id(),uri).unwrap();
+        let mut row=read(&next.path,next.id()).unwrap();
+        row.digest="f".repeat(64);replace(&next.path,&row).unwrap();
+        assert!(finish(claimed,true).is_err());
+        assert!(next.await_status().is_err());
+        let abandoned=begin_at(&folder,uri).unwrap();abandoned.abandon();assert!(!abandoned.path.exists());
         fs::remove_dir_all(config).unwrap();
     }
 }
