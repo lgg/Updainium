@@ -420,6 +420,23 @@ function Test-PackageIntact([string]$root, $manifest) {
     }
     return $true
 }
+function Staged-TreeDigest([string]$root) {
+    $entries = @(Safe-Entries $root | ForEach-Object {
+        $relative = Relative-Path (Rel $root $_.FullName)
+        if ($_.PSIsContainer) { [ordered]@{path=$relative;kind='directory';sha256=''} }
+        else { [ordered]@{path=$relative;kind='file';sha256=(Hash $_.FullName)} }
+    } | Sort-Object -Property path -CaseSensitive)
+    $raw = ConvertTo-Json -InputObject $entries -Depth 4 -Compress
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($raw))).Replace('-','')}finally{$sha.Dispose()}
+}
+function Test-StagedManifest([string]$root,$manifest,[string]$operation) {
+    if (!$manifest) { return $false }
+    if ($operation -eq 'uninstall' -or (!$operation -and !$manifest.version)) {
+        return (!$manifest.version -and !$manifest.executable -and @($manifest.files).Count -eq 0)
+    }
+    return (Test-PackageIntact $root $manifest)
+}
 function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     $transaction = Check-Item $txn
     if (!$transaction) { return }
@@ -439,7 +456,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     if ($journalItem.PSIsContainer) { Fail 'Invalid portable transaction journal.' }
     $journal = (Read-BoundedText $journalPath 64KB) | ConvertFrom-Json
     $sameSource = if ($journal.sourceUrl) { Same-Source $journal.sourceUrl $inputData.sourceUrl } else { $journal.sourceId -ceq $inputData.sourceId }
-    if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key) {
+    if ($journal.schema -ne 1 -or !$sameSource -or $journal.directoryKey -cne $key -or ($journal.operation -and $journal.operation -notin @('install','rollback','uninstall'))) {
         Fail 'Portable transaction belongs to a different application.'
     }
     foreach ($child in Get-ChildItem -LiteralPath $txn -Force) {
@@ -460,7 +477,7 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     foreach ($item in @($stageItem, $currentItem, $retiredItem)) {
         if ($item -and !$item.PSIsContainer) { Fail 'Invalid portable transaction layout.' }
     }
-    if ($stageItem -or !$rootItem) {
+    if ($stageItem -or !$rootItem -or ($journal.snapshotId -and !$readyItem)) {
         # The staged tree was not promoted. Restore the original installation.
         if ($currentItem) {
             if ($rootItem) { Fail 'Ambiguous portable recovery: both current and original directories exist.' }
@@ -475,7 +492,12 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
     } else {
         # The stage was promoted; verify its package before rotating or retiring original evidence.
         $promotedManifest = Read-Manifest $root
-        if (!(Test-PackageIntact $root $promotedManifest)) { Fail "Promoted portable package integrity is uncertain. Original and recovery transaction remain protected: $txn" }
+        if (!(Test-StagedManifest $root $promotedManifest ([string]$journal.operation))) { Fail "Promoted portable package integrity is uncertain. Original and recovery transaction remain protected: $txn" }
+        if($journal.operation){
+            if(!$readyItem){Fail "Promoted portable tree has no durability evidence."}
+            $readyEvidence=(Read-BoundedText $readyPath 4KB)|ConvertFrom-Json
+            if($readyEvidence.schema -ne 2 -or $readyEvidence.digest -notmatch '^[a-fA-F0-9]{64}$' -or (Staged-TreeDigest $root) -ine $readyEvidence.digest){Fail "Promoted tree differs from the flushed staging evidence. Original and recovery transaction remain protected: $txn"}
+        }
         if ($currentItem) {
             $oldManifest = Read-Manifest $current
             if (Test-PackageIntact $current $oldManifest) {
@@ -1096,7 +1118,7 @@ try {
         [IO.Directory]::CreateDirectory($parent) | Out-Null
         [IO.Directory]::CreateDirectory($txn) | Out-Null
         $snapshotId = [DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')
-        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot } | ConvertTo-Json -Compress
+        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot; operation = [string]$inputData.operation } | ConvertTo-Json -Compress
         $pending = Join-Path $txn 'transaction.pending'
         $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
@@ -1170,11 +1192,12 @@ try {
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
             $stagedManifest = Read-Manifest $stage
-            if (!(Test-PackageIntact $stage $stagedManifest)) { Fail "Staged portable package does not match its manifest." }
+            if (!(Test-StagedManifest $stage $stagedManifest ([string]$inputData.operation))) { Fail "Staged portable package does not match its manifest." }
             foreach($file in @(Safe-Tree $stage)){Flush-File $file.FullName}
+            $readyDigest=Staged-TreeDigest $stage
             Assert-Stopped $root
             $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
+            try { $readyBytes=[Text.Encoding]::UTF8.GetBytes((@{schema=2;digest=$readyDigest}|ConvertTo-Json -Compress));$readyStream.Write($readyBytes,0,$readyBytes.Length);$readyStream.Flush($true) } finally { $readyStream.Dispose() }
             if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
             [IO.Directory]::Move($stage, $root)
         } finally {
