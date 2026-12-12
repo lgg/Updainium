@@ -2,7 +2,7 @@ import {validSourceId} from "./sourceId.ts";
 import {hasVerifiedCacheEvidence,type CacheFields} from "./downloadCache.ts";
 import type { Architecture, AssetPatternMode } from "./assets";
 import {validAuthority,validOrigin,type Authority,type Origin} from "./localInventory.ts";
-import { validPackageSource, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
+import { validPackageSource, nativeRevisionValid, type PackageIdentity, type NativeOptions } from "./packageIdentity.ts";
 import { isPrivateProvider, type PrivateProvider } from "./privateAccess.ts";
 import { validVersionIdentity, validSkippedVersions, isMajorVersionChange as compareMajorVersion, type InstalledNormalization } from "./versionComparison.ts";
 import { isUpdateChannel, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
@@ -24,6 +24,8 @@ export type TrackedSource = CacheFields & {
   privateCatalogOrigin?: true;
   packageIdentity?: PackageIdentity;
   nativeOptions?: NativeOptions;
+  nativeInstalledRevision?:string;
+  nativeTargetRevision?:string;
   appIdentifier?: string;
   installerDirectory?: string;
   trackingOnly?: boolean;
@@ -159,6 +161,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     (source.packageIdentity === undefined ? !source.url.startsWith("pkg:") && source.nativeOptions===undefined : validPackageSource(source)) &&
     (source.privateProvider === undefined || isPrivateProvider(source.privateProvider)) &&
     (source.privateCatalogOrigin === undefined || source.privateCatalogOrigin === true) &&
+    [source.nativeInstalledRevision,source.nativeTargetRevision].every(v=>v===undefined||nativeRevisionValid((source.packageIdentity as PackageIdentity|undefined)?.manager??"",v)) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.trackingOnly === undefined || typeof source.trackingOnly === "boolean") &&
     (source.installationOrigin === undefined || validOrigin(source.installationOrigin)) &&
