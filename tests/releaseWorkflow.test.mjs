@@ -43,6 +43,7 @@ test("isolated authorization and independently retryable stages remain mandatory
  assert.equal((workflow.match(/-BuildOnly/g)??[]).length,1);
  assert.equal((workflow.match(/retention-days: 14/g)??[]).length,2);
  assert.equal((workflow.match(/contents: write/g)??[]).length,1);
+ assert.doesNotMatch(workflow,/^      (RAW_DIR|PACKAGE_DIR): .*runner\.temp/m,"runner context is only available in steps");
  assert.match(sections.publish,/contents: write/);
  assert.doesNotMatch(workflow,/continue-on-error|if:.*always\(\)/);
 });

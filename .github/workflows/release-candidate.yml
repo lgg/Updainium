@@ -155,8 +155,11 @@ jobs:
         shell: powershell
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
-      RAW_DIR: ${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Set runner-local artifact paths
+        shell: powershell
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -212,9 +215,12 @@ jobs:
       BUILD_TREE: ${{ needs.build.outputs.tree }}
       GUI_SHA256: ${{ needs.build.outputs.gui_sha256 }}
       CLI_SHA256: ${{ needs.build.outputs.cli_sha256 }}
-      RAW_DIR: ${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}
-      PACKAGE_DIR: ${{ runner.temp }}/updainium-package-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Set runner-local artifact paths
+        shell: powershell
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-package-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -259,10 +265,13 @@ jobs:
       VERIFIED_TREE: ${{ needs.package.outputs.tree }}
       VERIFIED_ZIP_SHA256: ${{ needs.package.outputs.zip_sha256 }}
       VERIFIED_CHECKSUMS_SHA256: ${{ needs.package.outputs.checksums_sha256 }}
-      PACKAGE_DIR: ${{ runner.temp }}/updainium-integration-${{ matrix.suite }}-${{ github.run_attempt }}
       VERSION: ${{ needs.preflight.outputs.version }}
       SUITE: ${{ matrix.suite }}
     steps:
+      - name: Set runner-local artifact paths
+        shell: powershell
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_DIR=${{ runner.temp }}/updainium-integration-${{ matrix.suite }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -291,7 +300,7 @@ jobs:
               'ghost' { & ./tests/ghost-zip-integration.ps1 -ExtractorPath $gui }
               default { throw 'Unexpected integration suite.' }
             }
-            if ($LASTEXITCODE -ne 0) { throw "Integration suite failed: $env:SUITE" }
+            if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Integration suite failed: $env:SUITE" }
           } finally {
             Remove-Item -LiteralPath $extracted -Recurse -Force
           }
