@@ -85,6 +85,12 @@ pub(super) fn observed(result:&QueryResult,identity:&Identity)->Result<Option<St
     let Some(row)=row else{return Ok(None);};
     row.version.as_ref().filter(|version|display_version(version)).cloned().map(Some).ok_or("Package version is unavailable.".into())
 }
+pub(super) fn observed_revision(result:&QueryResult,identity:&Identity)->Result<Option<String>,String>{
+    if !matches!(identity.manager.as_str(),"flatpak"|"snap"){return Ok(None);}
+    if result.truncated{return Err("Package revision inventory is incomplete.".into());}
+    let Some(row)=matching_row(result,identity)? else{return Ok(None);};
+    row.revision.as_ref().filter(|v|valid_revision(&identity.manager,v)).cloned().map(Some).ok_or("Package revision is unavailable.".into())
+}
 pub(super) fn needs_exact_observation(result:&QueryResult,identity:&Identity)->Result<bool,String>{
     let row=matching_row(result,identity)?;
     Ok(result.truncated||row.is_some_and(|row|!row.version.as_deref().is_some_and(display_version)))
