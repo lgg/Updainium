@@ -737,8 +737,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;
     try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}
   }
-  const visibleSources = $derived(
-    sources
+  const visibleSources = $derived.by(()=>{
+    const updateKeys=new Map<string,boolean>();
+    const updateKey=(source:TrackedSource)=>{if(!updateKeys.has(source.id))updateKeys.set(source.id,hasUpdate(source));return updateKeys.get(source.id)!;};
+    return sources
       .filter((source) => {
         if (filter.trim() && !source.repo.toLowerCase().includes(filter.trim().toLowerCase())) {
           return false;
@@ -753,7 +755,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (filterAppId && !(source.packageIdentity?.id ?? source.appIdentifier ?? "").toLowerCase().includes(filterAppId.trim().toLowerCase())) {
           return false;
         }
-        if (filterUpdatedOnly && !hasUpdate(source)) {
+        if (filterUpdatedOnly && !updateKey(source)) {
           return false;
         }
         if (filterNotInstalledOnly && !confirmedAbsent({
@@ -789,8 +791,6 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         if (aPinned && !bPinned) return -1;
         if (!aPinned && bPinned) return 1;
 
-        const aHasUpdate = hasUpdate(a);
-        const bHasUpdate = hasUpdate(b);
         if (sortBy === "favorites" && isFavorite(a.id) !== isFavorite(b.id)) return (isFavorite(a.id) ? -1 : 1) * (sortDirection === "asc" ? 1 : -1);
         if (sortBy === "provider") {
           const provider = (source:TrackedSource) => {try{return new URL(source.url).hostname;}catch{return "";}};
@@ -798,6 +798,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
           if (order) return sortDirection === "asc" ? order : -order;
         }
         if (sortBy === "updateStatus") {
+          const aHasUpdate=updateKey(a),bHasUpdate=updateKey(b);
           if (aHasUpdate && !bHasUpdate) return sortDirection === "asc" ? -1 : 1;
           if (!aHasUpdate && bHasUpdate) return sortDirection === "asc" ? 1 : -1;
         }
@@ -822,8 +823,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         }
 
         return a.repo.localeCompare(b.repo);
-      }),
-  );
+      });
+  });
   const selectedSource = $derived(sources.find((source) => source.id === selectedSourceId));
   let contentScroll=$state<HTMLElement>();
   const scrollState=createLibraryScrollState(cachedLibraryView?.scrollTop);
@@ -4712,7 +4713,7 @@ aria-label={t("dialogs.checkForUpdates")}
                     <span class="app-avatar" class:has-icon={Boolean(!source.privateProvider&&source.iconUrl)}>
                       {source.repo.split("/").at(-1)?.slice(0, 1).toUpperCase() ?? "G"}
                       {#if !source.privateProvider&&source.iconUrl}
-                        <img src={source.iconUrl} alt="" onerror={(event) => event.currentTarget.setAttribute("hidden", "")} />
+                        <img src={source.iconUrl} alt="" loading="lazy" decoding="async" onerror={(event) => event.currentTarget.setAttribute("hidden", "")} />
                       {/if}
                     </span>
                   </span>
