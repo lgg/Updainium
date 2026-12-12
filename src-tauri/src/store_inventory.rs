@@ -37,6 +37,17 @@ pub struct StoreInventory {
     rejected:usize,
     cancelled:bool,
     roots_inspected:usize,
+    diagnostics:Vec<Diagnostic>,
+}
+#[derive(Debug,Serialize,PartialEq,Eq)]
+#[serde(rename_all="camelCase")]
+struct Diagnostic{root_index:usize,code:&'static str,count:usize}
+fn error_category(error:&str)->&'static str{
+    if error.starts_with("Lutris database has active or unverified journal"){return "launcher-busy";}
+    if error.contains("size limit")||error.contains("entry limit")||error.contains("byte limit"){return "limit";}
+    if error.contains("unavailable")||error.contains("read failed")||error.contains("disappeared"){return "unavailable";}
+    if error.contains("changed during")||error.contains("changed while"){return "changed";}
+    "unsupported-evidence"
 }
 pub(crate) fn valid_product_id(value:&str)->bool{gog::game_id(value)}
 pub(crate) fn validate_local_directory(path:&Path)->Result<(),String>{local_directory(path)}
@@ -123,12 +134,15 @@ impl Adapter{
 }
 struct Scan<'a>{
     cancel:&'a AtomicBool,deadline:Instant,remaining:u64,visited:usize,complete:bool,rejected:usize,
+    root_index:usize,diagnostics:BTreeMap<(usize,&'static str),usize>,
 }
 impl Scan<'_>{
     fn interrupted(&mut self)->bool{
-        if self.cancel.load(Ordering::Acquire)||Instant::now()>=self.deadline||self.remaining==0||self.visited>=MAX_ENTRIES{self.complete=false;true}else{false}
+        let reason=if self.cancel.load(Ordering::Acquire){Some("cancelled")}else if Instant::now()>=self.deadline{Some("deadline")}else if self.remaining==0||self.visited>=MAX_ENTRIES{Some("limit")}else{None};
+        if let Some(code)=reason{self.complete=false;self.diagnostics.entry((self.root_index,code)).or_insert(1);true}else{false}
     }
-    fn reject(&mut self){self.complete=false;self.rejected+=1;}
+    fn reject_as(&mut self,code:&'static str){self.complete=false;self.rejected+=1;*self.diagnostics.entry((self.root_index,code)).or_default()+=1;}
+    fn reject(&mut self){self.reject_as("unsupported-evidence");}
 }
 type Observations=BTreeMap<(String,PathBuf),Option<Candidate>>;
 /// Canonicalize at the first reconciliation boundary. Distinct directories are
@@ -154,7 +168,7 @@ fn merge_observation(candidates:&mut Observations,key:(String,PathBuf),row:Optio
             if !same_root&&matches!((slot.get().as_ref(),row.as_ref()),(Some(old),Some(new)) if old.build==new.build&&old.name==new.name){return;}
             // Ambiguity is sticky across all selected roots: a later matching
             // manifest cannot resurrect an installation already quarantined.
-            slot.insert(None);scan.reject();
+            slot.insert(None);scan.reject_as("ambiguous");
         }
     }
 }
@@ -164,7 +178,7 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Observati
     let mut insert=|result:Result<Candidate,String>,scan:&mut Scan<'_>|{
         match result.and_then(canonical_candidate){
             Ok((key,row))=>merge_observation(&mut candidates,key,Some(row),true,scan),
-            Err(_)=>scan.reject(),
+            Err(error)=>scan.reject_as(error_category(&error)),
         }
     };
     if matches!(adapter,Adapter::Itch){
@@ -196,7 +210,7 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Observati
         for entry in entries{
             if scan.interrupted(){break;}
             scan.visited+=1;
-            let Ok(entry)=entry else{scan.reject();continue;};
+            let Ok(entry)=entry else{scan.reject_as("unavailable");continue;};
             let filename=entry.file_name();let Some(name)=filename.to_str() else{continue;};
             if !adapter.filename(name){continue;}
             local_directory(root)?;
@@ -214,33 +228,35 @@ fn inspect_root(adapter:Adapter,root:&Path,scan:&mut Scan<'_>)->Result<Observati
 fn inspect_roots_with_libraries(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool,include_library_folders:bool)->Result<StoreInventory,String>{
     let implementation=Adapter::parse(adapter)?;
     if roots.is_empty()||roots.len()>16{return Err("Select between one and sixteen local directories.".into());}
-    let mut scan=Scan{cancel,deadline:Instant::now()+Duration::from_secs(10),remaining:MAX_TOTAL,visited:0,complete:true,rejected:0};
+    let mut scan=Scan{cancel,deadline:Instant::now()+Duration::from_secs(10),remaining:MAX_TOTAL,visited:0,complete:true,rejected:0,root_index:0,diagnostics:BTreeMap::new()};
     let mut pending=roots.to_vec();
     if include_library_folders{
         if !matches!(implementation,Adapter::Steam){return Err("Steam library discovery is only available for Steam.".into());}
         // Expand only the original, explicitly selected roots; never follow
         // recursive library references. Apply the same local-directory checks.
-        for root in roots{
+        for (index,root) in roots.iter().enumerate(){
+            scan.root_index=index+1;
             if scan.interrupted(){break;}
-            if implementation.check_root(root).is_err(){scan.reject();continue;}
+            if implementation.check_root(root).is_err(){scan.reject_as("root-unavailable");continue;}
             let manifest=root.join("libraryfolders.vdf");
             match read_manifest(&manifest,&mut scan.remaining).and_then(|raw|steam::library_roots(&raw)){
                 Ok(libraries)=>for library in libraries{
                     if pending.contains(&library){continue;}
-                    if pending.len()>=16{scan.reject();break;}
+                    if pending.len()>=16{scan.reject_as("library-limit");break;}
                     pending.push(library);
                 },
-                Err(_)=>scan.reject(),
+                Err(error)=>scan.reject_as(error_category(&error)),
             }
         }
     }
     let mut seen=std::collections::BTreeSet::new();
     let mut candidates=BTreeMap::<(String,PathBuf),Option<Candidate>>::new();
     let mut roots_inspected=0;
-    for root in &pending{
+    for (index,root) in pending.iter().enumerate(){
+        scan.root_index=index+1;
         if scan.interrupted(){break;}
-        if implementation.check_root(root).is_err(){scan.reject();continue;}
-        let canonical=match fs::canonicalize(root){Ok(v)=>v,Err(_)=>{scan.reject();continue;}};
+        if implementation.check_root(root).is_err(){scan.reject_as("root-unavailable");continue;}
+        let canonical=match fs::canonicalize(root){Ok(v)=>v,Err(_)=>{scan.reject_as("root-unavailable");continue;}};
         if !seen.insert(canonical){continue;}
         match inspect_root(implementation,root,&mut scan){
             Ok(rows)=>{
@@ -249,14 +265,15 @@ fn inspect_roots_with_libraries(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool
                     merge_observation(&mut candidates,key,row,false,&mut scan);
                 }
             },
-            Err(_)=>scan.reject(),
+            Err(error)=>scan.reject_as(error_category(&error)),
         }
     }
     let mut rows:Vec<_>=candidates.into_values().flatten().collect();
     rows.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.product_id.cmp(&b.product_id)).then(a.path.cmp(&b.path)));
-    if Instant::now()>=scan.deadline{scan.complete=false;}
+    let _=scan.interrupted();
     let cancelled=cancel.load(Ordering::Acquire);
-    Ok(StoreInventory{adapter:adapter.into(),rows,complete:scan.complete&&!cancelled,rejected:scan.rejected,cancelled,roots_inspected})
+    let diagnostics=scan.diagnostics.into_iter().map(|((root_index,code),count)|Diagnostic{root_index,code,count}).collect();
+    Ok(StoreInventory{adapter:adapter.into(),rows,complete:scan.complete&&!cancelled,rejected:scan.rejected,cancelled,roots_inspected,diagnostics})
 }
 #[cfg(test)]
 fn inspect_roots(adapter:&str,roots:&[PathBuf],cancel:&AtomicBool)->Result<StoreInventory,String>{
@@ -304,6 +321,17 @@ pub fn cancel_store_inventory(request_id:String)->Result<bool,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn diagnostics_are_bounded_and_do_not_export_error_strings(){
+        let cancel=AtomicBool::new(false);
+        let mut scan=Scan{cancel:&cancel,deadline:Instant::now()+Duration::from_secs(1),remaining:1,visited:0,complete:true,rejected:0,root_index:2,diagnostics:BTreeMap::new()};
+        scan.reject_as(error_category("Lutris database has active or unverified journal files; close Lutris before inspection."));
+        scan.reject_as(error_category("Manifest unavailable. /private/secret"));
+        scan.reject_as(error_category("Manifest unavailable."));
+        assert_eq!(scan.rejected,3);
+        assert_eq!(scan.diagnostics.get(&(2,"unavailable")),Some(&2));
+        assert_eq!(scan.diagnostics.get(&(2,"launcher-busy")),Some(&1));
+        assert!(!scan.complete);
+    }
     #[test]fn lease_blocks_overlap_and_cancels_only_matching_request(){
         let lease=Lease::acquire("fixture-one".into()).unwrap();
         assert!(Lease::acquire("fixture-two".into()).is_err());
