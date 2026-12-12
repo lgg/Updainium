@@ -79,11 +79,19 @@ test("Chocolatey and RPM initial installs require reviewed exact versions",()=>{
 });
 test("system Flatpak and global Scoop preserve reviewed scope",()=>{
  for(const identity of [{manager:"flatpak",id:"org.example.App",source:"flathub",scope:"system",variant:"x86_64/stable"},{manager:"scoop",id:"git",source:"main",scope:"machine"}] as const){
-  const app:TrackedSource={...source,packageIdentity:identity};
+  const app:TrackedSource={...source,packageIdentity:identity,...(identity.manager==="flatpak"?{nativeInstalledRevision:"a".repeat(64),nativeTargetRevision:"b".repeat(64)}:{})};
   assert.equal(reviewNativeAction(app,state,"update")?.identity.scope,identity.scope);
  }
 });
 
+test("revision-only Snap updates require exact distinct reviewed revisions",()=>{
+ const app:TrackedSource={...source,packageIdentity:{manager:"snap",id:"curl",source:"snap",scope:"system"},version:"1",nativeInstalledRevision:"123",nativeTargetRevision:"124"};
+ const reviewed=reviewNativeAction(app,state,"update");
+ assert.equal(reviewed?.expectedRevision,"123");assert.equal(reviewed?.targetRevision,"124");
+ assert.equal(reviewNativeAction({...app,nativeTargetRevision:"123"},state,"update"),undefined);
+ assert.equal(reviewNativeAction({...app,nativeTargetRevision:undefined},state,"update"),undefined);
+ assert.notEqual(reviewNativeAction({...app,nativeTargetRevision:"125"},state,"update")?.key,reviewed?.key);
+});
 test("RPM removal binds an exact non-core installed EVR",()=>{
  const app:TrackedSource={...source,packageIdentity:{manager:"dnf",id:"curl.x86_64",source:"rpm",scope:"system"}};
  assert.equal(reviewNativeAction(app,state,"uninstall"),undefined);
