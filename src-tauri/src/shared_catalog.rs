@@ -17,7 +17,55 @@ struct Entry{key:String,location:String,scope:Option<String>,credential:Option<(
 #[derive(Default)]
 struct Cache{entries:VecDeque<Entry>,blocked:HashMap<String,Instant>,pending:Option<(String,Entry)>}
 #[derive(Default)]
-pub struct CatalogFetch(Arc<Mutex<Cache>>,std::sync::Mutex<Option<(String,tokio::sync::oneshot::Sender<()>)>>);
+pub struct CatalogFetch(Arc<Mutex<Cache>>,Arc<std::sync::Mutex<CatalogRequests>>);
+#[derive(Default)]
+struct CatalogRequests{
+    active:Option<(String,Option<tokio::sync::oneshot::Sender<()>>)>,
+    ready:Option<String>,
+    early:crate::request_registry::EarlyCancellation,
+}
+struct RequestGuard{state:Arc<std::sync::Mutex<CatalogRequests>>,id:String}
+impl Drop for RequestGuard{
+    fn drop(&mut self){
+        if let Ok(mut state)=self.state.lock(){
+            if state.active.as_ref().is_some_and(|(id,_)|id==&self.id){state.active=None;}
+        }
+    }
+}
+impl RequestGuard{
+    fn start(state:&Arc<std::sync::Mutex<CatalogRequests>>,id:&str,accept:bool)->Result<(Self,tokio::sync::oneshot::Receiver<()>),String>{
+        if !crate::external::valid_id(id){return Err("Invalid catalog request identity.".into());}
+        let mut requests=state.lock().map_err(|_|"Catalog request registry unavailable.")?;
+        requests.early.check(id)?;
+        if requests.active.is_some(){return Err("Another catalog refresh is active.".into());}
+        if accept&&requests.ready.as_deref()!=Some(id){return Err("Catalog preview expired or was not completed; refresh again.".into());}
+        requests.ready=None;
+        let (send,receive)=tokio::sync::oneshot::channel();
+        requests.active=Some((id.into(),Some(send)));
+        Ok((Self{state:state.clone(),id:id.into()},receive))
+    }
+    fn check(&self)->Result<(),String>{
+        let mut state=self.state.lock().map_err(|_|"Catalog request registry unavailable.")?;
+        if !state.active.as_ref().is_some_and(|(id,_)|id==&self.id){return Err("Catalog request expired.".into());}
+        state.early.check(&self.id)
+    }
+    fn ready(&self,needs_acceptance:bool)->Result<(),String>{
+        let mut state=self.state.lock().map_err(|_|"Catalog request registry unavailable.")?;
+        if !state.active.as_ref().is_some_and(|(id,_)|id==&self.id){return Err("Catalog request expired.".into());}
+        state.early.check(&self.id)?;
+        if needs_acceptance{state.ready=Some(self.id.clone());}
+        Ok(())
+    }
+}
+fn cancel_request(state:&Arc<std::sync::Mutex<CatalogRequests>>,id:&str)->Result<(),String>{
+    let mut state=state.lock().map_err(|_|"Catalog request registry unavailable.")?;
+    state.early.remember(id)?;
+    if state.ready.as_deref()==Some(id){state.ready=None;}
+    if let Some((active,send))=&mut state.active{
+        if active==id{if let Some(send)=send.take(){let _=send.send(());}}
+    }
+    Ok(())
+}
 
 fn public_ip(ip:IpAddr)->bool{
     match ip{
@@ -218,8 +266,6 @@ async fn request_catalog(cache:&mut Cache,client:Client,url:Url,token:Option<Str
     cache.pending=Some((request_id.to_owned(),Entry{key,location:location_id,scope:credential_scope.clone(),credential,body:body.clone(),etag,modified}));
     Ok(CatalogResponse{body,not_modified:false,stale:false,warning:None,credential_scope,previous_body,needs_acceptance:true})
 }
-struct RequestGuard<'a>{state:&'a CatalogFetch,id:String}
-impl Drop for RequestGuard<'_>{fn drop(&mut self){if let Ok(mut active)=self.state.1.lock(){if active.as_ref().is_some_and(|(id,_)|id==&self.id){*active=None;}}}}
 #[tauri::command]
 pub async fn fetch_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,location:Location,request_id:String,expected_scope:Option<String>,credential_ref:Option<String>,allow_offline:Option<bool>)->Result<CatalogResponse,String>{
     let _admission=crate::admit_gui_mutation(&app)?;
@@ -227,16 +273,17 @@ pub async fn fetch_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,Cat
     if matches!(&location,Location::Public{..})&&mode!="global"{return Err("Public catalogs cannot use private credentials.".into());}
     let reviewed_location=location.clone();
     let config=app.path().app_config_dir().map_err(|_|"Catalog cache directory unavailable.")?;
-    if !crate::external::valid_id(&request_id){return Err("Invalid catalog request identity.".into());}
-    let (send,receive)=tokio::sync::oneshot::channel();
-    {let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;if active.is_some(){return Err("Another catalog refresh is active.".into());}*active=Some((request_id.clone(),send));}
-    let _guard=RequestGuard{state:state.inner(),id:request_id.clone()};
+    let (guard,mut receive)=RequestGuard::start(&state.1,&request_id,false)?;
     let response=tokio::select!{
         result=tokio::time::timeout(Duration::from_secs(35),fetch_inner(&config,&state,&tokens,location,expected_scope,mode,allow_offline==Some(true),&request_id))=>result.map_err(|_|"Catalog refresh timed out.".to_owned())?,
-        _=receive=>Err("Catalog refresh cancelled.".into())
+        _=&mut receive=>Err("Catalog refresh cancelled.".into())
     }?;
+    guard.check()?;
     if let Some(scope)=response.credential_scope.as_deref(){
-        let current=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),&reviewed_location,mode)).await.map_err(|_|"Credential check timed out.")?;
+        let current=tokio::select!{
+            result=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),&reviewed_location,mode))=>result.map_err(|_|"Credential check timed out.")?,
+            _=&mut receive=>return Err("Catalog refresh cancelled.".into())
+        };
         let location_id=credential_location(&reviewed_location)?;
         match current{
             Ok(current) if scope_for(&current,mode)==scope=>(),
@@ -244,17 +291,22 @@ pub async fn fetch_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,Cat
             Err(error)=>{let mut cache=state.0.lock().await;revoke_cached_location(&mut cache,&config,&location_id)?;return Err(error);}
         }
     }
+    guard.ready(response.needs_acceptance)?;
     Ok(response)
 }
 #[tauri::command]
 pub async fn accept_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,CatalogFetch>,tokens:tauri::State<'_,crate::github::ApiTokenState>,request_id:String)->Result<(),String>{
     let admission=crate::admit_gui_mutation(&app)?;
+    let (guard,mut receive)=RequestGuard::start(&state.1,&request_id,true)?;
     let mut cache=state.0.clone().try_lock_owned().map_err(|_|"Another catalog refresh is active.")?;
     if !cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){return Err("Catalog preview expired; refresh again.".into());}
     let (_,entry)=cache.pending.take().ok_or("Catalog preview expired.")?;
     if let Some((location,mode))=&entry.credential{
         let config=app.path().app_config_dir().map_err(|_|"Catalog cache directory unavailable.")?;
-        let token=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),location,mode)).await.map_err(|_|"Credential check timed out.")?;
+        let token=tokio::select!{
+            result=tokio::time::timeout(Duration::from_secs(5),catalog_token(tokens.inner(),location,mode))=>result.map_err(|_|"Credential check timed out.")?,
+            _=&mut receive=>return Err("Catalog acceptance cancelled.".into())
+        };
         match token{
             Ok(token) if entry.scope.as_deref()==Some(scope_for(&token,mode).as_str())=>(),
             Ok(_)=>{revoke_cached_location(&mut cache,&config,&entry.location)?;return Err("Catalog credential changed; preview and reauthorize the subscription.".into());},
@@ -263,11 +315,13 @@ pub async fn accept_shared_catalog(app:tauri::AppHandle,state:tauri::State<'_,Ca
         let stored=private_cache::Stored{schema:1,location:entry.location.clone(),scope:entry.scope.clone().ok_or("Missing private catalog scope.")?,key:entry.key.clone(),body:entry.body.clone(),etag:entry.etag.as_ref().and_then(|v|v.to_str().ok()).map(str::to_owned),modified:entry.modified.as_ref().and_then(|v|v.to_str().ok()).map(str::to_owned)};
         return tauri::async_runtime::spawn_blocking(move||{
             let _admission=admission;
+            guard.check()?;
             private_cache::write(&config,&stored)?;
             commit_entry(&mut cache,entry);
             Ok(())
         }).await.map_err(|_|"Private catalog cache worker failed.")?;
     }
+    guard.check()?;
     commit_entry(&mut cache,entry);
     Ok(())
 }
@@ -277,16 +331,35 @@ fn commit_entry(cache:&mut Cache,entry:Entry){
 }
 #[tauri::command]
 pub async fn cancel_shared_catalog(state:tauri::State<'_,CatalogFetch>,request_id:String)->Result<bool,String>{
-    let cancelled={
-        let mut active=state.1.lock().map_err(|_|"Catalog request registry unavailable.")?;
-        if active.as_ref().is_some_and(|(id,_)|id==&request_id){active.take().is_some_and(|(_,send)|send.send(()).is_ok())}else{false}
-    };
+    cancel_request(&state.1,&request_id)?;
     let mut cache=state.0.lock().await;
-    if cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){cache.pending=None;return Ok(true);}
-    Ok(cancelled)
+    if cache.pending.as_ref().is_some_and(|(id,_)|id==&request_id){cache.pending=None;}
+    Ok(true)
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn catalog_cancel_and_accept_are_bound_to_completed_request(){
+        let registry=std::sync::Arc::new(std::sync::Mutex::new(super::CatalogRequests::default()));
+        super::cancel_request(&registry,"early").unwrap();
+        assert!(super::RequestGuard::start(&registry,"early",false).is_err());
+        let (fetch,mut cancelled)=super::RequestGuard::start(&registry,"first",false).unwrap();
+        assert!(super::RequestGuard::start(&registry,"first",true).is_err());
+        super::cancel_request(&registry,"first").unwrap();
+        assert!(cancelled.try_recv().is_ok());
+        assert!(fetch.ready(true).is_err());
+        assert!(super::RequestGuard::start(&registry,"other",false).is_err());
+        drop(fetch);
+        assert!(super::RequestGuard::start(&registry,"first",true).is_err());
+        let (fetch,_)=super::RequestGuard::start(&registry,"second",false).unwrap();
+        fetch.ready(true).unwrap();drop(fetch);
+        let (accept,_)=super::RequestGuard::start(&registry,"second",true).unwrap();
+        assert!(accept.check().is_ok());drop(accept);
+        assert!(super::RequestGuard::start(&registry,"second",true).is_err());
+        let (fetch,_)=super::RequestGuard::start(&registry,"third",false).unwrap();
+        fetch.ready(true).unwrap();drop(fetch);
+        super::cancel_request(&registry,"third").unwrap();
+        assert!(super::RequestGuard::start(&registry,"third",true).is_err());
+    }
     use super::*;
     fn fixture(status:&str,headers:&str,body:&str)->(Url,std::thread::JoinHandle<String>){
         use std::io::{Read,Write};

@@ -26,7 +26,13 @@ export async function fetchCatalog(location:Location,requestId:string,expectedSc
     if(cancelled)throw Error("Catalog refresh cancelled.");
     if(newDiff)rememberDiff(location,scope,newDiff);
     return {catalog,diff,newDiff,stale:reply.stale===true,warning:reply.warning??undefined,credentialScope:reply.credentialScope??undefined,credentialRef:location.kind==="github"&&credentialRef==="dedicated"?credentialRef:undefined,allowOffline:location.kind==="github"&&allowOffline};
-  }catch(e){if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);throw e;}finally{if(active===requestId)active=null;release();}
+  }catch(e){
+    // Retire rejected, malformed or cancelled previews as well as accepted ones.
+    // Keep the frontend lease until the native cancellation settles.
+    try{await invoke("cancel_shared_catalog",{requestId});}catch(cancelError){console.error("Catalog preview retirement failed",cancelError);}
+    if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);
+    throw e;
+  }finally{if(active===requestId)active=null;release();}
 }
 export async function cancelCatalog(requestId:string):Promise<void>{if(active===requestId){cancelled=true;await invoke("cancel_shared_catalog",{requestId});}}
 export async function saveSubscription(location:Location,preview:CatalogPreview,intervalHours=24){
