@@ -17,6 +17,9 @@ test("release manifests and locks are synchronized and release request is isolat
  assert.match(workflow,/node-version: 24/);assert.match(workflow,/targets: x86_64-pc-windows-msvc/);
  assert.match(workflow,/needs: verify/);assert.match(workflow,/VERIFIED_TREE: /);assert.match(workflow,/VERIFIED_ZIP_SHA256: /);assert.match(workflow,/VERIFIED_CHECKSUMS_SHA256: /);
  assert.equal((workflow.match(/scripts\/package-windows-portable\.ps1/g)??[]).length,1);
+ assert.ok(workflow.indexOf("tests/portable-windows.ps1 -TransportOnly")>=0);
+ assert.ok(workflow.indexOf("tests/portable-windows.ps1 -TransportOnly")<workflow.indexOf("scripts/package-windows-portable.ps1"));
+ assert.match(workflow,/tests\/portable-windows\.ps1 -ExtractorPath/);
  assert.match(workflow,/tests\/ghost-zip-integration\.ps1/);assert.match(workflow,/--fail-on-warnings/);
  assert.match(workflow,/name: \$\{\{ needs\.verify\.outputs\.artifact_name \}\}/);
  assert.equal((workflow.match(/git status --porcelain --untracked-files=all/g)??[]).length,2);
