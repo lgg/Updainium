@@ -1454,6 +1454,7 @@ const downloadStatusLabel = $derived(
         case "refresh":
           if (action.payload && !source) throw Error(t("external.unknownApp"));
           if (source) { showLibrary(); selectedSourceId = source.id; await refreshSource(source); }
+          else if(action.fromTray) { await runUpdateCheck({notify:true}); }
           else { showLibrary(); await refreshAll(); }
           break;
         case "review":
