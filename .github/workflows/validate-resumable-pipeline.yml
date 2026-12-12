@@ -1,8 +1,6 @@
-name: Release pipeline contract validation (CRLF regression)
+name: Release pipeline smoke (no build or publish)
 on:
-  push:
-    branches: [ci/resumable-release-pipeline]
-    paths: [.github/workflows/validate-resumable-pipeline.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

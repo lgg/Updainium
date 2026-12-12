@@ -37,3 +37,7 @@ If publication was interrupted after merge, rerun only the publisher: it verifie
 Only the publisher receives contents/pull-requests write permission. It merges the exact tested head using a merge commit, checks both authorized parents and identical tree, then uploads exact ZIP and checksums to a temporary draft with prerelease=false. After verifying assets and tag it sets draft=false, prerelease=false and make_latest=true; readback must confirm latest stable status, digest, asset set and URLs. The draft is not a public prerelease. Historical releases remain immutable.
 
 GitHub does not expose a base-SHA compare-and-swap merge operation; the exact parent/tree checks remain mandatory. If master moves, reconcile before another authorized candidate. Manual GUI acceptance, real self-update and native macOS/Linux verification remain #24. Windows binaries are not Authenticode-signed. Pages publication is separate; see docs/website.md.
+
+## Pipeline maintenance
+
+The manual `Release pipeline smoke (no build or publish)` workflow runs release-contract unit tests and the real artifact handoff/package-only path with inert fixture files on separate Windows runners. It never compiles the application or publishes anything. Run it only when changing release infrastructure; normal source releases already run their own mandatory checks. Do not use the smoke result as application release authorization.
