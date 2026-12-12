@@ -391,7 +391,7 @@ fn project(source: &Value, now: u64) -> Option<Entry> {
     let update_authority=source["updateAuthority"].as_str().filter(|v|provenance["authorities"].get(*v).is_some()).map(str::to_owned);
     Some(Entry {
         installation_origin,update_authority,policy_blocked,ignored,lifecycle_allowed:!invalid_route&&crate::tracked_authority::allowed(source)&&source["trackingOnly"].as_bool()!=Some(true),
-        id, name, source_url: if source["privateProvider"].is_null(){safe_source_url(&source["url"])}else{None},
+        id, name, source_url: if source["privateProvider"].is_null()&&source["privateCatalogOrigin"].is_null(){safe_source_url(&source["url"])}else{None},
         package_identity: native_identity,
         installed_version: installed, latest_version: latest,
         update_state, portable: !invalid_route&&source["portableDirectory"].as_str().is_some_and(|p| !p.is_empty()),
@@ -691,6 +691,15 @@ mod tests {
         assert_eq!(result["entries"][0]["evidence"],"gdk-association");
         assert!(!result.to_string().contains("private"));
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn private_catalog_provenance_redacts_url_independently_of_authentication(){
+        let mut source=json!({"id":"app-1","repo":"github.com/owner/example","url":"https://github.com/owner/example","privateCatalogOrigin":true});
+        assert!(project(&source,0).unwrap().source_url.is_none());
+        source["privateCatalogOrigin"]=json!(false);
+        assert!(project(&source,0).unwrap().source_url.is_none());
+        source.as_object_mut().unwrap().remove("privateCatalogOrigin");
+        assert_eq!(project(&source,0).unwrap().source_url.as_deref(),Some("https://github.com/owner/example"));
     }
     #[test]
     fn native_projection_is_allowlisted_and_private_url_not_exported(){
