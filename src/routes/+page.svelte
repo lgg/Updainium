@@ -11,6 +11,7 @@
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
+  import {libraryObservations} from "#lib/libraryObservations";
   import {scheduleLibraryFilters,flushLibraryFilters,reviewedLibraryFilters} from "#lib/libraryFilterPersistence";
   import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
   import { beforeNavigate,goto } from "$app/navigation";
@@ -1066,8 +1067,20 @@ const downloadStatusLabel = $derived(
     ready = true;
     void tick().then(()=>{if(!pageDisposed&&screen==="library"&&contentScroll)contentScroll.scrollTop=cachedLibraryView?.scrollTop??scrollState.libraryOffset();});
     if (platform && isSettingsFileValid()) {
-      await checkInBatches(sources.filter(source=>!source.packageIdentity),source=>checkInstalled(source));
-      await persistSources();
+      libraryObservations.retain(new Set(sources.map(source=>source.id)));
+      const pending=sources.filter(source=>{
+        if(source.packageIdentity)return false;
+        // Pending direct installer evidence must always get a fresh observation.
+        if(pendingInstaller(normalizeHistory(getSettings().operationHistory),source))return true;
+        const entry=libraryObservations.get(source.id,installedSignature(source));
+        if(!entry)return true;
+        installedVersions[source.id]=entry.value.version;
+        installedObservedAt[source.id]=entry.at;
+        if(entry.value.portable)portableStates[source.id]=entry.value.portable as PortableState;
+        return false;
+      });
+      await checkInBatches(pending,source=>checkInstalled(source));
+      if(!pageDisposed)await persistSources();
     }
   });
 
@@ -2397,7 +2410,9 @@ const downloadStatusLabel = $derived(
     if(batchBusy || scheduledCheckRunning || anyOperationInFlight())return;
     scheduledCheckRunning=true;
     try{await checkInBatches(sources.filter(source=>!source.packageIdentity||managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)),refreshSource);}finally{scheduledCheckRunning=false;}
+    if(pageDisposed)return;
     await persistSources();
+    if(pageDisposed)return;
     const updatesAvailable = sources.some((source) => hasUpdate(source));
     setTrayUpdateStatus(sources.filter(source=>!isIgnored(source)&&!installedCheckErrors.includes(source.id)&&hasUpdate(source)).length);
     const incomplete = !sources.length||sources.some(source=>installedCheckErrors.includes(source.id)|| (source.packageIdentity ? !managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)||["unknown","installed","blocked"].includes(nativeVersionState(source,installedVersions[source.id])) : source.releaseCheckSucceeded!==true||isReleaseBlocked(source)));
@@ -2405,8 +2420,9 @@ const downloadStatusLabel = $derived(
   }
 
   function setTrayUpdateStatus(count: number): void {
+    if(pageDisposed)return;
     invoke("set_tray_update_status", { count }).catch((error) => {
-      showSnackbar(t("errors.couldNotUpdateTrayStatus", { error: messageOf(error) }), 6000, "error");
+      if(!pageDisposed)showSnackbar(t("errors.couldNotUpdateTrayStatus", { error: messageOf(error) }), 6000, "error");
     });
   }
 
@@ -2625,13 +2641,17 @@ const downloadStatusLabel = $derived(
       execute:current=>checkInstalledImpl(source,current),
       start:()=>{
         delete installedObservedAt[id];
+        libraryObservations.invalidate(id);
         if(!checkingInstalledIds.includes(id))checkingInstalledIds=[...checkingInstalledIds,id];
       },
       finish:()=>{
         checkingInstalledIds=checkingInstalledIds.filter(item=>item!==id);
         if(installedSourceIsCurrent(source)){
           if(installedVersions[id]!==undefined&&!installedCheckErrors.includes(id)&&(!source.packageIdentity||nativeInstalledComplete[id]===true)&&(!source.portableDirectory||managedObservationComplete(portableStates[id])))
+          {
             installedObservedAt[id]=Date.now();
+            if(!source.packageIdentity)libraryObservations.put(id,installedSignature(source),{version:installedVersions[id]!,portable:source.portableDirectory?$state.snapshot(portableStates[id]):undefined},installedObservedAt[id]);
+          }
           scheduleStatusSave();
         }
       },

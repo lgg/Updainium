@@ -407,9 +407,19 @@ export async function listInstalledPlugins(): Promise<string[]> {
 }
 
 let loadingPlugins:Promise<void>|undefined;
-export function loadUserPlugins():Promise<void>{
+let loaded=false;
+let desiredRevision=0,loadedRevision=-1;
+export function loadUserPlugins(reload=false):Promise<void>{
+  if(reload)desiredRevision++;
   if(loadingPlugins)return loadingPlugins;
-  loadingPlugins=reloadUserPlugins().finally(()=>{loadingPlugins=undefined;});
+  if(loaded&&loadedRevision===desiredRevision)return Promise.resolve();
+  loadingPlugins=(async()=>{
+    do{
+      const revision=desiredRevision;
+      await reloadUserPlugins();
+      loaded=true;loadedRevision=revision;
+    }while(loadedRevision!==desiredRevision);
+  })().finally(()=>{loadingPlugins=undefined;});
   return loadingPlugins;
 }
 async function reloadUserPlugins(): Promise<void> {

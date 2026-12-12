@@ -261,7 +261,7 @@
     if (!(await confirmDialog(t("plugins.uninstallConfirm", { name })))) return;
 
     await remove(`plugins/${name}`, { baseDir: BaseDirectory.AppConfig });
-    await loadUserPlugins();
+    await loadUserPlugins(true);
     showSnackbar(t("plugins.uninstalled", { name }));
   }
 
@@ -269,7 +269,7 @@
     if (!(await confirmDialog(t("plugins.trustLocalCode")))) return;
     const name = await invoke<string | null>("plugin_install_local");
     if (!name) return;
-    await loadUserPlugins();
+    await loadUserPlugins(true);
     showSnackbar(t("plugins.installedLocal", { name }));
   }
 
