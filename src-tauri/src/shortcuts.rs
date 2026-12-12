@@ -588,7 +588,7 @@ fn committed_startup_record(config:&Path,id:&str)->Result<Record,String>{
     Ok(record)
 }
 fn startup_entry_name(id:&str)->String{shortcut_filename(id,"startup")}
-pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String)>,String>{
+pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collections::HashSet<String>,check:impl Fn()->Result<(),String>)->Result<std::collections::HashMap<String,(String,String,Option<String>)>,String>{
     let mut result=std::collections::HashMap::new();
     #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         if entries.is_empty(){return Ok(result);}
@@ -607,20 +607,49 @@ pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collectio
             let entry=if cfg!(windows){format!("user/{filename}")}else if cfg!(target_os="macos"){format!("user/{}",startup_label(id))}else{filename};
             if !entries.contains(&entry){continue;}
             if let Ok(record)=committed_startup_record(&config,id){
-                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row)));}
+                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row),startup_outcome(&config,id,&record.digest)));}
             }
         }
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,entries,check);}
     Ok(result)
 }
+fn startup_outcome(config:&Path,id:&str,binding:&str)->Option<String>{
+    let records=config_records_at(config,false).ok()?;
+    let raw=read(&records.join(record_name(id,"startup-outcome"))).ok()?;
+    let row:Value=serde_json::from_slice(&raw).ok()?;
+    if row["schema"]!=1||row["binding"].as_str()!=Some(binding){return None;}
+    let at=row["at"].as_u64()?;
+    let status=match row["outcome"].as_str()?{
+        "handed-off"=>"Last login launch handed off to the OS",
+        "refused"=>"Last login launch refused or failed; verify package integrity and startup consent",
+        _=>return None,
+    };
+    Some(format!("{status} (Unix time {} s).",at/1000))
+}
+fn save_startup_outcome(config:&Path,id:&str,binding:&str,success:bool)->Result<(),String>{
+    let records=config_records_at(config,false)?;
+    let path=records.join(record_name(id,"startup-outcome"));
+    let stage=path.with_extension(format!("{}.{}.tmp",std::process::id(),nonce()?));
+    let bytes=serde_json::to_vec(&serde_json::json!({"schema":1,"binding":binding,"at":crate::external_store::now_ms(),"outcome":if success{"handed-off"}else{"refused"}})).map_err(|e|e.to_string())?;
+    let result=(||{write_new(&stage,&bytes)?;crate::external_store::replace_file(&stage,&path).map_err(|e|e.to_string())})();
+    if result.is_err(){let _=fs::remove_file(stage);}result
+}
 pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
     #[cfg(any(windows,target_os="linux",target_os="macos"))]{
         let config=crate::external_store::device_config_dir()?;
-        let (url,directory)=authorized_startup(&config,id)?;
-        crate::portable::launch_startup_installation(&directory,id,&url,||{
-            if authorized_startup(&config,id)?!=(url.clone(),directory.clone()){return Err("Startup consent changed.".into());}Ok(())
-        })
+        if !crate::external::valid_id(id){return Err("Invalid startup identity.".into());}
+        let record=committed_startup_record(&config,id)?;
+        let result=(||{
+            let (url,directory)=authorized_startup(&config,id)?;
+            crate::portable::launch_startup_installation(&directory,id,&url,||{
+                if authorized_startup(&config,id)?!=(url.clone(),directory.clone()){return Err("Startup consent changed.".into());}Ok(())
+            })
+        })();
+        if let Err(error)=save_startup_outcome(&config,id,&record.digest,result.is_ok()){
+            eprintln!("Cannot persist startup outcome: {error}");
+        }
+        result
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=id;Err("Managed startup launch is unavailable on this platform.".into())}
 }
