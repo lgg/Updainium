@@ -45,7 +45,7 @@ export function parseSearchRows(value){
      typeof row.title!=="string"||!row.title.trim()||row.title.length>256||
      typeof row.text!=="string"||row.text.length>16384)throw Error("Invalid documentation search row.");
   const match=/^([^#]*)#([a-z][a-z0-9-]{0,127})$/.exec(row.path);
-  if(!match||!routes.has(match[1])||paths.has(row.path))throw Error("Invalid or duplicate documentation search destination.");
+  if(!match||match[0]!==row.path||!routes.has(match[1])||paths.has(row.path))throw Error("Invalid or duplicate documentation search destination.");
   paths.add(row.path);
   return {title:row.title,path:row.path,text:row.text};
  });

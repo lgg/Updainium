@@ -87,7 +87,7 @@ test("search index only admits unique known route anchors and bounds results",()
  const rows=parseSearchRows([valid,{title:"Home",path:"#download-panel",text:"Download"}]);
  assert.deepEqual(searchRows(rows," THEME "),[valid]);
  assert.deepEqual(searchRows(rows," ".repeat(2)),[]);
- for(const path of ["https://evil.example/#x","../#x","guide/#x?token=secret","guide/#%2e","unknown/#x","guide/#"]){
+ for(const path of ["https://evil.example/#x","../#x","guide/#x?token=secret","guide/#%2e","guide/#themes\n","unknown/#x","guide/#"]){
   assert.throws(()=>parseSearchRows([{...valid,path}]));
  }
  assert.throws(()=>parseSearchRows([valid,valid]));
