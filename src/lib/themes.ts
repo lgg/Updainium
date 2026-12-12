@@ -5,6 +5,12 @@ import { safeCss, themeName } from "./appearanceModel.ts";
 const THEME_STYLE_ID = "updainium-active-theme";
 const CUSTOM_STYLE_ID = "updainium-custom-styles";
 const BASE_VARS_STYLE_ID = "updainium-base-variables";
+// Default to suppressing optional CSS until native startup policy is known.
+let safeAppearance=true;
+let recoveryLatched=false;
+export function activateSafeAppearance():void{
+  recoveryLatched=true;safeAppearance=true;injectThemeCss("");injectCustomCss("");
+}
 
 const THEME_BRIDGE_CSS = `
 :root, html, body {
@@ -98,7 +104,7 @@ export function injectBaseVariables(): void {
 export function injectThemeCss(css: string): void {
   const element = getOrCreateStyleElement(THEME_STYLE_ID);
   if (!element) return;
-  if (css.trim()) {
+  if (!safeAppearance && css.trim()) {
     const palette=themePreview(css),scheme=paletteScheme(palette),foreground=contrastForeground(palette.accent);
     const semantics=[scheme?"color-scheme:"+scheme+";--danger:"+(scheme==="dark"?"#ff9494":"#a12e31")+";":"",foreground?"--on-accent:"+foreground+";":""].join("");
     element.textContent = css + THEME_BRIDGE_CSS + (semantics?"\n:root {"+semantics+"}":"");
@@ -109,7 +115,7 @@ export function injectThemeCss(css: string): void {
 
 export function injectCustomCss(css: string): void {
   const element = getOrCreateStyleElement(CUSTOM_STYLE_ID);
-  if (element) element.textContent = css;
+  if (element) element.textContent = safeAppearance?"":css;
 }
 
 
@@ -163,6 +169,9 @@ export async function initThemeSystem():Promise<void>{
   injectBaseVariables();
   getOrCreateStyleElement(THEME_STYLE_ID);
   getOrCreateStyleElement(CUSTOM_STYLE_ID);
+  const nativeSafe=await invoke<boolean>("safe_appearance_enabled");
+  if(nativeSafe===true)activateSafeAppearance();else if(nativeSafe===false&&!recoveryLatched)safeAppearance=false;
+  if(safeAppearance)return;
   // Apply independently so a broken legacy theme does not suppress custom CSS.
   const results=await Promise.allSettled([loadActiveTheme(),loadCustomStyles()]);
   const errors=results.flatMap(r=>r.status==="rejected"?[String(r.reason)]:[]);
