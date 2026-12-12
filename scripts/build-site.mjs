@@ -1,4 +1,5 @@
-import {cp,mkdir,mkdtemp,readFile,stat,lstat,writeFile,rm} from "node:fs/promises";
+import {mkdir,mkdtemp,readFile,stat,lstat,open,writeFile,rm} from "node:fs/promises";
+import {constants} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -51,18 +52,49 @@ export function markdownAnchors(markdown){
  }
  return anchors;
 }
+// Every source component is checked, including the allowlisted file's parent.
+// A leaf-only lstat would follow a linked site/, static/ or examples/ directory.
+export async function checkedSiteSource(source,relative,kind="file"){
+ const parts=relative.split("/");
+ if(parts.some(part=>!part||part==="."||part===".."||part.includes("\\")))throw Error("Unsafe static source: "+relative);
+ let current=source;
+ const rootMeta=await lstat(current);
+ if(!rootMeta.isDirectory()||rootMeta.isSymbolicLink())throw Error("Unsafe static source root.");
+ for(let i=0;i<parts.length;i++){
+  current=join(current,parts[i]);
+  let meta;
+  try{meta=await lstat(current);}catch(error){throw Error("Missing static source: "+relative,{cause:error});}
+  const directory=i<parts.length-1||kind==="directory";
+  if(meta.isSymbolicLink()||(directory?!meta.isDirectory():!meta.isFile()))throw Error("Unsafe static source: "+relative);
+ }
+ return current;
+}
+export async function readSiteSource(source,relative,limit){
+ const path=await checkedSiteSource(source,relative);
+ const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
+ try{
+  const before=await handle.stat({bigint:true});
+  if(!before.isFile()||before.size>BigInt(limit))throw Error("Unsafe or oversized static source: "+relative);
+  // Read only the admitted size plus one byte, even if a concurrent writer appends.
+  const bytes=Buffer.alloc(Number(before.size)+1);
+  let offset=0;
+  while(offset<bytes.length){
+   const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset);
+   if(!bytesRead)break;offset+=bytesRead;
+  }
+  const after=await handle.stat({bigint:true});
+  const current=await lstat(await checkedSiteSource(source,relative),{bigint:true});
+  const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
+  if(BigInt(offset)!==before.size||!same(before,after)||!same(before,current))throw Error("Static source changed while reading: "+relative);
+  return bytes.subarray(0,offset);
+ }finally{await handle.close();}
+}
 async function checkRepositoryDoc(source,raw){
  const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:#([^?]+))?$/);
  if(!match)return;
- const relative=decodeURIComponent(match[2]),parts=relative.split("/");
- if(parts.some(part=>!part||part==="."||part===".."||part.includes("\\")))throw Error("Unsafe repository documentation path: "+raw);
- const path=resolve(source,relative);
- if(!path.startsWith(source+sep))throw Error("Repository documentation path escapes source: "+raw);
- let current=source;
- for(const part of parts){current=join(current,part);if((await lstat(current)).isSymbolicLink())throw Error("Unsafe repository documentation: "+raw);}
- const meta=await lstat(path);
- if(match[1]==="blob"?!meta.isFile():!meta.isDirectory())throw Error("Missing or unsafe repository documentation: "+raw);
- if(match[3]&&match[1]==="blob"&&path.endsWith(".md")&&!markdownAnchors(await readFile(path,"utf8")).has(decodeURIComponent(match[3])))throw Error("Missing repository documentation anchor: "+raw);
+ const relative=decodeURIComponent(match[2]);
+ const path=await checkedSiteSource(source,relative,match[1]==="tree"?"directory":"file");
+ if(match[3]&&match[1]==="blob"&&path.endsWith(".md")&&!markdownAnchors((await readSiteSource(source,relative,2*1024*1024)).toString("utf8")).has(decodeURIComponent(match[3])))throw Error("Missing repository documentation anchor: "+raw);
 }
 async function checkLink(out,from,raw){
  if(/^https:\/\//.test(raw)){
@@ -139,14 +171,15 @@ export async function buildSite(source=root,{releaseTag=null}={}){
   for(const name of [...pages,"site.css","site.js","site-model.js","catalog-schema.json","example-catalog.json","robots.txt","sitemap.xml"]){
    const dest=join(out,name);
    await mkdir(dirname(dest),{recursive:true});
-   const input=join(source,"site",name);
-   const meta=await lstat(input);
-   if(!meta.isFile()||meta.isSymbolicLink())throw Error("Unsafe static source: "+name);
-   await cp(input,dest);
+   await writeFile(dest,await readSiteSource(source,"site/"+name,2*1024*1024),{flag:"wx"});
   }
   await mkdir(join(out,"assets"),{recursive:true});
-  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"]){const input=join(source,"static",name);if(!(await lstat(input)).isFile())throw Error("Unsafe screenshot: "+name);await cp(input,join(out,"assets",name));}
-  const example=join(source,"examples/theme/updainium-theme.json");if(!(await lstat(example)).isFile())throw Error("Unsafe theme example.");await cp(example,join(out,"example-theme.json"));
+  for(const name of ["1.png","1-dark.png","2.png","2-dark.png","3.png","3-dark.png"]){
+   const bytes=await readSiteSource(source,"static/"+name,32*1024*1024);
+   if(bytes.length<24||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error("Invalid screenshot PNG: "+name);
+   await writeFile(join(out,"assets",name),bytes,{flag:"wx"});
+  }
+  await writeFile(join(out,"example-theme.json"),await readSiteSource(source,"examples/theme/updainium-theme.json",2*1024*1024),{flag:"wx"});
   const htmlPages={};let links=0;
   for(const path of pages){
    const from=join(out,path);let html=await readFile(from,"utf8");
