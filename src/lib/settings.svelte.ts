@@ -165,7 +165,8 @@ export async function updateSettings(updater: (current: Settings) => Settings, a
   return enqueueSettingsWrite(async () => {
     if (!isSettingsFileValid()||diskRevision===undefined) throw new Error(t(isSettingsRestartRequired()?"settings.restartRequired":"external.invalidCatalog"));
     const previous = JSON.parse(JSON.stringify(settings)) as Settings;
-    const proposed = parseSettings(JSON.parse(JSON.stringify(updater(JSON.parse(JSON.stringify(previous)) as Settings))));
+    const draft=JSON.parse(JSON.stringify(previous)) as Settings;
+    const proposed = parseSettings(JSON.parse(JSON.stringify(updater(draft))));
     const next = revokeChangedBindings(previous,proposed);
     diskRevision=await writeRevision(JSON.stringify(next,null,2),appearance,restoringBackup);
     settings = next;
