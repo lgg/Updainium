@@ -29,12 +29,12 @@ fn blocked(row:&Value,target:&str)->bool{
 }
 /// The native manager is authoritative about available updates, not the
 /// direct-release comparator. An absent package cannot have an observed upgrade.
-fn native_state(row:&Value,installed:Option<&str>,available:Option<&str>)->&'static str{
+fn native_state(row:&Value,installed:Option<&str>,available:Option<&str>,revision_changed:bool)->&'static str{
     match (installed,available){
         (None,None)=>"not-installed",
         (None,Some(_))=>"unknown",
         (Some(_),None)=>"up-to-date",
-        (Some(current),Some(target)) if current==target=>"up-to-date",
+        (Some(current),Some(target)) if current==target&&!revision_changed=>"up-to-date",
         (Some(_),Some(target)) if blocked(row,target)||version_semantics::policy_ignored(row,external_store::now_ms())=>"unknown",
         (Some(_),Some(_))=>"update-available",
     }
@@ -208,6 +208,7 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
         if !reason.is_empty(){partial=true;changed=true;sources[index]["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});sources[index]["releaseCheckSucceeded"]=json!(false);rows.push(json!({"id":id,"updateState":"unknown","reason":reason}));continue;}
         let result=batch.check(directory,&identity,deadline,sources[index]["nativeOptions"]["rpmRepository"].as_str());
         let row=&mut sources[index];
+        for field in ["nativeInstalledRevision","nativeTargetRevision"]{row.as_object_mut().expect("validated source").remove(field);}
         let now=external_store::now_ms();
         let (installed,available)=match result {
             Ok((i,a)) if Instant::now()<deadline=>(i,a),
@@ -218,8 +219,20 @@ pub(crate) fn check_root(directory:&Path,root:&mut Value,scope:CheckScope)->Resu
                 rows.push(json!({"id":id,"updateState":"unknown","reason":"native-query-incomplete"}));continue;
             }
         };
+        let revision_changed=matches!((&installed.revision,&available.revision),(Some(from),Some(to)) if from!=to);
+        let contradictory_revision=matches!((&installed.revision,&available.revision),(Some(from),Some(to)) if from==to)&&installed.version!=available.version;
+        if contradictory_revision{
+            partial=true;changed=true;
+            row["externalStatus"]=json!({"updateState":"unknown","releaseSucceeded":false});
+            row["releaseCheckSucceeded"]=json!(false);
+            rows.push(json!({"id":id,"updateState":"unknown","reason":"native-revision-conflict"}));continue;
+        }
+        if let Some(value)=installed.revision{row["nativeInstalledRevision"]=json!(value);}
+        if let Some(value)=available.revision{row["nativeTargetRevision"]=json!(value);}
+        let installed=installed.version;
+        let available=available.version;
         let latest=available.as_deref().or(installed.as_deref());
-        let state=native_state(row,installed.as_deref(),available.as_deref());
+        let state=native_state(row,installed.as_deref(),available.as_deref(),revision_changed);
         let public_installed=installed.as_deref().filter(|v|native_version(v));
         let public_latest=latest.filter(|v|native_version(v));
         let public_state=if installed.is_some()&&public_installed.is_none()||latest.is_some()&&public_latest.is_none(){"unknown"}else{state};
@@ -284,14 +297,17 @@ mod tests{
     }
     #[test]fn native_update_evidence_is_not_guessed_or_compared_as_semver(){
         let row=json!({});
-        assert_eq!(native_state(&row,None,None),"not-installed");
-        assert_eq!(native_state(&row,None,Some("2")),"unknown");
-        assert_eq!(native_state(&row,Some("2:1.0-1"),Some("2:1.0-2")),"update-available");
+        assert_eq!(native_state(&row,None,None,false),"not-installed");
+        assert_eq!(native_state(&row,Some("2"),Some("2"),true),"update-available");
+        assert_eq!(native_state(&json!({"skippedVersion":"2"}),Some("2"),Some("2"),true),"unknown");
+        assert_eq!(native_state(&row,Some("2"),Some("2"),false),"up-to-date");
+        assert_eq!(native_state(&row,None,Some("2"),false),"unknown");
+        assert_eq!(native_state(&row,Some("2:1.0-1"),Some("2:1.0-2"),false),"update-available");
         assert!(native_version("1.2.3,build42"));
-        assert_eq!(native_state(&row,Some("1.0,1"),Some("1.0,2")),"update-available");
-        assert_eq!(native_state(&json!({"ignoreIndefinitely":true}),Some("1"),Some("2")),"unknown");
-        assert_eq!(native_state(&row,Some("2:1.0-1"),None),"up-to-date");
-        assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2")),"unknown");
+        assert_eq!(native_state(&row,Some("1.0,1"),Some("1.0,2"),false),"update-available");
+        assert_eq!(native_state(&json!({"ignoreIndefinitely":true}),Some("1"),Some("2"),false),"unknown");
+        assert_eq!(native_state(&row,Some("2:1.0-1"),None,false),"up-to-date");
+        assert_eq!(native_state(&json!({"pinnedVersion":"2:1.0-1"}),Some("2:1.0-1"),Some("2:1.0-2"),false),"unknown");
     }
     #[test]fn malformed_routes_are_rejected_before_provider_or_manager_queries(){
         let mut root=json!({"version":1,"sources":[
