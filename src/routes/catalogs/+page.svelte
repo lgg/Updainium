@@ -10,7 +10,7 @@
   import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
   import {sourceKey} from "#lib/sourceIdentity";
   import {normalizeOrganization} from "#lib/libraryOrganization";
-  import {catalogLocation,parsePrivateCatalogReference,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
+  import {catalogLocation,parsePrivateCatalogReference,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,variantAuthentication,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
   import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,forgetCatalogDiff,acknowledgeCatalogNotification,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
@@ -115,8 +115,7 @@
     const reviewed=manifest,keys=new Set(selected),location=previewLocation,available=[...enabled];
     writing=true;error="";
     try{
-      let entries=selectedSources(reviewed,keys,os,arch,available,()=>crypto.randomUUID());
-      if(location?.kind==="github")entries=entries.map(s=>{if(s.packageIdentity)return s;const host=new URL(s.url).hostname;return {...s,privateProvider:host==="github.com"?"github" as const:host==="gitlab.com"?"gitlab" as const:"gitea" as const};});
+      const entries=selectedSources(reviewed,keys,os,arch,available,()=>crypto.randomUUID(),location?.kind==="github");
       if(!await confirm(t("catalogs.addConfirm",{count:entries.length}),{title:t("catalogs.addTitle"),kind:"warning"}))return;
       if(disposed||manifest!==reviewed)throw Error(t("catalogs.previewChanged"));
       if(location?.kind==="github"){
@@ -218,7 +217,7 @@
       <div class="filters"><label>{t("catalogs.collection")} <select bind:value={group}><option value="">{t("catalogs.allApps")}</option>{#each manifest.collections as c}<option value={c.id}>{c.name}</option>{/each}</select></label><label>{t("catalogs.search")} <input bind:value={query}/></label><label class="inline"><input type="checkbox" bind:checked={allPlatforms}/> {t("catalogs.allPlatforms")}</label></div>
       <div class="actions"><button disabled={busy||writing} onclick={selectAll}>{t("catalogs.selectCompatible")}</button><button disabled={busy||writing||!selected.size} onclick={add}>{t("catalogs.reviewAdd",{count:selected.size})}</button></div>
       {#each rows.slice((pageNumber-1)*50,pageNumber*50) as row (row.key)}
-        <article class="app"><label class="inline"><input type="checkbox" checked={selected.has(row.key)} disabled={busy||writing||!allowed(row)} onchange={e=>toggle(row.key,e.currentTarget.checked)}/><strong>{row.app.name}</strong></label><p>{row.app.description}</p><small>{row.variant.platform} · {row.variant.arch} · {row.variant.provider} · {existing.has(variantKey(row.variant))?t("catalogs.alreadyTracked"):allowed(row)?t("catalogs.available"):t("catalogs.unavailable")}</small><small class="identity">{row.variant.url??row.variant.packageIdentity?.id}</small></article>
+        <article class="app"><label class="inline"><input type="checkbox" checked={selected.has(row.key)} disabled={busy||writing||!allowed(row)} onchange={e=>toggle(row.key,e.currentTarget.checked)}/><strong>{row.app.name}</strong></label><p>{row.app.description}</p><small>{row.variant.platform} · {row.variant.arch} · {row.variant.provider} · {variantAuthentication(row.variant,previewLocation?.kind==="github")} · {existing.has(variantKey(row.variant))?t("catalogs.alreadyTracked"):allowed(row)?t("catalogs.available"):t("catalogs.unavailable")}</small><small class="identity">{row.variant.url??row.variant.packageIdentity?.id}</small></article>
       {:else}<p>{t("catalogs.noEntries")}</p>{/each}
       <div class="actions"><button disabled={pageNumber<=1} onclick={()=>pageNumber--}>{t("catalogs.previous")}</button><span>{t("catalogs.page",{current:pageNumber,total:Math.max(1,Math.ceil(rows.length/50))})}</span><button disabled={pageNumber*50>=rows.length} onclick={()=>pageNumber++}>{t("catalogs.next")}</button></div>
     </section>
