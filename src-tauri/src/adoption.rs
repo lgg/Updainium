@@ -10,6 +10,11 @@ pub struct PortableCandidate{directory:String,executable:String}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Discovery{candidates:Vec<PortableCandidate>,visited:usize,complete:bool,cancelled:bool,reason:Option<String>}
+fn finish_discovery(result:&mut Discovery,cancel:&AtomicBool){
+    result.cancelled=cancel.load(Ordering::Acquire);
+    if result.cancelled{result.complete=false;result.reason=Some("Discovery cancelled.".into());}
+    else if !result.complete&&result.reason.is_none(){result.reason=Some("Discovery was incomplete or reached its time, entry or candidate budget.".into());}
+}
 fn valid_executable_name(name:&str)->bool{
     name.len()<=255&&name.to_ascii_lowercase().ends_with(".exe")&&name.len()>4&&
         !name.chars().any(|c|c.is_control()||"<>:\"/\\|?*".contains(c))&&!name.ends_with(['.',' '])&&name.trim()==name
@@ -147,7 +152,7 @@ mod windows{
                 }
             }
         }
-        result.cancelled=cancel.load(Ordering::Acquire);
+        finish_discovery(&mut result,cancel);
         result.candidates.sort_by(|a,b|a.directory.to_lowercase().cmp(&b.directory.to_lowercase()));
         Ok(result)
     }
@@ -332,8 +337,7 @@ mod unix_discovery{
                 if m.is_dir()&&level+1<depth&&!(cfg!(target_os="macos")&&filename.ends_with(".app")){pending.push((path,level+1));}
             }
         }
-        result.cancelled=cancel.load(Ordering::Acquire);
-        if !result.complete{result.reason=Some("Discovery was incomplete, cancelled or reached its time, entry or candidate budget.".into());}
+        finish_discovery(&mut result,cancel);
         result.candidates.sort_by(|a,b|a.executable.cmp(&b.executable));Ok(result)
     }
 }
@@ -520,6 +524,14 @@ pub async fn portable_import_commit(app:tauri::AppHandle,request_id:String,sourc
             assert!(reviewed_release_identity(&row).is_err(),"{row}");
         }
         assert!(reviewed_release_identity(&serde_json::json!({"version":"1","releaseTag":"v1","skippedVersions":["1"]})).is_ok());
+    }
+    #[test]fn late_discovery_cancellation_never_reports_complete(){
+        let mut result=Discovery{candidates:vec![],visited:1,complete:true,cancelled:false,reason:None};
+        finish_discovery(&mut result,&AtomicBool::new(true));
+        assert!(result.cancelled);assert!(!result.complete);assert!(result.reason.is_some());
+        let mut partial=Discovery{candidates:vec![],visited:1,complete:false,cancelled:false,reason:None};
+        finish_discovery(&mut partial,&AtomicBool::new(false));
+        assert!(!partial.cancelled);assert!(!partial.complete);assert!(partial.reason.is_some());
     }
     #[test]fn targeted_discovery_uses_exact_filename_and_excludes_shared_roots(){
         assert!(valid_executable_name("Example App.EXE"));

@@ -8,6 +8,7 @@
  import {reviewedInstalledVersion,type ExistingInstallation} from "./installationLink";
  import {validVersionIdentity} from "./versionComparison";
  import {t} from "./i18n";
+ import {inventoryResponseAllowed} from "./inventoryRequest.ts";
  import type {LocalEntry} from "./localInventory.ts";
  import {eligibleInventoryTarget,verifyObservationPreview,sameObservationReview} from "./inventoryLink.ts";
  let {source,disabled,onLink,platform,observation}:{source:TrackedSource;disabled:boolean;platform?:string;observation?:LocalEntry;onLink:(preview:ExistingInstallation,version:string,review?:LocalEntry)=>Promise<void>}=$props();
@@ -16,11 +17,11 @@
  type Inventory={rows:NativeRow[];complete:boolean;cancelled:boolean;error?:string|null};
  let inventory=$state<Inventory|null>(null),request=$state<string|null>(null),query=$state(""),page=$state(1);
  const filtered=$derived(inventory?.rows.filter(row=>[row.name,row.id,row.scope,row.source,row.version??""].some(s=>s.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))??[]);
- let disposed=false;
+ let disposed=false,inventoryDiscarded=false;
  let discovered=$state<PortableDiscovery|null>(null),filename=$state(""),depth=$state(2),limit=$state(2500),discoveryRequest=$state<string|null>(null);
  let cancelled=$state(false);
  let progress=$state({visited:0,limit:0,candidates:0});
- onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(e.payload.requestId===discoveryRequest)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>stop?.();});
+ onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(!disposed&&!cancelled&&e.payload.requestId===discoveryRequest)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(e=>{if(!disposed)error=String(e);});return()=>stop?.();});
  function binding(){return releaseReviewKey(source,"existing-link");}
  let reviewed=$state("");
  let reviewedObservation=$state<LocalEntry|undefined>(undefined);
@@ -31,19 +32,19 @@
   discoveryRequest=id;cancelled=false;discovered=null;preview=null;error="";progress={visited:0,limit:maxEntries,candidates:0};
   try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;
    const data=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:name,depth:maxDepth,limit:maxEntries});
-   if(!disposed&&discoveryRequest===id&&key===binding())discovered=data;
+   if(inventoryResponseAllowed(discoveryRequest,id,cancelled,disposed,data.cancelled)&&key===binding())discovered=data;
   }catch(e){if(!disposed)error=String(e);}finally{if(discoveryRequest===id)discoveryRequest=null;}
  }
- async function cancelDiscovery(){cancelled=true;const id=discoveryRequest;if(id)await invoke("cancel_portable_adoption",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
+ async function cancelDiscovery(){cancelled=true;const id=discoveryRequest;if(!id)return;discovered=null;await invoke("cancel_portable_adoption",{requestId:id}).catch(e=>{if(!disposed&&discoveryRequest===id)error=String(e);});}
  async function inspectCandidate(path:string){
   if(disabled||busy||request||discoveryRequest)return;busy=true;preview=null;reviewedObservation=undefined;manual="";error="";const key=binding();
   try{const data=await invoke<ExistingInstallation>("inspect_existing_installation",{path});if(!disposed&&key===binding()){preview=data;reviewed=key;}}catch(e){if(!disposed)error=String(e);}finally{busy=false;}
  }
- async function cancel(){if(request)await invoke("cancel_installed_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+ async function cancel(){const id=request;if(!id)return;inventoryDiscarded=true;inventory=null;await invoke("cancel_installed_inventory",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});}
  onDestroy(()=>{disposed=true;void cancel();void cancelDiscovery();});
  async function browse(){
-  if(disabled||busy||request||discoveryRequest)return;const id=crypto.randomUUID();request=id;inventory=null;error="";page=1;
-  try{const data=await invoke<Inventory>("installed_inventory",{requestId:id});if(!disposed&&request===id)inventory=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
+  if(disabled||busy||request||discoveryRequest)return;const id=crypto.randomUUID(),key=binding();request=id;inventoryDiscarded=false;inventory=null;preview=null;reviewedObservation=undefined;manual="";error="";page=1;
+  try{const data=await invoke<Inventory>("installed_inventory",{requestId:id});if(inventoryResponseAllowed(request,id,inventoryDiscarded,disposed,data.cancelled)&&key===binding())inventory=data;}catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
  async function reviewObservation(){
   if(!observation||!eligibleInventoryTarget(observation,source,platform)||disabled||busy||request||discoveryRequest)return;

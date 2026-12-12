@@ -7,6 +7,7 @@
  import {releaseReviewKey,verifiedImportFormat,type AdoptionPreview,type PortableDiscovery} from "./portableAdoption";
  import type {ManagedOperation} from "./managedReview";
  import {t} from "./i18n";
+ import {inventoryResponseAllowed} from "./inventoryRequest.ts";
  let {source,disabled,withOperation,onAdopt}:{source:TrackedSource;disabled:boolean;withOperation:ManagedOperation;onAdopt:(preview:AdoptionPreview,executable:string,requestId:string)=>Promise<void>}=$props();
  let preview=$state<AdoptionPreview|null>(null),executable=$state(""),request=$state<string|null>(null),error=$state("");
  let discovery=$state<PortableDiscovery|null>(null),filename=$state(""),depth=$state(2),limit=$state(2500),progress=$state({visited:0,limit:0,candidates:0});
@@ -15,14 +16,14 @@
  let reviewed=$state("");
  function binding(){return releaseReviewKey(source,"windows-adoption");}
  const current=$derived(preview!==null&&reviewed===binding());
- onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>stop?.();});
+ onMount(()=>{let stop:(()=>void)|undefined;void listen<{requestId:string;visited:number;limit:number;candidates:number}>("portable-discovery-progress",e=>{if(!disposed&&!cancelled&&e.payload.requestId===request)progress=e.payload;}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(e=>{if(!disposed)error=String(e);});return()=>stop?.();});
  const format=$derived(verifiedImportFormat(source,"windows"));
  const ready=$derived(format===".zip"||format===".exe");
- async function cancel(){cancelled=true;if(request)await invoke("cancel_portable_adoption",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+ async function cancel(){cancelled=true;const id=request;if(!id)return;discovery=null;await invoke("cancel_portable_adoption",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});}
  onDestroy(()=>{disposed=true;if(!committing)void cancel();});
  async function discover(){
-  if(disabled||request||!ready||!filename.trim())return;const id=crypto.randomUUID(),key=binding();request=id;cancelled=false;discovery=null;preview=null;error="";progress={visited:0,limit,candidates:0};
-  try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;const result=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:filename.trim(),depth,limit});if(!disposed&&request===id&&key===binding())discovery=result;}
+  if(disabled||request||!ready||!filename.trim())return;const id=crypto.randomUUID(),key=binding(),name=filename.trim(),maxDepth=depth,maxEntries=limit;request=id;cancelled=false;discovery=null;preview=null;error="";progress={visited:0,limit,candidates:0};
+  try{const root=await open({directory:true,multiple:false,title:t("adoption.discoveryRoot")});if(typeof root!=="string"||disposed||cancelled||disabled||key!==binding())return;const result=await invoke<PortableDiscovery>("portable_discovery",{requestId:id,root,executableName:name,depth:maxDepth,limit:maxEntries});if(inventoryResponseAllowed(request,id,cancelled,disposed,result.cancelled)&&key===binding())discovery=result;}
   catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
  }
  async function inspect(candidate?:string){
