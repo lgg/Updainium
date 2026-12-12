@@ -1,6 +1,6 @@
 <script lang="ts">
   import OperationCenter from "#lib/OperationCenter.svelte";
-  import { onMount, untrack } from "svelte";
+  import { onMount, untrack, tick } from "svelte";
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
   import {isPermissionGranted as catalogNotificationPermission,sendNotification as sendCatalogNotification} from "@tauri-apps/plugin-notification";
   import { localSubscriptions } from "#lib/sharedCatalog";
@@ -45,7 +45,7 @@
   let copiedNotice = $state<number|null>(null);
   let syncReady=$state(false);
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
-  onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
+  onMount(()=>{let disposed=false;void loadSettings().then(async()=>{syncReady=true;await tick();if(!disposed&&isSettingsFileValid())await invoke("confirm_self_update_ready");}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});return()=>{disposed=true;};});
   $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
   const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
   $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission,send:async count=>{await sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}}));});
