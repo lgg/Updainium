@@ -75,6 +75,26 @@ pub(crate) fn enqueue_tray_action<R:Runtime>(app:&tauri::AppHandle<R>,kind:Kind)
         Err(error)=>{let _=app.emit("external-command-error",error);}
     }
 }
+pub fn handle_args<R:Runtime>(app:&tauri::AppHandle<R>,args:&[String]){
+    if args.iter().any(|arg|arg=="--internal-cli-delivery"){
+        let result=(||->Result<(),String>{
+            if args.len()!=3||args[0]!="--internal-cli-delivery"{return Err("Invalid CLI receipt arguments.".into());}
+            let config=app.path().app_config_dir().map_err(|_|"CLI delivery configuration unavailable.")?;
+            let pending=app.try_state::<PendingDeepLinks>().ok_or("External command queue unavailable.")?;
+            let mut queue=pending.0.lock().map_err(|_|"External command queue unavailable.")?;
+            crate::cli_delivery::claim(&config,&args[1],&args[2])?;
+            let result=parse_uri(&args[2]).and_then(|action|queue.push(action));
+            let finished=crate::cli_delivery::finish(&config,&args[1],result.is_ok());
+            drop(queue);
+            if result.is_ok(){let _=app.emit("deep-link://action",());}
+            finished?;
+            result
+        })();
+        if let Err(error)=result{let _=app.emit("external-command-error",error);}
+        return;
+    }
+    handle_urls(app,args);
+}
 pub fn handle_urls<R: Runtime>(app: &tauri::AppHandle<R>, urls: &[String]) {
     let Some(pending) = app.try_state::<PendingDeepLinks>() else { return };
     for url in urls {
