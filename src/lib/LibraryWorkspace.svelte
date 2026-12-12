@@ -11,6 +11,7 @@
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick,untrack } from "svelte";
   import {guiShutdown} from "#lib/guiShutdown";
+  import {mayNavigateOwnedTransfer} from "#lib/workspaceNavigation";
   import {startupReadiness} from "#lib/startupReadiness";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
   import {libraryObservations} from "#lib/libraryObservations";
@@ -189,6 +190,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   function resetEditorRequests(){editorInstance++;identificationRequest++;identifyingAppIdentifier=false;}
   function clearEditor(){resetEditorRequests();showAddSection=false;editingSourceId=null;editorBaseline="";}
   function navigationBlocked(){return adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning;}
+  function transferNavigationAllowed(){
+    return mayNavigateOwnedTransfer({
+      ownedTransfer:downloading!==null,
+      reviewOpen:!!removeConfirmResolver||showAddSection||editorDirty(),
+      conflictingMutation:adding||batchBusy||catalogMutationInProgress||organizationBusy||nativeRecoveryBusy||jobSaving||resumeLaunching||nativeActionId!==null||checkingInstalledSignature!==null||uninstalling!==null||verifying!==null||launchingApp!==null||guiShutdown.pending(),
+    });
+  }
+  function routeNavigationBlocked(){return !!removeConfirmResolver||(navigationBlocked()&&!transferNavigationAllowed());}
   async function mayLeaveEditor(){
     if(pageDisposed||navigationBlocked())return false;
     if(!editorDirty())return true;
@@ -197,7 +206,10 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   async function closeEditor(){if(await mayLeaveEditor())clearEditor();}
   async function navigateLibraryRoute(path:string){
-    if(navigationBlocked()){showSnackbar(t("operations.finishBeforeNavigation"),4000);return;}
+    if(routeNavigationBlocked()){showSnackbar(t("operations.finishBeforeNavigation"),4000);return;}
+    // The operation owner remains mounted. Its own persistence and exact
+    // persisted-source revalidation must complete at the mutation boundary.
+    if(transferNavigationAllowed()){await goto(path);return;}
     if(!await mayLeaveEditor())return;
     const key=showAddSection?editorKey():null;
     try{
@@ -1701,7 +1713,7 @@ const downloadStatusLabel = $derived(
     // A read-only release/inventory sweep can be abandoned on navigation.
     // Actual catalog mutations, transfers and weekly claims still protect
     // their durable operation state until the current step settles.
-    if((navigation.willUnload||visible)&&navigationBlocked()||removeConfirmResolver){
+    if((navigation.willUnload?navigationBlocked():visible&&routeNavigationBlocked())||removeConfirmResolver){
       navigation.cancel();
       if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
       return;
@@ -2067,7 +2079,7 @@ const downloadStatusLabel = $derived(
   function runReleaseCheck(source:TrackedSource,execute:(current:()=>boolean)=>Promise<void>):Promise<void>{
     const id=source.id,signature=releaseSignature(source);
     return releaseChecks.run(id,signature,{
-      current:()=>!pageDisposed&&sources.some(item=>item.id===id&&releaseSignature(item)===signature),
+      current:()=>!pageDisposed&&isSettingsFileValid()&&sources.some(item=>item.id===id&&releaseSignature(item)===signature)&&getSettings().sources.some(item=>item.id===id&&releaseSignature(item)===signature),
       execute,
       start:()=>{if(!checking.includes(id))checking=[...checking,id];},
       finish:()=>{checking=checking.filter(item=>item!==id);scheduleStatusSave();},
@@ -2700,7 +2712,8 @@ const downloadStatusLabel = $derived(
       const manager = createUpdateAllManager({
         stillEligible:(source,reviewedInstalled)=>{
           const current=sources.find(item=>item.id===source.id);
-          return !!current&&operationVersion(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
+          const persisted=getSettings().sources.find(item=>item.id===source.id);
+          return !!current&&!!persisted&&executionBinding(persisted)===executionBinding(source)&&releaseSignature(persisted)===releaseSignature(source)&&sameReleaseAsset(persisted,source)&&operationVersion(current)===reviewedInstalled&&batchUpdateCandidate(current)&&installedSignature(current)===installedSignature(source)&&releaseSignature(current)===releaseSignature(source)&&sameReleaseAsset(current,source)&&getEligibleUpdates([current],installedVersions).length===1;
         },
         installedVersion:operationVersion,
         beginMutation:beginDownloadMutation,
@@ -2778,7 +2791,8 @@ const downloadStatusLabel = $derived(
   }
 
   function installedSourceIsCurrent(source: TrackedSource): boolean {
-    return !pageDisposed && sources.some((item) => item.id === source.id && installedSignature(item) === installedSignature(source));
+    const binding=installedSignature(source);
+    return !pageDisposed&&isSettingsFileValid()&&sources.some(item=>item.id===source.id&&installedSignature(item)===binding)&&getSettings().sources.some(item=>item.id===source.id&&installedSignature(item)===binding);
   }
 
   function checkInstalled(source: TrackedSource,fresh=false): Promise<void> {
@@ -3963,11 +3977,11 @@ const downloadStatusLabel = $derived(
     <header class="topbar">
       <nav class="header-nav" aria-label={t("navigation.primary")}>
         <button class="header-link" type="button" disabled={(!selectedSourceId&&!showAddSection)||adding||anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={async()=>{if(await mayLeaveEditor()){clearEditor();selectedSourceId=null;}}}>{t("navigation.apps")}</button>
-          <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/inventory");}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
-          <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/catalogs");}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
-          <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/storage");}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
-          <a class="header-link" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/startup");}}><span aria-hidden="true">⏻</span><span>{t("startup.title")}</span></a>
-          <a class="header-link" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} aria-disabled={navigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/settings");}}>
+          <a class="header-link inventory-entry" href="/inventory" aria-label={t("localInventory.title")} title={t("localInventory.title")} aria-disabled={routeNavigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/inventory");}}><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M12 13h5M12 16h5"/></svg><span>{t("localInventory.title")}</span></a>
+          <a class="header-link" href="/catalogs" aria-label={t("navigation.catalogs")} title={t("navigation.catalogs")} aria-disabled={routeNavigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/catalogs");}}><span aria-hidden="true">▦</span><span>{t("navigation.catalogs")}</span></a>
+          <a class="header-link" href="/storage" aria-label={t("storage.title")} title={t("storage.title")} aria-disabled={routeNavigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/storage");}}><span aria-hidden="true">▤</span><span>{t("storage.title")}</span></a>
+          <a class="header-link" href="/startup" aria-label={t("startup.title")} title={t("startup.title")} aria-disabled={routeNavigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/startup");}}><span aria-hidden="true">⏻</span><span>{t("startup.title")}</span></a>
+          <a class="header-link" href="/settings" aria-label={t("cards.settings")} data-tooltip={t("cards.settings")} aria-disabled={routeNavigationBlocked()} onclick={event=>{event.preventDefault();void navigateLibraryRoute("/settings");}}>
             <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="m370-80-16-128q-13-5-24.5-12T307-235l-119 50L78-375l103-78q-1-7-1-13.5v-27q0-6.5 1-13.5L78-585l110-190 119 50q11-8 23-15t24-12l16-128h220l16 128q13 5 24.5 12t22.5 15l119-50 110 190-103 78q1 7 1 13.5v27q0 6.5-2 13.5l103 78-110 190-118-50q-11 8-23 15t-24 12L590-80H370Zm70-80h79l14-106q31-8 57.5-23.5T639-327l99 41 39-68-86-65q5-14 7-29.5t2-31.5q0-16-2-31.5t-7-29.5l86-65-39-68-99 42q-22-23-48.5-38.5T533-694l-13-106h-79l-14 106q-31 8-57.5 23.5T321-633l-99-41-39 68 86 64q-5 15-7 30t-2 32q0 16 2 31t7 30l-86 65 39 68 99-42q22 23 48.5 38.5T427-266l13 106Zm42-180q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Zm-2-140Z"/></svg>
             <span>{t("cards.settings")}</span>
           </a>
