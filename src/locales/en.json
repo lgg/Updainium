@@ -867,7 +867,8 @@
     "remoteDowngrade": "Install older version",
     "remoteDowngradeConfirm": "Replace the installed theme with older {name} v{version}? Active selection will be preserved.",
     "newerCandidate": "Newer release candidate — check compatibility",
-    "publisherDigestAvailable": "Publisher SHA-256 available — verify in preview"
+    "publisherDigestAvailable": "Publisher SHA-256 available — verify in preview",
+    "safeAppearanceActive": "Default appearance is active for this session. Your custom theme and styles are preserved on disk; review them before restarting."
   },
   "commandPalette": {
     "toggle": "Toggle command palette",
