@@ -387,7 +387,10 @@ pub fn cancel_storage_inventory(request_id:String)->Result<bool,String>{
 }
 #[derive(Serialize,Deserialize,Clone)]
 #[serde(rename_all="camelCase")]
-pub struct CacheCandidate{file_name:String,bytes:u64,revision:String,#[serde(default)]interrupted_prefetch:bool}
+pub struct CacheCandidate{file_name:String,bytes:u64,revision:String,#[serde(default)]interrupted_prefetch:bool,#[serde(default,skip_serializing_if="Option::is_none")]recovery_kind:Option<RecoveryKind>}
+#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
+#[serde(rename_all="camelCase")]
+enum RecoveryKind{ForegroundPartial,OrphanPayload,OrphanMetadata}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct CachePreview{entries:Vec<CacheCandidate>,protected_bytes:u64,complete:bool,usage:CacheUsage}
@@ -449,6 +452,37 @@ fn completed_revision(cache:&Path,name:&str,meta:&fs::Metadata)->Option<String>{
     let sidecar=completed_sidecar_revision(cache,name,meta.len())?;
     Some(format!("{:x}",Sha256::digest([file.as_bytes(),sidecar.as_bytes()].concat())))
 }
+fn recovery_base(name:&str)->Option<&str>{
+    name.strip_suffix(".download.meta").or_else(||name.strip_suffix(".download")).or_else(||name.strip_suffix(".meta")).filter(|base|owned_cache_name(base))
+}
+fn recovery_revision(cache:&Path,name:&str,meta:&fs::Metadata,protected:&HashSet<String>,now:std::time::SystemTime)->Option<(RecoveryKind,String)>{
+    if !stale_prefetch(meta,now)||!meta.is_file(){return None;}
+    let base=recovery_base(name).or_else(||owned_cache_name(name).then_some(name))?;
+    if protected.contains(&base.to_lowercase())||protected.contains(&name.to_lowercase()){return None;}
+    let partial=cache.join(format!("{base}.download"));
+    let hidden=cache.join(format!(".{base}.download"));
+    let completed=cache.join(base);
+    let kind=if name.ends_with(".download"){
+        if exists_or_uncertain(&hidden){return None;}RecoveryKind::ForegroundPartial
+    }else if name.ends_with(".meta"){
+        if exists_or_uncertain(&partial)||exists_or_uncertain(&hidden)||exists_or_uncertain(&completed){return None;}
+        RecoveryKind::OrphanMetadata
+    }else{
+        if exists_or_uncertain(&partial)||exists_or_uncertain(&hidden)||completed_revision(cache,name,meta).is_some(){return None;}
+        RecoveryKind::OrphanPayload
+    };
+    // Bind the related file and sidecar stamps; neither an unsafe link nor
+    // a changed sibling may authorize discarding the reviewed candidate.
+    let mut stamps=vec![revision(meta)?];
+    for sibling in [partial,hidden,completed,cache.join(format!("{base}.meta")),cache.join(format!("{base}.download.meta"))]{
+        match fs::symlink_metadata(&sibling){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>stamps.push("missing".into()),
+            Ok(_)=>{let m=safe_meta(&sibling).ok()?;if !m.is_file(){return None;}stamps.push(revision(&m)?);},
+            Err(_)=>return None,
+        }
+    }
+    Some((kind,format!("{:x}",Sha256::digest(stamps.join(":").as_bytes()))))
+}
 fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
     let mut result=CachePreview{entries:vec![],protected_bytes:0,complete:true,usage:CacheUsage::default()};
     match fs::symlink_metadata(cache){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(result),Err(e)=>return Err(e.to_string()),Ok(_)=>{}}
@@ -466,7 +500,13 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         let Ok(meta)=safe_meta(&entry.path())else{result.complete=false;continue;};
         if !meta.is_file(){continue;}
         let size=meta.len();
-        if sidecar{result.usage.metadata_bytes=result.usage.metadata_bytes.saturating_add(size);continue;}
+        if sidecar{
+            result.usage.metadata_bytes=result.usage.metadata_bytes.saturating_add(size);
+            if let Some((kind,rev))=recovery_revision(cache,&name,&meta,&protected,std::time::SystemTime::now()){
+                result.usage.reclaimable_bytes=result.usage.reclaimable_bytes.saturating_add(size);
+                result.entries.push(CacheCandidate{file_name:name,bytes:size,revision:rev,interrupted_prefetch:false,recovery_kind:Some(kind)});
+            }continue;
+        }
         if !completed&&interrupted.is_none()&&foreground_partial.is_none(){
             result.usage.unknown_files+=1;result.usage.unknown_bytes=result.usage.unknown_bytes.saturating_add(size);continue;
         }
@@ -476,6 +516,10 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
             if protected.contains(&name.to_lowercase()){result.usage.referenced_bytes=result.usage.referenced_bytes.saturating_add(size);}
         }else if foreground_partial.is_some(){result.usage.resumable_bytes=result.usage.resumable_bytes.saturating_add(size);}
         else{result.usage.interrupted_bytes=result.usage.interrupted_bytes.saturating_add(size);}
+        if interrupted.is_none(){if let Some((kind,rev))=recovery_revision(cache,&name,&meta,&protected,std::time::SystemTime::now()){
+            result.usage.reclaimable_bytes=result.usage.reclaimable_bytes.saturating_add(size);
+            result.entries.push(CacheCandidate{file_name:name,bytes:size,revision:rev,interrupted_prefetch:false,recovery_kind:Some(kind)});continue;
+        }}
         let blocked=protected.contains(&name.to_lowercase())||if let Some(base)=interrupted{
             protected.contains(&base.to_lowercase())||!stale_prefetch(&meta,std::time::SystemTime::now())
         }else{foreground_partial.is_some()};
@@ -484,7 +528,7 @@ fn cache_preview(cache:&Path,rows:&[Value])->Result<CachePreview,String>{
         let Some(rev)=rev else{result.protected_bytes=result.protected_bytes.saturating_add(meta.len());continue;};
         let interrupted_prefetch=interrupted.is_some();
         result.usage.reclaimable_bytes=result.usage.reclaimable_bytes.saturating_add(size);
-        result.entries.push(CacheCandidate{file_name:name,bytes:size,revision:rev,interrupted_prefetch});
+        result.entries.push(CacheCandidate{file_name:name,bytes:size,revision:rev,interrupted_prefetch,recovery_kind:None});
     }
     result.entries.sort_by(|a,b|b.bytes.cmp(&a.bytes).then(a.file_name.cmp(&b.file_name)));
     Ok(result)
@@ -510,7 +554,7 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
         let current:BTreeMap<_,_>=preview.entries.into_iter().map(|e|(e.file_name.clone(),e)).collect();
         let mut seen=HashSet::new();
         for e in &entries{
-            if !seen.insert(e.file_name.to_ascii_lowercase())||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision&&v.interrupted_prefetch==e.interrupted_prefetch){return Err("Cache changed or selection is protected; nothing deleted.".into());}
+            if !seen.insert(e.file_name.to_ascii_lowercase())||!current.get(&e.file_name).is_some_and(|v|v.bytes==e.bytes&&v.revision==e.revision&&v.interrupted_prefetch==e.interrupted_prefetch&&v.recovery_kind==e.recovery_kind){return Err("Cache changed or selection is protected; nothing deleted.".into());}
         }
         let mut result=CleanupResult{removed:0,freed_bytes:0,failed:0};
         let deadline=Instant::now()+TIMEOUT;
@@ -524,13 +568,15 @@ pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandid
             let current_rows=match settings(&dir){Ok(rows)=>rows,Err(_)=>{result.failed+=count-index;break;}};
             if Instant::now()>=deadline{result.failed+=count-index;break;}
             let protected=current_rows.iter().filter_map(|row|row["downloadPath"].as_str()).filter_map(|p|Path::new(p).file_name()?.to_str()).any(|name|name.eq_ignore_ascii_case(&e.file_name)||prefetch_partial_name(&e.file_name).is_some_and(|base|name.eq_ignore_ascii_case(base)));
-            let sidecar_revision=if e.interrupted_prefetch{None}else{completed_sidecar_revision(&cache,&e.file_name,e.bytes)};
-            let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&m.len()==e.bytes&&if e.interrupted_prefetch{
+            let sidecar_revision=if e.interrupted_prefetch||e.recovery_kind.is_some(){None}else{completed_sidecar_revision(&cache,&e.file_name,e.bytes)};
+            let valid=safe_meta(&path).is_ok_and(|m|m.is_file()&&m.len()==e.bytes&&if let Some(kind)=e.recovery_kind{
+                recovery_revision(&cache,&e.file_name,&m,&protected_names(&current_rows),std::time::SystemTime::now()).is_some_and(|(current,rev)|current==kind&&rev==e.revision)
+            }else if e.interrupted_prefetch{
                 revision(&m).as_deref()==Some(e.revision.as_str())&&prefetch_partial_name(&e.file_name).is_some()&&stale_prefetch(&m,std::time::SystemTime::now())
             }else{sidecar_revision.is_some()&&completed_revision(&cache,&e.file_name,&m).as_deref()==Some(e.revision.as_str())});
             if !protected&&valid&&safe_dir(&cache).is_ok()&&Instant::now()<deadline&&fs::remove_file(path).is_ok(){
                 result.removed+=1;result.freed_bytes=result.freed_bytes.saturating_add(e.bytes);
-                if !e.interrupted_prefetch{
+                if !e.interrupted_prefetch&&e.recovery_kind.is_none(){
                     let sidecar=cache.join(format!("{}.meta",e.file_name));
                     if sidecar_revision.is_some()&&completed_sidecar_revision(&cache,&e.file_name,e.bytes)==sidecar_revision{let _=fs::remove_file(sidecar);}
                 }
@@ -624,5 +670,26 @@ fn cache_usage_separates_referenced_partial_and_unknown_bytes(){
     assert_eq!(result.protected_bytes,9);assert!(result.usage.metadata_bytes>0);
     assert!(completed_sidecar_revision_for_source(&dir,&b,6,Some("one")).is_none());
     assert!(completed_sidecar_revision_for_source(&dir,&b,6,Some("two")).is_some());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn old_partial_and_orphan_reclaim_requires_exact_unreferenced_evidence(){
+    let dir=test_cache_parent().join(format!("updainium-orphan-review-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let base=format!("asset-{}-app.zip","a".repeat(64));let name=format!("{base}.download");
+    let path=dir.join(&name);fs::write(&path,b"partial").unwrap();
+    let meta=fs::metadata(&path).unwrap();let future=meta.modified().unwrap()+Duration::from_secs(25*60*60);
+    assert!(recovery_revision(&dir,&name,&meta,&HashSet::new(),meta.modified().unwrap()).is_none());
+    let first=recovery_revision(&dir,&name,&meta,&HashSet::new(),future).unwrap();
+    assert_eq!(first.0,RecoveryKind::ForegroundPartial);
+    let mut protected=HashSet::new();protected.insert(base.clone());
+    assert!(recovery_revision(&dir,&name,&meta,&protected,future).is_none());
+    fs::write(dir.join(format!("{base}.download.meta")),b"changed").unwrap();
+    assert_ne!(first.1,recovery_revision(&dir,&name,&meta,&HashSet::new(),future).unwrap().1);
+    fs::remove_file(path).unwrap();fs::write(dir.join(&base),b"orphan").unwrap();
+    let m=fs::metadata(dir.join(&base)).unwrap();
+    assert_eq!(recovery_revision(&dir,&base,&m,&HashSet::new(),future).unwrap().0,RecoveryKind::OrphanPayload);
     fs::remove_dir_all(dir).unwrap();
 }

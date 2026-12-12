@@ -1547,7 +1547,9 @@ fn write_download_meta_file(path:&Path,meta:&DownloadMeta)->Result<(),String>{
         file.write_all(&content).map_err(|e|e.to_string())?;
         file.sync_all().map_err(|e|e.to_string())?;
         drop(file);
-        external_store::replace_file(&tmp,&path).map_err(|e|e.to_string())
+        external_store::replace_file(&tmp,&path).map_err(|e|e.to_string())?;
+        #[cfg(unix)]fs::File::open(path.parent().ok_or("Download metadata directory unavailable.")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+        Ok(())
     })();
     if result.is_err(){let _=fs::remove_file(&tmp);}
     result
@@ -1699,6 +1701,22 @@ async fn download_release_asset_resilient(
             Ok(_) => check_regular_file(path)?,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.to_string()),
+        }
+    }
+    // A committed digest in partial metadata is publication intent, not
+    // publisher verification. Recover only the exact current source/cache key.
+    if missing(&temporary)&&source_id.is_some(){
+        if let Some(meta)=read_download_meta(&partial_meta_path(&directory,&safe_name)){
+            if meta.source_id==source_id&&meta.sha256.as_deref().is_some_and(|hash|hash.len()==64&&hash.bytes().all(|b|b.is_ascii_hexdigit())&&expected_sha256.as_deref().is_none_or(|expected|expected==hash)){
+                let (hash_path,hash_control,received)=(destination.clone(),control.clone(),meta.received);
+                let observed=tauri::async_runtime::spawn_blocking(move||controlled_digest(&hash_path,Some(received),&hash_control)).await.map_err(|_|"Cache recovery worker failed.")?;
+                if !transfer_ready(&control).await{return Err("Download cancelled".into());}
+                if let Ok(review)=observed{if meta.sha256.as_deref()==Some(review.digest.as_str()){
+                    review.recheck(&destination)?;save_download_meta(&directory,&safe_name,&meta)?;remove_partial_meta(&directory,&safe_name);
+                    #[cfg(unix)]if has_appimage_extension(&destination){ensure_executable(&destination)?;}
+                    return Ok(DownloadedAsset{path:destination.to_str().ok_or("Invalid cache path.")?.to_owned(),sha256:review.digest,verified:expected_sha256.is_some()});
+                }}
+            }
         }
     }
     let mut received: u64 = 0;
@@ -1950,7 +1968,9 @@ async fn download_release_asset_resilient(
         if !transfer_ready(&control).await { cleanup_partial(&directory,&safe_name);return Err("Download cancelled".into()); }
         review.recheck(&temporary)?;
         cache_permissions::validate_directory(&directory)?;
+        save_partial_meta(&directory,&safe_name,&meta)?;
         external_store::replace_file(&temporary,&destination).map_err(|error|error.to_string())?;
+        #[cfg(unix)]fs::File::open(&directory).and_then(|f|f.sync_all()).map_err(|error|error.to_string())?;
         save_download_meta(&directory, &safe_name, &meta)?;
         remove_partial_meta(&directory,&safe_name);
 

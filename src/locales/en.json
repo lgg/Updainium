@@ -1383,6 +1383,7 @@
     "historyAcknowledgeConfirm": "Have you inspected the actual native state? This only acknowledges the uncertain record; it does not confirm success, change any startup entry or authorize another operation."
   },
   "storage": {
+    "recovery": {"foregroundPartial":"Inactive partial download (discard resume data)","orphanPayload":"Unbound cached payload","orphanMetadata":"Orphaned download metadata"},
     "reviewSelection": "Review selected files ({count})",
     "title": "Application storage",
     "description": "Measure tracked managed directories and retained versions on demand. Values are logical file sizes; unknown or partial results are not zero. Integrity checks compare package-owned files with the local manifest and do not overwrite user changes.",
