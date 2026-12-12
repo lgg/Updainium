@@ -948,6 +948,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let translatedNotes = $state<Record<string, string>>({});
   let translatedNotesShown = $state<string | null>(null);
   let translationBusyKey = $state<string | null>(null);
+  let translationAbort=$state.raw<AbortController|null>(null);
   let translationProgress = $state<string | null>(null);
   let translationError = $state<{ key: string; message: string } | null>(null);
   const releaseNotesTranslationEnabled = $derived(getSetting("plugins.releaseNotes.enabled")===true);
@@ -956,9 +957,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   const translationKey = $derived(selectedSource ? JSON.stringify([selectedSource.id,selectedSource.releaseTag??selectedSource.version,selectedSource.releaseNotes??"",translationLanguage]) : "");
   const translationIsShown = $derived(releaseNotesTranslationEnabled && translatedNotesShown !== null && translatedNotesShown === translationKey);
 
+  $effect(()=>{if(translationAbort&&(!visible||!releaseNotesTranslationEnabled||translationKey!==translationBusyKey))translationAbort.abort();});
   async function toggleLatestReleaseNotesTranslation(): Promise<void> {
     const source = selectedSource;
     const key = translationKey;
+    if(translationBusyKey===key){translationAbort?.abort();return;}
     if (!source || !key || !releaseNotesTranslationEnabled || translationBusyKey!==null) return;
     if (translationIsShown) {
       translatedNotesShown = null;
@@ -976,12 +979,14 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       return;
     }
     translationError = null;
+    const controller=new AbortController();translationAbort=controller;
     translationBusyKey = key;
     translationProgress = t("snackbar.translating");
     try {
       const result = await translateReleaseNotes(notes, target, source.id, source.version ?? "", "en", (status) => {
-        translationProgress = status;
-      });
+        if(!controller.signal.aborted)translationProgress = status;
+      },controller.signal);
+      if(controller.signal.aborted)return;
       if (result.error) {
         translationError = { key, message: t("errors.translationFailed", { error: result.error }) };
         return;
@@ -989,10 +994,11 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       translatedNotes = Object.fromEntries([...Object.entries(translatedNotes).filter(([id])=>id!==key),[key,result.translated]].slice(-8));
       if(translationKey===key&&releaseNotesTranslationEnabled)translatedNotesShown = key;
     } catch (e) {
+      if(controller.signal.aborted)return;
       console.error("Translation failed:", e);
       translationError = { key, message: t("errors.translationFailedGeneric") };
     } finally {
-      translationBusyKey = null;
+      translationAbort=null;translationBusyKey = null;
       translationProgress = null;
     }
   }
@@ -4499,7 +4505,7 @@ const downloadStatusLabel = $derived(
               <div class="heading-actions" style="justify-content: space-between;">
                 <h2>{t("detail.whatsNewIn", { version: selectedSource.version })}</h2>
                 {#if releaseNotesTranslationEnabled}
-                  <button class="icon-button release-translate-button" type="button" aria-label={translationIsShown ? t("detail.showOriginal") : t("detail.translateLocally")} data-tooltip={translationBusyKey === translationKey && translationProgress ? translationProgress : (translationIsShown ? t("detail.showOriginal") : t("detail.translateLocally"))} onclick={toggleLatestReleaseNotesTranslation} disabled={translationBusyKey !== null}>
+                  <button class="icon-button release-translate-button" type="button" aria-label={translationBusyKey===translationKey?t("actions.cancel"):translationIsShown ? t("detail.showOriginal") : t("detail.translateLocally")} data-tooltip={translationBusyKey === translationKey && translationProgress ? translationProgress : (translationIsShown ? t("detail.showOriginal") : t("detail.translateLocally"))} onclick={toggleLatestReleaseNotesTranslation} disabled={translationBusyKey !== null&&translationBusyKey!==translationKey}>
                     {#if translationBusyKey === translationKey}
                       <svg class="spinning" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="24px" width="24px" fill="currentColor" aria-hidden="true"><path d="M8.13,21.21Q6.3,20.43 4.94,19.06Q3.58,17.7 2.79,15.88T2,11.99T2.79,8.11T4.94,4.94T8.13,2.79T12,2q0.43,0 0.71,0.29T13,3q0,0.42-0.29,0.71T12,4Q8.68,4 6.34,6.34T4,12t2.34,5.66T12,20t5.66-2.34T20,12q0-0.43 0.29-0.71T21,11q0.43,0 0.71,0.29T22,12q0,2.05-0.79,3.88t-2.15,3.19t-3.17,2.15T12.01,22T8.13,21.21Z"/></svg>
                     {:else}

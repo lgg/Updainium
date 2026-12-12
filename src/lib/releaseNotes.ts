@@ -1,5 +1,6 @@
 import { TranslationEngine, cleanTranslationText } from "./translationEngine";
 import { t } from "./i18n.ts";
+import {throwIfTranslationCancelled} from "./translationCancellation.ts";
 
 export type ReleaseNotesTranslationCacheEntry = {
   sourceId: string;
@@ -68,10 +69,18 @@ export function setCachedReleaseNotesTranslation(entry: ReleaseNotesTranslationC
 
 const engineCache = new Map<string, TranslationEngine>();
 const engineLoads=new Map<string,Promise<TranslationEngine>>();
-async function translationEngine(source:string,target:string,onProgress?:(status:string)=>void):Promise<TranslationEngine>{
+async function translationEngine(source:string,target:string,onProgress?:(status:string)=>void,signal?:AbortSignal):Promise<TranslationEngine>{
+  throwIfTranslationCancelled(signal);
   const key=`${source}-${target}`;
   const cached=engineCache.get(key);
   if(cached?.isLoaded())return cached;
+  // Independent cancellable callers share the serialized engine queue, not each other's cancellation.
+  if(signal){
+    const engine=new TranslationEngine();
+    onProgress?.(t("releaseNotes.downloadingModel"));
+    await engine.load(source,target,(name,done,total)=>onProgress?.(total?`Downloading ${name}: ${Math.round(done/total*100)}%`:`Downloading ${name}...`),signal);
+    throwIfTranslationCancelled(signal);engineCache.clear();engineCache.set(key,engine);return engine;
+  }
   const pending=engineLoads.get(key);if(pending)return pending;
   if(engineLoads.size>=4)throw Error("Translation model request queue is full.");
   const engine=cached??new TranslationEngine();
@@ -93,12 +102,15 @@ export async function preloadTranslationModel(
   sourceLanguage: string,
   targetLanguage: string,
   onProgress?: (status: string) => void,
+  signal?:AbortSignal,
 ): Promise<void> {
+  throwIfTranslationCancelled(signal);
   if (sourceLanguage === targetLanguage) return;
 
   try {
-    await translationEngine(sourceLanguage,targetLanguage,onProgress);
+    await translationEngine(sourceLanguage,targetLanguage,onProgress,signal);
   } catch (error) {
+    throwIfTranslationCancelled(signal);
     const detail = error instanceof Error ? error.message : String(error);
     onProgress?.(`Model download failed: ${detail}`);
     throw error;
@@ -112,7 +124,9 @@ export async function translateReleaseNotes(
   version: string,
   sourceLanguage: string = "en",
   onProgress?: (status: string) => void,
+  signal?:AbortSignal,
 ): Promise<TranslationResult> {
+  throwIfTranslationCancelled(signal);
   const cached = getCachedReleaseNotesTranslation(sourceId, version, targetLanguage);
   if (cached && cached.original === text) {
     return { translated: cleanTranslationText(cached.translated), usedFallback: cached.translated === text };
@@ -123,11 +137,12 @@ export async function translateReleaseNotes(
   }
 
   try {
-    const engine=await translationEngine(sourceLanguage,targetLanguage,onProgress);
+    const engine=await translationEngine(sourceLanguage,targetLanguage,onProgress,signal);
 
+    throwIfTranslationCancelled(signal);
     onProgress?.(t("releaseNotes.translating"));
     const [cleanText, imagePlaceholders] = preserveImageReferences(text);
-    const translated = cleanTranslationText(await engine.translate(cleanText));
+    const translated = cleanTranslationText(await engine.translate(cleanText,signal));
     const finalTranslated = restoreImageReferences(translated, imagePlaceholders);
 
     const entry: ReleaseNotesTranslationCacheEntry = {
@@ -138,10 +153,12 @@ export async function translateReleaseNotes(
       translated: finalTranslated,
       createdAt: new Date().toISOString(),
     };
+    throwIfTranslationCancelled(signal);
     setCachedReleaseNotesTranslation(entry);
 
     return { translated: finalTranslated, usedFallback: false };
   } catch (error) {
+    throwIfTranslationCancelled(signal);
     const detail = error instanceof Error ? error.message : String(error);
     onProgress?.(`Translation failed: ${detail}`);
     return { translated: text, usedFallback: true, error: detail };

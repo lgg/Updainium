@@ -143,6 +143,8 @@ import { locale, locales, t } from "#lib/i18n";
 
   let releaseNotesTranslationConfirmOpen = $state(false);
   let releaseNotesTranslationPending = $state(false);
+  let translationAbort=$state.raw<AbortController|null>(null);
+  let translationCommitting=$state(false);
   let releaseNotesTranslationDownloadProgress = $state<string | null>(null);
   let releaseNotesTranslationDownloadPct = $state(0);
   let releaseNotesTranslationDialog = $state<HTMLDialogElement>();
@@ -689,6 +691,8 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function confirmReleaseNotesTranslation(): Promise<void> {
+    if(releaseNotesTranslationPending)return;
+    const controller=new AbortController();translationAbort=controller;translationCommitting=false;
     releaseNotesTranslationPending = true;
     releaseNotesTranslationDownloadProgress = t("settingsPage.downloadingTranslationModel");
     releaseNotesTranslationDownloadPct = 0;
@@ -697,7 +701,9 @@ import { locale, locales, t } from "#lib/i18n";
         releaseNotesTranslationDownloadProgress = status;
         const match = status.match(/(\d+)%/);
         if (match) releaseNotesTranslationDownloadPct = Number(match[1]);
-      });
+      },controller.signal);
+      if(controller.signal.aborted)return;
+      translationCommitting=true;
       await setSetting("plugins.releaseNotes.enabled",true);
       releaseNotesTranslationEnabled=getSetting("plugins.releaseNotes.enabled")===true;
       if(!releaseNotesTranslationEnabled)throw Error(t("operations.notCompleted"));
@@ -706,15 +712,17 @@ import { locale, locales, t } from "#lib/i18n";
       releaseNotesTranslationDownloadPct = 0;
       showSnackbar(t("settingsPage.localTranslationEnabled"), 4000, "info");
     } catch (cause) {
+      if(controller.signal.aborted){releaseNotesTranslationConfirmOpen=false;releaseNotesTranslationDownloadProgress=null;releaseNotesTranslationDownloadPct=0;return;}
       releaseNotesTranslationDownloadProgress = `${t("settingsPage.modelDownloadFailed", { error: cause instanceof Error ? cause.message : String(cause) })}`;
       showSnackbar(t("settingsPage.modelDownloadFailed", { error: cause instanceof Error ? cause.message : String(cause) }), 6000, "error");
     } finally {
-      releaseNotesTranslationPending = false;
+      translationAbort=null;translationCommitting=false;releaseNotesTranslationPending = false;
     }
   }
 
   function cancelReleaseNotesTranslation(): void {
-    if(releaseNotesTranslationPending)return;
+    if(translationCommitting)return;
+    if(releaseNotesTranslationPending){translationAbort?.abort();return;}
     releaseNotesTranslationConfirmOpen = false;
   }
 
@@ -1208,7 +1216,7 @@ import { locale, locales, t } from "#lib/i18n";
         </div>
       {/if}
       <div class="actions">
-        <button class="secondary" type="button" disabled={releaseNotesTranslationPending} onclick={cancelReleaseNotesTranslation}>{t("settingsPage.cancel")}</button>
+        <button class="secondary" type="button" disabled={translationCommitting||translationAbort?.signal.aborted===true} onclick={cancelReleaseNotesTranslation}>{t("settingsPage.cancel")}</button>
         <button type="button" disabled={releaseNotesTranslationPending} onclick={confirmReleaseNotesTranslation}>
           {releaseNotesTranslationPending ? t("settingsPage.downloading") : t("settingsPage.downloadAndEnable")}
         </button>
