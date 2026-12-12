@@ -127,7 +127,7 @@ mod windows {
     fn load_plan(txn:&Path)->Result<Plan,String>{
         checked_dir(txn)?;
         let plan:Plan=bounded_json(&txn.join("plan.json"),8192)?;
-        if !matches!(plan.schema,1|2|3)||plan.parent_pid==0||plan.schema>=2&&!plan.parent_created.is_some_and(|v|v>0)||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
+        if !matches!(plan.schema,1|2|3|4)||plan.parent_pid==0||plan.schema>=2&&!plan.parent_created.is_some_and(|v|v>0)||!supported_repository(&plan.repository){return Err("Unknown self-update journal identity.".into());}
         if exact_package(&txn.join("old"),&plan.repository)?!=plan.old||exact_package(&txn.join("new"),&plan.repository)?!=plan.new{return Err("Self-update staged files do not match the journal.".into());}
         Ok(plan)
     }
@@ -265,6 +265,7 @@ mod windows {
         let mut known=vec!["old","new","lock","plan.json"];
         if readiness(&retired,plan)?.is_some(){known.push("ready.json");}
         if plan.schema>=3&&confirmation(&retired,plan)?.is_some(){known.push("confirmed.json");}
+        if plan.schema>=4&&authorized(&retired,plan)?{known.push("authorized.json");}
         let entries=fs::read_dir(&retired).map_err(err)?.take(known.len()+1).collect::<Result<Vec<_>,_>>().map_err(err)?;
         if entries.len()!=known.len()||entries.iter().any(|entry|!known.contains(&entry.file_name().to_string_lossy().as_ref())){
             // Unknown entries and interrupted replacement copies stay in the
@@ -317,15 +318,37 @@ mod windows {
         if pending_readiness{return Ok(());}
         clean_completed(&txn,&plan)
     }
-    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str,version:[u32;3],arch:&str)->Result<(),String>{
+    // The verified executable and transaction lock stay owned until the
+    // exact GUI exit request is approved or rejected.
+    pub(crate) struct PreparedExit{txn:std::path::PathBuf,plan:Plan,_guard:fs::File,_helper:fs::File}
+    impl PreparedExit{
+        pub(crate) fn launch(self)->Result<(),String>{
+            let receipt=Ready{schema:1,plan_revision:plan_revision(&self.plan)?,pid:self.plan.parent_pid,created:self.plan.parent_created.ok_or("Missing parent identity.")?};
+            publish_evidence(&self.txn,"authorized.json",&receipt,false)?;
+            Command::new(self.txn.join("helper.exe")).arg("--internal-self-update").creation_flags(0x08000000).spawn().map_err(err)?;
+            Ok(())
+        }
+    }
+    fn authorized(txn:&Path,plan:&Plan)->Result<bool,String>{
+        if plan.schema<4{return Ok(true);}
+        Ok(read_evidence(txn,plan,"authorized.json")?.is_some_and(|receipt|receipt.pid==plan.parent_pid&&Some(receipt.created)==plan.parent_created))
+    }
+    pub fn prepare(root:&Path,archive:&Path,digest:&str,repo:&str,version:[u32;3],arch:&str)->Result<PreparedExit,String>{
         checked_dir(root)?;
         if !marker(&root.join("updainium.portable"))?.eq_ignore_ascii_case(repo){return Err("Wrong running distribution.".into());}
         let txn=root.join(TXN);
         if txn.exists(){
             let guard=lock_wait(&txn)?;
             let plan=load_plan(&txn)?;
-            if hashes(root)?!=plan.new||confirmation(&txn,&plan)?.is_none(){return Err("Previous self-update has not established GUI readiness; verified recovery files remain available.".into());}
-            drop(guard);clean_completed(&txn,&plan)?;
+            let actual=hashes(root)?;
+            if plan.schema==4&&actual==plan.old&&plan.parent_pid==std::process::id()&&plan.parent_created==Some(creation_time(unsafe{GetCurrentProcess()})?)&&!authorized(&txn,&plan)?{
+                // A vetoed preparation never launched a helper. Preserve the
+                // previous staged files and allow a fresh explicit review.
+                drop(guard);retire(&txn,"unapproved")?;
+            }else{
+                if actual!=plan.new||confirmation(&txn,&plan)?.is_none(){return Err("Previous self-update has not established GUI readiness; verified recovery files remain available.".into());}
+                drop(guard);clean_completed(&txn,&plan)?;
+            }
         }
         fs::create_dir(&txn).map_err(|e|format!("Cannot create self-update transaction; recover any previous update first: {e}"))?;
         let result=(||{
@@ -342,17 +365,16 @@ mod windows {
             for name in ["updainium.exe","updainium-cli.exe"]{crate::signature::require_not_invalid(&new.join(name))?;}
             if exact_package(&new,repo)?!=new_hash{return Err("Staged self-update package changed during signature inspection.".into());}
             if old_hash[2]==new_hash[2]{return Err("The release does not replace the current GUI binary.".into());}
-            let plan=Plan{schema:3,repository:repo.to_owned(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()})?),old:old_hash,new:new_hash};
+            let plan=Plan{schema:4,repository:repo.to_owned(),parent_pid:std::process::id(),parent_created:Some(creation_time(unsafe{GetCurrentProcess()})?),old:old_hash,new:new_hash};
             let mut journal=fs::OpenOptions::new().write(true).create_new(true).open(txn.join("plan.pending")).map_err(err)?;
             journal.write_all(&serde_json::to_vec(&plan).map_err(err)?).map_err(err)?;journal.sync_all().map_err(err)?;drop(journal);
             let from=wide(&txn.join("plan.pending"));let to=wide(&txn.join("plan.json"));
             if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVEFILE_WRITE_THROUGH)}==0{return Err(err(std::io::Error::last_os_error()));}
             let helper=txn.join("helper.exe");
             copy_durable_package_file(&root.join("updainium.exe"),&helper)?;
+            let helper_handle=open_package(&helper)?;
             if package_digest(&helper)?!=plan.old[2]{return Err("Self-update helper verification failed.".into());}
-            Command::new(&helper).arg("--internal-self-update").creation_flags(0x08000000).spawn().map_err(err)?;
-            drop(guard);
-            Ok(())
+            Ok(PreparedExit{txn:txn.clone(),plan,_guard:guard,_helper:helper_handle})
         })();
         // An incomplete staging directory is preserved for startup reconciliation.
         result
@@ -385,6 +407,7 @@ mod windows {
         let guard=lock_wait(txn)?;
         let plan=load_plan(txn)?;
         if package_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
+        if !authorized(txn,&plan)?{return Err("Self-update was not authorized by a completed GUI shutdown request. No package files were replaced.".into());}
         if !process_exited(&plan,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
         let catalog=catalog_lease(root)?;
         let settings_before=crate::external_store::read_settings(&root.join("app-data"))?;
@@ -446,6 +469,23 @@ mod windows {
             assert!(!process_exited(&plan,0).unwrap());
             plan.parent_created=Some(created.saturating_add(1));assert!(process_exited(&plan,0).unwrap());
             plan.schema=1;plan.parent_created=None;assert!(!process_exited(&plan,0).unwrap());
+        }
+        #[test]
+        fn schema_four_requires_exact_parent_authorization(){
+            let root=std::env::temp_dir().join(format!("updainium-authorize-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();
+            let plan=Plan{schema:4,repository:String::new(),parent_pid:12,parent_created:Some(34),old:Default::default(),new:Default::default()};
+            assert!(!authorized(&root,&plan).unwrap());
+            let mut receipt=Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:13,created:34};
+            publish_evidence(&root,"authorized.json",&receipt,false).unwrap();
+            assert!(!authorized(&root,&plan).unwrap());
+            receipt.pid=12;receipt.created=35;
+            publish_evidence(&root,"authorized.json",&receipt,true).unwrap();
+            assert!(!authorized(&root,&plan).unwrap());
+            receipt.created=34;
+            publish_evidence(&root,"authorized.json",&receipt,true).unwrap();
+            assert!(authorized(&root,&plan).unwrap());
+            fs::remove_dir_all(root).unwrap();
         }
         #[test]
         fn schema_three_requires_matching_confirmed_receipt(){
@@ -512,6 +552,12 @@ mod windows {
 }
 #[cfg(windows)]
 pub use windows::{recover_startup,helper,show_error};
+#[cfg(windows)]
+pub(crate) use windows::PreparedExit;
+#[cfg(not(windows))]
+pub(crate) struct PreparedExit;
+#[cfg(not(windows))]
+impl PreparedExit{pub(crate) fn launch(self)->Result<(),String>{Err("Unsupported self-update platform.".into())}}
 
 #[tauri::command]
 pub(crate) async fn confirm_self_update_ready(app:tauri::AppHandle)->Result<(),String>{
@@ -585,7 +631,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         let root=std::path::PathBuf::from(info.directory);
         let app_worker=app.clone();
-        tauri::async_runtime::spawn_blocking(move||{
+        let prepared=tauri::async_runtime::spawn_blocking(move||{
             let transfers=app_worker.state::<crate::DownloadsState>();
             let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
             crate::package_managers::require_native_idle(&config)?;
@@ -606,8 +652,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
             windows::prepare(&root,&archive,&digest,&source_url,version,arch)
         }).await.map_err(|e|e.to_string())??;
-        crate::request_gui_exit(&app);
-        Ok(())
+        crate::request_gui_exit_with(&app,Some(prepared))
     }
     #[cfg(not(windows))]
     {let _=(app,source_url,tag,asset_name,path,sha256);Err("Automatic replacement is only supported for identified Windows portable builds.".into())}

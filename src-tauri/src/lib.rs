@@ -580,11 +580,18 @@ pub fn run() {
                 let state=app.state::<WindowLifecycle>();
                 let request=state.exit_request.load(Ordering::Acquire);
                 if request&EXIT_APPROVED!=0{
+                    let id=request&!EXIT_APPROVED;
                     if let Some(reason)=shutdown_blocker(app){
                         api.prevent_exit();
                         if state.exit_request.compare_exchange(request,0,Ordering::AcqRel,Ordering::Acquire).is_ok(){
-                            report_blocked_exit(app,reason,Some(request&!EXIT_APPROVED));
+                            discard_exit_update(&state,id);
+                            report_blocked_exit(app,reason,Some(id));
                         }
+                    }else if let Err(error)=launch_exit_update(&state,id){
+                        api.prevent_exit();
+                        let _=state.exit_request.compare_exchange(request,0,Ordering::AcqRel,Ordering::Acquire);
+                        eprintln!("Self-update launch refused: {error}");
+                        report_blocked_exit(app,"selfUpdate",Some(id));
                     }
                 }else{
                     api.prevent_exit();
@@ -611,25 +618,48 @@ fn report_blocked_exit(app:&tauri::AppHandle,reason:&'static str,request:Option<
     show_main_window(app);
     let _=app.emit("shutdown-blocked",serde_json::json!({"reason":reason,"requestId":request.map(|id|id.to_string())}));
 }
+fn discard_exit_update(state:&WindowLifecycle,id:u64){
+    if let Ok(mut pending)=state.exit_update.lock(){
+        if pending.as_ref().is_some_and(|(owner,_)|*owner==id){pending.take();}
+    }
+}
+fn launch_exit_update(state:&WindowLifecycle,id:u64)->Result<(),String>{
+    let mut pending=state.exit_update.lock().map_err(|_|"Self-update shutdown state unavailable.")?;
+    match pending.take(){
+        Some((owner,update)) if owner==id=>update.launch(),
+        Some(other)=>{*pending=Some(other);Err("Self-update belongs to another exit request.".into())},
+        None=>Ok(()),
+    }
+}
 fn request_gui_exit(app:&tauri::AppHandle){
+    let _=request_gui_exit_with(app,None);
+}
+fn request_gui_exit_with(app:&tauri::AppHandle,update:Option<self_update::PreparedExit>)->Result<(),String>{
     let state=app.state::<WindowLifecycle>();
-    if state.exit_request.load(Ordering::Acquire)!=0{return;}
-    if let Some(reason)=shutdown_blocker(app){report_blocked_exit(app,reason,None);return;}
+    if state.exit_request.load(Ordering::Acquire)!=0{return Err("Another shutdown request is active.".into());}
+    if let Some(reason)=shutdown_blocker(app){report_blocked_exit(app,reason,None);return Err(format!("Shutdown blocked: {reason}"));}
     let id=state.exit_sequence.fetch_add(1,Ordering::AcqRel).wrapping_add(1)&!EXIT_APPROVED;
     let id=id.max(1);
-    if state.exit_request.compare_exchange(0,id,Ordering::AcqRel,Ordering::Acquire).is_err(){return;}
+    {
+        let mut pending=state.exit_update.lock().map_err(|_|"Self-update shutdown state unavailable.")?;
+        state.exit_request.compare_exchange(0,id,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"Another shutdown request is active.")?;
+        *pending=update.map(|prepared|(id,prepared));
+    }
     if app.emit("shutdown-request",id.to_string()).is_err(){
         let _=state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire);
-        report_blocked_exit(app,"frontend",Some(id));return;
+        discard_exit_update(&state,id);
+        report_blocked_exit(app,"frontend",Some(id));return Err("Could not request safe shutdown.".into());
     }
     let handle=app.clone();
     tauri::async_runtime::spawn(async move{
         tokio::time::sleep(Duration::from_secs(20)).await;
         let state=handle.state::<WindowLifecycle>();
         if state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire).is_ok(){
+            discard_exit_update(&state,id);
             report_blocked_exit(&handle,"timeout",Some(id));
         }
     });
+    Ok(())
 }
 #[tauri::command]
 fn complete_gui_exit(app:tauri::AppHandle,request_id:String,reason:Option<String>)->Result<bool,String>{
@@ -641,6 +671,7 @@ fn complete_gui_exit(app:tauri::AppHandle,request_id:String,reason:Option<String
     let veto=reason.as_deref().map(|reason|match reason{"draft"=>"draft","busy"=>"frontend","settings"=>"settings","timeout"=>"timeout",_=>"frontend"}).or_else(||shutdown_blocker(&app));
     if let Some(reason)=veto{
         state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"The shutdown request expired or was superseded.")?;
+        discard_exit_update(&state,id);
         report_blocked_exit(&app,reason,Some(id));return Ok(false);
     }
     state.exit_request.compare_exchange(id,id|EXIT_APPROVED,Ordering::AcqRel,Ordering::Acquire).map_err(|_|"The shutdown request expired or was superseded.")?;
@@ -1070,6 +1101,7 @@ struct TrayStatusItem(MenuItem<tauri::Wry>);
 struct WindowLifecycle{
     background:AtomicBool,shown:AtomicBool,safe_appearance:AtomicBool,
     exit_sequence:AtomicU64,exit_request:AtomicU64,
+    exit_update:std::sync::Mutex<Option<(u64,self_update::PreparedExit)>>,
 }
 
 fn enable_safe_appearance(app:&tauri::AppHandle){
