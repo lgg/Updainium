@@ -188,6 +188,9 @@ import { locale, locales, t } from "#lib/i18n";
   let accessToken = $state("");
   let apiToken = $state("");
   let apiTokenSaved = $state(false);
+  let apiTokenKnown = $state(false);
+  let apiTokenStatusLoading = $state(false);
+  let apiTokenViewDisposed=false;
   let apiTokenBusy = $state(false);
   let gists = $state<Gist[]>([]);
   let backupsLoaded = $state(false);
@@ -272,21 +275,10 @@ import { locale, locales, t } from "#lib/i18n";
     }).catch((cause) => {
       if (!disposed) showSnackbar(messageOf(cause), 6000, "error");
     });
-    void invoke<boolean>("github_api_token_status").then((saved) => {
-      if (disposed) return;
-      apiTokenSaved = saved;
-      if (saved) {
-        void invoke<boolean>("github_api_token_validate")
-          .then((valid) => {
-            if (!disposed && !valid) {
-              showSnackbar(t("settingsPage.tokenValidationFailed"), 10000, "error");
-            }
-          })
-          .catch(() => { /* Token validation is informational only. */ });
-      }
-    }).catch(() => { /* Token status is informational only. */ });
+    void readApiTokenStatus();
     return () => {
       disposed = true;
+      apiTokenViewDisposed=true;
     };
   });
 
@@ -502,6 +494,21 @@ import { locale, locales, t } from "#lib/i18n";
     showSnackbar(t("settingsPage.disconnectedGithub"));
   }
 
+  async function readApiTokenStatus():Promise<void>{
+    if(apiTokenStatusLoading||apiTokenBusy)return;
+    apiTokenStatusLoading=true;
+    try{const saved=await invoke<boolean>("github_api_token_status");if(!apiTokenViewDisposed){apiTokenSaved=saved;apiTokenKnown=true;}}
+    catch{if(!apiTokenViewDisposed)apiTokenKnown=false;}
+    finally{if(!apiTokenViewDisposed)apiTokenStatusLoading=false;}
+  }
+  async function verifyApiToken():Promise<void>{
+    if(!apiTokenKnown||!apiTokenSaved)return;
+    await runApiToken(async()=>{
+      try{const valid=await invoke<boolean>("github_api_token_validate");
+        if(!apiTokenViewDisposed)showSnackbar(t(valid?"settingsPage.apiTokenCheckValid":"settingsPage.tokenValidationFailed"),valid?4000:10000,valid?"info":"error");}
+      catch{if(!apiTokenViewDisposed)showSnackbar(t("settingsPage.apiTokenCheckUnknown"),6000,"error");}
+    });
+  }
   async function runApiToken(action: () => Promise<void>): Promise<void> {
     if (busy) return;
     busy = true;
@@ -517,6 +524,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function saveApiToken(): Promise<void> {
+    if(!apiTokenKnown||apiTokenStatusLoading)return;
     await runApiToken(async () => {
       const token = apiToken.trim();
       await invoke("github_api_token_save", { accessToken: token });
@@ -527,6 +535,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function clearApiToken(): Promise<void> {
+    if(!apiTokenKnown||apiTokenStatusLoading)return;
     await runApiToken(async () => {
       await invoke("github_api_token_clear");
       apiTokenSaved = false;
@@ -1118,9 +1127,15 @@ import { locale, locales, t } from "#lib/i18n";
         <h2 id="api-token-heading">{t("settingsPage.apiToken")}</h2>
         <div class="group-body">
           <p>{t("settingsPage.apiTokenDesc")}</p>
-          {#if apiTokenSaved}
+          {#if apiTokenStatusLoading}
+            <p role="status">{t("status.checking")}</p>
+          {:else if !apiTokenKnown}
+            <p role="status">{t("settingsPage.apiTokenStatusUnknown")}</p>
+            <button disabled={busy} onclick={readApiTokenStatus}>{t("actions.refresh")}</button>
+          {:else if apiTokenSaved}
             <div class="account-row">
               <strong>{t("settingsPage.apiTokenSaved")}</strong>
+              <button class="secondary" disabled={busy} onclick={verifyApiToken}>{t("settingsPage.apiTokenCheck")}</button>
               <button class="secondary" disabled={busy} onclick={clearApiToken}>{apiTokenBusy ? t("settingsPage.removing") : t("settingsPage.removeToken")}</button>
             </div>
             <p>{t("settingsPage.apiTokenStored")}</p>
