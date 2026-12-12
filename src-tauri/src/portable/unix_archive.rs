@@ -590,17 +590,20 @@ fn remove_retired_tree(store:&Path,p:&Package,revision:Option<&str>,deadline:Ins
     super::relocate_unix::retired_tree_remove(store,&p.digest,&p.tree_digest,revision,deadline,||read_tree(&dir,p).map(|t|t.entries))
 }
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),String>{
+    let mut blocked=0usize;
     for p in m.retired.clone().into_iter().take(2){
         if Instant::now()>=deadline{break;}
+        let candidate_deadline=deadline.min(Instant::now()+Duration::from_secs(10));
         let dir=package_dir(store,&p.digest);
         let journal=store.join(format!(".cleanup-{}.json",p.digest));
         let absent=matches!(fs::symlink_metadata(&dir),Err(e) if e.kind()==std::io::ErrorKind::NotFound)&&
             matches!(fs::symlink_metadata(&journal),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
         if !absent{
-            if remove_retired_tree(store,&p,None,deadline).is_err(){continue;}
+            if remove_retired_tree(store,&p,None,candidate_deadline).is_err(){blocked+=1;continue;}
         }
         m.retired.retain(|v|v.digest!=p.digest);
     }
+    super::rotate_retired(&mut m.retired,blocked);
     write_manifest(root,m)
 }
 fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manifest),String>{
@@ -616,9 +619,10 @@ pub(super) fn retired_candidates(raw:&str,url:&str)->Result<Vec<super::RetiredCa
     let (_root,store,_lock,m)=locked_uninstalled(raw,url)?;
     let deadline=Instant::now()+Duration::from_secs(30);
     let mut rows=vec![];
-    for p in m.retired.iter().take(8){
-        if Instant::now()>=deadline{break;}
-        if let Ok((bytes,revision))=retired_evidence(&store,p,deadline){
+    for p in &m.retired{
+        if rows.len()>=8||Instant::now()>=deadline{break;}
+        let candidate_deadline=deadline.min(Instant::now()+Duration::from_secs(3));
+        if let Ok((bytes,revision))=retired_evidence(&store,p,candidate_deadline){
             rows.push(super::RetiredCandidate{id:p.digest.clone(),path:package_dir(&store,&p.digest),bytes,revision});
         }
     }Ok(rows)

@@ -640,7 +640,7 @@ pub(super) fn query_until(manager:&str,request:ManagerQuery,cancel:Option<&Atomi
     if cancel.is_some_and(|flag|flag.load(std::sync::atomic::Ordering::Acquire)){return Err("Package query cancelled.".into());}
     let descriptor=adapters::contracts().get(manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Unknown manager or unsupported operating system.")?;
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
-    let primary=descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?;
+    let primary=if manager=="homebrew"{find_executable("brew",&dirs)?}else{descriptor.executables.iter().find_map(|name|find_executable(name,&dirs).ok()).ok_or("Package manager is not installed or not on PATH.")?};
     let result=query_with_runner(manager,&primary,request,|name,args,empty_exit_one|{
         let exe=find_executable(name,&dirs)?;
         run(&exe,args,deadline,empty_exit_one,cancel)

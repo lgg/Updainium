@@ -1011,3 +1011,19 @@ mod retention_limits_tests {
         for budget in [0,129,u16::MAX] { assert!(validate_retention_budget(Some(budget)).is_err()); }
     }
 }
+
+// Attempted entries that remain are moved behind unattempted entries. The
+// order is persisted in the existing manifest, so restarts do not reset fairness.
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn rotate_retired<T>(entries:&mut Vec<T>,attempted:usize){
+    let count=attempted.min(entries.len());entries.rotate_left(count);
+}
+#[cfg(all(test,any(target_os="linux",target_os="macos")))]
+#[test]
+fn retired_rotation_preserves_blocked_entries_and_advances(){
+    let mut rows=vec!["blocked-a","blocked-b","eligible-c","eligible-d"];
+    rotate_retired(&mut rows,2);
+    assert_eq!(rows,vec!["eligible-c","eligible-d","blocked-a","blocked-b"]);
+    rotate_retired(&mut rows,1);
+    assert_eq!(rows,vec!["eligible-d","blocked-a","blocked-b","eligible-c"]);
+}

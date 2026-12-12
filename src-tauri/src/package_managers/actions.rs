@@ -198,7 +198,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let identity=&request.identity;
     let descriptor=adapters::contracts().get(&identity.manager).filter(|item|item.platform==std::env::consts::OS).ok_or("Package manager is unavailable on this platform.")?;
     let dirs=directories(std::env::var_os("PATH"),&descriptor.platform);
-    let executable=descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?;
+    let executable=if identity.manager.as_str()=="homebrew"{query::find_executable("brew",&dirs)?}else{descriptor.executables.iter().find_map(|name|query::find_executable(name,&dirs).ok()).ok_or("Package manager executable is not available.")?};
     let installed_inventory=inventory(identity,false)?;
     let before=observed(&installed_inventory,identity)?;
     if before!=request.expected_installed{return Err("Installed version changed. Refresh and review the operation again.".into());}

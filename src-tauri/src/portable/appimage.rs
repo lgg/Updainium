@@ -280,17 +280,20 @@ fn remove_retired_file(store:&Path,p:&Package,revision:Option<&str>,deadline:Ins
 }
 fn cleanup(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
     let deadline=Instant::now()+Duration::from_secs(30);
+    let mut blocked=0usize;
     for p in m.retired.clone().into_iter().take(2){
         if Instant::now()>=deadline{break;}
+        let candidate_deadline=deadline.min(Instant::now()+Duration::from_secs(10));
         match fs::symlink_metadata(package_path(store,&p.digest)){
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
             Ok(_)=>{
-                if remove_retired_file(store,&p,None,deadline).is_err(){continue;}
+                if remove_retired_file(store,&p,None,candidate_deadline).is_err(){blocked+=1;continue;}
             },
-            _=>continue,
+            _=>{blocked+=1;continue;},
         }
         m.retired.retain(|r|r.digest!=p.digest);
     }
+    super::rotate_retired(&mut m.retired,blocked);
     write_manifest(root,m)
 }
 fn locked_uninstalled(raw:&str,url:&str)->Result<(PathBuf,PathBuf,fs::File,Manifest),String>{
@@ -306,9 +309,10 @@ pub(super) fn retired_candidates(raw:&str,url:&str)->Result<Vec<super::RetiredCa
     let (_root,store,_lock,m)=locked_uninstalled(raw,url)?;
     let deadline=Instant::now()+Duration::from_secs(30);
     let mut rows=vec![];
-    for p in m.retired.iter().take(8){
-        if Instant::now()>=deadline{break;}
-        if let Ok((bytes,revision))=retired_evidence(&store,p,deadline){
+    for p in &m.retired{
+        if rows.len()>=8||Instant::now()>=deadline{break;}
+        let candidate_deadline=deadline.min(Instant::now()+Duration::from_secs(3));
+        if let Ok((bytes,revision))=retired_evidence(&store,p,candidate_deadline){
             rows.push(super::RetiredCandidate{id:p.digest.clone(),path:package_path(&store,&p.digest),bytes,revision});
         }
     }Ok(rows)
