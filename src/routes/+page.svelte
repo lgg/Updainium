@@ -43,7 +43,8 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import DetachedSignaturePanel from "#lib/DetachedSignaturePanel.svelte";
   import {detachedRule,withDetachedRule,detachedRuleMatches,type DetachedSignatureRule} from "#lib/detachedSignaturePolicy";
   import NativePackagePanel from "#lib/NativePackagePanel.svelte";
-  import {runBatchOperation, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
+  import {BatchGate} from "#lib/batchGate";
+  import {runBatchOperation, type BatchOutcome, type BatchOperationResult, type BatchOperationSummary} from "#lib/batchOperations";
   import {parseResumeSessions,resumeMatches, type ResumeSession} from "#lib/resumeSessions";
   import {observeNativePackage} from "#lib/nativeObservation";
   import {reviewNativeAction,reviewNativeInstallOrUpdate,type NativeActionReview,type NativeObservationState} from "#lib/nativeActionReview";
@@ -605,13 +606,20 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let selectedAppIds = $state<Set<string>>(new Set());
   let showActionsSheet = $state(false);
   let batchBusy=$state(false);
-  async function runSelectedBatch(action:()=>Promise<void>):Promise<void>{
+  let selectedGate:BatchGate|undefined;
+  let selectedQueueActive=$state(false),selectedQueuePaused=$state(false),selectedQueueStopping=$state(false);
+  let lastBatch=$state<BatchOperationSummary|null>(null);
+  let batchNames=$state<Record<string,string>>({});
+  const selectedControl=()=>selectedGate?{gate:selectedGate,cancelled:()=>t("updateAll.cancelled"),skipped:()=>t("updateAll.queueSkipped")}:undefined;
+  async function runSelectedBatch(action:()=>Promise<void>,controlled=false):Promise<void>{
     if(batchBusy||weeklyRunning||anyOperationInFlight()||scheduledCheckRunning)return;
     showActionsSheet=false;
     batchBusy=true;
+    batchNames=Object.fromEntries(sources.filter(row=>selectedAppIds.has(row.id)).map(row=>[row.id,row.repo]));lastBatch=null;
+    selectedGate=controlled?new BatchGate():undefined;selectedQueueActive=controlled;selectedQueuePaused=false;selectedQueueStopping=false;
     try{await action();}
     catch(error){showSnackbar(messageOf(error),6000,"error");}
-    finally{batchBusy=false;}
+    finally{selectedGate?.cancel();selectedGate=undefined;selectedQueueActive=false;batchBusy=false;}
   }
 
   let removeConfirmOpen = $state(false);
@@ -3211,7 +3219,7 @@ const downloadStatusLabel = $derived(
     if(!current||!installedSourceIsCurrent(source)||!sameReleaseAsset(current,source)||releaseSignature(current)!==releaseSignature(source)||!canRepairPortable(current))return;
     await downloadAndOpen(current,true);
   }
-  async function downloadAndOpen(source: TrackedSource,repair=false,automaticFrom?:string): Promise<boolean> {
+  async function downloadAndOpen(source: TrackedSource,repair=false,automaticFrom?:string,report?:(outcome:BatchOutcome,error?:string)=>void): Promise<boolean> {
     if(!automaticFrom&&(weeklyRunning||scheduledCheckRunning))return false;
     if(automaticFrom&&(!automaticCandidate(getSettings().plugins.automaticUpdates,source,automaticFrom,platform?.os)||installedVersions[source.id]!==automaticFrom||isSelfPortable(source)))return false;
     if(repair&&!canRepairPortable(source))return false;
@@ -3219,7 +3227,7 @@ const downloadStatusLabel = $derived(
     if (!isSettingsFileValid() || !source.assetUrl || isReleaseBlocked(source) || source.releaseCheckSucceeded === false || anyOperationInFlight() || checking.includes(source.id) || source.verificationStatus === "failed" ||
         (source.portableDirectory && (!portableSupported() || installedVersions[source.id] === undefined || installedCheckErrors.includes(source.id) || (source.sha256 && source.hashVerified === false)))) return false;
     if(!repair&&!automaticFrom&&needsManualVersionReview(source)){
-      if(!await requestConfirm(t("history.unknownConfirm",{installed:installedVersionForComparison(source)??"",version:source.version}),{title:t("history.reviewUnknown"),actionLabel:t("history.install")}))return false;
+      if(!await requestConfirm(t("history.unknownConfirm",{installed:installedVersionForComparison(source)??"",version:source.version}),{title:t("history.reviewUnknown"),actionLabel:t("history.install")})){report?.("cancelled");return false;}
       const current=sources.find(item=>item.id===source.id);
       if(!current||!needsManualVersionReview(current)||!canInstallOrUpdate(current)||!sameReleaseAsset(current,source)||installedSignature(current)!==installedSignature(source))return false;
     }
@@ -3238,6 +3246,7 @@ const downloadStatusLabel = $derived(
         ? { ...item, error: "" }
         : item,
     );
+    let successfulTransfer=false;
     try {
       if(automaticFrom){
         deferredAutomatic.delete(source.id);
@@ -3249,9 +3258,11 @@ const downloadStatusLabel = $derived(
         }
       }
       const result = await downloadManager.downloadAndOpen(source, { downloadOnly: selfUpdate, stageOnly:replaceSelf,repair,automaticFrom });
+      successfulTransfer=result.ok;
       sources=sources.map(item=>sameReleaseAsset(item,source)&&executionBinding(item)===executionBinding(source)?mergeDownloadCache(item,source,result.source):item);
       await persistSources();
       if (!result.ok) {
+        report?.(result.reconciliationRequired?"reconciliation-required":result.error===t("download.cancelled")?"cancelled":"failed",result.error);
         if (result.error !== t("download.cancelled")) setSourceError(source.id, result.error ?? t("errors.downloadFailed"));
         if (source.portableDirectory) await checkInstalled(source,true);
         return false;
@@ -3263,9 +3274,11 @@ const downloadStatusLabel = $derived(
       } else if (selfUpdate) showSnackbar(t("portable.selfUpdateDownloaded"), 10000);
       else if(source.trackingOnly)showSnackbar(t("installationLink.downloaded"),6000);
       else if (!source.portableDirectory) void watchForInstallCompletion(source);
+      report?.(source.trackingOnly||selfUpdate?"downloaded-only":source.portableDirectory?"verified":"installer-opened");
       return true;
     } catch (error) {
       const message = messageOf(error);
+      report?.(successfulTransfer?"reconciliation-required":message===t("download.cancelled")?"cancelled":"failed",message);
       if (message !== t("download.cancelled")) {
         setSourceError(source.id, t("errors.downloadError", { error: message }));
         if(replaceSelf)await recordOperation(source,"self-update","failed",selfPortable?.version,source.version,error);
@@ -3530,7 +3543,10 @@ const downloadStatusLabel = $derived(
 
   function showBatchSummary(summary:BatchOperationSummary):void{
     const {completed,failed,skipped,total}=summary;
-    showSnackbar(t("batch.summary",{completed,failed,skipped,total,itemWord:t(total===1?"batch.app":"batch.apps")}),6000,failed>0?"error":"info");
+    lastBatch=summary;
+    const count=(outcome:BatchOutcome)=>summary.results.filter(row=>(row.outcome??(row.skipped?"skipped":row.ok?"verified":"failed"))===outcome).length;
+    const message=summary.results.some(row=>row.outcome==="verified"||row.outcome==="installer-opened"||row.outcome==="downloaded-only"||row.outcome==="reconciliation-required")?t("batch.outcomeSummary",{verified:count("verified"),opened:count("installer-opened"),downloaded:count("downloaded-only"),review:count("reconciliation-required"),failed:count("failed"),cancelled:count("cancelled"),skipped:count("skipped")}):t("batch.summary",{completed,failed,skipped,total,itemWord:t(total===1?"batch.app":"batch.apps")});
+    showSnackbar(message,6000,failed>0?"error":"info");
     clearSelection();
     showActionsSheet=false;
   }
@@ -3558,7 +3574,7 @@ const downloadStatusLabel = $derived(
             error: error instanceof Error ? error.message : String(error),
           };
         }
-      },
+      },undefined,selectedControl(),
     );
 
     showBatchSummary(summary);
@@ -3595,7 +3611,7 @@ const downloadStatusLabel = $derived(
         t("batch.progress", { completed: progress.completed, total: progress.total, status: t("batch."+progress.status) }),
         3000,
         progress.status === "failed" ? "error" : "info",
-      ),
+      ),selectedControl(),
     ));
 
     showBatchSummary(summary);
@@ -3631,14 +3647,15 @@ const downloadStatusLabel = $derived(
       if(!reviewed||!current)return {sourceId:id,ok:false,skipped:true,skipReason:t("batch.skipReason.notInstallable")};
       if(reviewed.native){
         const result=await performNativeAction(current,reviewed.native.kind,reviewed.native);
-        return {sourceId:id,ok:result==="completed",skipped:result==="blocked"||result==="cancelled",
+        return {sourceId:id,ok:result==="completed",skipped:result==="blocked"||result==="cancelled",outcome:result==="completed"?"verified":result==="blocked"?"skipped":result==="cancelled"?"cancelled":result==="reconciliation-required"?"reconciliation-required":"failed",
           error:result==="reconciliation-required"?t("operations.reconcile"):result==="failed"?t("operations.notCompleted"):undefined};
       }
       if(pageDisposed||!canInstallOrUpdate(current)||isSelfPortable(current)||directReviewBinding(current)!==reviewed.directBinding||!sameReleaseAsset(current,reviewed.source))
         return {sourceId:id,ok:false,skipped:true,skipReason:t("operations.notCompleted")};
-      const ok=await downloadAndOpen(current);
-      return {sourceId:id,ok,error:ok?undefined:t("operations.notCompleted")};
-    },progress=>showSnackbar(t("batch.progress",{completed:progress.completed,total:progress.total,status:t("batch."+progress.status)}),3000,progress.status==="failed"?"error":"info"));
+      let outcome:BatchOutcome="failed",detail:string|undefined;
+      const ok=await downloadAndOpen(current,false,undefined,(status,error)=>{outcome=status;detail=error;});
+      return {sourceId:id,ok,outcome,skipped:(outcome as BatchOutcome)==="cancelled",error:ok?undefined:detail??t("operations.notCompleted")};
+    },progress=>showSnackbar(t("batch.progress",{completed:progress.completed,total:progress.total,status:t("batch."+progress.status)}),3000,progress.status==="failed"?"error":"info"),selectedControl());
     showBatchSummary(summary);
   }
 
@@ -4587,6 +4604,21 @@ aria-label={t("dialogs.checkForUpdates")}
         </div>
       </div>
 
+      {#if selectedQueueActive}
+        <div class="batch-progress">
+          <span role="status">{t(selectedQueueStopping?"batch.queueStopping":selectedQueuePaused?"updateAll.queuePaused":"status.checking")}</span>
+          <button type="button" class="mark-current-button" disabled={selectedQueueStopping} onclick={()=>{if(selectedQueuePaused){selectedGate?.resume();selectedQueuePaused=false;}else if(selectedGate?.pause())selectedQueuePaused=true;}}>{t(selectedQueuePaused?"updateAll.queueResume":"updateAll.queuePause")}</button>
+          <button type="button" class="mark-current-button" disabled={selectedQueueStopping} onclick={()=>{selectedQueueStopping=true;selectedGate?.cancel();}}>{t("batch.queueStop")}</button>
+        </div>
+      {/if}
+      {#if lastBatch}
+        <section class="update-queue-list" aria-label={t("batch.results")}>
+          <div><strong>{t("batch.results")}</strong><button class="mark-current-button" type="button" onclick={()=>lastBatch=null}>{t("actions.dismiss")}</button></div>
+          {#each lastBatch.results as result (result.sourceId)}
+            <div><span>{batchNames[result.sourceId]??result.sourceId}</span><small>{result.outcome?t("batch.outcome."+result.outcome):t("batch."+(result.skipped?"skipped":result.ok?"completed":"failed"))}{#if result.error||result.skipReason} · {result.error??result.skipReason}{/if}</small></div>
+          {/each}
+        </section>
+      {/if}
       {#if updateAllInProgress&&updateAllProgress}
         <div class="batch-progress" bind:this={queueRoot} role="status" aria-live="polite">
           <span>{t("updateAll.progress",{done:updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled,total:updateAllProgress.total})}</span>
@@ -4801,8 +4833,8 @@ aria-label={t("dialogs.checkForUpdates")}
   {#if showActionsSheet && selectionMode && selectedAppIds.size > 0}
     <LibraryActionsSheet count={selectedAppIds.size} busy={batchBusy||anyOperationInFlight()||scheduledCheckRunning}
       onClose={()=>{if(!batchBusy)showActionsSheet=false;}}
-      batchDelete={()=>runSelectedBatch(batchDelete)} batchCheckRelease={()=>runSelectedBatch(batchCheckRelease)}
-      batchInstallOrUpdate={()=>runSelectedBatch(batchInstallOrUpdate)} batchPin={()=>runSelectedBatch(batchPin)}
+      batchDelete={()=>runSelectedBatch(batchDelete,true)} batchCheckRelease={()=>runSelectedBatch(batchCheckRelease,true)}
+      batchInstallOrUpdate={()=>runSelectedBatch(batchInstallOrUpdate,true)} batchPin={()=>runSelectedBatch(batchPin)}
       batchUnpin={()=>runSelectedBatch(batchUnpin)} batchFavorite={()=>runSelectedBatch(batchFavorite)}
       batchUnfavorite={()=>runSelectedBatch(batchUnfavorite)} batchClassify={patch=>classifyTrackedSources([...selectedAppIds],patch)}/>
   {/if}
