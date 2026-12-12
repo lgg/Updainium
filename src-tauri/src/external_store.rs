@@ -73,21 +73,26 @@ impl CatalogLease {
             use std::os::windows::fs::OpenOptionsExt;
             options.share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file=options.open(path).map_err(|e|{
+        let file=options.open(&path).map_err(|e|{
             if matches!(e.raw_os_error(),Some(32|33)) {"Catalog writer is busy.".to_owned()}else{"Cannot open catalog writer lease.".to_owned()}
         })?;
         let meta=file.metadata().map_err(|_|"Cannot inspect catalog writer lease.")?;
         if !meta.is_file(){return Err("Invalid catalog writer lease.".into());}
         #[cfg(windows)] {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes()&0x400!=0{return Err("Invalid catalog writer lease.".into());}
+            use std::os::windows::{fs::MetadataExt,io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle,BY_HANDLE_FILE_INFORMATION};
+            let mut identity:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+            if meta.file_attributes()&0x400!=0||unsafe{GetFileInformationByHandle(file.as_raw_handle(),&mut identity)}==0||identity.nNumberOfLinks!=1{return Err("Invalid or linked catalog writer lease.".into());}
         }
         #[cfg(unix)] {
-            use std::os::fd::AsRawFd;
+            use std::os::{fd::AsRawFd,unix::fs::MetadataExt};
+            if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o077!=0||meta.nlink()!=1{return Err("Catalog writer lease is not an owner-only regular file.".into());}
             if unsafe{libc::flock(file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0 {
                 let error=std::io::Error::last_os_error();
                 return Err(if error.kind()==std::io::ErrorKind::WouldBlock{"Catalog writer is busy."}else{"Cannot acquire catalog writer lease."}.into());
             }
+            let named=fs::symlink_metadata(&path).map_err(|_|"Catalog writer lease path disappeared.")?;
+            if !named.is_file()||named.dev()!=meta.dev()||named.ino()!=meta.ino()||named.nlink()!=1{return Err("Catalog writer lease changed during admission.".into());}
         }
         Ok(Self{_file:file})
     }
@@ -873,5 +878,70 @@ mod tests {
         fs::write(dir.join("settings.json"),"{broken").unwrap();
         assert!(query(&dir,"list",100).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod cross_process_lease_tests{
+    use super::*;
+    use std::{process::{Child,Command},time::{Duration,Instant}};
+    #[test]
+    fn catalog_lease_fixture_child(){
+        let Some(root)=std::env::var_os("UPDAINIUM_TEST_LEASE_ROOT")else{return;};
+        let root=PathBuf::from(root);
+        let _lease=CatalogLease::acquire(&root).expect("fixture lease");
+        fs::write(root.join("ready"),b"ready").unwrap();
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while Instant::now()<deadline&&!root.join("release").exists(){std::thread::sleep(Duration::from_millis(40));}
+    }
+    #[test]
+    fn live_process_contention_and_crash_release_keep_single_writer(){
+        struct Fixture{root:PathBuf,child:Child}
+        impl Drop for Fixture{
+            fn drop(&mut self){
+                let _=fs::write(self.root.join("release"),b"release");
+                if self.child.try_wait().ok().flatten().is_none(){let _=self.child.kill();}
+                let _=self.child.wait();let _=fs::remove_dir_all(&self.root);
+            }
+        }
+        for crash in [false,true]{
+            let root=std::env::temp_dir().join(format!("updainium-live-lease-{}-{}-{crash}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&root).unwrap();fs::write(root.join("user-data"),b"keep").unwrap();
+            let test_name=format!("{}::catalog_lease_fixture_child",module_path!().split_once("::").unwrap().1);
+            let child=Command::new(std::env::current_exe().unwrap()).args(["--exact",&test_name,"--nocapture"]).env("UPDAINIUM_TEST_LEASE_ROOT",&root).spawn().unwrap();
+            let mut fixture=Fixture{root,child};
+            let deadline=Instant::now()+Duration::from_secs(5);
+            while !fixture.root.join("ready").exists(){
+                assert!(Instant::now()<deadline&&fixture.child.try_wait().unwrap().is_none(),"child did not acquire the lease");
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            let started=Instant::now();
+            assert_eq!(CatalogLease::acquire_wait(&fixture.root,Duration::from_millis(150)).err().as_deref(),Some(CATALOG_BUSY));
+            assert!(started.elapsed()>=Duration::from_millis(150));
+            if crash{fixture.child.kill().unwrap();}else{fs::write(fixture.root.join("release"),b"release").unwrap();}
+            let status=fixture.child.wait().unwrap();
+            if !crash{assert!(status.success());}
+            let owner=CatalogLease::acquire_wait(&fixture.root,Duration::from_secs(2)).unwrap();
+            assert_eq!(CatalogLease::acquire(&fixture.root).err().as_deref(),Some(CATALOG_BUSY));
+            drop(owner);
+            assert!(fixture.root.join(".catalog-writer.lock").is_file());
+            assert_eq!(fs::read(fixture.root.join("user-data")).unwrap(),b"keep");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_or_shared_lease_is_not_an_authority(){
+        use std::os::unix::fs::PermissionsExt;
+        let root=std::env::temp_dir().join(format!("updainium-unsafe-lease-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let lease=CatalogLease::acquire(&root).unwrap();drop(lease);
+        let path=root.join(".catalog-writer.lock");
+        fs::hard_link(&path,root.join("alias")).unwrap();
+        assert_ne!(CatalogLease::acquire(&root).err().as_deref(),Some(CATALOG_BUSY));
+        assert!(CatalogLease::acquire(&root).is_err());
+        fs::remove_file(root.join("alias")).unwrap();
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(CatalogLease::acquire(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }
