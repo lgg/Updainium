@@ -222,3 +222,16 @@ test("lost or malformed write revision cannot be acknowledged as synced",async()
  const result=await syncCycle(mock.config,mock.deps);
  assert.equal(result.status,"review");assert.match(result.error,/exact verified revision/);
 });
+
+test("new private evidence during local recheck cannot dispatch automatic upload",async()=>{
+ for(const boundary of [2,3]){
+  const mock=cycleMock({local:"new",remote:"old",baseline:"old"});let reads=0;
+  mock.deps.local=async()=>++reads>=boundary?"private":"new";
+  mock.deps.privateSources=content=>content==="private";
+  const result=await syncCycle(mock.config,mock.deps);
+  assert.equal(result.status,boundary===2?"error":"review");
+  assert.match(result.error,/separate Gist synchronization consent/);
+  assert.ok(!mock.events.includes("upload"));
+  assert.equal(mock.events.includes("beginWrite"),boundary===3);
+ }
+});

@@ -74,3 +74,14 @@ test("compiled adapter capability table prevents invented writable sources",()=>
    assert.equal(display.canReview,false);
  }
 });
+
+test("case-equivalent Windows task rows never authorize a review or mutation",()=>{
+ const task={...base,adapter:"windows-tasks",id:"\\Folder\\Task",canReview:true};
+ const unrelated={...task,id:"\\Other"};
+ const inventory:StartupInventory={contractVersion:1,cancelled:false,adapters:[{adapter:"windows-tasks",complete:true,entries:[task,{...task,id:task.id.toLowerCase()},unrelated]}]};
+ assert.equal(startupAdapterComplete(inventory,inventory.adapters[0]),false);
+ assert.deepEqual(startupRows(inventory,"all","").map(row=>[row.id,row.canToggle,row.canReview]),[[unrelated.id,false,false]]);
+ assert.throws(()=>replaceStartupEntry(inventory,task,{...task,configured:"disabled"},true));
+ const unix={...inventory,adapters:[{adapter:"xdg",complete:true,entries:[{...base,id:"App.desktop"},{...base,id:"app.desktop"}]}]};
+ assert.equal(startupRows(unix,"all","").length,2);
+});
