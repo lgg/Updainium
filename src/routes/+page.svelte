@@ -3301,7 +3301,7 @@ const downloadStatusLabel = $derived(
     const isCurrent = () => installWatches.get(source.id)===token && installedSourceIsCurrent(source);
     try {
       const result = await watchForInstalledVersion(source, {
-        invoke, attempts:240, intervalMs:2500,
+        invoke, attempts:64, intervalMs:2500,maxIntervalMs:30000,maxDurationMs:600000,
         expectedVersion:target,
         isCancelled:()=>!isCurrent(),
       });
