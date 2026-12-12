@@ -10,6 +10,7 @@
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick,untrack } from "svelte";
+  import {guiShutdown} from "#lib/guiShutdown";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
   import {libraryObservations} from "#lib/libraryObservations";
   import {publicRepositoryIcons} from "#lib/optionalIconQueue";
@@ -118,6 +119,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let sources = $state<TrackedSource[]>([]);
   let committedSources:TrackedSource[]=[];
   let sourceSaveQueue:Promise<void>=Promise.resolve();
+  let sourceSaveFailures=0;
   let catalogMutationInProgress = $state(false);
   let platform = $state<Platform | null>(null);
   let ready = $state(false);
@@ -488,7 +490,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
     }
   }
   async function schedulerTick(){
-    if(!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
+    if(guiShutdown.pending()||!ready||pageDisposed||weeklyRunning||scheduledCheckRunning||batchBusy||anyOperationInFlight()||checking.length||checkingInstalledIds.length||removeConfirmResolver)return;
     jobClock=Date.now();
     const raw=getSettings().plugins.automationJobs;
     let jobs:WeeklyJob[];
@@ -1645,6 +1647,15 @@ const downloadStatusLabel = $derived(
   });
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
+    const stopShutdown=guiShutdown.register({
+      check:()=>editorDirty()?"draft":!ready||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length||checkingInstalledIds.length||removeConfirmResolver?"busy":undefined,
+      flush:async()=>{
+        const failures=sourceSaveFailures;
+        if(statusSaveTimer)await persistSources(true);
+        await sourceSaveQueue;
+        if(sourceSaveFailures!==failures)throw Error(t("shutdown.settings"));
+      },
+    });
     const stopInstallVerified=onOrdinaryInstallVerified(reviewed=>{
       const current=sources.find(item=>item.id===reviewed.id&&installedSignature(item)===installedSignature(reviewed));
       if(!ready||pageDisposed||!current)return;
@@ -1652,6 +1663,7 @@ const downloadStatusLabel = $derived(
     });
     const stopFilterFailure=onLibraryFilterWriteFailure(committed=>{if(!pageDisposed)applyReviewedLibraryFilters(committed);});
     return () => {
+      stopShutdown();
       stopFilterFailure();
       stopInstallVerified();
       cancelPreviewMetadata();
@@ -1835,7 +1847,7 @@ const downloadStatusLabel = $derived(
         await updateSettings(current=>({...current,sources:mergeCatalogSnapshot(committedSources,proposed,current.sources)}));
         committedSources=advanceCatalogBaseline(committedSources,proposed);
       });
-      sourceSaveQueue=save.catch(()=>{});
+      sourceSaveQueue=save.catch(()=>{sourceSaveFailures++;});
       await save;
     } catch (error) {
       if(required)throw error;

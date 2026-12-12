@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onDestroy,onMount,tick} from "svelte";
+ import {guiShutdown} from "#lib/guiShutdown";
  import {page as routePage} from "$app/state";
  import {startupViewCache,startupRowsForView,acceptStartupScan,type StartupSection} from "#lib/startupView";
  import {invoke} from "@tauri-apps/api/core";
@@ -11,6 +12,7 @@
  let stale=$state(!!cached?.result),cancelledRefresh=$state(false),scrollArea=$state<HTMLDivElement>();
  let scrollTop=cached?.scrollTop??0;
  let disposed=false;
+ onMount(()=>guiShutdown.register({check:()=>mutating?"busy":undefined}));
  type StartupHistory={attempt:string;adapter:string;entryId:string;action:string;before:string;after:string;at:number;outcome:string};
  let historyOpen=$state(false),historyBusy=$state(false),historyRows=$state<StartupHistory[]>([]),historyError=$state("");
  async function loadHistory(){if(historyBusy)return;historyBusy=true;historyError="";try{const rows=await invoke<StartupHistory[]>("startup_history");if(!disposed)historyRows=rows.slice().reverse();}catch(e){if(!disposed)historyError=String(e);}finally{historyBusy=false;}}

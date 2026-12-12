@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount,untrack} from "svelte";
+  import {guiShutdown} from "#lib/guiShutdown";
   import {t} from "#lib/i18n";
   import {beforeNavigate} from "$app/navigation";
   import {page} from "$app/state";
@@ -34,6 +35,7 @@
     void (async()=>{try{await loadSettings();if(!isSettingsFileValid())throw Error(t("catalogs.repair"));const device=await invoke<{os:string;arch:string}>("get_platform");if(!disposed){os=device.os;arch=device.arch;ready=true;}}catch(e){if(!disposed)error=String(e);}})();
     return()=>{disposed=true;if(requestId)void cancelCatalog(requestId).catch(()=>{});};
   });
+  onMount(()=>guiShutdown.register({check:()=>writing?"busy":undefined}));
   beforeNavigate(event=>{if(writing)event.cancel();});
   $effect(()=>{if(previewSubscriptionScope&&previewLocation?.kind==="github"&&currentSubscription?.credentialScope!==previewSubscriptionScope){resetPreview();error=untrack(()=>t("catalogs.accessChanged"));}});
   function resetPreview(){localPreviewName="";previewSubscriptionScope=undefined;preview=null;manifest=null;previewLocation=null;selected=new Set();group="";query="";pageNumber=1;message="";}

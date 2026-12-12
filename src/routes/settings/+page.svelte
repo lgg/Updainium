@@ -1,6 +1,7 @@
 <script lang="ts">
   import {sameOrNestedPortablePath} from "#lib/portablePaths";
   import { onMount, tick } from "svelte";
+  import {guiShutdown} from "#lib/guiShutdown";
   import ManagerDiscovery from "#lib/ManagerDiscovery.svelte";
   import ExternalAdapterSettings from "#lib/ExternalAdapterSettings.svelte";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
@@ -220,6 +221,7 @@ import { locale, locales, t } from "#lib/i18n";
     if(matchingSync&&syncConfig)await configureSync(login,selectedGist,syncConfig.interval,value);
   }
 
+  onMount(()=>guiShutdown.register({check:()=>pendingBackup?"draft":busy||githubBusy||apiTokenBusy||portableRootBusy||osSchedulerBusy||notifyPermissionBusy||releaseNotesTranslationPending?"busy":undefined}));
   beforeNavigate((navigation) => {
     if (busy||releaseNotesTranslationPending) {navigation.cancel();if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);}
   });

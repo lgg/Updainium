@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onMount,onDestroy} from "svelte";
+ import {guiShutdown} from "#lib/guiShutdown";
  import {invoke} from "@tauri-apps/api/core";
  import {listen} from "@tauri-apps/api/event";
  import {confirm} from "@tauri-apps/plugin-dialog";
@@ -7,6 +8,7 @@
  import {t} from "#lib/i18n";
  let result=$state<StorageInventory|null>(null),preview=$state<CachePreview|null>(null),request=$state<string|null>(null),busy=$state(false),selected=$state<string[]>([]),error=$state(""),message=$state(""),progress=$state({completed:0,total:0});
  let disposed=false;
+ onMount(()=>guiShutdown.register({check:()=>busy?"busy":undefined}));
  const totals=$derived(storageTotals(result?.apps??[]));
  const chosen=$derived(preview?.entries.filter(e=>selected.includes(e.fileName))??[]);
  let cacheQuery=$state(""),cachePageNumber=$state(1),selectedOnly=$state(false);
