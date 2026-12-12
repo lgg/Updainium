@@ -89,6 +89,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { operationCoordinator, type OperationKind } from "#lib/operationCoordinator";
   import { historyEntry, appendHistory, normalizeHistory, reconcileHistory, historyError, historySource, directInstallationBinding, pendingInstaller, type OperationOutcome } from "#lib/operationHistory";
   import {finishHistoryAttempt} from "#lib/historyJournal";
+  import {applyVerifiedNativeCompletion,type NativeCompletionRecord} from "#lib/nativeCompletionHistory";
   import {managedObservationComplete,managedReadbackMatches} from "#lib/managedObservation";
   import { normalizeOrganization, changeCategory, setAppLabels, normalizePreferenceIds, matchesLabel, tagOptions, parseTagDraft, type Organization } from "#lib/libraryOrganization";
   import { configuredGroups, systemCategories, validSystemCategory, localObservationGroups } from "#lib/systemCategories";
@@ -1282,29 +1283,57 @@ const downloadStatusLabel = $derived(
     });
   }
   let nativeActionId=$state<string|null>(null);
-  type NativePendingReview={token:string;processStatus?:"running"|"exited"|"unknown";record:{attemptId:string;sourceId:string;identity:PackageIdentity;kind:NativeActionKind;from?:string;to?:string}};
+  type NativePendingReview={token:string;processStatus?:"running"|"exited"|"unknown";supervised?:boolean;elapsedMs?:number|null;record:NativeCompletionRecord};
   let nativePending=$state<NativePendingReview|null>(null);
   let nativeRecoveryError=$state("");
-  let nativeRecoveryBusy=$state(false);
-  async function refreshNativeRecovery(){
-    try{nativePending=await invoke<NativePendingReview|null>("pending_package_action");nativeRecoveryError="";}
-    catch(error){nativeRecoveryError=messageOf(error);}
+  let nativeRecoveryBusy=$state(false),nativeRecoveryChecking=$state(false);
+  let nativeRecoveryRead:Promise<void>|undefined;
+  async function refreshNativeRecovery(force=false){
+    if(nativeRecoveryRead){await nativeRecoveryRead;if(!force)return;}
+    if(pageDisposed)return;
+    if(nativeRecoveryRead)return nativeRecoveryRead;
+    nativeRecoveryChecking=true;
+    const work=(async()=>{
+      try{const review=await invoke<NativePendingReview|null>("pending_package_action");if(!pageDisposed){nativePending=review;nativeRecoveryError="";}}
+      catch(error){if(!pageDisposed)nativeRecoveryError=messageOf(error);}
+    })();
+    nativeRecoveryRead=work;
+    try{await work;}finally{if(nativeRecoveryRead===work){nativeRecoveryRead=undefined;nativeRecoveryChecking=false;}}
+  }
+  onMount(()=>{
+    const timer=setInterval(()=>{
+      if(!pageDisposed&&!guiShutdown.pending()&&!nativeRecoveryBusy&&(nativeActionId!==null||nativePending?.supervised||nativePending?.processStatus==="running"))void refreshNativeRecovery();
+    },2000);
+    return ()=>clearInterval(timer);
+  });
+  async function commitVerifiedNativeHistory(review:NativePendingReview){
+    if(!review.record.verifiedCompletion||review.supervised||review.processStatus!=="exited")throw Error(t("nativeManagers.completionChanged"));
+    // The native guard verifies the same source, attempt, versions and revision
+    // pair under the settings transaction. Never synthesize a fresh observation.
+    const history=normalizeHistory(getSettings().operationHistory);
+    const proposed=applyVerifiedNativeCompletion(history,review.record);
+    if(JSON.stringify(proposed)!==JSON.stringify(history)){
+      await updateSettings(current=>({...current,operationHistory:applyVerifiedNativeCompletion(normalizeHistory(current.operationHistory),review.record)}));
+    }
+    await invoke("finish_verified_package_action",{token:review.token});
   }
   async function acknowledgeNativeRecovery(){
-    if(nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress||!nativePending||nativePending.processStatus==="running")return;
+    if(guiShutdown.pending()||nativeRecoveryBusy||nativeRecoveryChecking||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress||!nativePending||nativePending.supervised||nativePending.processStatus==="running")return;
     const review=nativePending;
     nativeRecoveryBusy=true;
     try{
-      if(!await requestConfirm(t("nativeManagers.recoveryConfirm",{manager:review.record.identity.manager,package:review.record.identity.id}),{actionLabel:t("nativeManagers.recoveryAcknowledge")}))return;
-      if(anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress)return;
-      await invoke("acknowledge_package_action",{token:review.token});
+      const verified=!!review.record.verifiedCompletion;
+      if(!await requestConfirm(t(verified?"nativeManagers.completionConfirm":"nativeManagers.recoveryConfirm",{manager:review.record.identity.manager,package:review.record.identity.id}),{actionLabel:t(verified?"nativeManagers.completionCommit":"nativeManagers.recoveryAcknowledge")}))return;
+      if(guiShutdown.pending()||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress)return;
+      if(verified)await commitVerifiedNativeHistory(review);
+      else await invoke("acknowledge_package_action",{token:review.token});
       nativeInventoryBatch.invalidate(review.record.identity.manager);
       for(const row of sources.filter(row=>row.packageIdentity?.manager===review.record.identity.manager)){
         nativeInstalledComplete[row.id]=false;nativeUpdatesComplete[row.id]=false;
       }
-      showSnackbar(t("nativeManagers.recoveryAcknowledged"),6000);
+      showSnackbar(t(verified?"nativeManagers.completionCommitted":"nativeManagers.recoveryAcknowledged"),6000);
     }catch(error){showSnackbar(messageOf(error),6000,"error");}
-    finally{await refreshNativeRecovery();nativeRecoveryBusy=false;}
+    finally{await refreshNativeRecovery(true);nativeRecoveryBusy=false;}
   }
   async function changeNativeOptions(source:TrackedSource,options:NativeOptions){
     if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||checkingInstalledIds.includes(source.id))return;
@@ -1333,7 +1362,7 @@ const downloadStatusLabel = $derived(
       installed:installedVersions[source.id],installedComplete:nativeInstalledComplete[source.id]===true,updatesComplete:nativeUpdatesComplete[source.id]===true};
   }
   function canReviewNativeAction(source:TrackedSource):boolean{
-    return !pageDisposed&&isSettingsFileValid()&&!nativePending&&!nativeRecoveryError&&!nativeRecoveryBusy&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
+    return !pageDisposed&&!guiShutdown.pending()&&isSettingsFileValid()&&!nativePending&&!nativeRecoveryError&&!nativeRecoveryBusy&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
   }
   function nativeReviewMessage(plan:NativeActionReview):string{
     const {identity,kind,expectedInstalled:installed,target,options,expectedRevision,targetRevision}=plan;
@@ -1363,9 +1392,20 @@ const downloadStatusLabel = $derived(
       await persistSources(true);
       const result=await operationCoordinator.run(current.id,kind,async()=>{
         attemptId=await beginOperationAttempt(current,kind,installed,plannedTarget);
-        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options,expectedRevision,targetRevision}});
+        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string;completionToken?:string|null}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options,expectedRevision,targetRevision}});
       });
-      await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??(result.outcome==="completed"?result.installedVersion:null):plannedTarget,result.outcome==="completed"?undefined:result.message);
+      if(result.outcome==="completed"){
+        try{
+          const review=await invoke<NativePendingReview|null>("pending_package_action");
+          if(!review||!result.completionToken||review.token!==result.completionToken||review.record.attemptId!==attemptId)throw Error(t("nativeManagers.completionChanged"));
+          await commitVerifiedNativeHistory(review);
+        }catch(error){
+          nativeInventoryBatch.invalidate(identity.manager);
+          nativeInstalledComplete[current.id]=false;nativeUpdatesComplete[current.id]=false;
+          showSnackbar(t("nativeManagers.completionPending",{error:messageOf(error)}),10000,"error");
+          return "reconciliation-required";
+        }
+      }else await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,plannedTarget,result.message);
       nativeInventoryBatch.invalidate(identity.manager);
       await checkNativeUpdates(current);
       showSnackbar(result.message,8000,result.outcome==="completed"?"info":"error");
@@ -1380,7 +1420,7 @@ const downloadStatusLabel = $derived(
       return "failed";
     }finally{
       nativeActionId=null;
-      await refreshNativeRecovery();
+      await refreshNativeRecovery(true);
       await persistSources();
     }
   }
@@ -4000,11 +4040,15 @@ const downloadStatusLabel = $derived(
           <strong>{t("nativeManagers.recoveryTitle")}</strong>
           {#if nativeRecoveryError}<p>{nativeRecoveryError}</p>{:else if nativePending}
             <p>{t("nativeManagers.recoveryDetail",{manager:nativePending.record.identity.manager,package:nativePending.record.identity.id})}</p>
-            <p role="status">{t("nativeManagers.processStatus."+(nativePending.processStatus??"unknown"))}</p>
+            <p>{t("nativeManagers.processStatus."+(nativePending.processStatus??"unknown"))}</p>
+            {#if nativePending.supervised}<p>{t("nativeManagers.supervisorActive")}</p>{/if}
+            {#if typeof nativePending.elapsedMs==="number"}<p>{t("nativeManagers.elapsed",{seconds:Math.floor(nativePending.elapsedMs/1000)})}</p>{/if}
+            {#if nativePending.record.fromRevision&&nativePending.record.toRevision}<p>{t("nativeManagers.revisionTransition",{from:nativePending.record.fromRevision,to:nativePending.record.toRevision})}</p>{/if}
+            {#if nativePending.record.verifiedCompletion}<p>{t("nativeManagers.completionReview",{version:nativePending.record.verifiedCompletion.installedVersion??t("sourceStatus.notInstalled"),at:new Date(nativePending.record.verifiedCompletion.at).toLocaleString()})}</p>{/if}
           {/if}
           <div class="detail-actions">
-            <button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()} onclick={refreshNativeRecovery}>{t("cards.checkAgain")}</button>
-            {#if nativePending&&!nativeRecoveryError}<button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning||batchBusy||updateAllInProgress||nativePending.processStatus==="running"} onclick={acknowledgeNativeRecovery}>{t("nativeManagers.recoveryAcknowledge")}</button>{/if}
+            <button type="button" disabled={nativeRecoveryBusy||nativeRecoveryChecking} onclick={()=>void refreshNativeRecovery()}>{t("cards.checkAgain")}</button>
+            {#if nativePending&&!nativeRecoveryError}<button type="button" disabled={nativeRecoveryBusy||nativeRecoveryChecking||anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning||batchBusy||updateAllInProgress||nativePending.supervised||nativePending.processStatus==="running"} onclick={acknowledgeNativeRecovery}>{t(nativePending.record.verifiedCompletion?"nativeManagers.completionCommit":"nativeManagers.recoveryAcknowledge")}</button>{/if}
           </div>
         </section>
       {/if}

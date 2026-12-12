@@ -346,8 +346,8 @@ pub async fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Resu
 #[tauri::command]
 pub async fn finish_verified_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let state=app.state::<crate::DownloadsState>();
-        let _transfer=state.transfer.try_lock().map_err(|_|"An installer is still active.")?;
+        // Completion changes history/journal only; it does not consume cache
+        // or installer resources and must not wait on independent transfers.
         let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
         let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
         let _settings=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
