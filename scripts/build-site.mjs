@@ -3,7 +3,7 @@ import {tmpdir} from "node:os";
 import {dirname,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {execFileSync} from "node:child_process";
-import {selectPackage,localeMetadata,siteRoutes,uiText} from "../site/site-model.js";
+import {selectPackage,localeMetadata,siteRoutes,uiText,parseSearchRows} from "../site/site-model.js";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const pages=siteRoutes.map(row=>row.path+"index.html");
 const htmlEscape=s=>String(s).replace(/[&<>\x22\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -32,16 +32,45 @@ export function makeIndex(htmlPages){
  }
  return rows;
 }
+export function markdownAnchors(markdown){
+ const anchors=new Set();let fence=null;
+ for(const line of markdown.split(/\r?\n/)){
+  const marker=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+  if(marker){
+   if(!fence){fence=marker;continue;}
+   if(marker[0]===fence[0]&&marker.length>=fence.length&&/^ {0,3}(?:`{3,}|~{3,})\s*$/.test(line))fence=null;
+   continue;
+  }
+  if(fence)continue;
+  const heading=/^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+  if(!heading)continue;
+  const base=heading.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_ -]/gu,"").replace(/ /g,"-");
+  if(!base)continue;
+  let id=base,n=1;while(anchors.has(id))id=base+"-"+n++;
+  anchors.add(id);
+ }
+ return anchors;
+}
 async function checkRepositoryDoc(source,raw){
- const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:[#?].*)?$/);
+ const match=raw.match(/^https:\/\/github\.com\/lgg\/Updainium\/(blob|tree)\/(?:develop\/v1\.8\.0-core-management|v2\.0\.1)\/([^?#]+)(?:#([^?]+))?$/);
  if(!match)return;
- const path=resolve(source,decodeURIComponent(match[2]));
+ const relative=decodeURIComponent(match[2]),parts=relative.split("/");
+ if(parts.some(part=>!part||part==="."||part===".."||part.includes("\\")))throw Error("Unsafe repository documentation path: "+raw);
+ const path=resolve(source,relative);
  if(!path.startsWith(source+sep))throw Error("Repository documentation path escapes source: "+raw);
+ let current=source;
+ for(const part of parts){current=join(current,part);if((await lstat(current)).isSymbolicLink())throw Error("Unsafe repository documentation: "+raw);}
  const meta=await lstat(path);
- if(meta.isSymbolicLink()||(match[1]==="blob"?!meta.isFile():!meta.isDirectory()))throw Error("Missing or unsafe repository documentation: "+raw);
+ if(match[1]==="blob"?!meta.isFile():!meta.isDirectory())throw Error("Missing or unsafe repository documentation: "+raw);
+ if(match[3]&&match[1]==="blob"&&path.endsWith(".md")&&!markdownAnchors(await readFile(path,"utf8")).has(decodeURIComponent(match[3])))throw Error("Missing repository documentation anchor: "+raw);
 }
 async function checkLink(out,from,raw){
- if(/^(https:\/\/|updainium:)/.test(raw))return;
+ if(/^https:\/\//.test(raw)){
+  const url=new URL(raw);
+  if(url.username||url.password||url.port||/[\x00-\x20\x7f]/.test(raw))throw Error("Unsafe external link: "+raw);
+  return;
+ }
+ if(raw.startsWith("updainium:")&&!/[\x00-\x20\x7f]/.test(raw))return;
  if(/^[a-z][a-z0-9+.-]*:/i.test(raw)||raw.startsWith("//"))throw Error("Unsafe link: "+raw);
  const [path,hash]=raw.split("#");
  let target=path?resolve(dirname(from),decodeURIComponent(path.split("?")[0])):from;
@@ -129,7 +158,7 @@ export async function buildSite(source=root,{releaseTag=null}={}){
    if(new Set(ids).size!==ids.length)throw Error("Duplicate ID: "+path);
    for(const m of html.matchAll(/\b(?:href|src|data-light|data-dark)=["']([^"']+)["']/g)){await checkLink(out,from,m[1]);await checkRepositoryDoc(source,m[1]);links++;}
   }
-  const index=makeIndex(htmlPages);
+  const index=parseSearchRows(makeIndex(htmlPages));
   for(const row of index)await checkLink(out,join(out,"index.html"),row.path);
   await writeFile(join(out,"search.json"),JSON.stringify(index,null,2)+"\n");
   await writeFile(join(out,".nojekyll"),"");

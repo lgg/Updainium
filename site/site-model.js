@@ -34,3 +34,24 @@ export function selectPackage(r,os,arch){
  }
  return asset&&checksum?{asset,checksum}:null;
 }
+
+/** The generated search manifest may only point to known documentation routes
+ * and stable in-page anchors. Treat cached/modified JSON as untrusted. */
+export function parseSearchRows(value){
+ if(!Array.isArray(value)||value.length>512)throw Error("Invalid documentation search index.");
+ const paths=new Set(),routes=new Set(siteRoutes.map(row=>row.path));
+ return value.map(row=>{
+  if(!row||typeof row!=="object"||Array.isArray(row)||typeof row.path!=="string"||
+     typeof row.title!=="string"||!row.title.trim()||row.title.length>256||
+     typeof row.text!=="string"||row.text.length>16384)throw Error("Invalid documentation search row.");
+  const match=/^([^#]*)#([a-z][a-z0-9-]{0,127})$/.exec(row.path);
+  if(!match||!routes.has(match[1])||paths.has(row.path))throw Error("Invalid or duplicate documentation search destination.");
+  paths.add(row.path);
+  return {title:row.title,path:row.path,text:row.text};
+ });
+}
+export function searchRows(rows,query){
+ const q=String(query).trim().toLowerCase();
+ if(!q||q.length>256)return [];
+ return rows.filter(row=>(row.title+" "+row.text).toLowerCase().includes(q)).slice(0,20);
+}

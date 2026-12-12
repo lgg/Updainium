@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import {readFile,rm,mkdtemp,mkdir,cp,writeFile,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {resolveLocale,localLink,selectPackage,suggestPlatform,localeMetadata,siteRoutes,uiText} from "../site/site-model.js";
-import {buildSite,checkPublishedRelease,renderPublishedPage,renderSharedChrome} from "../scripts/build-site.mjs";
+import {resolveLocale,localLink,selectPackage,suggestPlatform,localeMetadata,siteRoutes,uiText,parseSearchRows,searchRows} from "../site/site-model.js";
+import {buildSite,checkPublishedRelease,renderPublishedPage,renderSharedChrome,markdownAnchors} from "../scripts/build-site.mjs";
 const tag="v2.0.1";
 const asset=name=>({name,browser_download_url:"https://github.com/lgg/Updainium/releases/download/"+tag+"/"+name,digest:"sha256:"+"a".repeat(64)});
 const release=()=>({draft:false,prerelease:false,tag_name:tag,assets:[asset("Updainium_2.0.1_x64_portable.zip"),asset("SHA256SUMS")]});
@@ -28,6 +28,13 @@ test("static publication excludes unlisted source files",async()=>{
   const original=await readFile(guide,"utf8");
   await writeFile(guide,original.replace("docs/themes.md","docs/not-a-real-doc.md"));
   await assert.rejects(buildSite(source),/not-a-real-doc/);
+  await writeFile(guide,original);
+  const developer=join(source,"site/developers/index.html"),dev=await readFile(developer,"utf8");
+  await writeFile(developer,dev.replace("#user-plugins","#missing-plugin-heading"));
+  await assert.rejects(buildSite(source),/Missing repository documentation anchor/);
+  await writeFile(developer,dev);
+  await writeFile(guide,original.replace("https://github.com/lgg/Updainium/","https://user:secret@github.com/lgg/Updainium/"));
+  await assert.rejects(buildSite(source),/Unsafe external link/);
  }finally{if(out)await rm(out,{recursive:true,force:true});await rm(source,{recursive:true,force:true});}
 });
 
@@ -73,4 +80,20 @@ test("stable portable name works for all versions; matching legacy alias is acce
  r.assets[2].digest="sha256:"+"b".repeat(64);assert.equal(selectPackage(r,"windows","x64"),null);
  r.assets[2]=asset(legacy);r.assets[0].digest=null;assert.equal(selectPackage(r,"windows","x64"),null);
  const next={...release(),tag_name:"v3.4.5",assets:[canonical,"SHA256SUMS"].map(name=>({...asset(name),browser_download_url:"https://github.com/lgg/Updainium/releases/download/v3.4.5/"+name}))};assert.equal(selectPackage(next,"windows","x64")?.asset.name,canonical);
+});
+
+test("search index only admits unique known route anchors and bounds results",()=>{
+ const valid={title:"Guide",path:"guide/#themes",text:"A theme"};
+ const rows=parseSearchRows([valid,{title:"Home",path:"#download-panel",text:"Download"}]);
+ assert.deepEqual(searchRows(rows," THEME "),[valid]);
+ assert.deepEqual(searchRows(rows," ".repeat(2)),[]);
+ for(const path of ["https://evil.example/#x","../#x","guide/#x?token=secret","guide/#%2e","unknown/#x","guide/#"]){
+  assert.throws(()=>parseSearchRows([{...valid,path}]));
+ }
+ assert.throws(()=>parseSearchRows([valid,valid]));
+ assert.throws(()=>parseSearchRows([{...valid,text:"x".repeat(16385)}]));
+});
+test("repository markdown anchor checking excludes fenced examples and handles duplicate headings",()=>{
+ const md=["# Providers","## User plugins","```md","## hidden","```","## User plugins","## User plugins #","### One (example)"].join("\n");
+ assert.deepEqual([...markdownAnchors(md)],["providers","user-plugins","user-plugins-1","user-plugins-2","one-example"]);
 });
