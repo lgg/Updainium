@@ -20,7 +20,6 @@
   import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
   import { beforeNavigate,goto,replaceState } from "$app/navigation";
   import { page as routePage } from "$app/state";
-  let {visible}: {visible:boolean}=$props();
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -105,6 +104,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   import Card from "@smui/card";
   import Dialog, { Title as DialogTitle, Content as DialogContent, Actions as DialogActions } from "@smui/dialog";
 
+  let {visible}: {visible:boolean}=$props();
   type Architecture = "auto" | "x86_64" | "aarch64" | "x86" | "arm";
   type DownloadPhase = "closing" | "downloading" | "verifying" | "opening" | "installing";
   type DownloadProgressEvent = {
@@ -4943,8 +4943,7 @@ aria-label={t("dialogs.checkForUpdates")}
     font-display: swap;
     src: url("../assets/fonts/Roboto/Roboto-Italic-VariableFont_wdth,wght.ttf") format("truetype");
   }
-  :global(*) { box-sizing: border-box; }
-  :global(body) {
+  .app-shell {
     margin: 0;
     color: #20212a;
     background: #f8f8fb;
@@ -4952,8 +4951,8 @@ aria-label={t("dialogs.checkForUpdates")}
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
   }
-  :global(button), :global(input) { font: inherit; }
-  :global(button) { color: inherit; }
+  .app-shell :global(button), .app-shell :global(input) { font: inherit; }
+  .app-shell :global(button) { color: inherit; }
   .app-shell { min-height: 100vh; }
   .sidebar {
     position: fixed; inset: 0 auto 0 0; z-index: 2; display: flex; width: 244px; flex-direction: column;
@@ -4990,11 +4989,11 @@ aria-label={t("dialogs.checkForUpdates")}
   .heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
   h1 { margin: 0; color: #272633; font-size: 29px; font-weight: 720; letter-spacing: -1.15px; }
   :global(.mdc-button) { position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; gap: 8px; vertical-align: middle; cursor: pointer; }
-  :global(.primary-button) { min-height: 39px; padding: 0 15px; border: 1px solid #674fdb; border-radius: 7px; background: #7058e4; box-shadow: 0 2px 4px rgb(81 60 172 / 13%); color: #fff; font-size: 12px; font-weight: 650; transition: background .15s, transform .15s; }
-  :global(.primary-button:hover) { background: #6048d2; }
-  :global(.primary-button:active) { transform: translateY(1px); }
-  :global(.primary-button svg) { width: 16px; height: 16px; }
-  :global(.primary-button:disabled) { opacity: .64; cursor: wait; }
+  .app-shell :global(.primary-button) { min-height: 39px; padding: 0 15px; border: 1px solid #674fdb; border-radius: 7px; background: #7058e4; box-shadow: 0 2px 4px rgb(81 60 172 / 13%); color: #fff; font-size: 12px; font-weight: 650; transition: background .15s, transform .15s; }
+  .app-shell :global(.primary-button:hover) { background: #6048d2; }
+  .app-shell :global(.primary-button:active) { transform: translateY(1px); }
+  .app-shell :global(.primary-button svg) { width: 16px; height: 16px; }
+  .app-shell :global(.primary-button:disabled) { opacity: .64; cursor: wait; }
   :global(.mdc-dialog),
   :global(.mdc-dialog__scrim) {
     position: fixed;
@@ -5210,9 +5209,9 @@ aria-label={t("dialogs.checkForUpdates")}
   .search-box input { width: 100%; min-width: 0; border: 0; outline: none; background: transparent; color: #454451; font-size: 11px; }
   .search-box input::placeholder { color: #aaa9b4; }
   .app-list { display: grid; gap: 10px; }
-  :global(.app-card) { display: flex; min-height: 116px; flex-direction: column; border: 1px solid #eeedf3; border-radius: 9px; background: #fff; transition: border-color .15s, box-shadow .15s; cursor: pointer; }
-  :global(.app-card.app-card--pinned) { background: color-mix(in srgb, var(--accent, #705394) 12%, var(--surface, #f7f0f8)); border-color: color-mix(in srgb, var(--accent, #705394) 35%, var(--border, #e9e0ec)); }
-  :global(.app-card:hover) { border-color: #e0dcf5; box-shadow: 0 4px 15px rgb(38 28 87 / 4%); }
+  .app-shell :global(.app-card) { display: flex; min-height: 116px; flex-direction: column; border: 1px solid #eeedf3; border-radius: 9px; background: #fff; transition: border-color .15s, box-shadow .15s; cursor: pointer; }
+  .app-shell :global(.app-card.app-card--pinned) { background: color-mix(in srgb, var(--accent, #705394) 12%, var(--surface, #f7f0f8)); border-color: color-mix(in srgb, var(--accent, #705394) 35%, var(--border, #e9e0ec)); }
+  .app-shell :global(.app-card:hover) { border-color: #e0dcf5; box-shadow: 0 4px 15px rgb(38 28 87 / 4%); }
   .app-card-content { display: flex; min-height: inherit; align-items: center; gap: 15px; padding: 17px 16px; }
   .app-open-button { display: flex; min-width: 0; flex: 1; align-items: center; gap: 15px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
   .app-open-button:focus-visible { outline: 2px solid var(--accent, #705394); outline-offset: 4px; border-radius: 8px; }
@@ -5249,18 +5248,18 @@ aria-label={t("dialogs.checkForUpdates")}
   .avatar-error-copy { justify-self: start; padding: 4px 0; border: 0; background: transparent; color: var(--accent-strong, #60427f); font: inherit; font-weight: 600; cursor: pointer; }
   .avatar-error-copy:focus-visible { outline: 2px solid var(--accent, #705394); outline-offset: 3px; border-radius: 2px; }
   .reopen-link { margin-top: 5px; padding: 0; border: 0; background: none; color: #6951da; font-size: 11px; cursor: pointer; text-decoration: underline; }
-  :global(.icon-button) { display: grid; width: 34px; height: 34px; min-width: 0; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #858391; cursor: pointer; }
-  :global(.icon-button:hover) { border-color: #e9e7f1; background: #f8f7fb; color: #6650d1; }
-  :global(.icon-button:disabled) { opacity: .45; cursor: wait; }
-  :global(.icon-button svg) { width: 16px; height: 16px; }
-  :global(.refresh-button svg) { width: 21px; height: 21px; fill: currentColor; stroke: none; }
+  .app-shell :global(.icon-button) { display: grid; width: 34px; height: 34px; min-width: 0; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #858391; cursor: pointer; }
+  .app-shell :global(.icon-button:hover) { border-color: #e9e7f1; background: #f8f7fb; color: #6650d1; }
+  .app-shell :global(.icon-button:disabled) { opacity: .45; cursor: wait; }
+  .app-shell :global(.icon-button svg) { width: 16px; height: 16px; }
+  .app-shell :global(.refresh-button svg) { width: 21px; height: 21px; fill: currentColor; stroke: none; }
   .spinning { animation: spin .8s linear infinite; }
   .icon-button.release-translate-button svg { fill: currentColor; stroke: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .button-spinner { width: 12px; height: 12px; border: 2px solid rgb(255 255 255 / 40%); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
-  :global(.icon-button.refresh-button) { display: flex; width: 40px; height: 40px; min-width: 0; align-items: center; justify-content: center; gap: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--accent); font-size: 12px; white-space: nowrap; transition: color .16s ease; }
-  :global(.icon-button.refresh-button:hover) { background: transparent; color: var(--accent-strong, var(--accent)); }
-  :global(.icon-button.refresh-button:disabled) { opacity: .55; }
+  .app-shell :global(.icon-button.refresh-button) { display: flex; width: 40px; height: 40px; min-width: 0; align-items: center; justify-content: center; gap: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--accent); font-size: 12px; white-space: nowrap; transition: color .16s ease; }
+  .app-shell :global(.icon-button.refresh-button:hover) { background: transparent; color: var(--accent-strong, var(--accent)); }
+  .app-shell :global(.icon-button.refresh-button:disabled) { opacity: .55; }
   .empty-state { display: flex; min-height: 358px; flex-direction: column; align-items: center; justify-content: center; padding: 35px; border: 1px dashed #e5e3ed; border-radius: 10px; background: #fff; text-align: center; }
   .empty-state > p { max-width: 410px; margin: 9px 0 19px; color: #8c8a97; font-size: 12px; line-height: 1.65; }
   .empty-filter { padding: 43px 16px; border: 1px solid #eeedf3; border-radius: 8px; background: #fff; color: #8c8a97; text-align: center; font-size: 12px; }
@@ -5275,7 +5274,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .add-form { display: grid; gap: 14px; }
   .identifier-field-row { display: flex; align-items: center; gap: 12px; }
   .identifier-field-row .add-field { min-width: 0; flex: 1; }
-  :global(.identify-button) { flex: 0 0 auto; }
+  .app-shell :global(.identify-button) { flex: 0 0 auto; }
   .identifier-field-row.app-file-drag-over { outline: 2px solid var(--accent, #705394); outline-offset: 4px; }
   .app-file-hint { margin: 0 30px; color: var(--muted, #56515d); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
   .detail-hint, .detail-error { margin: 10px 0 0; color: var(--muted, #56515d); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -5285,7 +5284,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .pattern-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .pattern-preview-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .pattern-preview-subtitle { color: var(--text, #24212a); font-size: 18px; }
-  :global(.primary-button.pattern-preview-button) { flex: 0 0 auto; min-height: 40px; padding: 0 24px; border-radius: 20px; font-size: 14px; font-weight: 500; letter-spacing: 0.1px; white-space: nowrap; }
+  .app-shell :global(.primary-button.pattern-preview-button) { flex: 0 0 auto; min-height: 40px; padding: 0 24px; border-radius: 20px; font-size: 14px; font-weight: 500; letter-spacing: 0.1px; white-space: nowrap; }
   .pattern-preview-message { margin: 0; padding: 12px 16px; border-radius: 12px; background: var(--surface-muted, #eee7f0); color: var(--muted, #56515d); font-size: 12px; line-height: 16px; letter-spacing: 0.4px; }
   .pattern-preview-message-error { color: #b3261e; background: color-mix(in srgb, #b3261e 8%, var(--surface-raised, #fffaff)); }
   .pattern-preview-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--border, #e9e0ec); border-radius: 16px; background: var(--surface-raised, #fffaff); overflow: hidden; }
@@ -5364,10 +5363,10 @@ aria-label={t("dialogs.checkForUpdates")}
   .source-card { padding: 19px 24px; }
   .detail-repository { display: block; overflow-wrap: anywhere; color: var(--text, #24212a); font-size: 15px; font-style: italic; text-decoration: underline; text-underline-offset: 3px; }
   .detail-extension { margin-top: 9px; color: var(--muted, #56515d); font-size: 14px; }
-  :global(.detail-download) { display: flex; width: calc(100% + 48px); min-height: 58px; margin: 19px -24px -19px; align-items: center; justify-content: center; gap: 10px; border: 0; border-top: 1px solid color-mix(in srgb, var(--border, #e9e0ec) 60%, transparent); border-radius: 0; background: color-mix(in srgb, var(--surface) 72%, var(--surface-raised)); color: var(--accent-strong, #60427f); font-size: 15px; transition: background .16s ease; }
-  :global(.detail-download:hover) { background: var(--surface-muted, #eee7f0); }
-  :global(.detail-download svg) { width: 19px; height: 19px; fill: currentColor; stroke: none; }
-  :global(.detail-download:disabled) { opacity: .65; cursor: wait; }
+  .app-shell :global(.detail-download) { display: flex; width: calc(100% + 48px); min-height: 58px; margin: 19px -24px -19px; align-items: center; justify-content: center; gap: 10px; border: 0; border-top: 1px solid color-mix(in srgb, var(--border, #e9e0ec) 60%, transparent); border-radius: 0; background: color-mix(in srgb, var(--surface) 72%, var(--surface-raised)); color: var(--accent-strong, #60427f); font-size: 15px; transition: background .16s ease; }
+  .app-shell :global(.detail-download:hover) { background: var(--surface-muted, #eee7f0); }
+  .app-shell :global(.detail-download svg) { width: 19px; height: 19px; fill: currentColor; stroke: none; }
+  .app-shell :global(.detail-download:disabled) { opacity: .65; cursor: wait; }
   .download-controls { display: flex; gap: 10px; margin: 16px -24px -19px; padding: 0 24px; }
   .download-controls :global(.detail-download) { flex: 1; width: auto; margin: 0; border-radius: 0; border: 0; border-top: 0; background: transparent; color: var(--muted, #56515d); font-size: 13px; padding: 8px 12px; }
   .download-controls :global(.detail-download):hover { background: var(--surface-muted, #eee7f0); color: var(--accent, #705394); }
@@ -5443,19 +5442,7 @@ aria-label={t("dialogs.checkForUpdates")}
     .empty-state { min-height: 320px; padding: 24px 17px; }
   }
   @media (min-width: 741px) {
-    :global(:root) {
-      --page: #fff8ff;
-      --surface: #f7f0f8;
-      --surface-raised: #fffaff;
-      --surface-muted: #eee7f0;
-      --text: #24212a;
-      --muted: #56515d;
-      --subtle: #817b87;
-      --border: #e9e0ec;
-      --accent: #705394;
-      --accent-strong: #60427f;
-    }
-    :global(body) {
+    .app-shell {
       color: var(--text);
       background: var(--page);
       font-family: "Roboto", "Segoe UI", sans-serif;
@@ -5493,7 +5480,7 @@ aria-label={t("dialogs.checkForUpdates")}
     .search-box input { color: var(--text); font-size: 14px; }
     .search-box input::placeholder { color: var(--subtle); }
     .app-list { gap: 12px; }
-    :global(.app-card) {
+    .app-shell :global(.app-card) {
       overflow: hidden;
       border: 1px solid transparent;
       border-radius: 22px;
@@ -5502,7 +5489,7 @@ aria-label={t("dialogs.checkForUpdates")}
       color: var(--text);
       transition: border-color .15s, background .15s;
     }
-    :global(.app-card:hover) {
+    .app-shell :global(.app-card:hover) {
       border-color: var(--border);
       background: var(--surface-raised);
       box-shadow: none;
@@ -5526,7 +5513,7 @@ aria-label={t("dialogs.checkForUpdates")}
     }
     .app-name { font-size: 20px; font-weight: 400; }
     .repo-link { margin-top: 5px; font-size: 13px; }
-    :global(.primary-button) {
+    .app-shell :global(.primary-button) {
       min-width: 0;
       border: 0;
       border-radius: 22px;
@@ -5538,18 +5525,18 @@ aria-label={t("dialogs.checkForUpdates")}
       text-transform: none;
       transition: background .15s, transform .15s;
     }
-    :global(.primary-button:hover) {
+    .app-shell :global(.primary-button:hover) {
       background: #ddcaff;
     }
-    :global(.primary-button:active) {
+    .app-shell :global(.primary-button:active) {
       transform: translateY(1px);
     }
-    :global(.primary-button svg) {
+    .app-shell :global(.primary-button svg) {
       width: 18px;
       height: 18px;
     }
-    :global(.icon-button) { color: var(--muted); }
-    :global(.icon-button:hover) {
+    .app-shell :global(.icon-button) { color: var(--muted); }
+    .app-shell :global(.icon-button:hover) {
       border-color: transparent;
       background: var(--surface-muted);
       color: var(--accent);
@@ -5559,39 +5546,16 @@ aria-label={t("dialogs.checkForUpdates")}
     .empty-state > p { color: var(--muted); font-size: 14px; }
   }
   @media (min-width: 741px) and (prefers-color-scheme: dark) {
-    :global(:root) {
-      --page: #151217;
-      --surface: #201d23;
-      --surface-raised: #252128;
-      --surface-muted: #302b34;
-      --text: #f0eaf3;
-      --muted: #c4bbc9;
-      --subtle: #a29aa8;
-      --border: #39333d;
-      --accent: #d2b7ff;
-      --accent-strong: #c5a6fb;
-    }
     .summary-icon.green { background: #22392d; color: #91d7ad; }
     .summary-icon.blue { background: #222f40; color: #9bc2ff; }
-    :global(.primary-button) {
+    .app-shell :global(.primary-button) {
       background: #503d70;
       color: #f2e9ff;
     }
-    :global(.primary-button:hover) { background: #624b88; }
+    .app-shell :global(.primary-button:hover) { background: #624b88; }
     .add-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px rgb(210 183 255 / 10%); }
   }
-  :global(:root) {
-    --page: #fff8ff;
-    --surface: #f7f0f8;
-    --surface-raised: #fffaff;
-    --surface-muted: #eee7f0;
-    --text: #24212a;
-    --muted: #56515d;
-    --subtle: #817b87;
-    --border: #e9e0ec;
-    --accent: #705394;
-  }
-  :global(body) {
+  .app-shell {
     color: var(--text);
     background: var(--page);
     font-family: "Roboto", "Segoe UI", sans-serif;
@@ -5617,7 +5581,7 @@ aria-label={t("dialogs.checkForUpdates")}
   .search-box input { color: var(--text); font-size: 17px; }
   .search-box input::placeholder { color: var(--muted); }
   .app-list { gap: 12px; }
-  :global(.app-card) {
+  .app-shell :global(.app-card) {
     min-height: 108px;
     overflow: visible;
     border: 1px solid transparent;
@@ -5626,7 +5590,7 @@ aria-label={t("dialogs.checkForUpdates")}
     box-shadow: none;
     color: var(--text);
   }
-  :global(.app-card:hover) { border-color: var(--border); background: var(--surface-raised); box-shadow: none; }
+  .app-shell :global(.app-card:hover) { border-color: var(--border); background: var(--surface-raised); box-shadow: none; }
   .app-card-content { min-height: 108px; gap: 18px; padding: 18px 24px; }
   .app-open-button { gap: 18px; }
   .app-avatar {
@@ -5652,9 +5616,9 @@ aria-label={t("dialogs.checkForUpdates")}
   .detail-card, .detail-actions { background: var(--surface); }
   .detail-card { border-radius: 25px; }
   .detail-section-label, .detail-name span { color: var(--muted); }
-  :global(.detail-download) { background: var(--surface-raised); color: var(--accent); }
+  .app-shell :global(.detail-download) { background: var(--surface-raised); color: var(--accent); }
   .detail-icon-button { border-color: color-mix(in srgb, var(--border) 75%, transparent); background: var(--surface-raised); }
-  :global(.primary-button.add-button) {
+  .app-shell :global(.primary-button.add-button) {
     position: fixed;
     right: max(34px, calc((100vw - 940px) / 2 + 34px));
     bottom: 34px;
@@ -5669,30 +5633,19 @@ aria-label={t("dialogs.checkForUpdates")}
     font-size: 17px;
     font-weight: 400;
   }
-  :global(.primary-button.add-button:hover) { background: #dfcefb; }
-  :global(.primary-button.add-button svg) { width: 25px; height: 25px; fill: currentColor; stroke: none; }
+  .app-shell :global(.primary-button.add-button:hover) { background: #dfcefb; }
+  .app-shell :global(.primary-button.add-button svg) { width: 25px; height: 25px; fill: currentColor; stroke: none; }
   .empty-state { min-height: 150px; justify-content: center; border: 0; border-radius: 24px; background: var(--surface); }
   .empty-state > p { margin: 0; color: var(--muted); font-size: 15px; }
   .empty-filter { border: 0; border-radius: 24px; background: var(--surface); color: var(--muted); }
   @media (prefers-color-scheme: dark) {
-    :global(:root) {
-      --page: #151217;
-      --surface: #201d23;
-      --surface-raised: #252128;
-      --surface-muted: #302b34;
-      --text: #f0eaf3;
-      --muted: #c4bbc9;
-      --subtle: #a29aa8;
-      --border: #39333d;
-      --accent: #d2b7ff;
-    }
     .detail-install-button { background: #503d70; color: #f2e9ff; }
     .detail-install-button:hover:not(:disabled) { background: #624b88; }
     .detail-install-button.destructive { background: #6e3232; color: #ffdede; }
     .detail-install-button.destructive:hover:not(:disabled) { background: #824040; }
     .detail-install-button .button-spinner { border-color: rgb(242 233 255 / 30%); border-top-color: #f2e9ff; }
-    :global(.primary-button.add-button) { background: #503d70; color: #f2e9ff; }
-    :global(.primary-button.add-button:hover) { background: #624b88; }
+    .app-shell :global(.primary-button.add-button) { background: #503d70; color: #f2e9ff; }
+    .app-shell :global(.primary-button.add-button:hover) { background: #624b88; }
   }
   @media (max-width: 600px) {
     .content { padding: 25px 18px 105px; }
@@ -5708,7 +5661,7 @@ aria-label={t("dialogs.checkForUpdates")}
     .release-summary { min-width: 72px; }
     .release-version { font-size: 13px; }
     .release-date { font-size: 12px; }
-    :global(.primary-button.add-button) { right: 20px; bottom: 20px; min-height: 58px; padding: 0 22px; }
+    .app-shell :global(.primary-button.add-button) { right: 20px; bottom: 20px; min-height: 58px; padding: 0 22px; }
     .add-heading { gap: 9px; margin-bottom: 23px; }
     .add-heading h1 { font-size: 29px; }
     .add-intro { margin: 7px 0 0; font-size: 13px; }
@@ -5718,7 +5671,7 @@ aria-label={t("dialogs.checkForUpdates")}
     .add-field textarea { font-size: 14px; }
     .pattern-preview-panel { padding: 15px 16px; border-radius: 20px; }
     .pattern-preview-head { align-items: stretch; flex-direction: column; gap: 12px; }
-    :global(.primary-button.pattern-preview-button) { width: 100%; }
+    .app-shell :global(.primary-button.pattern-preview-button) { width: 100%; }
     .identifier-field-row { flex-wrap: wrap; }
     .identifier-field-row .add-field { flex-basis: 100%; }
     .add-actions { margin-top: 8px; }
@@ -5733,7 +5686,7 @@ aria-label={t("dialogs.checkForUpdates")}
     .detail-asset, .detail-extension { font-size: 13px; }
     .source-card { padding: 19px 19px 0; }
     .detail-repository { font-size: 14px; }
-    :global(.detail-download) { width: calc(100% + 38px); min-height: 58px; margin-right: -19px; margin-left: -19px; font-size: 14px; }
+    .app-shell :global(.detail-download) { width: calc(100% + 38px); min-height: 58px; margin-right: -19px; margin-left: -19px; font-size: 14px; }
     .detail-actions { gap: 8px; margin-top: 14px; padding: 17px 12px; border-radius: 22px; }
     .detail-primary-actions { flex: 1 1 100%; }
     .detail-install-button { min-width: 82px; padding: 8px 12px; font-size: 13px; }
@@ -5797,7 +5750,7 @@ aria-label={t("dialogs.checkForUpdates")}
     fill: currentColor;
     stroke: none;
   }
-  :global(.app-card--selected) {
+  .app-shell :global(.app-card--selected) {
     border-color: var(--accent, #705394);
     background: color-mix(in srgb, var(--accent, #705394) 5%, transparent);
   }

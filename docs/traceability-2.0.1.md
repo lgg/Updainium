@@ -398,3 +398,15 @@ Source range `6aaab14..bd54616` (plus the follow-up in this checkpoint) addresse
 | 26-08 / 18-110 | A07 bounded app-lifetime watcher, recent restart resume and older bound readback, exact persisted attempt verification | Native process observation, actual route and restart lifecycle, full integration suite |
 
 No CI, merge or release; no final acceptance increase.
+
+## Follow-up audit evidence — application lifetime and native recovery
+
+Source range `4afe914..a2faa5c` and this checkpoint advance A01, A80, A74, A31, A32 and A34. The original 115-row classifications and 39 child criteria remain unchanged.
+
+| Relevant requirement | New evidence | Remaining acceptance |
+|---|---|---|
+| 26-03 / 26-04 | Application-owned library runtime and scheduler, catalog rebase, transfer navigation | Mounted all-route, hidden-window, concurrent mutation and queue acceptance |
+| 26-01 / 26-07 / 26-08 | GUI exit handshake, drained settings and source/filter queues, scoped request token | Real native exit, quit/close races and admission coordination |
+| 26-08 / 18-110 | Exact replacement-process readiness and confirmation, durable helper/old package; NTFS metadata-bound promotion | Windows helper lifecycle, NTFS ACL and interruption fixtures, complete build and regression suite |
+
+13 isolated regressions pass; strict standalone TypeScript pass for three dependency-free modules. No CI, merge, release or final acceptance increase.
