@@ -9,7 +9,7 @@
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { listen } from "@tauri-apps/api/event";
-  import { createExternalConsumer, dispatchToLibrary, onExternalReady, type PendingAction } from "#lib/externalActions";
+  import { createLaneExternalConsumer, dispatchToLibrary, onExternalReady, type PendingAction } from "#lib/externalActions";
   import { fly } from "svelte/transition";
   import type { Snippet } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -65,8 +65,9 @@
   onMount(() => {
     let disposed = false;
     const unlisteners: (() => void)[] = [];
-    const consumer = createExternalConsumer({
-      peek: () => invoke<PendingAction | null>("peek_pending_deep_link"),
+    const consumer = createLaneExternalConsumer({
+      peek: lane => invoke<PendingAction | null>("peek_pending_deep_link",{lane}),
+      dispatchControl:async action=>page.url.pathname==="/"?dispatchToLibrary(action):false,
       ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
       dispatch: async (action) => {
         if(action.kind==="catalog"||action.kind==="subscribe-catalog"){

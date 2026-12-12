@@ -23,6 +23,6 @@ export function dispatchToLibrary(action: ExternalAction): Promise<boolean> {
   return handler?.(action) ?? Promise.resolve(false);
 }
 
-export {createExternalConsumer} from "./externalConsumer.ts";
+export {createExternalConsumer,createLaneExternalConsumer} from "./externalConsumer.ts";
 
 export {externalImportUrls} from "./externalImport.ts";

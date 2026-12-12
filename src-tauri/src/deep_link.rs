@@ -47,8 +47,14 @@ impl Queue {
 pub struct PendingDeepLinks(Mutex<Queue>);
 
 #[tauri::command]
-pub fn peek_pending_deep_link(pending: tauri::State<'_, PendingDeepLinks>) -> Result<Option<PendingAction>, String> {
-    Ok(pending.0.lock().map_err(|_| "External command queue unavailable.")?.peek())
+pub fn peek_pending_deep_link(pending: tauri::State<'_, PendingDeepLinks>,lane:Option<String>) -> Result<Option<PendingAction>, String> {
+    let queue=pending.0.lock().map_err(|_| "External command queue unavailable.")?;
+    match lane.as_deref(){
+        None=>Ok(queue.peek()),
+        Some("control")=>Ok(queue.controls.front().cloned()),
+        Some("normal")=>Ok(queue.entries.front().cloned()),
+        _=>Err("Unknown external command lane.".into()),
+    }
 }
 
 #[tauri::command]
