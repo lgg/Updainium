@@ -81,7 +81,7 @@ export async function runSync(force=false):Promise<void>{
       },
       upload:async(content,expectedRevision)=>{await invoke("github_sync_upload",{id:config.gistId,accountLogin:config.login,content,expectedRevision,allowPrivateSources:config.allowPrivateSources===true});},
       hash:backupHash,
-      privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider),
+      privateSources:content=>parseBackup(content).sources.some(source=>source.privateProvider||source.privateCatalogOrigin),
     },!force);
     if(changes)await patch(identity,attempt,changes);
   };
