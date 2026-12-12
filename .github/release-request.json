@@ -1,7 +1,8 @@
 {
-  "schema": 2,
+  "schema": 3,
   "profile": "windows-portable",
-  "sourceSha": "c1483979eb2b56bf52b5cdd9239367d4f12107fd",
+  "sourceSha": "da7ef371a6887368f8b03400f5da555e8f476232",
+  "baseSha": "ff25c8e8bf5f177e4aa0315e9862901906ecf8e1",
   "pr": 20,
-  "tag": "v2.0.0"
+  "tag": "v2.0.1"
 }
