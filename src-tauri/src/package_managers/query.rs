@@ -41,6 +41,8 @@ pub struct Package {
     pub channel: Option<String>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub repository: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -499,7 +501,7 @@ pub(super) fn package(id: &str, version: Option<&str>, source: Option<&str>, sco
     let id=id.trim();
     if id.is_empty() || id.len()>256 || id.starts_with('-') || !id.bytes().all(|b|b.is_ascii_alphanumeric() || b"._+@:/-".contains(&b)) { return None; }
     let field=|value:Option<&str>|value.map(str::trim).filter(|v|!v.is_empty() && v.len()<=256 && !v.chars().any(char::is_control)).map(str::to_owned);
-    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None,repository:None})
+    Some(Package {id:id.into(),version:field(version),source:field(source),scope:field(scope),variant:None,channel:None,repository:None,revision:None})
 }
 
 fn aur_search_rows(text:&str)->Result<(Vec<Package>,bool),String>{
@@ -549,6 +551,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                 match (plan.output,fields.as_slice()) {
                     (Output::AptInstalled,[id,ver,state]) if matches!(*state,"ii "|"hi ") => package(id,Some(ver),plan.source,plan.scope).filter(|row|row.version.is_some()),
                     (Output::Flatpak,[reference,ver,remote]) => flatpak_package(reference,ver,remote,plan.scope),
+                    (Output::Flatpak,[reference,ver,remote,commit]) => flatpak_package(reference,ver,remote,plan.scope).map(|mut row|{if flatpak_commit(commit.trim()){row.revision=Some(commit.trim().to_ascii_lowercase());}row}),
                     (Output::Tabs|Output::Pipe,[id,ver]) => package(id,Some(ver),plan.source,plan.scope),
                     (Output::RpmInventory,[id,ver]) => {let normalized=if ver.contains(':'){ver.to_string()}else{format!("0:{ver}")};package(id,Some(&normalized),plan.source,plan.scope)},
                     _=>None,
@@ -606,7 +609,7 @@ pub(super) fn parse(text: &str, plan: &Plan) -> Vec<Package> {
                         if line.starts_with("Name ")||line.trim()=="All snaps up to date."||line.trim()=="No snaps are installed yet."{None}else{
                             id.zip(ver).filter(|(id,_)|id.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')&&id.len()>=2).and_then(|(id,ver)|{
                                 let mut row=package(id,Some(ver),plan.source,plan.scope)?;
-                                if matches!(plan.output,Output::Snap){fields.next();row.channel=fields.next().map(str::to_owned);}
+                                if matches!(plan.output,Output::Snap|Output::SnapUpdates){let revision=fields.next();if revision.is_some_and(store_revision){row.revision=revision.map(str::to_owned);}if matches!(plan.output,Output::Snap){row.channel=fields.next().map(str::to_owned);}}
                                 Some(row)
                             })
                         }
@@ -864,7 +867,7 @@ mod tests {
     #[test] fn snap_inventory_preserves_tracking_channel(){
         let plan=Plan{executable:"snap",args:vec![],output:Output::Snap,source:Some("snap"),scope:Some("system")};
         let rows=parse("Name Version Rev Tracking Publisher Notes\nfirefox 120.0 123 latest/stable mozilla -",&plan);
-        assert_eq!(rows.len(),1);assert_eq!(rows[0].channel.as_deref(),Some("latest/stable"));
+        assert_eq!(rows.len(),1);assert_eq!(rows[0].channel.as_deref(),Some("latest/stable"));assert_eq!(rows[0].revision.as_deref(),Some("123"));
         assert!(parse("All snaps up to date.",&Plan{output:Output::SnapUpdates,..plan}).is_empty());
     }
     #[test] fn resolves_apt_and_brew_without_guessing_identity(){
