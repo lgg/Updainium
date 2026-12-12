@@ -298,18 +298,31 @@ pub fn run() {
         })
         .setup(|app| {
             let dir=app.path().app_config_dir()?;
-            let lease=match external_store::CatalogLease::acquire_wait(&dir,Duration::from_secs(10)){
-                Ok(lease)=>lease,
-                Err(error)=>{
-                    #[cfg(windows)]{
-                        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_OK,MB_ICONWARNING};
-                        let title:Vec<u16>="Updainium — catalog busy".encode_utf16().chain(Some(0)).collect();
-                        let message:Vec<u16>=error.encode_utf16().chain(Some(0)).collect();
-                        unsafe{MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING);}
+            #[cfg(windows)]
+            let lease={
+                use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_OK,MB_ICONWARNING,MB_RETRYCANCEL,IDRETRY};
+                let title:Vec<u16>="Updainium".encode_utf16().chain(Some(0)).collect();
+                let mut retries=0;
+                loop{
+                    match external_store::CatalogLease::acquire_wait(&dir,Duration::from_secs(10)){
+                        Ok(lease)=>break lease,
+                        Err(error) if error==external_store::CATALOG_BUSY=>{
+                            let message=if retries<2{"Another Updainium process is using the catalog. Let its installation or update finish, then choose Retry. Cancel closes only this launch."}else{"The catalog is still busy. Reopen Updainium after the active operation finishes. No operation was interrupted."};
+                            let wide:Vec<u16>=message.encode_utf16().chain(Some(0)).collect();
+                            let result=unsafe{MessageBoxW(std::ptr::null_mut(),wide.as_ptr(),title.as_ptr(),MB_ICONWARNING|if retries<2{MB_RETRYCANCEL}else{MB_OK})};
+                            if retries<2&&result==IDRETRY{retries+=1;continue;}
+                            return Err(std::io::Error::other(message).into());
+                        }
+                        Err(error)=>{
+                            let wide:Vec<u16>=error.encode_utf16().chain(Some(0)).collect();
+                            unsafe{MessageBoxW(std::ptr::null_mut(),wide.as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING);}
+                            return Err(std::io::Error::other(error).into());
+                        }
                     }
-                    return Err(std::io::Error::other(error).into());
                 }
             };
+            #[cfg(not(windows))]
+            let lease=external_store::CatalogLease::acquire_wait(&dir,Duration::from_secs(10)).map_err(|error|std::io::Error::other(if error==external_store::CATALOG_BUSY{"Another Updainium process is using the catalog. Reopen after the active operation finishes.".to_owned()}else{error}))?;
             appearance::recover_pending(&dir).map_err(std::io::Error::other)?;
             app.manage(lease);
             if std::env::args_os().skip(1).any(|arg|arg==std::ffi::OsStr::new("--safe-appearance")){enable_safe_appearance(app.handle());}
