@@ -653,7 +653,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         super::relocate_unix::initialize_record(&root.join(MARKER),&serde_json::to_vec(&m).map_err(|e|e.to_string())?)?;
     }
     let mut m=read_manifest(&root,url)?;
-    if !store.exists(){if op=="open-folder"||op!="install"&&(!m.packages.is_empty()||m.pending.is_some()){return Err("Archive store is missing.".into());}fs::DirBuilder::new().mode(0o700).create(&store).map_err(|e|e.to_string())?;}
+    if !super::relocate_unix::ensure_package_store(&store,op,!m.packages.is_empty()||!m.retired.is_empty()||m.pending.is_some())?{return Ok(empty());}
     owned_dir(&store,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
     let _lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed archive store is missing.")?;

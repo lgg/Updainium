@@ -14,6 +14,24 @@ fn check(deadline:Instant)->Result<(),String>{if Instant::now()>=deadline{Err("R
 fn hash(raw:&[u8])->String{format!("{:x}",Sha256::digest(raw))}
 fn text(p:&Path)->Result<&str,String>{p.to_str().ok_or("Non-UTF-8 relocation path.".into())}
 fn absent(p:&Path)->Result<bool,String>{match fs::symlink_metadata(p){Ok(_)=>Ok(false),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(true),Err(e)=>Err(e.to_string())}}
+/// Missing storage is only recoverable automatically before the first package
+/// transaction. Never recreate a missing store that contains journaled evidence.
+pub(super) fn ensure_package_store(path:&Path,operation:&str,has_records:bool)->Result<bool,String>{
+    match fs::symlink_metadata(path){
+        Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>Ok(true),
+        Ok(_)=>Err("Managed package store is not a regular directory.".into()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+            if has_records{return Err("Managed package store is missing; retained or pending records require reconciliation.".into());}
+            if operation=="status"{return Ok(false);}
+            if operation!="install"{return Err("Managed package store is missing.".into());}
+            fs::DirBuilder::new().mode(0o700).create(path).map_err(|e|e.to_string())?;
+            let parent=path.parent().ok_or("Missing package store parent.")?;
+            fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+            Ok(true)
+        },
+        Err(e)=>Err(e.to_string()),
+    }
+}
 fn meta(path:&Path,dev:u64)->Result<fs::Metadata,String>{
     let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if m.dev()!=dev||m.uid()!=unsafe{libc::geteuid()}||m.file_type().is_symlink()||m.mode()&0o7022!=0||(!m.is_dir()&&(!m.is_file()||m.nlink()!=1)){
@@ -665,4 +683,17 @@ pub(super) fn retired_tree_remove(store:&Path,digest:&str,tree_digest:&str,revis
     assert!(!dir.exists());assert!(!base.join(format!(".cleanup-{digest}.json")).exists());
     fs::remove_dir(base).unwrap();
  }
+}
+
+#[cfg(test)]
+#[test]fn missing_package_store_never_erases_retained_or_pending_evidence(){
+    let root=std::env::temp_dir().join(format!("updainium-missing-store-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let store=root.join("store");
+    for op in ["status","install","rollback","uninstall"]{assert!(ensure_package_store(&store,op,true).is_err());assert!(!store.exists());}
+    assert!(!ensure_package_store(&store,"status",false).unwrap());assert!(!store.exists());
+    assert!(ensure_package_store(&store,"install",false).unwrap());assert!(store.is_dir());
+    fs::remove_dir(&store).unwrap();std::os::unix::fs::symlink(root.join("missing"),&store).unwrap();
+    assert!(ensure_package_store(&store,"install",false).is_err());assert!(fs::symlink_metadata(&store).unwrap().file_type().is_symlink());
+    fs::remove_dir_all(root).unwrap();
 }

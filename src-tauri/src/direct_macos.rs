@@ -33,10 +33,15 @@ pub(crate) fn find_bundles(identifier:&str)->Result<Vec<PathBuf>,String>{
     }
     result.sort();Ok(result)
 }
+fn confirmed_version(value:Option<&str>)->Result<Option<String>,String>{
+    let value=value.filter(|v|!v.trim().is_empty()&&v.len()<=256&&!v.chars().any(char::is_control))
+        .ok_or("The installed application or receipt reports no valid version; review its installation.")?;
+    Ok(Some(value.to_owned()))
+}
 pub(crate) fn version(identifier:&str)->Result<Option<String>,String>{
     let paths=find_bundles(identifier)?;
     match paths.as_slice(){
-        [path]=>{let (id,_,version)=crate::installed_inventory::bundle_evidence(path)?;if id!=identifier{return Err("Bundle identity changed.".into());}return Ok(Some(version.unwrap_or_default()));},
+        [path]=>{let (id,_,version)=crate::installed_inventory::bundle_evidence(path)?;if id!=identifier{return Err("Bundle identity changed.".into());}return confirmed_version(version.as_deref());},
         []=>{},
         _=>return Err("Multiple installed bundles share this identifier.".into()),
     }
@@ -47,7 +52,7 @@ pub(crate) fn version(identifier:&str)->Result<Option<String>,String>{
     let value=plist::Value::from_reader_xml(raw.as_bytes()).map_err(|_|"Invalid package receipt metadata.")?;
     let dict=value.as_dictionary().ok_or("Invalid package receipt.")?;
     if dict.get("pkgid").and_then(plist::Value::as_string)!=Some(identifier){return Err("Package receipt identity changed.".into());}
-    Ok(Some(dict.get("pkg-version").and_then(plist::Value::as_string).unwrap_or("").to_owned()))
+    confirmed_version(dict.get("pkg-version").and_then(plist::Value::as_string))
 }
 pub(crate) fn uninstall(identifier:&str)->Result<(),String>{
     let paths=find_bundles(identifier)?;
@@ -60,3 +65,9 @@ pub(crate) fn uninstall(identifier:&str)->Result<(),String>{
     if !status.success(){return Err(format!("Finder did not complete the uninstall request ({status})."));}
     Ok(())
 }
+
+#[cfg(test)]mod tests{use super::*;
+#[test]fn present_bundle_or_receipt_without_version_is_unknown_not_empty_success(){
+ for value in [None,Some(""),Some("  "),Some("1\n2")]{assert!(confirmed_version(value).is_err());}
+ assert_eq!(confirmed_version(Some("4.0.0.9")).unwrap().as_deref(),Some("4.0.0.9"));
+}}

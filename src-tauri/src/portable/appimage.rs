@@ -170,6 +170,7 @@ fn verified(path:&Path,digest:&str)->Result<bool,String>{
     let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !meta.is_file()||meta.len()>MAX_BYTES{return Err("Invalid AppImage file.".into());}
     let mut file=crate::open_regular_file(path)?;
+    if meta.len()<20{return Ok(false);}
     let mut header=[0u8;20];file.read_exact(&mut header).map_err(|e|e.to_string())?;
     if !header_valid(&header){return Ok(false);}
     let mut sha=Sha256::new();sha.update(header);let mut buf=[0u8;65536];let mut bytes=20u64;let deadline=Instant::now()+Duration::from_secs(120);
@@ -225,17 +226,25 @@ fn trim_budget(m:&mut Manifest,store:&Path,budget_gib:u16){
     }
     m.packages=kept;
 }
+fn recovery_file_exists(path:&Path)->Result<bool,String>{
+    match fs::symlink_metadata(path){
+        Ok(m) if m.is_file()&&!m.file_type().is_symlink()=>Ok(true),
+        Ok(_)=>Err("Pending AppImage path is not a regular file; recovery blocked.".into()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e.to_string()),
+    }
+}
 fn recover(root:&Path,store:&Path,m:&mut Manifest)->Result<(),String>{
     let Some(p)=m.pending.clone()else{return Ok(());};
     let final_path=package_path(store,&p.package.digest);let stage_path=store.join("stage.partial");
-    if final_path.exists(){
+    if recovery_file_exists(&final_path)?{
         if !verified(&final_path,&p.package.digest)?{return Err("Pending AppImage has changed; recovery blocked.".into());}
-        if stage_path.exists(){crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
-    }else if stage_path.exists()&&verified(&stage_path,&p.package.digest).unwrap_or(false){
+        if recovery_file_exists(&stage_path)?{crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
+    }else if recovery_file_exists(&stage_path)?&&verified(&stage_path,&p.package.digest)?{
         fs::rename(&stage_path,&final_path).map_err(|e|e.to_string())?;
         fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     }else{
-        if stage_path.exists(){crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
+        if recovery_file_exists(&stage_path)?{crate::check_regular_file(&stage_path)?;fs::remove_file(&stage_path).map_err(|e|e.to_string())?;}
         m.pending=None;return write_manifest(root,m);
     }
     promote(m,p.package,p.retention);trim_budget(m,store,p.budget_gib);write_manifest(root,m)
@@ -348,7 +357,7 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
         super::relocate_unix::initialize_record(&marker,&serde_json::to_vec(&m).map_err(|e|e.to_string())?)?;
     }
     let mut m=read_manifest(&root,url)?;
-    if !store.exists(){if op=="open-folder"||op!="install"&&m.current.is_some(){return Err("Managed package store is missing.".into());}fs::DirBuilder::new().create(&store).map_err(|e|e.to_string())?;fs::set_permissions(&store,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;}
+    if !super::relocate_unix::ensure_package_store(&store,op,!m.packages.is_empty()||!m.retired.is_empty()||m.pending.is_some())?{return Ok(empty_state());}
     safe_owned_directory(&store,user_id()?,fs::metadata(&root).map_err(|e|e.to_string())?.dev())?;
     let dev=fs::metadata(&root).map_err(|e|e.to_string())?.dev();
     let _lock=super::relocate_unix::operation_lock(&root,STORE,dev)?.ok_or("Managed AppImage store is missing.")?;
@@ -476,3 +485,19 @@ pub(super) fn run(input:Value)->Result<PortableState,String>{
  assert!(check_inventory_mounts(&mounts,Path::new("/tmp/fixture")).is_ok());
  assert!(check_inventory_mounts(&stacked,Path::new("/home")).is_err());
 }}
+
+#[cfg(test)]
+#[test]fn appimage_recovery_does_not_discard_unsafe_or_unreadable_stage(){
+ let root=std::env::temp_dir().join(format!("updainium-appimage-recovery-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+ fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+ let store=root.join("store");fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+ let package=Package{digest:"a".repeat(64),version:"1".into()};
+ let mut m=Manifest{schema:1,source_url:"https://github.com/a/b".into(),directory:path_text(&root).unwrap().into(),current:None,packages:vec![],retired:vec![],pending:Some(Pending{package,retention:1,budget_gib:1})};
+ write_manifest(&root,&m).unwrap();let stage=store.join("stage.partial");
+ std::os::unix::fs::symlink(root.join("missing"),&stage).unwrap();
+ assert!(recover(&root,&store,&mut m).is_err());assert!(m.pending.is_some());assert!(fs::symlink_metadata(&stage).unwrap().file_type().is_symlink());
+ assert!(read_manifest(&root,&m.source_url).unwrap().pending.is_some());
+ fs::remove_file(&stage).unwrap();fs::write(&stage,b"partial").unwrap();
+ recover(&root,&store,&mut m).unwrap();assert!(m.pending.is_none());assert!(!stage.exists());
+ fs::remove_dir_all(root).unwrap();
+}
