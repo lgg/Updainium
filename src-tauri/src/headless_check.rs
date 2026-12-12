@@ -146,9 +146,10 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
 fn attempt_order(row:&Value)->u64{
     // An actual attempted observation advances its position; an unattempted
     // item retains its prior position even if the global deadline expires.
-    row["checkedAt"].as_str().and_then(|v|httpdate::parse_http_date(v).ok())
-        .and_then(|v|v.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|v|v.as_millis().min(u64::MAX as u128) as u64).unwrap_or(0)
+    row["checkedAt"].as_str().and_then(|v|{
+        chrono::DateTime::parse_from_rfc3339(v).ok().and_then(|d|u64::try_from(d.timestamp_millis()).ok())
+            .or_else(||httpdate::parse_http_date(v).ok().and_then(|d|d.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis().min(u64::MAX as u128) as u64))
+    }).unwrap_or(0)
 }
 fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
     let _lease=match external_store::CatalogLease::acquire(directory){
@@ -249,7 +250,7 @@ pub fn run(scope:CheckScope)->(u8,Value){
 mod tests{
     use super::*;
     #[test]fn oldest_attempt_is_prioritized_without_advancing_unattempted_sources(){
-        let mut rows=vec![json!({"id":"a","checkedAt":"Sat, 12 Dec 2026 19:00:00 GMT"}),json!({"id":"b"}),json!({"id":"c","checkedAt":"Sat, 12 Dec 2026 18:00:00 GMT"})];
+        let mut rows=vec![json!({"id":"a","checkedAt":"Sat, 12 Dec 2026 19:00:00 GMT"}),json!({"id":"b"}),json!({"id":"c","checkedAt":"2026-12-12T18:00:00.000Z"})];
         rows.sort_by_key(attempt_order);
         assert_eq!(rows.iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["b","c","a"]);
         rows[0]["checkedAt"]=json!("Sat, 12 Dec 2026 20:00:00 GMT");
