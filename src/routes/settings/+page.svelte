@@ -206,7 +206,7 @@ import { locale, locales, t } from "#lib/i18n";
   let syncInterval=$state<SyncInterval>("daily");
   let syncPrivateConsent=$state(false);
   let uploadPrivateConsent=$state(false);
-  const hasPrivateSources=$derived(getSettings().sources.some(source=>!!source.privateProvider));
+  const hasPrivateSources=$derived(getSettings().sources.some(source=>!!source.privateProvider||source.privateCatalogOrigin===true));
   let atomicGit=$state(false);
   const syncConfig=$derived(getSyncConfig());
   const matchingSync=$derived(syncConfig?.login===login.toLowerCase()&&syncConfig?.gistId===selectedGist.toLowerCase());
