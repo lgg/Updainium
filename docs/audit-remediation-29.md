@@ -84,3 +84,9 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 ## Twelfth implementation batch — exact self-release alias evidence
 
 - A03 (partial): only a built-in provider for the native-identified running portable distribution, exact repository and existing self-tracking regex may resolve published stable versioned/alias ZIP pairs. Require architecture, exact tag endpoint and valid equal SHA-256; conflicting or duplicate evidence fails closed, prefer versioned name for compatibility. Generic selection unchanged. Regression fixture uses the actual GitHub v2.0.1 asset names and SHA-256. Released binary migration, native self-update and new release acceptance remain open. No historical asset renamed or deleted.
+
+## Thirteenth implementation batch — notification priority and live preferences
+
+- A64 (partial): persistent errors, bounded deduplicated error queue with overflow count, coalesce queued progress, hold active notification during pointer/focus interaction, clipboard result tied to notice identity. Pure queue regressions added; full accessibility and durable error history still open.
+- A66 (partial): app-lifetime debounced filter persistence, serialized latest snapshots, flush on route disposal and remount reads pending snapshot. Failure reported, but committed-view restoration, external concurrent preference conflict and native quit handshake remain open.
+- A98 (partial): Svelte reactive locale subscription shared by t()/getLocale() calls; update document lang immediately; static precomputed labels and command registrations still need conversion and native visual acceptance.

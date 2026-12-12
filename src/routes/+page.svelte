@@ -11,6 +11,7 @@
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
   import { onMount,tick } from "svelte";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
+  import {scheduleLibraryFilters,flushLibraryFilters,reviewedLibraryFilters} from "#lib/libraryFilterPersistence";
   import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
   import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -1002,7 +1003,7 @@ const downloadStatusLabel = $derived(
       committedSources=snapshotCatalog(getSettings().sources);
       await refreshNativeRecovery();
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
-       const saved = getSetting("plugins.libraryFilters") as Record<string,unknown> | undefined;
+       const saved = reviewedLibraryFilters() as Record<string,unknown> | undefined;
       const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
       const bool = (key:string) => saved?.[key] === true;
       filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
@@ -1583,6 +1584,7 @@ const downloadStatusLabel = $derived(
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     return () => {
+      void flushLibraryFilters();
       libraryViewCache.save({filter,filterName,filterAuthor,filterAppId,filterSource,filterCategory,filterSystemCategory,filterTag,filterUpdatedOnly,filterNotInstalledOnly,filterIntelOnly,filterDiscontinued,filterCheckFailures,filterFavorites,filterRecent,primaryView,scrollTop:scrollState.libraryOffset()});
       unregister();
       activeUpdateAll?.cancel();
@@ -3665,8 +3667,7 @@ const downloadStatusLabel = $derived(
   $effect(() => {
     if (!ready || !isSettingsFileValid()) return;
     const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,systemCategory:filterSystemCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
-    const timer=setTimeout(()=>void setSetting("plugins.libraryFilters",preferences).catch(error=>showSnackbar(messageOf(error),6000,"error")),250);
-    return ()=>clearTimeout(timer);
+    scheduleLibraryFilters(preferences);
   });
 
 </script>

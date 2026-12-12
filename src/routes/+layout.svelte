@@ -21,7 +21,7 @@
   import { registerCommand, executeCommand,listCommands } from "#lib/commands";
   import {hasBlockingModal} from "#lib/modalScope";
   import { listInstalledPlugins, loadUserPlugins } from "#lib/registry";
-  import { hideSnackbar, showSnackbar, snackbar } from "#lib/snackbar.svelte";
+  import { hideSnackbar, showSnackbar, snackbar,setSnackbarInteraction } from "#lib/snackbar.svelte";
   import {
     getActiveThemeName,
     initThemeSystem,
@@ -41,7 +41,7 @@
   import { t } from "#lib/i18n";
 
   let { children }: { children: Snippet } = $props();
-  let copied = $state(false);
+  let copiedNotice = $state<number|null>(null);
   let syncReady=$state(false);
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
   onMount(()=>{void loadSettings().then(()=>{syncReady=true;});});
@@ -51,11 +51,10 @@
 
   async function copyErrorMessage(): Promise<void> {
     try {
-      await navigator.clipboard.writeText(snackbar.message);
-      copied = true;
-      setTimeout(() => {
-        copied = false;
-      }, 2000);
+      const id=snackbar.id,message=snackbar.message;
+      await navigator.clipboard.writeText(message);
+      if(snackbar.id===id)copiedNotice=id;
+      setTimeout(()=>{if(copiedNotice===id)copiedNotice=null;},2000);
     } catch (error) { showSnackbar(t("errors.couldNotCopyError",{error:String(error)}),6000,"error"); }
   }
 
@@ -374,12 +373,16 @@
     role={snackbar.kind === "error" ? "alert" : "status"}
     aria-live={snackbar.kind === "error" ? "assertive" : "polite"}
     aria-atomic="true"
+    onpointerenter={()=>setSnackbarInteraction("hover",true)}
+    onpointerleave={()=>setSnackbarInteraction("hover",false)}
+    onfocusin={()=>setSnackbarInteraction("focus",true)}
+    onfocusout={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setSnackbarInteraction("focus",false);}}
     transition:fly={{ y: 16, duration: 200 }}
   >
-    <span class="snackbar-label">{snackbar.message}</span>
+    <span class="snackbar-label">{snackbar.message}{#if snackbar.pendingErrors||snackbar.overflow}<small> (+{snackbar.pendingErrors+snackbar.overflow})</small>{/if}</span>
     {#if snackbar.kind === "error"}
       <button class="snackbar-action" type="button" onclick={copyErrorMessage}>
-        {copied ? t("actions.copied") : t("actions.copy")}
+        {copiedNotice===snackbar.id ? t("actions.copied") : t("actions.copy")}
       </button>
     {/if}
     <button class="snackbar-action" type="button" onclick={hideSnackbar}>{t("actions.dismiss")}</button>
