@@ -173,6 +173,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
             ctx.check()?;
             if system_original(id)?.as_deref()!=Some(original.as_str()){return Err("System startup entry changed.".into());}
             // Exclusive link: never replace an entry created concurrently.
+            ctx.mutation_boundary()?;
             fs::hard_link(&temp,&path).map_err(|e|e.to_string())?;
             fs::remove_file(&temp).map_err(|e|e.to_string())?;
             let actual=read(&path)?;
@@ -185,6 +186,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
         if !enabled||digest(&old)!=revision||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override or system entry changed; review again.".into());}
         ctx.check()?;
         if read(&path)?!=old||!user_owned(&path)||!override_matches(id,&old)?{return Err("Override changed before restoration.".into());}
+        ctx.mutation_boundary()?;
         fs::remove_file(&path).map_err(|e|e.to_string())?;
         let original=system_original(id)?.ok_or("System entry disappeared after restoration; refresh.")?;
         let observed=row(id,&original,false)?;
@@ -204,6 +206,7 @@ pub fn toggle(ctx:&Context<'_>,id:&str,revision:&str,enabled:bool)->Result<Entry
         file.set_permissions(metadata.permissions()).map_err(|_|"Could not preserve startup permissions.")?;
         file.sync_all().map_err(|_|"Could not sync startup entry.")?;drop(file);
         ctx.check()?;if !user_owned(&path)||digest(&read(&path)?)!=revision{return Err("Startup entry changed during preparation.".into());}
+        ctx.mutation_boundary()?;
         fs::rename(&temp,&path).map_err(|_|"Could not replace startup entry.")?;
         let observed=read(&path)?;let e=row(id,&observed,true)?;
         if observed!=updated||e.configured!=if enabled{"enabled"}else{"disabled"}{return Err("Startup write requires reconciliation.".into());}
