@@ -29,12 +29,16 @@ pub struct AdapterResult {pub adapter:String,pub entries:Vec<Entry>,pub complete
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Inventory {pub contract_version:u32,pub adapters:Vec<AdapterResult>,pub cancelled:bool}
-pub struct Context<'a>{deadline:Instant,cancel:&'a AtomicBool}
+pub struct Context<'a>{deadline:Instant,cancel:&'a AtomicBool,dispatch:Option<&'a dyn Fn()->Result<(),String>>}
 impl Context<'_>{
     fn check(&self)->Result<(),String>{
         if self.cancel.load(Ordering::Acquire){return Err("Inventory cancelled.".into());}
         if Instant::now()>=self.deadline{return Err("Inventory time budget exceeded.".into());}
         Ok(())
+    }
+    fn mutation_boundary(&self)->Result<(),String>{
+        self.check()?;
+        self.dispatch.ok_or("Mutation journal is unavailable.")?()
     }
     fn command(&self,executable:&Path,args:&[&str])->Result<String,String>{
         self.check()?;
@@ -95,10 +99,10 @@ fn checked_response(row:Entry,adapter:&Adapter,id:&str)->Result<Entry,String>{
     Ok(row)
 }
 fn scan_inventory(cancel:&AtomicBool,app:Option<&tauri::AppHandle>,include_diagnostics:bool)->Inventory{
-    let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel};
+    let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel,dispatch:None};
     let mut adapters=Vec::new();
     for a in ADAPTERS.iter().filter(|a|a.platform==std::env::consts::OS&&(!a.diagnostic||include_diagnostics)){
-        let diagnostic_ctx=Context{deadline:Instant::now()+Duration::from_secs(15),cancel};
+        let diagnostic_ctx=Context{deadline:Instant::now()+Duration::from_secs(15),cancel,dispatch:None};
         let ctx=if a.diagnostic{&diagnostic_ctx}else{&ctx};
         let result=ctx.check().and_then(|_|(a.scan)(ctx));
         let result=match result{
@@ -141,7 +145,7 @@ fn unique_entry(mut rows:Vec<Entry>,adapter:&str,id:&str)->Result<Entry,String>{
 async fn reviewed_worker(lease:crate::request_registry::RequestLease<'static>,work:impl FnOnce(&Context<'_>)->Result<Entry,String>+Send+'static,mutation:bool)->Result<Entry,String>{
     let flag=lease.flag.clone();
     let worker=tauri::async_runtime::spawn_blocking(move||{
-        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
+        let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag,dispatch:None};
         let result=work(&ctx)?;
         ctx.check().map_err(|_|if mutation{"Native operation requires reconciliation; scan again before retrying."}else{"Startup review expired; scan again."})?;
         Ok(result)
@@ -196,9 +200,10 @@ pub async fn startup_set_enabled(app:tauri::AppHandle,adapter:String,id:String,r
         // scanning twice would waste the bounded native operation time.
         ctx.check()?;
         let (action,before,after)=if enabled{("enable","disabled","enabled")}else{("disable","enabled","disabled")};
-        history::perform(&config,a.id,&id,action,before,after,||{
+        history::perform(&config,a.id,&id,action,before,after,|dispatch|{
             ctx.check()?;
-            let updated=toggle(ctx,&id,&revision,enabled)?;
+            let mutation_ctx=Context{deadline:ctx.deadline,cancel:ctx.cancel,dispatch:Some(dispatch)};
+            let updated=toggle(&mutation_ctx,&id,&revision,enabled)?;
             if updated.adapter!=a.id||updated.id!=id||updated.configured!=after{return Err("Native configuration requires reconciliation.".into());}
             let updated=checked_response(updated,a,&id)?;ctx.check()?;Ok(updated)
         })
@@ -215,9 +220,10 @@ pub async fn startup_runtime_action(app:tauri::AppHandle,adapter:String,id:Strin
     let lease=active().start_internal()?;
     reviewed_worker(lease,move|ctx|{
         let after=if action=="stop"{"inactive"}else{"active"};
-        history::perform(&config,a.id,&id,&action,&expected_runtime,after,||{
+        history::perform(&config,a.id,&id,&action,&expected_runtime,after,|dispatch|{
             ctx.check()?;
-            let updated=checked_response(run(ctx,&id,&revision,&expected_runtime,&action)?,a,&id)?;
+            let mutation_ctx=Context{deadline:ctx.deadline,cancel:ctx.cancel,dispatch:Some(dispatch)};
+            let updated=checked_response(run(&mutation_ctx,&id,&revision,&expected_runtime,&action)?,a,&id)?;
             if updated.scope!="user"||updated.kind!="service"||updated.revision.as_deref()!=Some(revision.as_str())||updated.runtime!=after{return Err("Native service runtime requires reconciliation.".into());}
             ctx.check()?;Ok(updated)
         })
