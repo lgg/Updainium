@@ -67,7 +67,7 @@
   finally{mutating=false;if(historyOpen&&!disposed)void loadHistory();}
  }
 </script>
-<main class="startup">
+<main class="startup native-controls">
  <header><div class="heading"><a class="back" href="/" aria-label={t("dialogs.backToApps")}><span aria-hidden="true">←</span> {t("dialogs.backToApps")}</a><h1>{t("startup.title")}</h1></div><div class="controls"><button type="button" disabled={!!request||mutating} onclick={refresh}>{t("startup.scan")}</button>{#if request}<button type="button" onclick={cancel}>{t("nativeManagers.cancelQuery")}</button><span role="status">{t("settingsPage.working")}</span>{/if}</div></header>
  <div class="content" bind:this={scrollArea} onscroll={event=>{scrollTop=event.currentTarget.scrollTop;}}>
  <p class="status">{t("startup.description")}</p>
@@ -108,7 +108,6 @@
  .notice,.filter-panel{border:1px solid var(--border);border-radius:10px;padding:10px 12px}.filter-panel .controls{margin-top:10px}
  summary{cursor:pointer;overflow-wrap:anywhere}.technical{color:var(--muted);font-size:12px;margin:6px 0}
  label{display:grid;gap:4px;font-size:13px;color:var(--muted);min-width:0}.check{display:inline-flex;align-items:center;gap:6px}.check input{margin:0;flex:none}
- button,input,select{box-sizing:border-box;max-width:100%;font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
- button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+
  input[type=checkbox]{width:16px;height:16px;padding:0;accent-color:var(--accent,currentColor)}
 </style>
