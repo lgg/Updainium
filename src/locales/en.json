@@ -1248,6 +1248,7 @@
     "frontend": "An application operation is still active. Wait for it to finish before quitting.",
     "draft": "An unsaved or unconfirmed review is open. Save, apply or dismiss it before quitting.",
     "timeout": "The application did not confirm a safe shutdown. No forced exit was performed. Retry Quit.",
+    "selfUpdate": "The prepared update helper could not be started. The application remains open; review the update before retrying.",
     "preparing": "Finishing pending operations and saving settings…"
   },
   "nativeManagers": {
@@ -1532,6 +1533,10 @@
   },
   "shortcuts": {
     "startupConfirm": "Apply {operation} to the local login entry at {path}? Creating or refreshing it permits this verified managed app to launch at login without a separate prompt.",
+    "startupDataTitle": "Review extra portable data for login launch",
+    "startupDataHint": "The package is verified, but these additional text files are not part of it. Review their contents locally; text configuration can still influence application behavior. Only these exact bytes will be authorized, and any change requires a new review. Unknown binary or script files are refused.",
+    "startupDataAccept": "I reviewed these files and permit this exact data for unattended login launch.",
+    "startupDataConfirm": "Apply {operation} to the local login entry at {path}, including the exact reviewed text data? Changed data will prevent future login launches until reviewed again.",
     "startupHint": "Explicit device-local login consent for a verified managed installation, without custom arguments or environment. Remove the entry to revoke consent. Windows and macOS native approval remains separate; on macOS, install Updainium in Applications first. External edits or a changed directory revoke the verified binding.",
     "title": "Managed shortcuts",
     "hint": "Create shortcuts to this catalog entry. Launchable applications use the existing confirmed launch action; other entries open their detail view. App relocation does not change the catalog ID. Existing unrelated shortcuts are never overwritten.",

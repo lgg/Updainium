@@ -63,14 +63,14 @@ function Invoke-PortableWorker([string]$workerScript) {
         return @{ code = $process.ExitCode; stdout = $stdoutTask.GetAwaiter().GetResult(); stderr = $stderrTask.GetAwaiter().GetResult() }
     } finally { $process.Dispose() }
 }
-function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '', [bool]$standaloneExe = $false) {
+function Run-Operation([string]$operation, [string]$archive = '', [string]$version = '', [string]$target = $directory, [bool]$shouldFail = $false, [string]$digestOverride = '', [string]$executable = 'App.exe', [string]$expectedError = '', [int]$retention = 1, [string]$snapshotId = '', [string]$destination = '', [bool]$startupVerified = $false, [string]$catalogPath = '', [string]$revision = '', [bool]$standaloneExe = $false, [string]$startupDataRevision = '') {
     $sha = if ($archive) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($algorithm.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '') }
         finally { $algorithm.Dispose() }
     } else { '' }
     if ($digestOverride) { $sha = $digestOverride }
-    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; catalogPath = $catalogPath; revision = $revision; standaloneExe = $standaloneExe } | ConvertTo-Json -Compress
+    $env:UPDAINIUM_PORTABLE_INPUT = @{ operation = $operation; directory = $target; sourceId = $sourceId; sourceUrl = $sourceUrl; archive = $archive; version = $version; sha256 = $sha; executable = $executable; retention = $retention; snapshotId = $snapshotId; destination = $destination; startupVerified = $startupVerified; startupDataRevision = $(if($startupDataRevision){$startupDataRevision}else{$null}); catalogPath = $catalogPath; revision = $revision; standaloneExe = $standaloneExe } | ConvertTo-Json -Compress
     $result = Invoke-PortableWorker $script
     if ($shouldFail) {
         Assert ($result.code -ne 0) "Expected $operation to fail for $target"
@@ -159,13 +159,27 @@ try {
     $originalBytes = [IO.File]::ReadAllBytes($exePath)
     try {
         [IO.File]::WriteAllText($exePath, 'modified executable')
-        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Managed package file changed' 1 '' '' $true
     } finally { [IO.File]::WriteAllBytes($exePath, $originalBytes) }
     $extra=Join-Path $directory 'unowned.dll'
     try {
         [IO.File]::WriteAllText($extra, 'additional executable content')
-        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Unknown non-data file' 1 '' '' $true
     } finally { Remove-Item -LiteralPath $extra -Force }
+    $settingsFile=Join-Path $directory 'local-settings.json'
+    try {
+        [IO.File]::WriteAllText($settingsFile,'{"theme":"dark"}')
+        Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
+        $dataReview=Run-Operation startup-review
+        Assert ($dataReview.revision -cmatch '^[a-f0-9]{64}$' -and @($dataReview.files).Count -eq 1) 'Extra text review is missing'
+        Assert ($dataReview.files[0].path -eq 'local-settings.json' -and $dataReview.files[0].text -eq '{"theme":"dark"}') 'Extra text preview differs'
+        $reviewed=Run-Operation -operation launch -startupVerified $true -startupDataRevision $dataReview.revision
+        Assert ($reviewed.version -eq 'v1') 'Exact reviewed data was refused'
+        [IO.File]::WriteAllText($settingsFile,'{"theme":"light"}')
+        Run-Operation -operation launch -startupVerified $true -startupDataRevision $dataReview.revision -shouldFail $true -expectedError 'Login launch requires'
+        [IO.File]::WriteAllBytes($settingsFile,[byte[]]@(0,1,2,3))
+        Run-Operation -operation startup-review -shouldFail $true -expectedError 'Non-text'
+    } finally { Remove-Item -LiteralPath $settingsFile -Force }
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
     # The package bytes are unchanged but its ACL is locally customized.
     $packageAcl=Get-Acl -LiteralPath $exePath

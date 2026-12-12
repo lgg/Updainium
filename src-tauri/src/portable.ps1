@@ -1063,7 +1063,7 @@ function Review-StartupPackage([string]$root,$manifest,[bool]$preview=$false) {
         $total += [long]$item.bytes
         if($data.Count -ge 32 -or $item.bytes -gt 16384 -or $total -gt 65536){Fail 'Extra login data exceeds the review budget.'}
         $path=Join-Path $root (Relative-Path ([string]$item.path))
-        $text=Read-BoundedText $path 16384
+        $text=[string](Read-BoundedText $path 16384)
         if($text -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'){Fail "Non-text or ambiguous login data: $($item.path)"}
         if((Move-Hash $path) -cne $item.hash){Fail "Login data changed during review: $($item.path)"}
         $data+= [pscustomobject][ordered]@{path=[string]$item.path;bytes=[long]$item.bytes;sha256=([string]$item.hash).ToLowerInvariant();text=$(if($preview){$text}else{''})}

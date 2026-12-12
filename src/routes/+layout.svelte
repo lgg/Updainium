@@ -163,7 +163,7 @@
         if(payload.requestId!==null&&payload.requestId!==exitRequest)return;
         if(payload.requestId!==null)clearExitRequest();
         const reason=payload.reason;
-        showSnackbar(t("shutdown."+([ "transfer","native","startup","settings","frontend","draft","timeout" ].includes(reason)?reason:"settings")), 8000, "error");
+        showSnackbar(t("shutdown."+([ "transfer","native","startup","settings","frontend","draft","timeout","selfUpdate" ].includes(reason)?reason:"settings")), 8000, "error");
         void consumer.wake();
       })),
     ]).then(() => { if (!disposed) void consumer.wake(); });
