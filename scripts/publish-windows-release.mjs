@@ -24,7 +24,7 @@ validateRequest(request,version);
 assert.equal(process.env.GITHUB_REF,"refs/heads/"+request.branch);
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
 const localTree=verifyCheckout(git,sha);
-const zip = `Updainium_${version}_x64_portable.zip`;
+const zip = "Updainium_x64_portable.zip";
 async function api(path, { method = "GET", json, bytes, optional = false, upload = false } = {}) {
   const host = upload ? "https://uploads.github.com" : "https://api.github.com";
   const response = await fetch(host + path, {

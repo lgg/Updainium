@@ -57,3 +57,10 @@ test("stable release publisher explicitly clears prerelease and verifies latest"
  const legacy=read(".github/workflows/ci.yml");
  assert.match(legacy,/if: \$\{\{ false \}\} # Retired duplicate Windows build/);
 });
+
+test("package, publisher and integration use the same permanent Windows filename",()=>{
+ assert.match(read("scripts/package-windows-portable.ps1"),/Updainium_\$\(\$arch\)_portable\.zip/);
+ assert.match(read("scripts/release-artifacts.mjs"),/return "Updainium_x64_portable\.zip"/);
+ assert.match(read("scripts/publish-windows-release.mjs"),/const zip = "Updainium_x64_portable\.zip"/);
+ assert.match(sections.integration,/Updainium_x64_portable\.zip/);
+});

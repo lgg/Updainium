@@ -287,7 +287,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $zip = Join-Path $env:PACKAGE_DIR "Updainium_${env:VERSION}_x64_portable.zip"
+          $zip = Join-Path $env:PACKAGE_DIR "Updainium_x64_portable.zip"
           $extracted = Join-Path $env:RUNNER_TEMP ("updainium-extracted-" + $env:SUITE + "-" + $env:GITHUB_RUN_ATTEMPT)
           if (Test-Path -LiteralPath $extracted) { throw 'Extraction path already exists.' }
           Expand-Archive -LiteralPath $zip -DestinationPath $extracted

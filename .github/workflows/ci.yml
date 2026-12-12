@@ -118,7 +118,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: updainium-windows-portable
-          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable/Updainium_*_x64_portable.zip
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/portable/Updainium_x64_portable.zip
           if-no-files-found: error
           retention-days: 1
 

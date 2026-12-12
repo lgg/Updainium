@@ -25,6 +25,7 @@ test("binary checkpoint retains exact bytes and rejects corruption, extra or mis
 }));
 test("package checkpoint independently binds ZIP and SHA256SUMS",()=>fixture(async dir=>{
  const zip=packageName("3.4.5");
+ assert.equal(zip,"Updainium_x64_portable.zip");assert.equal(packageName("2.0.1"),zip);
  await writeFile(join(dir,zip),"zip fixture");
  const proof=await sealPackage(dir,zip);
  const env={VERIFIED_TREE:tree,VERIFIED_ZIP_SHA256:proof.zip_sha256,VERIFIED_CHECKSUMS_SHA256:proof.checksums_sha256};

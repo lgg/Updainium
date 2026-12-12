@@ -36,7 +36,7 @@ test("only exact merged tree and parents authorize publication; merged retry is 
  const retry=fixture({alreadyMerged:true,deletedBranch:true});assert.equal(await mergeVerified(retry.api,request,sha,tree),merged);assert.ok(retry.calls.every(([,method])=>method==="GET"));
 });
 test("artifact digest proof is independent of the downloaded checksum file",()=>{
- const zip="Updainium_2.0.1_x64_portable.zip",hash="a".repeat(64),sum="b".repeat(64);
+ const zip="Updainium_x64_portable.zip",hash="a".repeat(64),sum="b".repeat(64);
  const files=new Map([[zip,{digest:hash}],["SHA256SUMS",{digest:sum}]]);
  const env={VERIFIED_TREE:tree,VERIFIED_ZIP_SHA256:hash,VERIFIED_CHECKSUMS_SHA256:sum};
  validateArtifactProof(files,zip,env);

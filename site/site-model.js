@@ -25,5 +25,12 @@ export function selectPackage(r,os,arch){
  if(os!=="windows"||arch!=="x64"||!r||r.draft!==false||r.prerelease!==false||!/^v\d+\.\d+\.\d+$/.test(r.tag_name)||!Array.isArray(r.assets))return null;
  const prefix="https://github.com/lgg/Updainium/releases/download/"+r.tag_name+"/";
  const find=name=>{const candidates=r.assets.filter(a=>a?.name===name);if(candidates.length!==1)return null;const a=candidates[0];return a.browser_download_url===prefix+encodeURIComponent(name)&&typeof a.digest==="string"&&/^sha256:[a-f0-9]{64}$/i.test(a.digest)?a:null;};
- const asset=find("Updainium_"+r.tag_name.slice(1)+"_x64_portable.zip"),checksum=find("SHA256SUMS");return asset&&checksum?{asset,checksum}:null;
+ const canonical="Updainium_x64_portable.zip",legacy="Updainium_"+r.tag_name.slice(1)+"_x64_portable.zip";
+ const has=name=>r.assets.some(a=>a?.name===name);
+ const asset=find(has(canonical)?canonical:legacy),checksum=find("SHA256SUMS");
+ if(has(canonical)&&has(legacy)){
+  const old=find(legacy);
+  if(!old||!asset||old.digest.toLowerCase()!==asset.digest.toLowerCase())return null;
+ }
+ return asset&&checksum?{asset,checksum}:null;
 }
