@@ -1,6 +1,7 @@
 <script lang="ts">
   import {open} from "@tauri-apps/plugin-dialog";
   import {onDestroy} from "svelte";
+  import {inventoryResponseAllowed} from "./inventoryRequest.ts";
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
   import {candidate,candidateKey,type InventoryCandidate,type InventoryAdapter} from "./localInventory.ts";
@@ -13,14 +14,19 @@
   type Result={adapter:InventoryAdapter;rows:Row[];complete:boolean;cancelled:boolean;rejected:number;rootsInspected:number};
   let adapter=$state<LauncherAdapter>("steam"),busy=$state(false),result=$state<Result|null>(null),error=$state(""),query=$state(""),page=$state(1),selected=$state<Set<string>>(new Set());
   let request=$state<string|null>(null),includeLibraries=$state(false);
-  let disposed=false;
+  let disposed=false,discarded=false;
   let observedAt=0;
-  async function cancel(){const id=request;if(id)await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed)error=String(e);});}
+  async function cancel(){
+    const id=request;if(!id||discarded)return;
+    discarded=true;observedAt=0;selected=new Set();
+    if(!disposed)result={adapter,rows:[],complete:false,cancelled:true,rejected:0,rootsInspected:0};
+    await invoke("cancel_store_inventory",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});
+  }
   onDestroy(()=>{disposed=true;void cancel();});
   const candidateFor=(source:InventoryAdapter,row:Row):InventoryCandidate=>candidate({adapter:source,nativeId:row.productId,scope:"library",name:row.name,path:row.path,...(row.build!=null?{build:row.build}:{}),...(source==="xbox-gdk"?{evidence:"gdk-association"}:source==="minecraft-java"?{evidence:"minecraft-client-cache"}:{})});
   const toCandidate=(row:Row):InventoryCandidate=>candidateFor(result!.adapter,row);
   function toggle(row:Row){const key=candidateKey(toCandidate(row)),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
-  async function importSelected(){if(!onImport||!result||result.cancelled||!observedAt||busy||!selected.size)return;busy=true;error="";try{const reviewed=result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row)));if(reviewed.length!==selected.size||reviewed.length>100)throw Error(t("operations.notCompleted"));await onImport(reviewed,observedAt);selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
+  async function importSelected(){if(disposed||discarded||!onImport||!result||result.cancelled||!observedAt||busy||!selected.size)return;busy=true;error="";try{const reviewed=result.rows.map(toCandidate).filter(row=>selected.has(candidateKey(row)));if(reviewed.length!==selected.size||reviewed.length>100)throw Error(t("operations.notCompleted"));await onImport(reviewed,observedAt);selected=new Set();}catch(e){error=String(e);}finally{busy=false;}}
   const filtered=$derived(result?.rows.filter(row=>[row.name,row.productId,row.path].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))??[]);
   async function inspect(){
     if(busy||!available.some(([id])=>id===adapter))return;
@@ -33,10 +39,10 @@
       if(!roots.length||disposed)return;
       if(roots.length>16)throw Error(t("storeInventory.rootLimit"));
       result=null;query="";page=1;selected=new Set();observedAt=0;
-      request=id;
+      request=id;discarded=false;
       const started=Date.now();
       const data=await invoke<Result>("inspect_store_inventory",{adapter:selectedAdapter,root:roots[0],extraRoots:roots.slice(1),requestId:id,includeLibraryFolders});
-      if(!disposed&&request===id){
+      if(inventoryResponseAllowed(request,id,discarded,disposed)){
         if(data.adapter!==selectedAdapter)throw Error("Launcher inventory response does not match the selected adapter");
         if(!Array.isArray(data.rows)||!Number.isSafeInteger(data.rejected)||data.rejected<0||!Number.isSafeInteger(data.rootsInspected)||data.rootsInspected<0||typeof data.complete!=="boolean"||typeof data.cancelled!=="boolean")throw Error("Invalid launcher inventory response");
         if(data.cancelled){result={...data,rows:[],complete:false};return;}

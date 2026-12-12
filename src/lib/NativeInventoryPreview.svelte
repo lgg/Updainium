@@ -3,20 +3,22 @@
   import {invoke} from "@tauri-apps/api/core";
   import {t} from "./i18n.ts";
   import {nativeInventoryAdapter} from "./nativeInventoryAdapter.ts";
+  import {inventoryResponseAllowed} from "./inventoryRequest.ts";
   import {candidate,candidateKey,evidenceName,validEvidence,type InventoryCandidate} from "./localInventory.ts";
   let {platform,onImport}:{platform:string;onImport:(rows:InventoryCandidate[],observedAt:number)=>Promise<void>}=$props();
   type NativeRow={id:string;name:string;scope:string;source:string;version?:string|null;path?:string|null;installLocation?:string|null;evidence?:string|null};
   type Result={rows:NativeRow[];complete:boolean;cancelled:boolean;error?:string|null};
   let request=$state<string|null>(null),error=$state(""),result=$state<Result|null>(null),selected=$state<Set<string>>(new Set()),rows=$state<InventoryCandidate[]>([]),query=$state(""),page=$state(1),saving=$state(false);
-  let disposed=false;
+  let disposed=false,discarded=false;
   let observedAt=0;
   const filtered=$derived(rows.filter(row=>[row.name,row.nativeId,row.scope,row.path??""].some(s=>s.toLowerCase().includes(query.trim().toLowerCase()))));
   async function scan(){
     if(request||saving)return;
-    const id=crypto.randomUUID(),started=Date.now();request=id;error="";result=null;rows=[];selected=new Set();page=1;observedAt=0;
+    const id=crypto.randomUUID(),started=Date.now();request=id;discarded=false;error="";result=null;rows=[];selected=new Set();page=1;observedAt=0;
     try{
       const data=await invoke<Result>("installed_inventory",{requestId:id,workspace:true});
-      if(disposed||request!==id)return;
+      if(!inventoryResponseAllowed(request,id,discarded,disposed))return;
+      if(!data||!Array.isArray(data.rows)||typeof data.complete!=="boolean"||typeof data.cancelled!=="boolean")throw Error("Invalid native inventory response.");
       result=data;
       if(data.cancelled)return;
       observedAt=started;
@@ -35,11 +37,16 @@
       rows=[...candidates.values()].filter((row):row is InventoryCandidate=>row!==null);
     }catch(e){if(!disposed)error=String(e);}finally{if(request===id)request=null;}
   }
-  async function cancel(){if(request)await invoke("cancel_installed_inventory",{requestId:request}).catch(e=>{if(!disposed)error=String(e);});}
+  async function cancel(){
+    const id=request;if(!id||discarded)return;
+    discarded=true;observedAt=0;rows=[];selected=new Set();
+    if(!disposed)result={rows:[],complete:false,cancelled:true};
+    await invoke("cancel_installed_inventory",{requestId:id}).catch(e=>{if(!disposed&&request===id)error=String(e);});
+  }
   onDestroy(()=>{disposed=true;void cancel();});
   function toggle(row:InventoryCandidate){const key=candidateKey(row),next=new Set(selected);if(next.has(key))next.delete(key);else if(next.size<100)next.add(key);selected=next;}
   async function save(){
-    if(saving||request||!selected.size||!observedAt||result?.cancelled)return;saving=true;error="";
+    if(disposed||discarded||saving||request||!selected.size||!observedAt||result?.cancelled)return;saving=true;error="";
     try{
       const reviewed=rows.filter(row=>selected.has(candidateKey(row))).map(row=>({...row}));
       if(reviewed.length!==selected.size)throw Error(t("operations.notCompleted"));
