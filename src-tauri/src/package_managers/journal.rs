@@ -2,6 +2,7 @@
 use super::{actions::{Identity,Kind},adapters};
 use serde::{Deserialize,Serialize};
 use std::{fs,io::{Read,Write},path::Path};
+mod process_identity;
 const NAME:&str="native-package-pending.json";
 const MAX:u64=16*1024;
 #[derive(Clone,Debug,PartialEq,Eq,Deserialize,Serialize)]
@@ -14,13 +15,15 @@ pub struct PendingNative {
     pub(super) kind:Kind,
     pub(super) from:Option<String>,
     pub(super) to:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(super) process:Option<process_identity::Identity>,
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct PendingReview {pub(super) record:PendingNative,pub(super) token:String}
+pub struct PendingReview {pub(super) record:PendingNative,pub(super) token:String,pub(super) process_status:&'static str}
 fn valid(record:&PendingNative)->bool{
     let version=|v:&str|!v.is_empty()&&v.len()<=256&&v.trim()==v&&!v.chars().any(char::is_control);
-    record.schema==1&&crate::external::valid_id(&record.attempt_id)&&crate::external::valid_id(&record.source_id)&&
+    matches!(record.schema,1|2)&&record.process.as_ref().is_none_or(|p|record.schema==2&&p.pid>0&&!p.creation.is_empty()&&p.creation.len()<=128&&!p.creation.chars().any(char::is_control))&&crate::external::valid_id(&record.attempt_id)&&crate::external::valid_id(&record.source_id)&&
         adapters::valid_identity(&record.identity)&&record.from.as_deref().is_none_or(version)&&record.to.as_deref().is_none_or(version)&&
         match record.kind{Kind::Install=>record.from.is_none(),Kind::Update=>record.from.is_some()&&record.to.is_some(),Kind::Uninstall=>record.from.is_some()&&record.to.is_none()}
 }
@@ -45,7 +48,8 @@ pub(super) fn read(dir:&Path)->Result<Option<PendingReview>,String>{
     let content=String::from_utf8(bytes).map_err(|_|"Native operation journal is damaged.")?;
     let record:PendingNative=serde_json::from_str(&content).map_err(|_|"Native operation journal needs manual recovery; its format is damaged or unsupported.")?;
     if !valid(&record){return Err("Native operation journal is invalid.".into());}
-    Ok(Some(PendingReview{record,token:crate::external_store::content_revision(&content)}))
+    let process_status=process_identity::status(record.process.as_ref()).label();
+    Ok(Some(PendingReview{record,token:crate::external_store::content_revision(&content),process_status}))
 }
 pub(super) fn require_idle(dir:&Path)->Result<(),String>{
     if read(dir)?.is_some(){return Err("A previous native package operation needs review. Confirm that its installer has stopped before retrying.".into());}
@@ -135,16 +139,39 @@ pub(super) fn begin(dir:&Path,record:&PendingNative)->Result<String,String>{
     sync_directory(dir)?;
     Ok(crate::external_store::content_revision(&content))
 }
+pub(super) fn record_child(dir:&Path,token:&str,pid:u32)->Result<String,String>{
+    let pending=read(dir)?.ok_or("Native launch intent disappeared.")?;
+    if pending.token!=token{return Err("Native launch intent changed.".into());}
+    let mut record=pending.record;record.schema=2;
+    record.process=process_identity::capture(pid);
+    let content=serde_json::to_string(&record).map_err(|_|"Cannot encode native process evidence.")?;
+    if !valid(&record)||content.len() as u64>MAX{return Err("Invalid native process evidence.".into());}
+    let stage=dir.join(format!(".native-package-process-{}-{}.tmp",std::process::id(),crate::external_store::now_ms()));
+    let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
+    #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let result=(||->Result<(),String>{
+        let mut file=options.open(&stage).map_err(|_|"Cannot stage native process evidence.")?;
+        file.write_all(content.as_bytes()).and_then(|_|file.sync_all()).map_err(|_|"Cannot flush native process evidence.")?;
+        drop(file);
+        if read(dir)?.is_none_or(|row|row.token!=token){return Err("Native launch intent changed.".into());}
+        crate::external_store::replace_file(&stage,&dir.join(NAME)).map_err(|_|"Cannot publish native process evidence.")?;
+        sync_directory(dir)
+    })();
+    if result.is_err(){let _=fs::remove_file(&stage);}
+    result?;
+    Ok(crate::external_store::content_revision(&content))
+}
 pub(super) fn clear(dir:&Path,token:&str)->Result<(),String>{
     let pending=read(dir)?.ok_or("No pending native package operation.")?;
     if pending.token!=token{return Err("Native operation journal changed; review again.".into());}
+    if pending.process_status=="running"{return Err("The original native manager process is still running; wait before reconciliation.".into());}
     fs::remove_file(dir.join(NAME)).map_err(|_|"Cannot clear native operation journal.")?;
     sync_directory(dir)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into())}}
+    fn record()->PendingNative{PendingNative{schema:1,attempt_id:"attempt".into(),source_id:"app".into(),identity:Identity{manager:"apt".into(),id:"curl:amd64".into(),source:"apt".into(),scope:"system".into(),variant:None},kind:Kind::Update,from:Some("1".into()),to:Some("2".into()),process:None}}
     #[test]fn catalog_cannot_erase_or_reassign_pending_native_evidence(){
         let pending=record();
         let data=serde_json::json!({"sources":[{"id":"app","packageIdentity":{"manager":"apt","id":"curl:amd64","source":"apt","scope":"system"}}],"operationHistory":[{"id":"attempt","sourceId":"app","sourceRef":"apt / apt / curl:amd64 / system","operation":"update","outcome":"reconciliation-required","from":"1","to":"2"}]});
