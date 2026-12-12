@@ -45,6 +45,20 @@ pub(crate) fn device_config_dir()->Result<PathBuf,String>{
 /// the process exits, including crashes. Never unlink the lease file.
 pub(crate) struct CatalogLease { _file: fs::File }
 impl CatalogLease {
+    pub(crate) fn acquire_wait(directory:&Path,budget:std::time::Duration)->Result<Self,String>{
+        let started=std::time::Instant::now();
+        loop{
+            match Self::acquire(directory){
+                Ok(lease)=>return Ok(lease),
+                Err(error) if error=="Catalog writer is busy."=>{
+                    let remaining=budget.saturating_sub(started.elapsed());
+                    if remaining.is_zero(){return Err("Another Updainium process is using the catalog. Let its active installation or update finish, then reopen Updainium. No operation was interrupted.".into());}
+                    std::thread::sleep(remaining.min(std::time::Duration::from_millis(250)));
+                },
+                Err(error)=>return Err(error),
+            }
+        }
+    }
     pub(crate) fn acquire(directory:&Path)->Result<Self,String>{
         fs::create_dir_all(directory).map_err(|_|"Cannot create catalog directory.")?;
         let path=directory.join(".catalog-writer.lock");
