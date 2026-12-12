@@ -67,7 +67,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
   import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
-  import { directStatus, confirmedAbsent, cardActivation, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
+  import { directStatus, confirmedAbsent, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider, isBuiltInProvider } from "#lib/registry";
@@ -4704,9 +4704,10 @@ aria-label={t("dialogs.checkForUpdates")}
           {#each visibleSources as source (source.id)}
             {@const sourceError = source.error}
             {@const isSelectedSource = selectionMode && isSelected(source.id)}
-            <Card variant="outlined" role="button" tabindex={0} aria-label={(selectionMode ? t("library.toggleSelectionFor", { name: source.repo.split("/").at(-1) }) : t("library.openDetailsFor", { name: source.repo.split("/").at(-1) })) + ". " + sourceStatusLabel(source)} class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`} onclick={() => selectionMode ? toggleSelection(source.id) : (selectedSourceId = source.id)} onkeydown={(event) => { if (cardActivation(event.key,event.target===event.currentTarget,event.repeat)) { event.preventDefault(); if (selectionMode) toggleSelection(source.id); else selectedSourceId = source.id; } }}>
+            <Card variant="outlined" class={`app-card${isSelectedSource ? " app-card--selected" : ""}${isPinned(source.id) ? " app-card--pinned" : ""}`}>
               <article class="app-card-content">
-                <div class="avatar-status">
+                <button class="app-open-button" type="button" aria-label={(selectionMode?t("library.toggleSelectionFor",{name:appNameFor(source)}):t("library.openDetailsFor",{name:appNameFor(source)}))} aria-pressed={selectionMode?isSelectedSource:undefined} aria-describedby={`app-description-${source.id}`} onclick={()=>selectionMode?toggleSelection(source.id):(selectedSourceId=source.id)}>
+                  <span class="avatar-status" aria-hidden="true">
                   <span class="avatar-open-button" aria-hidden="true">
                     <span class="app-avatar" class:has-icon={Boolean(!source.privateProvider&&source.iconUrl)}>
                       {source.repo.split("/").at(-1)?.slice(0, 1).toUpperCase() ?? "G"}
@@ -4715,28 +4716,9 @@ aria-label={t("dialogs.checkForUpdates")}
                       {/if}
                     </span>
                   </span>
-                  {#if sourceError}
-                    <span class="avatar-error-tooltip-anchor">
-                      <button
-                        class="avatar-error-badge error"
-                        type="button"
-                        onclick={(event) => event.stopPropagation()}
-                        aria-label={t("errors.showUpdateErrorFor", { name: appNameFor(source), error: sourceError })}
-                        aria-describedby={`source-error-${source.id}`}
-                        aria-haspopup="dialog"
-                      ></button>
-                      <span class="avatar-error-tooltip" id={`source-error-${source.id}`} role="dialog" aria-label={t("errors.updateCheckError", { error: sourceError })}>
-                        <strong>{t("errors.updateCheckError", { error: sourceError })}</strong>
-                        <span class="avatar-error-message">{sourceError}</span>
-                        <button class="avatar-error-copy" type="button" onclick={(event) => { event.stopPropagation(); copySourceError(sourceError); }}>{t("actions.copy")}</button>
-                      </span>
-                    </span>
-                  {:else}
-                    <span class="avatar-error-badge" class:checking={checking.includes(source.id)} class:uptodate={["sourceStatus.upToDate","nativeManagers.noReportedUpdates"].includes(sourceStatusKey(source))} title={sourceStatusLabel(source)} aria-hidden="true"></span>
-                  {/if}
-                </div>
-                <div class="app-open-button" aria-hidden="true">
-                  <span class="app-details">
+                    <span class="avatar-error-badge" class:error={!!sourceError} class:checking={!sourceError&&checking.includes(source.id)} class:uptodate={!sourceError&&["sourceStatus.upToDate","nativeManagers.noReportedUpdates"].includes(sourceStatusKey(source))}></span>
+                  </span>
+                  <span class="app-details" id={`app-description-${source.id}`}>
                     <span class="app-title-row">
                       <span class="app-name">{source.repo.split("/").at(-1)}</span>
                       {#if hasUpdate(source)}<span class="update-badge">{t("library.updateAvailable")}</span>{/if}
@@ -4752,13 +4734,24 @@ aria-label={t("dialogs.checkForUpdates")}
                       {/if}
                     </span>
                     <span class="repo-link">{t("library.byAuthor", { author: source.repo.split("/").slice(0, -1).join("/") })}</span>
-                    <span class="card-state">{sourceStatusLabel(source)}{#if installedVersionForComparison(source)} · {installedEvidenceLabel(source)}: {installedVersionForComparison(source)}{/if}</span>
+                    <span class="card-state">{sourceStatusLabel(source)}{#if source.version} · {source.version}{/if}{#if installedVersionForComparison(source)} · {installedEvidenceLabel(source)}: {installedVersionForComparison(source)}{/if}</span>
                   </span>
                   <span class="release-summary">
                     {#if source.version}<span class="release-version">{source.version}</span>{/if}
                     {#if source.releaseDate}<span class="release-date" title={t("library.releaseDate")}>{releaseDateLabel(source.releaseDate)}</span>{/if}
                   </span>
-                </div>
+
+                </button>
+                {#if sourceError}
+                  <details class="card-error-disclosure">
+                    <summary aria-label={t("errors.showUpdateErrorFor",{name:appNameFor(source),error:sourceError})}>!</summary>
+                    <div class="card-error-panel">
+                      <strong>{t("errors.updateCheckError",{error:sourceError})}</strong>
+                      <span class="avatar-error-message">{sourceError}</span>
+                      <button class="avatar-error-copy" type="button" onclick={()=>copySourceError(sourceError)}>{t("actions.copy")}</button>
+                    </div>
+                  </details>
+                {/if}
                 {#if isInstalled(source)}
                   <button
                     class="app-launch-button"
@@ -5129,17 +5122,15 @@ aria-label={t("dialogs.checkForUpdates")}
   .app-name { display: block; }
   .repo-link { display: inline-block; max-width: 100%; overflow: hidden; margin-top: 4px; color: #8c8a98; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
   .avatar-error-badge { position: absolute; top: -3px; right: -3px; width: 11px; height: 11px; flex: 0 0 auto; border-radius: 50%; border: 2px solid #fff; box-sizing: border-box; }
-  .avatar-error-tooltip-anchor { position: absolute; z-index: 1; top: -3px; right: -3px; width: 11px; height: 11px; }
-  .avatar-error-tooltip-anchor:hover, .avatar-error-tooltip-anchor:focus-within { z-index: 5; }
-  .avatar-error-tooltip-anchor .avatar-error-badge { padding: 0; cursor: pointer; }
   .avatar-error-badge.checking { background: #2196F3; border-color: #64B5F6; box-shadow: 0 0 0 2px color-mix(in srgb, #2196F3 25%, transparent); }
   .avatar-error-badge.error { background: #FF5722; border-color: #FF8A65; box-shadow: 0 0 0 2px color-mix(in srgb, #FF5722 25%, transparent); }
   .avatar-error-badge.uptodate { background: #4CAF50; border-color: #81C784; box-shadow: 0 0 0 2px color-mix(in srgb, #4CAF50 25%, transparent); }
   .avatar-error-badge:not(.checking):not(.error):not(.uptodate) { background: #9E9E9E; border-color: #BDBDBD; }
-  .avatar-error-tooltip { position: absolute; top: -10px; left: calc(100% + 10px); display: none; width: min(320px, calc(100vw - 88px)); padding: 16px; border: 1px solid var(--border, #e9e0ec); border-radius: 16px; background: var(--surface-raised, #fffaff); box-shadow: 0 4px 12px rgb(0 0 0 / 22%); color: var(--text, #24212a); }
-  .avatar-error-tooltip::before { position: absolute; top: 0; right: 100%; width: 10px; height: 100%; content: ""; }
-  .avatar-error-tooltip-anchor:hover .avatar-error-tooltip, .avatar-error-tooltip-anchor:focus-within .avatar-error-tooltip { display: grid; gap: 10px; }
-  .avatar-error-tooltip strong { font-size: 14px; font-weight: 600; }
+  .card-error-disclosure{position:relative;flex:0 0 auto;}
+  .card-error-disclosure summary{display:grid;place-items:center;list-style:none;width:32px;height:32px;border:1px solid var(--border);border-radius:8px;color:var(--text);cursor:pointer;font-weight:700;}
+  .card-error-disclosure summary::-webkit-details-marker{display:none;}
+  .card-error-disclosure summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+  .card-error-panel{position:absolute;z-index:10;right:0;top:calc(100% + 6px);display:grid;gap:8px;width:min(320px,calc(100vw - 120px));padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-raised);color:var(--text);box-shadow:0 4px 12px rgb(0 0 0 / 22%);overflow-wrap:anywhere;}
   .avatar-error-message { max-height: 180px; overflow: auto; color: var(--muted, #56515d); font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
   .avatar-error-copy { justify-self: start; padding: 4px 0; border: 0; background: transparent; color: var(--accent-strong, #60427f); font: inherit; font-weight: 600; cursor: pointer; }
   .avatar-error-copy:focus-visible { outline: 2px solid var(--accent, #705394); outline-offset: 3px; border-radius: 2px; }
