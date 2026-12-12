@@ -137,6 +137,10 @@ fn destination_state(path:&Path)->Result<Option<fs::Metadata>,String>{
         Err(e)=>return Err(e.to_string()),
     };
     if !meta.is_file()||meta.file_type().is_symlink(){return Err("Backup destination must be an ordinary file.".into());}
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink()!=1{return Err("Linked backup destinations are not supported.".into());}
+    }
     #[cfg(windows)] {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes()&0x400!=0{return Err("Linked backup destinations are not supported.".into());}
@@ -190,11 +194,16 @@ fn write_export(selected:&Path,content:&str,protected:&[&Path])->Result<(),Strin
 }
 
 fn read_import(path:&Path)->Result<String,String>{
-    let file=crate::open_regular_file(path)?;
-    if file.metadata().map_err(|e|e.to_string())?.len()>MAX_BACKUP_BYTES as u64{return Err("Backup exceeds the 5 MB limit.".into());}
+    let mut file=crate::open_regular_file(path)?;
+    let before=file.metadata().map_err(|e|e.to_string())?;
+    if before.len()>MAX_BACKUP_BYTES as u64{return Err("Backup exceeds the 5 MB limit.".into());}
     let mut content=String::new();
-    file.take((MAX_BACKUP_BYTES+1) as u64).read_to_string(&mut content).map_err(|e|e.to_string())?;
+    (&mut file).take((MAX_BACKUP_BYTES+1) as u64).read_to_string(&mut content).map_err(|e|e.to_string())?;
     validate_backup_size(&content)?;
+    let after=file.metadata().map_err(|e|e.to_string())?;
+    if content.len() as u64!=before.len()||!same_destination(Some(&before),Some(&after)){
+        return Err("Backup changed while being read; select it again.".into());
+    }
     Ok(content)
 }
 
@@ -312,6 +321,9 @@ mod tests{
         let alias=root.0.join("alias.json");std::os::unix::fs::symlink(&live,&alias).unwrap();
         assert!(read_import(&alias).is_err());
         assert!(write_export(&alias,"other",&[]).is_err());
+        let hard=root.0.join("hard.json");fs::hard_link(&live,&hard).unwrap();
+        assert!(write_export(&hard,"other",&[]).is_err());
+        assert_eq!(fs::read(&live).unwrap(),b"live");
         let parent=root.0.join("parent");std::os::unix::fs::symlink(&config,&parent).unwrap();
         assert!(write_export(&parent.join("settings.json"),"other",&[&config]).is_err());
         assert_eq!(fs::read(&live).unwrap(),b"live");
