@@ -68,7 +68,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import type { Release } from "#lib/providers/types";
   import type { ReleaseAsset } from "#lib/assets";
   import { repositoryPageUrl, storedReleasePageUrl } from "#lib/providers/releaseLinks";
-  import { watchForInstalledVersion, confirmedInstallReadback } from "#lib/installedDetection";
+  import {startOrdinaryInstallWatch,cancelOrdinaryInstallWatch,onOrdinaryInstallVerified} from "#lib/ordinaryInstallWatch";
   import { directStatus, confirmedAbsent, versionEvidenceLabel, primaryAction, observedOperationVersion } from "#lib/libraryStatus";
   import { isIntelOnly as isIntelOnlySource, isDiscontinued as isDiscontinuedSource, hasCheckFailure, isRecent as isRecentSource } from "#lib/applicationFilters";
   import { registerCommand } from "#lib/commands";
@@ -409,7 +409,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let installedVersions = $state<Record<string, string | null | undefined>>({});
   let nativeInstalledComplete=$state<Record<string,boolean>>({});
   let nativeUpdatesComplete=$state<Record<string,boolean>>({});
-  const installWatches = new Map<string, symbol>();
+
   const eligibleUpdateCount = $derived(getEligibleUpdates(sources.filter(batchUpdateCandidate), installedVersions).length);
   let installedCheckErrors = $state<string[]>([]);
   let installedVersionEditorOpenFor = $state<string | null>(null);
@@ -723,7 +723,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         return {...current,sources:current.sources.map(row=>selected.has(row.id)?classifyTracked(row,patch):row)};
       });
       sources=getSettings().sources.slice();
-      for(const row of reviewed){deleteResumeSession(row.id);installWatches.delete(row.id);}
+      for(const row of reviewed){deleteResumeSession(row.id);cancelOrdinaryInstallWatch(row.id);}
     });
     showSnackbar(t("trackedAuthority.saved"));
   }
@@ -1141,7 +1141,7 @@ const downloadStatusLabel = $derived(
       const replacement=getSettings().sources.find(item=>item.id===source.id);
       if(!replacement)throw new Error(t("nativeManagers.migrationBlocked"));
       sources=sources.map(item=>item.id===source.id?replacement:item);
-      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];installWatches.delete(source.id);deleteResumeSession(source.id);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];cancelOrdinaryInstallWatch(source.id);deleteResumeSession(source.id);
     });
     await checkSource(source.id);
     showSnackbar(t("nativeManagers.migrationDone"));
@@ -1645,9 +1645,15 @@ const downloadStatusLabel = $derived(
   });
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
+    const stopInstallVerified=onOrdinaryInstallVerified(reviewed=>{
+      const current=sources.find(item=>item.id===reviewed.id&&installedSignature(item)===installedSignature(reviewed));
+      if(!ready||pageDisposed||!current)return;
+      void checkInstalled(current,true).then(()=>{if(!pageDisposed)return persistSources();}).catch(error=>showSnackbar(messageOf(error),6000,"error"));
+    });
     const stopFilterFailure=onLibraryFilterWriteFailure(committed=>{if(!pageDisposed)applyReviewedLibraryFilters(committed);});
     return () => {
       stopFilterFailure();
+      stopInstallVerified();
       cancelPreviewMetadata();
       void flushLibraryFilters();
       libraryViewCache.save({filter,filterName,filterAuthor,filterAppId,filterSource,filterCategory,filterSystemCategory,filterTag,filterUpdatedOnly,filterNotInstalledOnly,filterIntelOnly,filterDiscontinued,filterCheckFailures,filterFavorites,filterRecent,primaryView,scrollTop:scrollState.libraryOffset()});
@@ -2367,7 +2373,7 @@ const downloadStatusLabel = $derived(
             delete installedVersions[source.id];
             delete installedObservedAt[source.id];
             delete portableStates[source.id];
-            installWatches.delete(source.id);
+            cancelOrdinaryInstallWatch(source.id);
             deleteResumeSession(source.id);
           }
           sources=sources.map(item=>item.id===source.id?source:item);
@@ -2640,7 +2646,7 @@ const downloadStatusLabel = $derived(
       });
       activeUpdateAll=manager;
       const targets=sources.filter(batchUpdateCandidate);
-      for(const source of getEligibleUpdates(targets,installedVersions))installWatches.delete(source.id);
+      for(const source of getEligibleUpdates(targets,installedVersions))cancelOrdinaryInstallWatch(source.id);
       const result = await manager.run(targets);
       for (const item of result.results.filter((item) => !item.skipped)) {
         const reviewed=targets.find(source=>sameReleaseAsset(source,item.source));
@@ -2800,7 +2806,7 @@ const downloadStatusLabel = $derived(
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
       });
       sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
-      deleteResumeSession(source.id);installWatches.delete(source.id);delete installedVersions[source.id];delete installedObservedAt[source.id];
+      deleteResumeSession(source.id);cancelOrdinaryInstallWatch(source.id);delete installedVersions[source.id];delete installedObservedAt[source.id];
     });
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
@@ -2819,7 +2825,7 @@ const downloadStatusLabel = $derived(
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item)};
       });}catch(e){throw Error(t("relocation.reconcile",{destination,error:messageOf(e)}));}
       sources=sources.map(item=>item.id===source.id?{...item,portableDirectory:destination,externalStatus:undefined}:item);
-      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);cancelOrdinaryInstallWatch(source.id);
       showSnackbar(t("relocation.completed",{directory}),10000);
     });
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
@@ -2838,7 +2844,7 @@ const downloadStatusLabel = $derived(
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
       });}catch(e){throw Error(t("adoption.reconcile",{directory:actual.directory,error:messageOf(e)}));}
       sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
-      delete installedVersions[source.id];delete installedObservedAt[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];deleteResumeSession(source.id);cancelOrdinaryInstallWatch(source.id);
     });
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
@@ -2856,7 +2862,7 @@ const downloadStatusLabel = $derived(
         return {...current,sources:current.sources.map(item=>item.id===source.id?{...item,...patch}:item)};
       });}catch(e){throw Error(t("portableImport.reconcile",{directory:actual.directory,error:messageOf(e)}));}
       sources=sources.map(item=>item.id===source.id?{...item,...patch}:item);
-      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);installWatches.delete(source.id);
+      delete installedVersions[source.id];delete installedObservedAt[source.id];delete portableStates[source.id];deleteResumeSession(source.id);cancelOrdinaryInstallWatch(source.id);
     });
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
@@ -3115,7 +3121,7 @@ const downloadStatusLabel = $derived(
     source=current;
     uninstalling = source.id;
     libraryObservations.invalidate(source.id);
-    installWatches.delete(source.id);
+    cancelOrdinaryInstallWatch(source.id);
     sources = sources.map((item) => (item.id === source.id ? { ...item, error: "" } : item));
     let attemptId:string|undefined;
     try {
@@ -3166,7 +3172,7 @@ const downloadStatusLabel = $derived(
         installedSignature(current) !== installedSignature(source) || releaseSignature(current) !== releaseSignature(source) || executionBinding(current)!==executionBinding(source) || !lifecycleAllowed(current) || !isSettingsFileValid()) return;
     const target = historicalSource(current,release,asset,platform);
     if (!target || isSelfPortable(current)||repair&&!canRepairHistorical(current,release,asset,platform,operationVersion(current))) return;
-    installWatches.delete(target.id);
+    cancelOrdinaryInstallWatch(target.id);
     downloading = target.id; downloadStatus = "idle"; downloadProgress = null;
     try {
       const result = await downloadManager.downloadAndOpen(target,{historical:true,repair});
@@ -3219,7 +3225,7 @@ const downloadStatusLabel = $derived(
     if (selfUpdate && !(await requestConfirm(t(replaceSelf?"portable.selfApplyConfirm":"portable.selfUpdateConfirm"), { actionLabel: t(replaceSelf?"portable.selfApply":"portable.selfDownload") }))) return false;
     if (anyOperationInFlight() || !sources.some((item) => item.id === source.id &&
         installedSignature(item) === installedSignature(source) && releaseSignature(item)===releaseSignature(source) && sameReleaseAsset(item,source) && item.releaseCheckSucceeded!==false && !isReleaseBlocked(item))) return false;
-    installWatches.delete(source.id);
+    cancelOrdinaryInstallWatch(source.id);
     libraryObservations.invalidate(source.id);
     downloading = source.id;
     downloadStatus = "idle";
@@ -3277,42 +3283,8 @@ const downloadStatusLabel = $derived(
     }
   }
 
-  async function watchForInstallCompletion(source: TrackedSource): Promise<void> {
-    const target = source.normalizedVersion ?? source.version;
-    const token = Symbol(source.id);
-    installWatches.set(source.id,token);
-    const isCurrent = () => installWatches.get(source.id)===token && installedSourceIsCurrent(source);
-    try {
-      const result = await watchForInstalledVersion(source, {
-        invoke, attempts:64, intervalMs:2500,maxIntervalMs:30000,maxDurationMs:600000,
-        expectedVersion:target,
-        isCancelled:()=>!isCurrent(),
-      });
-      if(!isCurrent())return;
-      if(result.suggestion){
-        showSnackbar(t("download.identitySuggestion",{id:result.suggestion.identifier,version:result.suggestion.version}),10000);
-        return;
-      }
-      if(!result.detected||!result.installedVersion||!source.appIdentifier||result.identifier!==source.appIdentifier){
-        if(!result.cancelled){
-          const current=sources.find(item=>item.id===source.id);
-          if(!result.timedOut&&current?.appIdentifier&&isCurrent()){await checkInstalled(current,true);if(!isCurrent())return;await persistSources();}
-          showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target})+(result.error?"\n"+t("download.installCheckError",{error:result.error}):""),10000,result.error?"error":undefined);
-        }
-        return;
-      }
-      // Serialize the final observation with normal refreshes: the watcher
-      // itself must never overwrite a newer check or grant mutation authority.
-      const current=sources.find(item=>item.id===source.id);
-      if(!current||!isCurrent())return;
-      await checkInstalled(current,true);
-      if(!isCurrent())return;
-      if(!confirmedInstallReadback(installedVersions[source.id],target,installedObservedAt[source.id],checkingInstalledIds.includes(source.id)||installedCheckErrors.includes(source.id))){
-        showSnackbar(t("download.installUnconfirmed",{name:appNameFor(source),version:target}),10000,"error");
-        return;
-      }
-      await persistSources();
-    } finally { if(installWatches.get(source.id)===token)installWatches.delete(source.id); }
+  function watchForInstallCompletion(source:TrackedSource):void{
+    startOrdinaryInstallWatch(source,source.normalizedVersion??source.version);
   }
 
   async function requestDownloadControl(source:TrackedSource,action:"pause"|"resume"|"cancel"):Promise<void>{
@@ -3336,7 +3308,7 @@ const downloadStatusLabel = $derived(
     if(!digest || !/^[a-f0-9]{64}$/i.test(digest)) {
       showSnackbar(t("operations.cachedInstallerInvalid"),6000,"error");return;
     }
-    installWatches.delete(source.id);
+    cancelOrdinaryInstallWatch(source.id);
     downloading=source.id;
     const from=operationVersion(source),kind:OperationKind=from?"update":"install",to=source.normalizedVersion??source.version;
     let attemptId:string|undefined;
@@ -3366,7 +3338,7 @@ const downloadStatusLabel = $derived(
       await withCatalogMutation(async()=>{
         await updateSettings(current=>removeTrackedSource(current,source.id,source.url));
         deleteResumeSession(source.id);
-        installWatches.delete(source.id);
+        cancelOrdinaryInstallWatch(source.id);
         sources=sources.filter(item=>item.id!==source.id);
         delete portableStates[source.id];
         delete installedVersions[source.id];
