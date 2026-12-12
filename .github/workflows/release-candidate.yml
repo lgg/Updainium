@@ -98,7 +98,18 @@ jobs:
           path: ${{ runner.temp }}/updainium-typecheck.txt
           if-no-files-found: warn
           retention-days: 7
-      - run: npm.cmd test
+      - name: Run JavaScript tests once with coverage
+        shell: pwsh
+        run: |
+          npm.cmd run test:coverage 2>&1 | Tee-Object -FilePath js-coverage.txt
+          exit $LASTEXITCODE
+      - name: Retain JavaScript coverage evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: js-coverage
+          path: js-coverage.txt
+          if-no-files-found: warn
       - run: node.exe scripts/release-artifacts.mjs checkout
 
   native:
