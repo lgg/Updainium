@@ -1120,7 +1120,21 @@
     "search": "Filter candidates",
     "build": "Build {build}",
     "previous": "Previous page",
-    "next": "Next page"
+    "next": "Next page",
+    "diagnostics": "Inspection details",
+    "diagnosticRow": "Directory {root}: {reason} ({count})",
+    "diagnostic": {
+      "launcher-busy": "Close the launcher before inspecting its database",
+      "limit": "Inspection size or entry limit reached",
+      "unavailable": "Manifest or installation files unavailable",
+      "changed": "Files changed during inspection; retry",
+      "unsupported-evidence": "Unsupported or incomplete manifest evidence",
+      "ambiguous": "Conflicting installation records",
+      "cancelled": "Inspection cancelled",
+      "deadline": "Inspection time limit reached",
+      "root-unavailable": "Directory unavailable or does not match this launcher",
+      "library-limit": "Steam library directory limit reached"
+    }
   },
   "systemCategories": {
     "title": "Configured management",
