@@ -188,8 +188,10 @@ fn decode_translation_model(compressed:&[u8],expected:Option<&str>,compressed_ha
 }
 #[tauri::command]
 async fn download_and_decompress_model(
-    url:String,expected_hash:Option<String>,expected_compressed_hash:Option<String>
+    url:String,expected_hash:Option<String>,expected_compressed_hash:Option<String>,max_output_bytes:Option<u64>
 )->Result<tauri::ipc::Response,String>{
+    let output_limit=max_output_bytes.unwrap_or(MODEL_DECOMPRESSED_LIMIT).min(MODEL_DECOMPRESSED_LIMIT);
+    if output_limit==0{return Err("Translation pipeline budget exhausted.".into());}
     let transfer=Arc::clone(&MODEL_TRANSFER).try_lock_owned().map_err(|_|"Another translation model is being downloaded.")?;
     let url=parse_https_url(&url,"Invalid translation model URL.")?;
     if !model_url_allowed(&url){return Err("Only the configured Mozilla model CDN is supported.".into());}
@@ -212,7 +214,7 @@ async fn download_and_decompress_model(
     // overlapping decompression after the previous worker has already started.
     let bytes=tauri::async_runtime::spawn_blocking(move||{
         let _transfer=transfer;
-        decode_translation_model(&compressed,expected.as_deref(),compressed_hash.as_deref(),MODEL_DECOMPRESSED_LIMIT)
+        decode_translation_model(&compressed,expected.as_deref(),compressed_hash.as_deref(),output_limit)
     }).await.map_err(|_|"Translation model worker failed.".to_owned())??;
     Ok(tauri::ipc::Response::new(bytes))
 }

@@ -85,24 +85,8 @@ async function translationEngine(source:string,target:string,onProgress?:(status
   try{return await loading;}finally{if(engineLoads.get(key)===loading)engineLoads.delete(key);}
 }
 
-const DOWNLOADED_PAIRS_KEY = "updainium.translated.pairs";
-function getDownloadedPairs(): Set<string> {
-  try {
-    const stored = localStorage.getItem(DOWNLOADED_PAIRS_KEY);
-    return stored ? new Set(JSON.parse(stored)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-function saveDownloadedPairs(pairs: Set<string>): void {
-  try {
-    localStorage.setItem(DOWNLOADED_PAIRS_KEY, JSON.stringify([...pairs]));
-  } catch {}
-}
-
-export function isTranslationModelLoaded(sourceLanguage: string, targetLanguage: string): boolean {
-  const key = `${sourceLanguage}-${targetLanguage}`;
-  return engineCache.get(key)?.isLoaded()===true || getDownloadedPairs().has(key);
+export function isTranslationModelLoaded(sourceLanguage:string,targetLanguage:string):boolean{
+  return engineCache.get(`${sourceLanguage}-${targetLanguage}`)?.isLoaded()===true;
 }
 
 export async function preloadTranslationModel(
@@ -112,12 +96,8 @@ export async function preloadTranslationModel(
 ): Promise<void> {
   if (sourceLanguage === targetLanguage) return;
 
-  const engineKey = `${sourceLanguage}-${targetLanguage}`;
   try {
     await translationEngine(sourceLanguage,targetLanguage,onProgress);
-    const pairs = getDownloadedPairs();
-    pairs.add(engineKey);
-    saveDownloadedPairs(pairs);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     onProgress?.(`Model download failed: ${detail}`);

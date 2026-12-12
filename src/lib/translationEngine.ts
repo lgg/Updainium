@@ -1,6 +1,7 @@
 import { t } from "./i18n.ts";
 import { MAX_RECORD_BYTES, parseRecords, resolveRoute, type ModelRecord } from "./translationMetadata.ts";
 export { parseRecords, resolveRoute } from "./translationMetadata.ts";
+import {MANIFEST_TTL,reviewedManifest,PipelineBudget,type CachedManifest} from "./translationBudget.ts";
 
 const PROD_ENDPOINT = "https://firefox.settings.services.mozilla.com";
 const COLLECTION = "translations-models-v2";
@@ -49,12 +50,19 @@ async function cacheTransaction<T>(mode:IDBTransactionMode,run:(store:IDBObjectS
     });
   }finally{db.close();}
 }
-async function getCachedFile(key:string):Promise<Uint8Array|null>{
-  try{const bytes:unknown=await cacheTransaction("readonly",store=>store.get(key));return bytes instanceof Uint8Array&&bytes.byteLength<=MAX_MODEL_BYTES?bytes:null;}
+async function getCachedFile(key:string,limit:number):Promise<Uint8Array|null>{
+  try{const bytes:unknown=await cacheTransaction("readonly",store=>store.get(key));return bytes instanceof Uint8Array&&bytes.byteLength<=Math.min(MAX_MODEL_BYTES,limit)?bytes:null;}
   catch{return null;}
 }
 async function setCachedFile(key:string,data:Uint8Array):Promise<void>{
   try{await cacheTransaction("readwrite",store=>store.put(data,key));}catch{/* Cache failure must not block translation. */}
+}
+const MANIFEST_KEY="metadata-manifest-v1";
+async function getManifest(src:string,trg:string){
+ try{return reviewedManifest(await cacheTransaction("readonly",store=>store.get(MANIFEST_KEY)),src,trg);}catch{return undefined;}
+}
+async function rememberManifest(value:CachedManifest){
+ try{await cacheTransaction("readwrite",store=>store.put(value,MANIFEST_KEY));}catch{/* Downloaded files are not advertised as available without a validated manifest. */}
 }
 export async function fetchRecords():Promise<string>{
   const url=`${PROD_ENDPOINT}/v1/buckets/main/collections/${COLLECTION}/records`;
@@ -108,12 +116,12 @@ function pick(records: ModelRecord[], fileType: string, src: string, trg: string
   return best;
 }
 
-async function downloadAndDecompressModel(url:string,expectedHash:string|null,expectedCompressedHash:string|null):Promise<Uint8Array>{
+async function downloadAndDecompressModel(url:string,expectedHash:string|null,expectedCompressedHash:string|null,maxOutputBytes:number):Promise<Uint8Array>{
   const {invoke}=await import("@tauri-apps/api/core");
   // Tauri command argument names are camelCase.
-  const bytes=await invoke<ArrayBuffer>("download_and_decompress_model",{url,expectedHash,expectedCompressedHash});
+  const bytes=await invoke<ArrayBuffer>("download_and_decompress_model",{url,expectedHash,expectedCompressedHash,maxOutputBytes});
   const result=new Uint8Array(bytes);
-  if(!result.length||result.byteLength>MAX_MODEL_BYTES)throw Error("Invalid translation model size.");
+  if(!result.length||result.byteLength>Math.min(MAX_MODEL_BYTES,maxOutputBytes))throw Error("Invalid translation model size.");
   return result;
 }
 
@@ -122,14 +130,18 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function ensureFile(record:ModelRecord,onProgress?:(done:number,total?:number)=>void):Promise<Uint8Array>{
+async function ensureFile(record:ModelRecord,budget:PipelineBudget,offlineOnly:boolean,onProgress?:(done:number,total?:number)=>void):Promise<Uint8Array>{
+  const limit=Math.min(MAX_MODEL_BYTES,budget.remaining);
+  if(limit<=0)throw Error("Translation pipeline exceeds aggregate model budget.");
   const cacheKey=`${record.sourceLanguage}-${record.targetLanguage}/${record.version}/${record.name}/${record.decompressedHash??record.compressedHash}`;
   if(record.decompressedHash){
-    const cached=await getCachedFile(cacheKey);
-    if(cached&&await sha256Hex(cached)===record.decompressedHash)return cached;
+    const cached=await getCachedFile(cacheKey,limit);
+    if(cached&&await sha256Hex(cached)===record.decompressedHash){budget.consume(cached.byteLength);return cached;}
   }
+  if(offlineOnly)throw Error("Verified translation model is not available offline.");
   onProgress?.(0);
-  const bytes=await downloadAndDecompressModel(cdnUrl(record.location),record.decompressedHash,record.compressedHash);
+  const bytes=await downloadAndDecompressModel(cdnUrl(record.location),record.decompressedHash,record.compressedHash,limit);
+  budget.consume(bytes.byteLength);
   if(record.decompressedHash){
     if(await sha256Hex(bytes)!==record.decompressedHash)throw Error("Translation model checksum mismatch.");
     await setCachedFile(cacheKey,bytes);
@@ -142,18 +154,20 @@ async function ensureModel(
   records: ModelRecord[],
   src: string,
   trg: string,
+  budget:PipelineBudget,
+  offlineOnly:boolean,
   onProgress?: (name: string, done: number, total?: number) => void,
 ): Promise<{ model: Uint8Array; srcVocab: Uint8Array; trgVocab: Uint8Array; lex?: Uint8Array }> {
   const modelRecord = pick(records, "model", src, trg);
   if (!modelRecord) throw new Error(`no model for ${src}-${trg}`);
 
-  const modelBytes = await ensureFile(modelRecord, (done, total) => onProgress?.(modelRecord.name, done, total));
+  const modelBytes = await ensureFile(modelRecord,budget,offlineOnly, (done, total) => onProgress?.(modelRecord.name, done, total));
 
   let srcVocab: Uint8Array;
   let trgVocab: Uint8Array;
   const shared = pick(records, "vocab", src, trg);
   if (shared) {
-    const vocabBytes = await ensureFile(shared, (done, total) => onProgress?.(shared.name, done, total));
+    const vocabBytes = await ensureFile(shared,budget,offlineOnly, (done, total) => onProgress?.(shared.name, done, total));
     srcVocab = vocabBytes;
     trgVocab = vocabBytes;
   } else {
@@ -161,12 +175,12 @@ async function ensureModel(
     if (!sv) throw new Error(`no vocab/srcvocab for ${src}-${trg}`);
     const tv = pick(records, "trgvocab", src, trg);
     if (!tv) throw new Error(`no trgvocab for ${src}-${trg}`);
-    srcVocab = await ensureFile(sv, (done, total) => onProgress?.(sv.name, done, total));
-    trgVocab = await ensureFile(tv, (done, total) => onProgress?.(tv.name, done, total));
+    srcVocab = await ensureFile(sv,budget,offlineOnly, (done, total) => onProgress?.(sv.name, done, total));
+    trgVocab = await ensureFile(tv,budget,offlineOnly, (done, total) => onProgress?.(tv.name, done, total));
   }
 
   const lexRecord = pick(records, "lex", src, trg);
-  const lex = lexRecord ? await ensureFile(lexRecord, (done, total) => onProgress?.(lexRecord.name, done, total)) : undefined;
+  const lex = lexRecord ? await ensureFile(lexRecord,budget,offlineOnly, (done, total) => onProgress?.(lexRecord.name, done, total)) : undefined;
 
   return { model: modelBytes, srcVocab, trgVocab, lex };
 }
@@ -236,14 +250,29 @@ export class TranslationEngine {
   private async loadInner(src:string,trg:string,onProgress?:(name:string,done:number,total?:number)=>void):Promise<void>{
     const key=`${src}-${trg}`;
     if(worker&&loadedKey===key){this.key=key;this.source=src;this.target=trg;this.pivot=loadedPivot;return;}
-    const body=await fetchRecords();
-    const route=resolveRoute(body,src,trg),records=parseRecords(body);
-    const legs:[string,string][]=route.kind==="pivot"?[[route.src!,route.pivot!],[route.pivot!,route.trg!]]:[[route.src!,route.trg!]];
-    const models:Array<{model:Uint8Array;srcVocab:Uint8Array;trgVocab:Uint8Array;lex?:Uint8Array}>=[];
-    for(const [legSrc,legTrg] of legs)models.push(await ensureModel(records,legSrc,legTrg,onProgress));
-    // Replace the old worker to reclaim its WASM linear memory, which cannot
-    // shrink even when Translator.free() releases individual allocations.
+    // Release the old pipeline before allocating a different one.
     if(worker)resetWorker(worker,Error("Translation model replaced."));
+    const cached=await getManifest(src,trg);
+    const prepare=async(body:string,offlineOnly:boolean)=>{
+      const route=resolveRoute(body,src,trg),records=parseRecords(body);
+      const legs:[string,string][]=route.kind==="pivot"?[[route.src!,route.pivot!],[route.pivot!,route.trg!]]:[[route.src!,route.trg!]];
+      const budget=new PipelineBudget();
+      const models:Array<{model:Uint8Array;srcVocab:Uint8Array;trgVocab:Uint8Array;lex?:Uint8Array}>=[];
+      for(const [legSrc,legTrg] of legs)models.push(await ensureModel(records,legSrc,legTrg,budget,offlineOnly,onProgress));
+      return {route,models};
+    };
+    let manifest:CachedManifest|undefined,prepared:Awaited<ReturnType<typeof prepare>>|undefined;
+    if(cached&&Date.now()-cached.fetchedAt<MANIFEST_TTL){
+      try{prepared=await prepare(cached.body,true);manifest=cached;}catch{/* Missing or corrupted artifact requires a fresh review. */}
+    }
+    if(!prepared){
+      let fresh:CachedManifest|undefined;
+      try{fresh=reviewedManifest({body:await fetchRecords(),fetchedAt:Date.now()},src,trg);}catch{/* Offline use must verify every cached artifact below. */}
+      if(fresh){prepared=await prepare(fresh.body,false);manifest=fresh;}
+      else if(cached){prepared=await prepare(cached.body,true);manifest=cached;}
+      else throw Error("No validated translation model manifest is available.");
+    }
+    const {route,models}=prepared;
     const buffers=new Set<ArrayBuffer>();
     for(const leg of models)for(const bytes of [leg.model,leg.srcVocab,leg.trgVocab,leg.lex]){
       if(bytes?.buffer instanceof ArrayBuffer)buffers.add(bytes.buffer);
@@ -252,6 +281,7 @@ export class TranslationEngine {
     loadedKey=key;this.key=key;this.source=src;this.target=trg;
     loadedPivot=route.kind==="pivot"?route.pivot:undefined;
     this.pivot=loadedPivot;
+    if(manifest)await rememberManifest(manifest);
   }
   async translate(text:string):Promise<string>{
     if(!this.source||!this.target)throw Error(t("translation.notLoaded"));
