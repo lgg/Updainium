@@ -3,6 +3,7 @@ import {throwIfTranslationCancelled,withTranslationCancellation} from "./transla
 import { MAX_RECORD_BYTES, parseRecords, resolveRoute, type ModelRecord } from "./translationMetadata.ts";
 export { parseRecords, resolveRoute } from "./translationMetadata.ts";
 import {MANIFEST_TTL,reviewedManifest,PipelineBudget,type CachedManifest} from "./translationBudget.ts";
+import {MAX_CACHED_MODEL_BYTES,readModelCacheIndex,planModelCacheWrite} from "./translationCachePolicy.ts";
 
 const PROD_ENDPOINT = "https://firefox.settings.services.mozilla.com";
 const COLLECTION = "translations-models-v2";
@@ -10,10 +11,12 @@ const CDN_ROOT = "https://firefox-settings-attachments.cdn.mozilla.net";
 const SUPPORTED_MAJOR = 3;
 
 const DB_NAME = "updainium-translation-models";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = "files";
 
-const MAX_MODEL_BYTES=256*1024*1024;
+const MODEL_STORE="models";
+const INDEX_KEY="index-v1";
+const MAX_MODEL_BYTES=MAX_CACHED_MODEL_BYTES;
 const CACHE_TIMEOUT=5000;
 function openDB():Promise<IDBDatabase>{
   return new Promise((resolve,reject)=>{
@@ -28,6 +31,9 @@ function openDB():Promise<IDBDatabase>{
     request.onupgradeneeded=()=>{
       if(settled){request.transaction?.abort();return;}
       if(!request.result.objectStoreNames.contains(STORE_NAME))request.result.createObjectStore(STORE_NAME);
+      else request.transaction!.objectStore(STORE_NAME).clear();
+      // Version 2 held unindexed model buffers. Drop only the disposable translation cache.
+      if(!request.result.objectStoreNames.contains(MODEL_STORE))request.result.createObjectStore(MODEL_STORE);
     };
     request.onsuccess=()=>{if(settled)request.result.close();else finish();};
     request.onerror=()=>finish(request.error??new Error("Translation cache unavailable."));
@@ -51,12 +57,40 @@ async function cacheTransaction<T>(mode:IDBTransactionMode,run:(store:IDBObjectS
     });
   }finally{db.close();}
 }
+async function indexedModels<T>(mode:IDBTransactionMode,initial:T,run:(store:IDBObjectStore,raw:unknown,save:(value:T)=>void)=>void):Promise<T>{
+  const db=await openDB();
+  try{return await new Promise<T>((resolve,reject)=>{
+    const tx=db.transaction(MODEL_STORE,mode);const store=tx.objectStore(MODEL_STORE);
+    let value=initial,settled=false;
+    const finish=(error?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
+    const timer=setTimeout(()=>{try{tx.abort();}catch{}finish(Error("Translation model cache transaction timed out."));},CACHE_TIMEOUT);
+    tx.oncomplete=()=>finish();
+    tx.onerror=()=>finish(tx.error??Error("Translation model cache transaction failed."));
+    tx.onabort=()=>finish(tx.error??Error("Translation model cache transaction aborted."));
+    const request=store.get(INDEX_KEY);
+    request.onsuccess=()=>{
+      if(settled)return;
+      try{run(store,request.result,next=>{value=next;});}
+      catch(error){try{tx.abort();}catch{}finish(error);}
+    };
+  });}finally{db.close();}
+}
 async function getCachedFile(key:string,limit:number):Promise<Uint8Array|null>{
-  try{const bytes:unknown=await cacheTransaction("readonly",store=>store.get(key));return bytes instanceof Uint8Array&&bytes.byteLength<=Math.min(MAX_MODEL_BYTES,limit)?bytes:null;}
-  catch{return null;}
+  try{return await indexedModels<Uint8Array|null>("readonly",null,(store,raw,save)=>{
+    const row=readModelCacheIndex(raw)?.find(item=>item.key===key);
+    if(!row||row.bytes>Math.min(MAX_MODEL_BYTES,limit))return;
+    const request=store.get(key);
+    request.onsuccess=()=>{const bytes:unknown=request.result;if(bytes instanceof Uint8Array&&bytes.byteLength===row.bytes)save(bytes);};
+  });}catch{return null;}
 }
 async function setCachedFile(key:string,data:Uint8Array):Promise<void>{
-  try{await cacheTransaction("readwrite",store=>store.put(data,key));}catch{/* Cache failure must not block translation. */}
+  try{await indexedModels("readwrite",undefined,(store,raw)=>{
+    const index=readModelCacheIndex(raw);
+    const plan=planModelCacheWrite(index??[],key,data.byteLength);
+    if(!index)store.clear(); // Unknown legacy/corrupt cache contents are not accounted for.
+    for(const evicted of plan.evict)store.delete(evicted);
+    store.put(data,key);store.put(plan.rows,INDEX_KEY);
+  });}catch{/* Cache failure must not block translation. */}
 }
 const MANIFEST_KEY="metadata-manifest-v1";
 async function getManifest(src:string,trg:string){
@@ -138,9 +172,8 @@ async function ensureFile(record:ModelRecord,budget:PipelineBudget,offlineOnly:b
   throwIfTranslationCancelled(signal);
   const limit=Math.min(MAX_MODEL_BYTES,budget.remaining);
   if(limit<=0)throw Error("Translation pipeline exceeds aggregate model budget.");
-  const cacheKey=`${record.sourceLanguage}-${record.targetLanguage}/${record.version}/${record.name}/${record.decompressedHash??record.compressedHash}`;
   if(record.decompressedHash){
-    const cached=await getCachedFile(cacheKey,limit);
+    const cached=await getCachedFile(record.decompressedHash,limit);
     if(cached&&await sha256Hex(cached)===record.decompressedHash){throwIfTranslationCancelled(signal);budget.consume(cached.byteLength);return cached;}
   }
   throwIfTranslationCancelled(signal);
@@ -151,7 +184,7 @@ async function ensureFile(record:ModelRecord,budget:PipelineBudget,offlineOnly:b
   if(record.decompressedHash){
     if(await sha256Hex(bytes)!==record.decompressedHash)throw Error("Translation model checksum mismatch.");
     throwIfTranslationCancelled(signal);
-    await setCachedFile(cacheKey,bytes);
+    await setCachedFile(record.decompressedHash,bytes);
   }
   throwIfTranslationCancelled(signal);
   onProgress?.(bytes.byteLength,bytes.byteLength);
