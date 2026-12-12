@@ -48,7 +48,14 @@ pub(super) fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),Str
     for (field,kind) in [("formulae","formula"),("casks","cask")]{
         let packages=json.get(field).and_then(|v|v.as_array()).ok_or("Homebrew inventory is incomplete.")?;
         for entry in packages{
-            if updates {match entry.get("outdated").and_then(|v|v.as_bool()){Some(false)=>continue,Some(true)=>{},None=>{partial=true;continue;}}if entry.get("pinned").and_then(|v|v.as_bool())==Some(true){continue;}}
+            if updates {
+                match entry.get("outdated").and_then(|v|v.as_bool()){Some(false)=>continue,Some(true)=>{},None=>{partial=true;continue;}}
+                match entry.get("pinned"){
+                    Some(v) if v.as_bool()==Some(true)=>continue,
+                    Some(v) if !v.is_boolean()=>{partial=true;continue;},
+                    _=>{},
+                }
+            }
             let name=entry.get(if kind=="formula"{"name"}else{"token"}).and_then(|v|v.as_str());
             let tap=entry.get("tap").and_then(|v|v.as_str());
             let Some((name,tap))=name.zip(tap)else{partial=true;continue;};
@@ -56,7 +63,9 @@ pub(super) fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),Str
             let owned_version;
             let version=if updates && kind=="formula"{
                 let Some(stable)=entry.get("versions").and_then(|v|v.get("stable")).and_then(|v|v.as_str())else{partial=true;continue;};
-                let revision=entry.get("revision").and_then(|v|v.as_u64()).unwrap_or(0);
+                let revision=match entry.get("revision").and_then(|v|v.as_u64()){
+                    Some(v)=>v,None=>{partial=true;continue;},
+                };
                 owned_version=if revision>0{format!("{stable}_{revision}")}else{stable.to_owned()};
                 Some(owned_version.as_str())
             }else if updates{

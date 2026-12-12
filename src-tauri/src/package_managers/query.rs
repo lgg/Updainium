@@ -827,6 +827,29 @@ mod tests {
         let (rows,partial)=scoop_structured(r#"[{"Name":"git","Installed Version":"2","Latest Version":"3"},{"Name":"curl","Installed Version":"1","Latest Version":"2"}]"#,Some(&baseline)).unwrap();
         assert!(partial);assert_eq!(rows.len(),1);assert_eq!(rows[0].id,"curl");
     }
+    #[test] fn malformed_scoop_observations_do_not_imply_absence_or_scope(){
+        let (rows,partial)=parse_scoop(r#"{"apps":[{"Name":"git","Version":"2","Source":"main","Info":true},{"Name":"curl","Version":"1","Source":"main","Info":""}]}"#).unwrap();
+        assert!(partial);assert_eq!(rows.len(),1);assert_eq!(rows[0].id,"curl");
+        for raw in [
+            r#"[{"Name":"curl","Installed Version":"1","Latest Version":42}]"#,
+            r#"[{"Name":"curl","Installed Version":"1"}]"#,
+            r#"[{"Name":"curl","Installed Version":"1","Latest Version":"2","Info":false}]"#,
+        ]{
+            let (updates,partial)=scoop_structured(raw,Some(&rows)).unwrap();
+            assert!(partial);assert!(updates.is_empty());
+        }
+    }
+    #[test] fn brew_updates_never_invent_revision_or_ignore_malformed_pin(){
+        let base=serde_json::json!({"name":"git","tap":"homebrew/core","outdated":true,"pinned":false,"versions":{"stable":"2"},"revision":3});
+        let run=|row:serde_json::Value|parse_brew(&serde_json::json!({"formulae":[row],"casks":[]}).to_string(),true).unwrap();
+        let (rows,partial)=run(base.clone());assert!(!partial);assert_eq!(rows[0].version.as_deref(),Some("2_3"));
+        for (key,value) in [("revision",serde_json::json!(null)),("revision",serde_json::json!("3")),("pinned",serde_json::json!("true"))]{
+            let mut row=base.clone();row[key]=value;
+            let (rows,partial)=run(row);assert!(partial);assert!(rows.is_empty());
+        }
+        let mut row=base;row["pinned"]=true.into();
+        let (rows,partial)=run(row);assert!(!partial);assert!(rows.is_empty());
+    }
     #[test] fn brew_complete_inventory_and_rpm_zero_epoch(){
         let (rows,partial)=parse_brew(r#"{"formulae":[],"casks":[]}"#,false).unwrap();assert!(rows.is_empty()&&!partial);
         let (_,partial)=parse_brew(r#"{"formulae":[{"name":"curl","installed":[]}],"casks":[]}"#,false).unwrap();assert!(partial);

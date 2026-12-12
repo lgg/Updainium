@@ -78,7 +78,10 @@ pub(super) fn parse_scoop(text:&str)->Result<(Vec<Package>,bool),String>{
     for app in apps{
         let Some(id)=app.get("Name").and_then(|v|v.as_str())else{partial=true;continue};
         let Some(bucket)=app.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)))else{partial=true;continue};
-        let info=app.get("Info").and_then(|v|v.as_str()).unwrap_or("");
+        let info=match app.get("Info"){
+            None|Some(serde_json::Value::Null)=>"",
+            Some(value)=>match value.as_str(){Some(text)=>text,None=>{partial=true;continue;}},
+        };
         let scope=if info.contains("Global install"){"machine"}else{"user"};
         if let Some(row)=package(id,app.get("Version").and_then(|v|v.as_str()),Some(bucket),Some(scope)){if row.version.is_none(){partial=true;}rows.push(row);}else{partial=true;}
         if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);partial=true;break;}
@@ -93,10 +96,13 @@ pub(super) fn scoop_structured(text:&str,baseline:Option<&[Package]>)->Result<(V
     for entry in entries{
         let Some(id)=entry.get("Name").and_then(|v|v.as_str())else{partial=true;continue;};
         let row=if let Some(installed)=baseline{
-            let info=entry.get("Info").and_then(|v|v.as_str()).unwrap_or("");
+            let info=match entry.get("Info"){
+                None|Some(serde_json::Value::Null)=>"",
+                Some(value)=>match value.as_str(){Some(text)=>text,None=>{partial=true;continue;}},
+            };
             if info.contains("Held package"){continue;}
             let Some(current)=entry.get("Installed Version").and_then(|v|v.as_str())else{partial=true;continue;};
-            let Some(target)=entry.get("Latest Version").and_then(|v|v.as_str()).filter(|v|!v.is_empty())else{continue;};
+            let Some(target)=entry.get("Latest Version").and_then(|v|v.as_str()).filter(|v|!v.trim().is_empty())else{partial=true;continue;};
             let mut candidates=installed.iter().filter(|row|row.id==id&&row.version.as_deref()==Some(current));
             match (candidates.next(),candidates.next()){
                 (Some(row),None)=>package(id,Some(target),row.source.as_deref(),row.scope.as_deref()),
@@ -106,7 +112,10 @@ pub(super) fn scoop_structured(text:&str,baseline:Option<&[Package]>)->Result<(V
             let bucket=entry.get("Source").and_then(|v|v.as_str()).filter(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)));
             package(id,entry.get("Version").and_then(|v|v.as_str()),bucket,None)
         };
-        if let Some(row)=row{rows.push(row);}else{partial=true;}
+        if let Some(row)=row{
+            if baseline.is_some()&&row.version.is_none(){partial=true;continue;}
+            rows.push(row);
+        }else{partial=true;}
         if rows.len()>MAX_ROWS{partial=true;rows.truncate(MAX_ROWS);break;}
     }
     Ok((rows,partial))

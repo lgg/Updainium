@@ -5,19 +5,20 @@ fn local_dir(path:&Path)->bool{
     path.is_absolute()&&!path.components().any(|c|matches!(c,Component::ParentDir|Component::CurDir))&&crate::store_inventory::validate_file_mount(path).is_ok()&&path.ancestors().collect::<Vec<_>>().into_iter().rev().all(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()))
 }
 fn desktop_name(raw:&str)->Option<String>{
-    let mut group=false;let mut fields=BTreeMap::new();
+    let mut group=false;let mut seen_group=false;let mut fields=BTreeMap::new();
     for line in raw.trim_start_matches('\u{feff}').lines(){
         let line=line.trim();
         if line.is_empty()||line.starts_with('#'){continue;}
         if line.starts_with('['){
-            if line=="[Desktop Entry]"{if group{return None;}group=true;}
-            else if group{break;}continue;
+            if line=="[Desktop Entry]"{if seen_group{return None;}seen_group=true;group=true;}
+            else{group=false;}continue;
         }
         if !group{continue;}
         if let Some((key,value))=line.split_once('='){
             if ["Type","Name","Hidden","NoDisplay","Exec","DBusActivatable"].contains(&key)&&fields.insert(key,value).is_some(){return None;}
         }
     }
+    if ["Hidden","NoDisplay","DBusActivatable"].iter().any(|key|fields.get(key).is_some_and(|v|!matches!(*v,"true"|"false"))){return None;}
     if fields.get("Type")!=Some(&"Application")||fields.get("Hidden")==Some(&"true")||fields.get("NoDisplay")==Some(&"true"){return None;}
     if !fields.get("Exec").is_some_and(|v|text(v))&&fields.get("DBusActivatable")!=Some(&"true"){return None;}
     fields.get("Name").filter(|v|text(v)&&!v.contains('\\')).map(|v|v.to_string())
@@ -62,5 +63,7 @@ pub(super) fn scan(ctx:&Context<'_>)->Result<(Vec<InstalledRow>,bool),String>{
         assert!(desktop_name("[Desktop Entry]\nType=Application\nName=Fixture\nExec=anything\nHidden=true").is_none());
         assert!(desktop_name("[Desktop Entry]\nType=Application\nName=Fixture\nName=Other\nExec=anything").is_none());
         assert!(desktop_name("[Desktop Entry]\nType=Link\nName=Fixture\nURL=https://example.test").is_none());
+        assert!(desktop_name("[Desktop Entry]\nType=Application\nName=Fixture\nExec=anything\n[Desktop Action A]\nName=Other\n[Desktop Entry]\nHidden=true").is_none());
+        assert!(desktop_name("[Desktop Entry]\nType=Application\nName=Fixture\nExec=anything\nHidden=invalid").is_none());
     }
 }

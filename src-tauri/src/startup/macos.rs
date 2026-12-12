@@ -24,7 +24,9 @@ fn overrides(ctx:&Context<'_>,adapter:&str)->Option<BTreeMap<String,bool>>{
 }
 fn scan(ctx:&Context<'_>,adapter:&str,roots:Vec<(PathBuf,&str)>)->Result<(Vec<Entry>,bool),String>{
     let effective=overrides(ctx,adapter);
-    let mut rows=Vec::new();let mut complete=true;let mut visited=0;
+    // Without the domain override inventory, configured state is unknown;
+    // do not certify a complete observation or permit mutations.
+    let mut rows=Vec::new();let mut complete=effective.is_some();let mut visited=0;
     for (root,scope) in roots{
         ctx.check()?;
         match std::fs::symlink_metadata(&root){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(_)=>{complete=false;continue;},Ok(_)=>{}}
