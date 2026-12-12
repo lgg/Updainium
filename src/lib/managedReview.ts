@@ -3,6 +3,10 @@ export type ManagedOperation=<T>(operation:()=>Promise<T>)=>Promise<T>;
 export function managedReviewKey(source:ManagedSourceBinding,operationTarget:string):string{
  return JSON.stringify([source.id,source.url,source.portableDirectory??null,source.portableExecutable??null,source.installerDirectory??null,source.privateProvider??null,source.trackingOnly??false,source.updateAuthority??null,source.packageIdentity??null,source.appIdentifier??null,source.launchArguments??null,source.launchEnvironment??null,operationTarget]);
 }
+/** Closing a review invalidates work not yet handed to the native transaction. */
+export function managedReviewActive(reviewed:string,current:string,disposed:boolean):boolean{
+ return !disposed&&reviewed===current;
+}
 export type LeftoverReviewRow={path:string;kind:string;location?:string|null;revision?:string|null;reason?:string|null};
 export const cleanupSelectionLimit=8;
 export function isSelectableLeftover(row:LeftoverReviewRow):boolean{

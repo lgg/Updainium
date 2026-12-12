@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {managedReviewKey,reviewedLeftovers} from "./managedReview.ts";
+import {managedReviewKey,managedReviewActive,reviewedLeftovers} from "./managedReview.ts";
 import {releaseReviewKey,verifiedImportFormat} from "./portableAdoption.ts";
 const source={id:"app",url:"https://github.com/a/b",trackingOnly:true,version:"1",assetName:"app.zip",assetUrl:"https://example.test/app.zip",downloadPath:"/cache/app.zip",sha256:"a".repeat(64),hashVerified:true,releaseCheckSucceeded:true};
 test("changing update authority invalidates pending managed or release reviews",()=>{
@@ -30,4 +30,12 @@ test("a change of executable, installer location or provider invalidates reviewe
   assert.notEqual(managedReviewKey(base,"target"),managedReviewKey({...base,...patch},"target"));
  }
  assert.equal(managedReviewKey(base,"target"),managedReviewKey({...base,trackingOnly:false},"target"));
+});
+
+test("closing or changing a managed review invalidates queued work before native execution",()=>{
+ const key=managedReviewKey(source,"target");
+ assert.equal(managedReviewActive(key,key,false),true);
+ assert.equal(managedReviewActive(key,key,true),false);
+ assert.equal(managedReviewActive(key,managedReviewKey(source,"other"),false),false);
+ assert.equal(managedReviewActive(key,managedReviewKey({...source,portableDirectory:"C:/other"},"target"),false),false);
 });

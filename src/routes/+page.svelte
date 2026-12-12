@@ -1748,7 +1748,7 @@ const downloadStatusLabel = $derived(
   async function withCatalogMutation<T>(mutate:()=>Promise<T>,savingForm=false):Promise<T>{
     if(pageDisposed||catalogMutationInProgress||(adding&&!savingForm)||organizationBusy||anyOperationInFlight()||updateAllInProgress||weeklyRunning||scheduledCheckRunning)throw new Error(t("operations.notCompleted"));
     catalogMutationInProgress=true;
-    try{await persistSources(true);const result=await mutate();
+    try{await persistSources(true);if(pageDisposed)throw Error(t("operations.notCompleted"));const result=await mutate();
       // Structural commits are authoritative. Rehydrate the visible catalog
       // before advancing its baseline; in-flight observations must revalidate.
       committedSources=snapshotCatalog(getSettings().sources);sources=snapshotCatalog(committedSources);return result;
@@ -2642,13 +2642,13 @@ const downloadStatusLabel = $derived(
     const updated=sources.find(item=>item.id===source.id);if(updated)await checkInstalled(updated);
   }
 
-  async function relocatePortable(source:TrackedSource,destination:string):Promise<void>{
-    if(!lifecycleAllowed(source)||!source.portableDirectory||!platform||!["windows","linux","macos"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+  async function relocatePortable(source:TrackedSource,destination:string,active:()=>boolean):Promise<void>{
+    if(!active()||!lifecycleAllowed(source)||!source.portableDirectory||!platform||!["windows","linux","macos"].includes(platform.os)||isSelfPortable(source)||!installedSourceIsCurrent(source)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
     const directory=source.portableDirectory, binding=executionBinding(source),os=platform.os;
     if(sameOrNestedPortablePath(destination,directory,os)||sameOrNestedPortablePath(directory,destination,os))throw Error(t("relocation.changed"));
     await withCatalogMutation(async()=>{
       const current=sources.find(item=>item.id===source.id);
-      if(!current||executionBinding(current)!==binding||!lifecycleAllowed(current)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
+      if(!active()||!current||executionBinding(current)!==binding||!lifecycleAllowed(current)||portablePathConflicts(destination,source.id))throw Error(t("relocation.changed"));
       const result=await invoke<PortableState>("portable_relocate",{sourceId:source.id,sourceUrl:source.url,directory,destination});
       if(!result.version||!result.executable)throw Error(t("relocation.changed"));
       try{await updateSettings(current=>{
@@ -3587,7 +3587,7 @@ const downloadStatusLabel = $derived(
             <summary>{t("detail.localTools")}</summary>
             <div class="detail-tool-grid">
           {#if detailSource.portableDirectory&&installedVersions[detailSource.id]===null&&!installedCheckErrors.includes(detailSource.id)&&!isSelfPortable(detailSource)}{#key detailSource.id}<LeftoverManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} withOperation={withCatalogMutation}/>{/key}{/if}
-          {#if platform&&["windows","linux","macos"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={destination=>relocatePortable(detailSource,destination)} withOperation={withCatalogMutation}/>{/key}{/if}
+          {#if platform&&["windows","linux","macos"].includes(platform.os)&&detailSource.portableDirectory&&!isSelfPortable(detailSource)&&isInstalled(detailSource)}{#key detailSource.id}<PortableMove source={detailSource} platform={platform.os} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)} onMove={(destination,active)=>relocatePortable(detailSource,destination,active)} withOperation={withCatalogMutation}/>{/key}{/if}
           {#key detailSource.id}<ShortcutManager source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning} withOperation={withCatalogMutation}/>{/key}
           <Button type="button" variant="text" disabled={anyOperationInFlight()||updateAllInProgress||batchBusy||!!weeklyRunning} onclick={async()=>{try{const path=startupSourceUrl(detailSource.id);await persistSources(true);if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)await goto(path);}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("startup.viewForApp")}</Button>
           {#if platform?.os==="windows"&&detailSource.trackingOnly&&!detailSource.appIdentifier&&!detailSource.portableDirectory}{#key detailSource.id}<PortableAdoption source={detailSource} disabled={anyOperationInFlight()||scheduledCheckRunning||checking.includes(detailSource.id)||isReleaseBlocked(detailSource)} withOperation={withCatalogMutation} onAdopt={(preview,executable,requestId)=>adoptPortable(detailSource,preview,executable,requestId)}/>{/key}{/if}
