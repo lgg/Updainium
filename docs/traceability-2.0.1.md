@@ -371,3 +371,17 @@ The following IDs are the current child issue checkbox ordinals. All are open; s
 Local execution for A43: 26/26 isolated Node tests, exact extracted state logic from blob 8534f293481efac7e0eafa5180e83211cd7af561 and exact verified dependency blobs d600b73d4932a684f135d792ebb11aa856c58602 and 255e5f115547601e0aa2458e25f9ae4877418b85. Standalone strict TS passed. New repository fixtures are authored but not executed. No remote CI, merge, or release in this checkpoint; local full checkout remains blocked by DNS and Cargo is unavailable.
 
 Follow-up child-criterion evidence: 22-04 and 22-09 now include the per-variant auth schema (eb852f2) and updated persistent-cache/provenance documentation (906b231); 18-63/18-107 include the exact CLI delivery status contract (651360a). No complete schema/CLI test or live website acceptance claimed. Inherited classification unchanged.
+
+## Follow-up audit evidence — 68a77be
+
+The source range 8d41972..68a77be adds 15 commits across 14 paths; see the twenty-fifth batch in [audit-remediation-29.md](audit-remediation-29.md). The inherited 115-row classifications and 39 child criteria remain unchanged.
+
+| Relevant requirement | New evidence | Remaining acceptance |
+|---|---|---|
+| 18-63 / 18-107 | A67 eight-second claim lifetime, unique receipt stages and safe expired-stage cleanup | Native cold/secondary instance, saturation, restart and retry test |
+| 18-89 / 18-96 | A41 macOS process identity, durable child-exit evidence; A74 startup operation exit interlock | Native compilation, real concurrent/restart and descendant installer fixtures |
+| 18-110 / 26-09 | A07 boundedObservation exact-blob tests 4/4 and standalone strict TypeScript pass; A74 exit protection | Full repository/native/GUI regression, coverage and final release gates |
+| 26-01 / 26-03 / 26-07 | A74 shared exit guard and actionable localized failure messages | Actual window/tray/runtime exit, pending frontend writes and full admission handshake |
+| 26-08 | A07 no additional native poll after hung observation; A41 process evidence | App-lifetime/restart watch and real ordinary/native installer lifecycle |
+
+No new final acceptance, no intermediate CI, no merge or release.
