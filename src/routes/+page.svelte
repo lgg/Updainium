@@ -1209,7 +1209,7 @@ const downloadStatusLabel = $derived(
     });
   }
   let nativeActionId=$state<string|null>(null);
-  type NativePendingReview={token:string;record:{attemptId:string;sourceId:string;identity:PackageIdentity;kind:NativeActionKind;from?:string;to?:string}};
+  type NativePendingReview={token:string;processStatus?:"running"|"exited"|"unknown";record:{attemptId:string;sourceId:string;identity:PackageIdentity;kind:NativeActionKind;from?:string;to?:string}};
   let nativePending=$state<NativePendingReview|null>(null);
   let nativeRecoveryError=$state("");
   let nativeRecoveryBusy=$state(false);
@@ -1218,7 +1218,7 @@ const downloadStatusLabel = $derived(
     catch(error){nativeRecoveryError=messageOf(error);}
   }
   async function acknowledgeNativeRecovery(){
-    if(nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress||!nativePending)return;
+    if(nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||weeklyRunning||batchBusy||updateAllInProgress||!nativePending||nativePending.processStatus==="running")return;
     const review=nativePending;
     nativeRecoveryBusy=true;
     try{
@@ -3914,10 +3914,11 @@ const downloadStatusLabel = $derived(
           <strong>{t("nativeManagers.recoveryTitle")}</strong>
           {#if nativeRecoveryError}<p>{nativeRecoveryError}</p>{:else if nativePending}
             <p>{t("nativeManagers.recoveryDetail",{manager:nativePending.record.identity.manager,package:nativePending.record.identity.id})}</p>
+            <p role="status">{t("nativeManagers.processStatus."+(nativePending.processStatus??"unknown"))}</p>
           {/if}
           <div class="detail-actions">
             <button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()} onclick={refreshNativeRecovery}>{t("cards.checkAgain")}</button>
-            {#if nativePending&&!nativeRecoveryError}<button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning||batchBusy||updateAllInProgress} onclick={acknowledgeNativeRecovery}>{t("nativeManagers.recoveryAcknowledge")}</button>{/if}
+            {#if nativePending&&!nativeRecoveryError}<button type="button" disabled={nativeRecoveryBusy||anyOperationInFlight()||scheduledCheckRunning||!!weeklyRunning||batchBusy||updateAllInProgress||nativePending.processStatus==="running"} onclick={acknowledgeNativeRecovery}>{t("nativeManagers.recoveryAcknowledge")}</button>{/if}
           </div>
         </section>
       {/if}
