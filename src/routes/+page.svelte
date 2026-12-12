@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {transferPercent,transferFor} from "#lib/transferPresentation";
+  import type {DownloadProgress} from "#lib/downloadFlow";
   import {editorReviewKey,reviewIsCurrent,editedIgnoreDeadline} from "#lib/editorIntegrity";
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired, automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
@@ -188,6 +190,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let updateAllProgress = $state<UpdateAllProgress|null>(null);
   let updateAllCancelling=$state(false);
   let activeUpdateAll:ReturnType<typeof createUpdateAllManager>|null=null;
+  let batchTransfer=$state<DownloadProgress|null>(null);
+  let batchTransferStatus=$state<DownloadStatus>("idle");
   function cancelUpdateAll(){if(!activeUpdateAll||updateAllCancelling)return;updateAllCancelling=true;activeUpdateAll.cancel();}
   let queueExpanded=$state(false);
   let migrationReviewId=$state<string|null>(null);
@@ -882,15 +886,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       ? `${t(`os.${platform.os}`)} · ${platform.arch}`
       : t("status.detectingSystem"),
   );
-  const downloadPercent = $derived.by(() => {
-    if (!downloadProgress) return null;
-    if (downloadProgress.phase === "installing") return null;
-    if (downloadProgress.phase !== "downloading") return 100;
-    if (downloadProgress.total && downloadProgress.total > 0) {
-      return Math.min(100, Math.round((downloadProgress.received / downloadProgress.total) * 100));
-    }
-    return null;
-  });
+  const downloadPercent = $derived(transferPercent(downloadProgress));
+  const batchPercent=$derived(transferPercent(transferFor(updateAllProgress?.currentId,batchTransfer)));
 const downloadStatusLabel = $derived(
     downloadStatus==="control-unknown"?t("download.controlUnknown"):
     downloadStatus==="cancelling"?t("download.cancelling"):
@@ -1597,9 +1594,9 @@ const downloadStatusLabel = $derived(
     let disposed = false;
     void listen("download-progress", (event) => {
       const progress = event.payload as DownloadProgressEvent;
-      const sourceId=downloadManager.acceptNativeProgress(progress);
-      if (disposed||!sourceId||sourceId !== downloading) return;
-      downloadProgress = {...progress,downloadId:sourceId};
+      if(disposed||pageDisposed)return;
+      if(updateAllInProgress){activeUpdateAll?.downloadManager.acceptNativeProgress(progress);return;}
+      downloadManager.acceptNativeProgress(progress);
     }).then((stopListening) => {
       if (disposed) stopListening();
       else unlisten = stopListening;
@@ -2491,6 +2488,7 @@ const downloadStatusLabel = $derived(
     updateAllInProgress = true;
     downloading = "__update_all__";
     updateAllProgress = null;
+    batchTransfer=null;batchTransferStatus="idle";
     updateAllCancelling=false;
     try {
       const manager = createUpdateAllManager({
@@ -2520,8 +2518,11 @@ const downloadStatusLabel = $derived(
           });
         },
         onProgress: progress => {
+          if(progress.currentId!==updateAllProgress?.currentId){batchTransfer=null;batchTransferStatus="idle";}
           updateAllProgress = progress;
         },
+        onTransferProgress:progress=>{if(updateAllProgress?.currentId===progress.downloadId)batchTransfer=progress;},
+        onTransferStatus:(id,status)=>{if(updateAllProgress?.currentId===id)batchTransferStatus=status;},
       });
       activeUpdateAll=manager;
       const targets=sources.filter(batchUpdateCandidate);
@@ -2546,6 +2547,7 @@ const downloadStatusLabel = $derived(
       updateAllInProgress = false;
       downloading = null;
       updateAllProgress = null;
+      batchTransfer=null;batchTransferStatus="idle";
       for(const source of sources)await maybeResumeApp(source);
     }
   }
@@ -4474,7 +4476,7 @@ aria-label={t("dialogs.checkForUpdates")}
         <div class="batch-progress" bind:this={queueRoot} role="status" aria-live="polite">
           <span>{t("updateAll.progress",{done:updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled,total:updateAllProgress.total})}</span>
           <progress aria-label={t("updateAll.updatingAll")} max={Math.max(1,updateAllProgress.total)} value={updateAllProgress.completed+updateAllProgress.failed+updateAllProgress.skipped+updateAllProgress.cancelled}></progress>
-          {#if updateAllProgress.currentId}<span>{sources.find(item=>item.id===updateAllProgress?.currentId)?.repo??""}</span>{/if}
+          {#if updateAllProgress.currentId}<span>{sources.find(item=>item.id===updateAllProgress?.currentId)?.repo??""}</span>{#if batchPercent!==null}<progress aria-label={t("detail.downloadStatusDownloading")} max="100" value={batchPercent}></progress><span>{batchPercent}%</span>{/if}{#if batchTransferStatus==="paused"}<span>{t("download.paused")}</span>{/if}{/if}
           {#if updateAllProgress.paused}<span>{t("updateAll.queuePaused")}</span>{/if}
           <button type="button" class="mark-current-button" disabled={updateAllCancelling} onclick={()=>updateAllProgress?.paused?activeUpdateAll?.resume():activeUpdateAll?.pause()}>{t(updateAllProgress.paused?"updateAll.queueResume":"updateAll.queuePause")}</button>
           <button type="button" class="mark-current-button" aria-expanded={queueExpanded} onclick={()=>queueExpanded=!queueExpanded}>{t("updateAll.queueDetails")}</button>
