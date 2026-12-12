@@ -159,6 +159,7 @@ pub(crate) fn settings_snapshot(directory:&Path)->Result<SettingsSnapshot,String
     };
     Ok(SettingsSnapshot{content,revision,invalid_utf8})
 }
+pub(crate) fn settings_revision(directory:&Path)->Result<String,String>{Ok(revision(read_settings_bytes(directory)?.as_deref()))}
 pub(crate) fn require_revision(directory:&Path,expected:&str)->Result<(),String>{
     if revision(read_settings_bytes(directory)?.as_deref())!=expected{
         return Err("Settings changed on disk. Restart Updainium and review the current catalog before saving again.".into());
