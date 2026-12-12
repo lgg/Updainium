@@ -369,3 +369,5 @@ The following IDs are the current child issue checkbox ordinals. All are open; s
 | 26-09 Regression acceptance | New isolated revision state 26/26 and strict extracted TS pass; earlier isolated tests historical | Full Svelte/Rust/Windows GUI, zoom/DPI, keyboard and screenshot regression |
 
 Local execution for A43: 26/26 isolated Node tests, exact extracted state logic from blob 8534f293481efac7e0eafa5180e83211cd7af561 and exact verified dependency blobs d600b73d4932a684f135d792ebb11aa856c58602 and 255e5f115547601e0aa2458e25f9ae4877418b85. Standalone strict TS passed. New repository fixtures are authored but not executed. No remote CI, merge, or release in this checkpoint; local full checkout remains blocked by DNS and Cargo is unavailable.
+
+Follow-up child-criterion evidence: 22-04 and 22-09 now include the per-variant auth schema (eb852f2) and updated persistent-cache/provenance documentation (906b231); 18-63/18-107 include the exact CLI delivery status contract (651360a). No complete schema/CLI test or live website acceptance claimed. Inherited classification unchanged.
