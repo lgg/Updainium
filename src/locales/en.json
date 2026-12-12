@@ -1229,6 +1229,12 @@
     "cachedInstallerInvalid": "The cached installer has no valid integrity record or failed verification. Download it again.",
     "finishBeforeNavigation": "Finish or cancel the current operation before leaving the library."
   },
+  "shutdown": {
+    "transfer": "A download or installation is active. Finish or cancel the transfer before quitting.",
+    "native": "A native package manager is still active. Wait for the operation to finish before quitting.",
+    "startup": "A startup or service operation is active. Wait for it to finish before quitting.",
+    "settings": "Settings are being saved. Retry Quit when the transaction finishes."
+  },
   "nativeManagers": {
     "revisionTransition": "Revision: {from} → {to}",
     "processStatus": {"running":"Original manager is still running. Wait before reconciliation.","exited":"Original manager process has exited. Verify that no detached installer remains active.","unknown":"Process termination could not be established. Manually verify the manager and all installers have stopped."},
