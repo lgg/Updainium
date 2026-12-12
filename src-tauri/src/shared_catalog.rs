@@ -62,7 +62,7 @@ fn cancel_request(state:&Arc<std::sync::Mutex<CatalogRequests>>,id:&str)->Result
     state.early.remember(id)?;
     if state.ready.as_deref()==Some(id){state.ready=None;}
     if let Some((active,send))=&mut state.active{
-        if active==id{if let Some(send)=send.take(){let _=send.send(());}}
+        if active.as_str()==id{if let Some(send)=send.take(){let _=send.send(());}}
     }
     Ok(())
 }

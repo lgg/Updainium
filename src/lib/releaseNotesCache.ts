@@ -38,6 +38,7 @@ function clearLegacy(storage:CacheStorage):number{
  for(const key of keys)storage.removeItem(key);return keys.length;
 }
 export function readSavedTranslation(storage:CacheStorage,sourceId:string,version:string,language:string){
+ clearLegacy(storage);
  return parseNotesCache(storage.getItem(KEY)).find(row=>identity(row)===identity({sourceId,version,language}));
 }
 export function saveTranslation(storage:CacheStorage,entry:ReleaseNotesTranslationCacheEntry):boolean{

@@ -17,6 +17,7 @@ test('entry count and exact tuple identity are bounded',()=>{
 test('invalid envelopes fail closed and clearing touches only translation cache',()=>{
  for(const raw of ['{broken',JSON.stringify([entry('a'),entry('a')]),'x'.repeat(MAX_NOTES_CACHE_UNITS+1),JSON.stringify([{...entry('a'),createdAt:'bad'}])])assert.deepEqual(parseNotesCache(raw),[]);
  const store=storage();store.setItem('unrelated','keep');store.setItem('updainium.releaseNotes.translation.v2.old','legacy');
- assert.equal(saveTranslation(store,entry('a')),true);assert.equal(store.getItem('updainium.releaseNotes.translation.v2.old'),null);assert.equal(store.getItem('unrelated'),'keep');
+ assert.equal(readSavedTranslation(store,'a','1','ru'),undefined);assert.equal(store.getItem('updainium.releaseNotes.translation.v2.old'),null);
+ store.setItem('updainium.releaseNotes.translation.v2.old','legacy');assert.equal(saveTranslation(store,entry('a')),true);assert.equal(store.getItem('updainium.releaseNotes.translation.v2.old'),null);assert.equal(store.getItem('unrelated'),'keep');
  assert.equal(clearSavedTranslations(store),1);assert.equal(readSavedTranslation(store,'a','1','ru'),undefined);assert.equal(store.getItem('unrelated'),'keep');
 });

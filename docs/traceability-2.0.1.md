@@ -450,3 +450,8 @@ Source range `c565755..ff3c423` extends the existing evidence without changing t
 | 18-89 / 18-96 / 18-110 / 26-01 / 26-07 / 26-08 | Additional native worker admission including recovery-capable status and detached credential/cache/Gist writes | Native compile, runtime exit and full regression; no owner-specific acceptance inferred |
 
 9-04 and 10-05 retain previous evidence; actual Ghost archive and mounted detail acceptance remain pending. No intermediate CI, merge, release or roadmap promotion.
+
+
+## Follow-up audit evidence — bounded translation caches and request reconciliation
+
+Source range `590a7e7..1949120` plus the current checkpoint adds persistent model/text cache budgets and isolated policy tests, exact catalog fetch/accept cancellation fencing, and startup history replay protection. The eight missing criteria remain 18-68, 18-89, 18-96, 18-110, 9-04, 10-05, 14-05 and 15-05. No count promotion: full mounted/native regression, Pages verification, Ghost archive execution, accessibility and backup/Gist end-to-end gates remain outstanding. Six exact-blob Node policy tests passed; native fixtures authored but not executed. No CI, merge or release.
