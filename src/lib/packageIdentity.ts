@@ -23,7 +23,7 @@ export function managerEnabled(value:unknown,id:string):boolean{
   return enabledManagerIds(value).some(item=>item===id);
 }
 export type PackageIdentity = {manager:ManagerId;id:string;source:string;scope:string;variant?:string};
-export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string;channel?:string;repository?:string};
+export type NativePackage = {id:string;version?:string;source?:string;scope?:string;variant?:string;channel?:string;repository?:string;revision?:string};
 export type NativeQueryResult = {manager:string;version?:string;packages:NativePackage[];truncated:boolean};
 const component = (value:unknown):value is string => typeof value==="string" && value.length>0 && value.length<=256 && !/[\x00-\x1f\x7f-\x9f]/.test(value) && /^[A-Za-z0-9][A-Za-z0-9._+@:/-]*$/.test(value) && !value.split("/").some(part=>part===".."||part===".");
 export function packageIdentity(value:unknown):PackageIdentity|undefined{
@@ -134,11 +134,18 @@ export function nativeVersionBlocked(source:NativeVersionPolicy,version:string):
   return !validNativePolicy(source)||!nativeDisplayVersion(version)||Boolean(source.pinnedVersion&&source.pinnedVersion!==version)||source.skippedVersion===version||(source.skippedVersions??[]).includes(version);
 }
 export type NativeVersionState="unknown"|"not-installed"|"installed"|"up-to-date"|"update-available"|"blocked";
-export function nativeVersionState(source:NativeVersionPolicy&{version:string;releaseCheckSucceeded?:boolean},installed:string|null|undefined):NativeVersionState{
+export function nativeRevisionValid(manager:string,value:unknown):value is string{
+  return typeof value==="string"&&(manager==="flatpak"?/^[a-f0-9]{64}$/.test(value):manager==="snap"?/^[1-9][0-9]{0,18}$/.test(value)&&BigInt(value)<=9223372036854775807n:false);
+}
+export function nativeRevisionChanged(source:{packageIdentity?:PackageIdentity;nativeInstalledRevision?:string;nativeTargetRevision?:string}):boolean{
+  const manager=source.packageIdentity?.manager??"";
+  return nativeRevisionValid(manager,source.nativeInstalledRevision)&&nativeRevisionValid(manager,source.nativeTargetRevision)&&source.nativeInstalledRevision!==source.nativeTargetRevision;
+}
+export function nativeVersionState(source:NativeVersionPolicy&{version:string;releaseCheckSucceeded?:boolean;packageIdentity?:PackageIdentity;nativeInstalledRevision?:string;nativeTargetRevision?:string},installed:string|null|undefined):NativeVersionState{
   if(installed===null)return "not-installed";
   if(!nativeDisplayVersion(installed))return "unknown";
   if(source.releaseCheckSucceeded!==true||!nativeDisplayVersion(source.version))return "installed";
-  if(source.version===installed)return "up-to-date";
+  if(source.version===installed&&!nativeRevisionChanged(source))return "up-to-date";
   return nativeVersionBlocked(source,source.version)?"blocked":"update-available";
 }
 export function nativeUpdateAllowed(identity:PackageIdentity,source:NativeVersionPolicy,version:string):boolean{
