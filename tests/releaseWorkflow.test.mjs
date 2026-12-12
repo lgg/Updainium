@@ -19,6 +19,8 @@ test("release manifests and locks are synchronized and release request is isolat
  assert.equal((workflow.match(/scripts\/package-windows-portable\.ps1/g)??[]).length,1);
  assert.ok(workflow.indexOf("tests/portable-windows.ps1 -TransportOnly")>=0);
  assert.ok(workflow.indexOf("tests/portable-windows.ps1 -TransportOnly")<workflow.indexOf("scripts/package-windows-portable.ps1"));
+ assert.ok(workflow.indexOf("tests/portable-windows.ps1 -ReclaimOnly")>=0);
+ assert.ok(workflow.indexOf("tests/portable-windows.ps1 -ReclaimOnly")<workflow.indexOf("scripts/package-windows-portable.ps1"));
  assert.match(workflow,/tests\/portable-windows\.ps1 -ExtractorPath/);
  assert.match(workflow,/tests\/ghost-zip-integration\.ps1/);assert.match(workflow,/--fail-on-warnings/);
  assert.match(workflow,/name: \$\{\{ needs\.verify\.outputs\.artifact_name \}\}/);
