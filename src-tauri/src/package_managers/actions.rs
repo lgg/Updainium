@@ -279,12 +279,12 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let pending=super::journal::PendingNative{schema:2,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
         identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),process:None};
     let token=super::journal::begin(directory,&pending)?;
-    drop(settings_guard);
     let mut child=match command.spawn(){
         Ok(child)=>child,
         Err(_)=>{super::journal::clear(directory,&token)?;return Err("Could not start the native package manager.".into());}
     };
-    let process_token={let _settings=crate::SETTINGS_TRANSACTION.lock().ok();super::journal::record_child(directory,&token,child.id())};
+    let process_token=super::journal::record_child(directory,&token,child.id());
+    drop(settings_guard);
     let exit=match child.wait(){
         Ok(status)=>status,
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
