@@ -422,9 +422,12 @@ function Test-PackageIntact([string]$root, $manifest) {
 }
 function Staged-TreeDigest([string]$root) {
     $entries = @(Safe-Entries $root | ForEach-Object {
-        $relative = Relative-Path (Rel $root $_.FullName)
-        if ($_.PSIsContainer) { [ordered]@{path=$relative;kind='directory';sha256=''} }
-        else { [ordered]@{path=$relative;kind='file';sha256=(Hash $_.FullName)} }
+        $relative = Rel $root $_.FullName
+        if ($relative -ceq $marker) {
+            if ($_.PSIsContainer) { Fail 'Invalid manifest in staged tree.' }
+        } else { $relative = Relative-Path $relative }
+        if ($_.PSIsContainer) { [pscustomobject][ordered]@{path=$relative;kind='directory';sha256=''} }
+        else { [pscustomobject][ordered]@{path=$relative;kind='file';sha256=(Hash $_.FullName)} }
     } | Sort-Object -Property path -CaseSensitive)
     $raw = ConvertTo-Json -InputObject $entries -Depth 4 -Compress
     $sha=[Security.Cryptography.SHA256]::Create()
