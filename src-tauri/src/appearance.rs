@@ -55,6 +55,7 @@ impl Appearance{
         let mut names=BTreeSet::new();let mut total=0;
         for (name,css) in &self.themes{
             if !name_valid(name)||!names.insert(name.to_ascii_lowercase())||!css_valid(css){return Err("Unsafe or invalid portable theme.".into());}
+            if let Some(descriptor)=crate::theme_package::stored_descriptor(css)?{if crate::theme_package::filename(&descriptor)!=*name{return Err("Managed theme filename does not match its descriptor.".into());}}
             total+=css.len();
         }
         if total>TOTAL_LIMIT{return Err("Portable themes exceed the size limit.".into());}

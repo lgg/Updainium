@@ -131,6 +131,8 @@ async fn request_catalog(cache:&mut Cache,client:Client,url:Url,token:Option<Str
     if cache.blocked.contains_key(&budget){return Err("Catalog rate limit: retry later.".into());}
     if cache.blocked.len()>=32{return Err("Catalog rate budget is full; retry later.".into());}
     let fallback=|old:Option<&Entry>,warning:&str|old.filter(|_|token.is_none()||allow_offline).map(|e|CatalogResponse{body:e.body.clone(),not_modified:false,stale:true,warning:Some(warning.into()),credential_scope:credential_scope.clone(),previous_body:None,needs_acceptance:false});
+    let shared_budget=if url.host_str()==Some("api.github.com"){Some(crate::provider_http::github_core_budget(token.as_deref().unwrap_or("")))}else{None};
+    let _shared_gate=if let Some(key)=shared_budget.as_deref(){Some(crate::provider_http::acquire_rate_budget(key).await?)}else{None};
     let old=cache.entries.iter().find(|e|e.key==key);
     let mut request=client.get(url).header("User-Agent","Updainium").header(ACCEPT,if token.is_some(){"application/vnd.github.raw+json"}else{"application/json"});
     if let Some(t)=token.as_ref(){request=request.bearer_auth(t);}
@@ -141,12 +143,18 @@ async fn request_catalog(cache:&mut Cache,client:Client,url:Url,token:Option<Str
     };
     let status=response.status();
     if status.as_u16()==304{return old.map(|e|CatalogResponse{body:e.body.clone(),not_modified:true,stale:false,warning:None,credential_scope:credential_scope.clone(),previous_body:None,needs_acceptance:false}).ok_or("Unexpected catalog 304.".into());}
+    let retry=crate::provider_http::retry_seconds(response.headers(),crate::external_store::now_ms()/1000);
+    if status.as_u16()==429||status.as_u16()==403&&retry.is_some(){
+        let seconds=retry.unwrap_or(60).clamp(60,86400);
+        cache.blocked.insert(budget,Instant::now()+Duration::from_secs(seconds));
+        if let Some(key)=shared_budget.as_deref(){crate::provider_http::mark_blocked(key,seconds)?;}
+        return fallback(old,"Catalog rate limit: showing last-known-good contents.").ok_or("Catalog rate limit: retry later.".into());
+    }
     if matches!(status.as_u16(),401|403|404){
         cache.entries.retain(|e|e.key!=key&&!(status.as_u16()==401&&credential_scope.is_some()&&e.scope==credential_scope));
         if status.as_u16()==403{cache.blocked.insert(budget,Instant::now()+Duration::from_secs(60));}
         return Err(format!("Catalog access denied or unavailable (HTTP {}).",status.as_u16()));
     }
-    if status.as_u16()==429{let seconds=response.headers().get("retry-after").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok()).unwrap_or(60).clamp(60,86400);cache.blocked.insert(budget,Instant::now()+Duration::from_secs(seconds));return Err("Catalog rate limit: retry later.".into());}
     if status.is_server_error(){return fallback(old,"Publisher temporarily unavailable; cached contents.").ok_or("Catalog publisher temporarily unavailable.".into());}
     if !status.is_success(){return Err(format!("Catalog HTTP {}. Redirects require explicit URL review.",status.as_u16()));}
     let etag=response.headers().get(ETAG).cloned();let modified=response.headers().get(LAST_MODIFIED).cloned();

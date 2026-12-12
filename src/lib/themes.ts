@@ -125,7 +125,7 @@ export function subscribeThemes(listener:(state:ThemeState)=>void):()=>void{list
 function publish(state:ThemeState):ThemeState{
   const row=state.themes.find(r=>r.name===state.active&&r.valid);
   injectThemeCss(row&&safeCss(row.css)?row.css:"");
-  for(const listener of listeners)listener(state);
+  for(const listener of listeners){try{listener(state);}catch(error){console.error("Theme state observer failed",error);}}
   return state;
 }
 export function refreshThemes():Promise<ThemeState>{return serial(async()=>publish(await invoke<ThemeState>("theme_state")));}

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {parseCatalog,catalogLocation,collectionApps,variantsFor,compatible,selectedSources,mergeCatalogSelection,diffCatalog,portableSubscriptions,localSubscriptions,nextRefresh,publicExport,MAX_CATALOG_BYTES} from "../src/lib/sharedCatalog.ts";
+import {parsePrivateCatalogReference,parseCatalog,catalogLocation,collectionApps,variantsFor,compatible,selectedSources,mergeCatalogSelection,diffCatalog,portableSubscriptions,localSubscriptions,nextRefresh,publicExport,MAX_CATALOG_BYTES} from "../src/lib/sharedCatalog.ts";
 const text=readFileSync(new URL("../site/example-catalog.json",import.meta.url),"utf8");
 const fixture=()=>JSON.parse(text);
 const catalog=()=>parseCatalog(text);
@@ -81,4 +81,12 @@ test("catalog update cannot choose multiple variants for one logical app; public
  const c=parseCatalog(JSON.stringify(raw));assert.throws(()=>selectedSources(c,new Set(["editor/win","editor/alternate"]),"windows","x86_64",[],()=>"x"),/one variant/);
  const location=catalogLocation({kind:"public",url:"https://example.com/feed.json"});
  assert.deepEqual(portableSubscriptions([{location,catalogId:"demo",paused:false,notifyNew:true,notifiedRevision:"a".repeat(64),intervalHours:24}]),[{location,catalogId:"demo",paused:true,intervalHours:24}]);
+});
+
+test("private reference restores only an inert location and rejects credential fields",()=>{
+ const location={kind:"github",repo:"Owner/Repo",ref:"main",path:"catalog.json"};
+ assert.deepEqual(parsePrivateCatalogReference(JSON.stringify(location)),{...location,repo:"owner/repo"});
+ assert.throws(()=>parsePrivateCatalogReference(JSON.stringify({...location,token:"secret"})));
+ assert.throws(()=>parsePrivateCatalogReference(JSON.stringify({kind:"public",url:"https://example.com/feed.json"})));
+ assert.throws(()=>parsePrivateCatalogReference(" ".repeat(4097)));
 });

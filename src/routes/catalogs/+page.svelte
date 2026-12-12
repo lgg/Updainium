@@ -9,12 +9,12 @@
   import {enabledManagerIds,packageIdentityKey} from "#lib/packageIdentity";
   import {sourceKey} from "#lib/sourceIdentity";
   import {normalizeOrganization} from "#lib/libraryOrganization";
-  import {catalogLocation,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
+  import {catalogLocation,parsePrivateCatalogReference,localSubscriptions,locationKey,parseCatalog,variantsFor,compatible,selectedSources,mergeCatalogSelection,variantKey,publicExport,nextRefresh,MAX_CATALOG_BYTES,type Catalog,type Location,type Subscription,type CatalogCredentialRef} from "#lib/sharedCatalog";
   import {fetchCatalog,cancelCatalog,saveSubscription,changeSubscription,refreshSubscription,forgetCatalogDiff,type CatalogPreview} from "#lib/sharedCatalogStore";
   let ready=$state(false),busy=$state(false),writing=$state(false),disposed=false,error=$state(""),message=$state("");
   let os=$state(""),arch=$state(""),managers=$state<string[]>([]);
   let mode=$state<"public"|"github">("public"),url=$state(""),repo=$state(""),reference=$state("main"),path=$state("catalog.json");
-  let credentialRef=$state<CatalogCredentialRef>("global"),catalogToken=$state(""),allowOffline=$state(false);
+  let credentialRef=$state<CatalogCredentialRef>("global"),catalogToken=$state(""),allowOffline=$state(false),privateReference=$state("");
   let preview=$state<CatalogPreview|null>(null);
   let previewSubscriptionScope=$state<string|undefined>(undefined);
   let manifest=$state<Catalog|null>(null),previewLocation=$state<Location|null>(null),requestId=$state<string|null>(null);
@@ -59,6 +59,8 @@
     try{const loc=location();resetPreview();await invoke("save_catalog_credential",{location:loc,accessToken:token});credentialRef="dedicated";message="Credential saved for this exact repository/ref/path. Preview and reauthorize.";}
     catch(e){error=String(e);}finally{writing=false;}
   }
+  function importPrivateReference(){if(busy||writing)return;try{const location=parsePrivateCatalogReference(privateReference);if(location.kind!=="github")return;resetPreview();mode="github";repo=location.repo;reference=location.ref;path=location.path;credentialRef="global";allowOffline=false;catalogToken="";privateReference="";message="Reference loaded. Select or configure your own credential, then preview and explicitly subscribe.";}catch(e){error=String(e);}}
+  function reviewPublicAddress(row:Subscription){if(busy||writing||row.location.kind!=="public")return;resetPreview();mode="public";url=row.location.url;message="Review the address. A different URL creates a separate subscription; the original remains until you unsubscribe.";} 
   function reviewAccess(row:Subscription){if(busy||writing||row.location.kind!=="github")return;resetPreview();mode="github";repo=row.location.repo;reference=row.location.ref;path=row.location.path;credentialRef=row.credentialRef??"global";allowOffline=row.allowOffline===true;catalogToken="";message="Review the account or token, then Preview and Reauthorize.";}
   async function revokeCredential(row:Subscription){
     if(writing||busy||row.location.kind!=="github")return;
@@ -163,6 +165,7 @@
       <label>Credential <select bind:value={credentialRef} disabled={busy||writing}><option value="global">GitHub API token from Settings</option><option value="dedicated">Dedicated catalog token</option></select></label>
       {#if credentialRef==="dedicated"}<label>New read-only token <input type="password" autocomplete="off" bind:value={catalogToken} disabled={busy||writing}/></label><button disabled={busy||writing||!catalogToken.trim()} onclick={saveCredential}>Validate and save token</button>{/if}
       <label class="inline"><input type="checkbox" bind:checked={allowOffline} disabled={busy||writing}/> Allow private offline browsing during this session</label>
+      <details><summary>Restore a shared private reference</summary><label>Private reference JSON <textarea rows="4" bind:value={privateReference} maxlength="4096" disabled={busy||writing}></textarea></label><button disabled={busy||writing||!privateReference.trim()} onclick={importPrivateReference}>Review reference</button></details>
       <label>Repository <input bind:value={repo} placeholder="owner/repository" disabled={busy||writing}/></label>
       <label>Branch, tag or ref <input bind:value={reference} disabled={busy||writing}/></label>
       <label>JSON path <input bind:value={path} disabled={busy||writing}/></label>
@@ -178,7 +181,7 @@
         {#if row.error}<small role="status">{row.error}</small>{/if}
         {#if row.changes}<small>Last changes: +{row.changes.added} / −{row.changes.removed} / {row.changes.changed} changed</small>{/if}
         {#if Number.isFinite(nextRefresh(row))}<small>Next check: {new Date(nextRefresh(row)).toLocaleString()}</small>{/if}
-        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}{#if row.location.kind==="github"}<button disabled={busy||writing} onclick={()=>reviewAccess(row)}>Review access</button><button disabled={busy||writing} onclick={()=>revokeCredential(row)}>Revoke access</button>{/if}<label class="inline"><input type="checkbox" checked={row.notifyNew===true} disabled={busy||writing} onchange={event=>configure(row,row.paused,row.intervalHours,event.currentTarget.checked)}/> Notify about additions</label><button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
+        <div class="actions"><button disabled={busy||writing} onclick={()=>openCached(row)}>Browse</button><button disabled={busy||writing} onclick={()=>load(row.location,row)}>Refresh</button>{#if row.location.kind==="public"||row.credentialScope}<button disabled={busy||writing} onclick={()=>configure(row,!row.paused,row.intervalHours)}>{row.paused?"Enable automatic":"Pause"}</button>{/if}{#if row.location.kind==="public"}<button disabled={busy||writing} onclick={()=>reviewPublicAddress(row)}>Review address</button>{/if}{#if row.location.kind==="github"}<button disabled={busy||writing} onclick={()=>reviewAccess(row)}>Review access</button><button disabled={busy||writing} onclick={()=>revokeCredential(row)}>Revoke access</button>{/if}<label class="inline"><input type="checkbox" checked={row.notifyNew===true} disabled={busy||writing} onchange={event=>configure(row,row.paused,row.intervalHours,event.currentTarget.checked)}/> Notify about additions</label><button disabled={busy||writing} onclick={()=>unsubscribe(row)}>Unsubscribe</button></div>
       </article>
     {:else}<p>No subscriptions yet.</p>{/each}
   </section>
