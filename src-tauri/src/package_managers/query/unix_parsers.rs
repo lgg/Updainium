@@ -75,10 +75,29 @@ pub(super) fn parse_brew(text:&str,updates:bool)->Result<(Vec<Package>,bool),Str
             }else{
                 entry.get("installed").and_then(|v|v.as_str().or_else(||v.as_array().filter(|a|a.len()==1).and_then(|a|a[0].as_str())))
             };
-            if let Some(row)=package(&format!("{tap}/{name}"),version,Some(kind),Some("prefix")){if row.version.is_none(){partial=true;}rows.push(row);}else{partial=true;}
+            // A well-formed multi-keg installation is evidence of this
+            // identity being present, not proof of its active version.
+            // Keep it distinct from missing/malformed inventory rows.
+            let ambiguous=!updates&&kind=="formula"&&entry.get("installed").and_then(|v|v.as_array()).is_some_and(|items|
+                items.len()>1&&items.iter().all(|item|item.get("version").and_then(|v|v.as_str()).is_some_and(|v|!v.is_empty()&&v.len()<=256&&v.trim()==v&&!v.chars().any(char::is_control))));
+            if let Some(row)=package(&format!("{tap}/{name}"),version,Some(kind),Some("prefix")){
+                if row.version.is_none()&&!ambiguous{partial=true;}
+                rows.push(row);
+            }else{partial=true;}
             if rows.len()>MAX_ROWS{rows.truncate(MAX_ROWS);return Ok((rows,true));}
         }
     }
     Ok((rows,partial))
 }
 
+
+#[cfg(test)]
+#[test]
+fn brew_multi_keg_is_local_ambiguity_not_missing_inventory(){
+    let raw=r#"{"formulae":[{"name":"curl","tap":"homebrew/core","installed":[{"version":"8.1"},{"version":"8.2"}]},{"name":"git","tap":"homebrew/core","installed":[{"version":"2.45"}]}],"casks":[]}"#;
+    let (rows,partial)=parse_brew(raw,false).unwrap();
+    assert!(!partial);assert_eq!(rows.len(),2);
+    assert_eq!(rows[0].version,None);assert_eq!(rows[1].version.as_deref(),Some("2.45"));
+    let malformed=raw.replace(r#"{"version":"8.2"}"#,"{}");
+    assert!(parse_brew(&malformed,false).unwrap().1);
+}
