@@ -25,6 +25,7 @@
   import {
     getActiveThemeName,
     initThemeSystem,
+    activateSafeAppearance,
     chooseThemeImport,
     installThemeCss,
     listInstalledThemes,
@@ -59,7 +60,19 @@
   }
 
   onMount(() => {
-    void initThemeSystem().catch(error=>showSnackbar(String(error),6000,"error"));
+    let disposed=false,stop:(()=>void)|undefined;
+    void (async()=>{
+      try{
+        const unlisten=await listen("safe-appearance-enabled",()=>{
+          activateSafeAppearance();showSnackbar(t("themes.safeAppearanceActive"),10000);
+        });
+        if(disposed){unlisten();return;}
+        stop=unlisten;
+        await initThemeSystem();
+        if(await invoke<boolean>("safe_appearance_enabled")){activateSafeAppearance();showSnackbar(t("themes.safeAppearanceActive"),10000);}
+      }catch(error){activateSafeAppearance();if(!disposed)showSnackbar(String(error),6000,"error");}
+    })();
+    return()=>{disposed=true;stop?.();};
   });
 
   onMount(() => {
