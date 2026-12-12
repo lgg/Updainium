@@ -297,6 +297,10 @@ pub fn run() {
                     api.prevent_close();
                     #[cfg(target_os="macos")]
                     let _=app.set_dock_visibility(false);
+                }else{
+                    state.background.store(false,Ordering::Release);
+                    api.prevent_close();
+                    request_gui_exit(app);
                 }
             }
         })
