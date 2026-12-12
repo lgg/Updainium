@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Windows x64 self-hosted portable verification only
+        description: Windows x64 GitHub-hosted portable verification only
         type: choice
         options: [portable]
         default: portable
@@ -24,7 +24,7 @@ jobs:
   portable-development:
     name: Windows portable development
     if: ${{ github.ref == 'refs/heads/develop/v1.8.0-core-management' && ((github.event_name == 'workflow_dispatch' && inputs.profile == 'portable') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify portable]'))) }}
-    runs-on: [self-hosted, Windows, X64, updainium-runner-win-ci]
+    runs-on: windows-2022
     timeout-minutes: 60
     defaults:
       run:
@@ -50,7 +50,14 @@ jobs:
               $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
             throw 'The verification request must be a separate explicit commit for the exact preceding code candidate.'
           }
-      - name: Check existing Windows toolchain (no installation)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Check provisioned Windows toolchain
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - name: Cache Rust dependencies and build output
         uses: actions/cache@v4
@@ -60,10 +67,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: windows-portable-dev-rust-${{ hashFiles('**/Cargo.lock') }}
+          key: windows-2022-portable-rust-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            windows-portable-dev-rust-
-            x86_64-pc-windows-msvc-rust-
+            windows-2022-portable-rust-
       - name: Clear previous portable bundles
         run: |
           $bundle = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle'

@@ -1,12 +1,12 @@
-# Release procedure — self-hosted only
+# Release procedure — GitHub-hosted Windows
 
-GitHub Releases is the distribution channel. Use only approved self-hosted runners; no hosted jobs, duplicate builds or toolchain installation on the Windows runner. Other platforms remain paused. Artifacts expire after one day.
+GitHub Releases is the distribution channel. Use GitHub-hosted windows-2022 runners for the authorized Windows candidate; provision Node 24 and stable Rust x64 explicitly. No duplicate builds. Other platforms remain paused. Artifacts expire after one day.
 
 ## v2.0.1 candidate
 
 After the complete audit, reconcile PR #20 with current master and mark it ready. Verify the base is an ancestor of the candidate. Only after explicit authorization, make an isolated commit changing **only** `.github/release-request.json` with schema 3, profile windows-portable, pr 20, tag v2.0.1, sourceSha equal to the exact preceding source commit and baseSha equal to the current master SHA. Use the existing release trigger marker. Do not edit the request file during ordinary source work; do not dispatch the development CI for the same candidate.
 
-The dedicated release workflow verifies the isolated request, current ready PR, exact head/base, ancestry, manifest version and absent conflicting tag/release before compilation. All frontend, Rust, static-site, Windows transaction, CLI and pinned Ghost ZIP checks run on updainium-runner-win-ci. The package is built once; the extracted CLI is verified. The verified job emits the Git tree and independent ZIP/checksum digests. The publication job compares those outputs to the downloaded one-day artifact before mutation.
+The dedicated release workflow verifies the isolated request, current ready PR, exact head/base, ancestry, manifest version and absent conflicting tag/release before compilation. All frontend, Rust, static-site, Windows transaction, CLI and pinned Ghost ZIP checks run on GitHub-hosted windows-2022. The package is built once; the extracted CLI is verified. The verified job emits the Git tree and independent ZIP/checksum digests. The publication job compares those outputs to the downloaded one-day artifact before mutation.
 
 The publisher merges with the verified head SHA and merge-commit method. It requires the exact two authorized parents, identical tested tree and master at the merged commit. If the base moves or the merged tree differs, it refuses publication. GitHub must permit merge commits and the workflow token needs contents/pull-requests write permission for the publisher. Repository protection may require owner action; do not bypass it. A retry of an already merged candidate verifies the same tree and parents; an existing public release is read-only, never overwritten. The new tag points to the merged commit; the ZIP is not rebuilt. Verify remote uploaded asset digests, names, tag and stable published status. v2.0.0 is immutable.
 

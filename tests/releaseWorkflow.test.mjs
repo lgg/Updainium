@@ -10,8 +10,10 @@ test("release manifests and locks are synchronized and release request is isolat
  assert.match(workflow,/paths: \[\.github\/release-request\.json\]/);
  assert.match(workflow,/\$request\.schema -ne 3/);
  assert.equal((workflow.match(/^  verify:/gm)??[]).length,1);assert.equal((workflow.match(/^  publish:/gm)??[]).length,1);
- assert.equal((workflow.match(/runs-on: \[self-hosted, Windows, X64, updainium-runner-win-ci\]/g)??[]).length,2);
- assert.doesNotMatch(workflow,/v?2\.0\.0|workflow_dispatch|ubuntu-latest|windows-latest|macos-latest/);
+ assert.equal((workflow.match(/runs-on: windows-2022/g)??[]).length,2);
+ assert.doesNotMatch(workflow,/v?2\.0\.0|workflow_dispatch|self-hosted|updainium-runner-win-ci|ubuntu-latest|windows-latest|macos-latest/);
+ assert.equal((workflow.match(/uses: actions\/setup-node@v4/g)??[]).length,2);
+ assert.match(workflow,/node-version: 24/);assert.match(workflow,/targets: x86_64-pc-windows-msvc/);
  assert.match(workflow,/needs: verify/);assert.match(workflow,/VERIFIED_TREE: /);assert.match(workflow,/VERIFIED_ZIP_SHA256: /);assert.match(workflow,/VERIFIED_CHECKSUMS_SHA256: /);
  assert.equal((workflow.match(/scripts\/package-windows-portable\.ps1/g)??[]).length,1);
  assert.match(workflow,/tests\/ghost-zip-integration\.ps1/);assert.match(workflow,/--fail-on-warnings/);

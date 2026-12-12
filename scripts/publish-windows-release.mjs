@@ -33,7 +33,7 @@ async function api(path, { method = "GET", json, bytes, optional = false, upload
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "Updainium-self-hosted-release",
+      "User-Agent": "Updainium-github-hosted-release",
       ...(bytes ? { "Content-Type": "application/octet-stream" } : json ? { "Content-Type": "application/json" } : {})
     },
     body: bytes ?? (json ? JSON.stringify(json) : undefined)
