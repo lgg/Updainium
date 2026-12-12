@@ -219,6 +219,11 @@ pub(crate) fn write_settings_checked(directory:&Path,content:&str,expected:&str)
     require_revision(directory,expected)?;
     crate::package_managers::guard_native_catalog_write(directory,&value)?;
     let _shortcut_guard=crate::shortcuts::guard_catalog_write(directory,&value)?;
+    let next_revision=content_revision(content);
+    if next_revision==expected {
+        require_revision(directory,expected)?;
+        return Ok(next_revision);
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = directory.join(format!(".settings-{}-{}-{}.tmp", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -236,7 +241,7 @@ pub(crate) fn write_settings_checked(directory:&Path,content:&str,expected:&str)
         require_revision(directory,expected)?;
         replace_file(&temp,&path).map_err(|e|e.to_string())?;
         #[cfg(unix)] { fs::File::open(directory).and_then(|file|file.sync_all()).map_err(|e|format!("Settings were replaced but directory durability could not be confirmed: {e}"))?; }
-        Ok(content_revision(content))
+        Ok(next_revision)
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); }
     result
@@ -801,6 +806,9 @@ mod tests {
         assert_eq!(missing.revision,"missing");assert!(!missing.invalid_utf8);
         let first=write_settings_checked(&dir,initial,&missing.revision).unwrap();
         assert_eq!(first,content_revision(initial));
+        let before=fs::metadata(dir.join("settings.json")).unwrap().modified().unwrap();
+        assert_eq!(write_settings_checked(&dir,initial,&first).unwrap(),first);
+        assert_eq!(fs::metadata(dir.join("settings.json")).unwrap().modified().unwrap(),before);
         assert!(write_settings_checked(&dir,next,&missing.revision).is_err());
         let next_rev=write_settings_checked(&dir,next,&first).unwrap();
         assert!(write_settings_checked(&dir,initial,&first).is_err());
