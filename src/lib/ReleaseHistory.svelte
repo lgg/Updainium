@@ -86,7 +86,7 @@
   }
 </script>
 
-<section class="history" bind:this={historyRoot}>
+<section class="history native-controls" bind:this={historyRoot}>
   <button type="button" aria-expanded={opened} onclick={toggle} disabled={(!supported && !exactSupported) || installing}>
     {t("history.heading")}
   </button>
@@ -157,9 +157,5 @@
   label { display:grid; gap:0.3rem; min-width:0; }
   .exact-lookup { display:flex; flex-wrap:wrap; align-items:end; gap:0.5rem; }
   .exact-lookup label { flex:1 1 12rem; }
-  input,select,button { font:inherit; color:inherit; background:var(--surface-raised); border:1px solid var(--border); border-radius:0.55rem; padding:0.4rem 0.55rem; max-width:100%; }
-  input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  button:not(:disabled) { cursor:pointer; }
-  button:disabled { opacity:0.5; }
   .error { color:var(--mdc-theme-error,#b00020); overflow-wrap:anywhere; }
 </style>

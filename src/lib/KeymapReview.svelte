@@ -26,7 +26,7 @@
   }
 </script>
 
-<div class="keymap-review">
+<div class="keymap-review native-controls">
   <p>{t("keymapReview.hint")}</p>
   {#if conflicts}<p role="status" class="conflict">{t("keymapReview.conflicts",{count:conflicts})}</p>{/if}
   {#if rows.length}
@@ -51,6 +51,5 @@
   .binding{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
   kbd{font:inherit;font-size:.85em;border:1px solid var(--border);border-radius:5px;padding:2px 6px}
   .conflict{font-weight:600}
-  button{justify-self:start;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 12px}
-  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button{justify-self:start}
 </style>

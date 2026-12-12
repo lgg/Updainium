@@ -29,6 +29,11 @@
 }
 :where(.native-controls) :where([aria-invalid=true]) { border-color: var(--danger, #b91c1c); }
 :where(.native-controls) :where(textarea) { resize: vertical; }
+@media (pointer: coarse) {
+  :where(.native-controls) { --control-min-height: 44px; }
+}
 @media (forced-colors: active) {
+  :where(.native-controls) :where(button,input,select,textarea):disabled { color: GrayText; opacity: 1; }
+  :where(.native-controls) :where([aria-invalid=true]) { border-color: Mark; }
   :where(.native-controls) :where(button,input,select,textarea,summary,a):focus-visible { outline-color: Highlight; }
 }

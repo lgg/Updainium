@@ -37,7 +37,7 @@
   catch(e){if(!disposed){error=String(e);preview=null;}}finally{committing=false;if(request===id)request=null;}
  }
 </script>
-<section class="adoption"><strong>{t("adoption.title")}</strong><p>{t(format===".exe"?"adoption.exeHint":"adoption.hint")}</p>
+<section class="adoption native-controls"><strong>{t("adoption.title")}</strong><p>{t(format===".exe"?"adoption.exeHint":"adoption.hint")}</p>
  <div class="actions"><button type="button" disabled={disabled||!!request||!ready} onclick={()=>inspect()}>{t("adoption.inspect")}</button>{#if request}{#if !committing}<button type="button" onclick={cancel}>{t("actions.cancel")}</button>{/if}<span role="status">{t("adoption.working")}</span>{/if}</div>
  <details><summary>{t("adoption.discovery")}</summary><p>{t("adoption.discoveryHint")}</p>
   <label>{t("adoption.executableName")}<input type="text" bind:value={filename} placeholder="Example.exe" maxlength="255" disabled={!!request||disabled}/></label>
@@ -51,4 +51,4 @@
  {#if preview&&current}<p>{preview.directory} · {preview.version}</p><p>{t("adoption.count",{owned:preview.ownedCount,extra:preview.extraCount})}</p><details><summary>{t("adoption.owned")}</summary>{#each preview.ownedSample as path}<p>{path}</p>{/each}</details><details><summary>{t("adoption.extra")}</summary>{#each preview.extraSample as path}<p>{path}</p>{/each}</details><label>{t("portable.executable")}<select bind:value={executable} disabled={!!request}><option value="">{t("adoption.select")}</option>{#each preview.executables as file}<option value={file}>{file}</option>{/each}</select></label><button type="button" disabled={disabled||!!request||!executable} onclick={adopt}>{t("adoption.apply")}</button>{/if}
  {#if error}<p role="alert">{error}</p>{/if}
 </section>
-<style>.adoption{padding:12px;border:1px solid var(--border);border-radius:10px;display:grid;gap:8px;overflow-wrap:anywhere}p{margin:0}.actions{display:flex;flex-wrap:wrap;gap:6px}label{display:grid;gap:4px}button,select{font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}button:disabled{opacity:.5}</style>
+<style>.adoption{padding:12px;border:1px solid var(--border);border-radius:10px;display:grid;gap:8px;overflow-wrap:anywhere}p{margin:0}.actions{display:flex;flex-wrap:wrap;gap:6px}label{display:grid;gap:4px}</style>
