@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,verifyCheckout,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
+import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,verifyCheckout,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
 const sha="a".repeat(40),base="b".repeat(40),parent="c".repeat(40),tree="d".repeat(40),merged="e".repeat(40);
 const request={schema:3,profile:"windows-portable",pr:20,tag,sourceSha:parent,baseSha:base};
 function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false,deletedBranch=false}={}){
@@ -50,4 +50,14 @@ test("checkout proof rejects a different head, tree or dirty source",()=>{
  assert.throws(()=>verifyCheckout(git,sha,base));
  assert.throws(()=>verifyCheckout((...args)=>args[0]==="status"?" M src/lib/catalog.ts":git(...args),sha,tree));
  assert.throws(()=>verifyCheckout((...args)=>args[0]==="status"?"?? injected.ts":git(...args),sha,tree));
+});
+
+test("Cargo version gate accepts LF and Windows CRLF without relaxing package identity",()=>{
+ const fixture=`[package]\nname = "updainium"\nversion = "2.0.1"\n`;
+ for(const source of [fixture,fixture.replaceAll("\n","\r\n")]){
+  assert.equal(cargoPackageVersion(source),"2.0.1");
+  assert.equal(cargoPackageVersion(source.replace("2.0.1","2.0.0")),"2.0.0");
+  assert.equal(cargoPackageVersion(source.replace('"updainium"','"other"')),undefined);
+ }
+ assert.equal(cargoPackageVersion('name = "updainium"\nversion = "2.0.1" trailing'),undefined);
 });

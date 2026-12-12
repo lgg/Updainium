@@ -2,7 +2,7 @@ import { readFile, readdir, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import {validateRequest,inspectCandidate,mergeVerified,verifyMerged,validateArtifactProof,verifyCheckout,root} from "./release-gate.mjs";
+import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,verifyMerged,validateArtifactProof,verifyCheckout,root} from "./release-gate.mjs";
 import {execFileSync} from "node:child_process";
 
 const repo = process.env.GITHUB_REPOSITORY;
@@ -20,7 +20,7 @@ const tauri = JSON.parse(await readFile("src-tauri/tauri.conf.json","utf8"));
 const cargo = await readFile("src-tauri/Cargo.toml","utf8");
 const cargoLock = await readFile("src-tauri/Cargo.lock","utf8");
 assert.equal(lock.version,version);assert.equal(lock.packages[""].version,version);assert.equal(tauri.version,version);
-for(const manifest of [cargo,cargoLock])assert.equal(manifest.match(/(?:^|\n)name = "updainium"\nversion = "([^"]+)"/)?.[1],version);
+for(const manifest of [cargo,cargoLock])assert.equal(cargoPackageVersion(manifest),version);
 validateRequest(request,version);
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
 const localTree=verifyCheckout(git,sha);

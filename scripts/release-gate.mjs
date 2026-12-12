@@ -11,6 +11,9 @@ export function verifyCheckout(git,sha,expectedTree){
  assert.equal(git("status","--porcelain","--untracked-files=all"),"","Release checkout contains uncommitted source files");
  return tree;
 }
+export function cargoPackageVersion(manifest){
+ return manifest.match(/(?:^|\n)name = "updainium"\r?\nversion = "([^"\r\n]+)"\r?(?=\n|$)/)?.[1];
+}
 export function validateRequest(request,version){
  assert.equal(request.schema,3);
  assert.equal(request.profile,"windows-portable");

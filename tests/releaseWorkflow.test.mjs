@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {cargoPackageVersion} from "../scripts/release-gate.mjs";
 import {readFileSync} from "node:fs";
 const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
 test("release manifests and locks are synchronized and release request is isolated",()=>{
  const pkg=JSON.parse(read("package.json")),lock=JSON.parse(read("package-lock.json")),tauri=JSON.parse(read("src-tauri/tauri.conf.json"));
  assert.equal(pkg.version,"2.0.1");assert.equal(lock.version,pkg.version);assert.equal(lock.packages[""].version,pkg.version);assert.equal(tauri.version,pkg.version);
- for(const path of ["src-tauri/Cargo.toml","src-tauri/Cargo.lock"])assert.equal(read(path).match(/(?:^|\n)name = "updainium"\nversion = "([^"]+)"/)?.[1],pkg.version);
+ for(const path of ["src-tauri/Cargo.toml","src-tauri/Cargo.lock"])assert.equal(cargoPackageVersion(read(path)),pkg.version);
  const workflow=read(".github/workflows/release-candidate.yml");
  assert.match(workflow,/paths: \[\.github\/release-request\.json\]/);
  assert.match(workflow,/\$request\.schema -ne 3/);
