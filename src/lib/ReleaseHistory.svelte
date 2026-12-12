@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import type { Platform, ReleaseAsset } from "./assets";
@@ -39,31 +39,39 @@
     try { return Boolean(resolveProvider(source.url,source.privateProvider).provider.releaseByTagApiUrls); } catch { return false; }
   });
   const identity = $derived(JSON.stringify([source.id,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.ignoredUntil,source.ignoreIndefinitely,platform.os,platform.arch]));
-  onDestroy(() => { disposed = true; generation++; });
+  let activeRequest:string|undefined;
+  function cancelRequest(){
+    const id=activeRequest;activeRequest=undefined;generation++;busy=false;
+    if(id)void invoke("cancel_metadata_request",{requestId:id}).catch(console.error);
+  }
+  let previousIdentity:string|undefined;
+  $effect(()=>{const next=identity;if(previousIdentity!==undefined&&next!==previousIdentity)untrack(()=>{cancelRequest();result=undefined;selected={};error="";});previousIdentity=next;});
+  onDestroy(() => { disposed = true; cancelRequest(); });
 
   async function load(requestedPage: number, tag?:string) {
     if (busy || installing || requestedPage < 1 || requestedPage > 1000) return;
     if(tag===undefined?!supported:!exactSupported){exact=tag;result=undefined;error=t("history.unsupported");return;}
     const request = ++generation;
+    const requestId=crypto.randomUUID();activeRequest=requestId;
     const original = identity;
     busy = true; error = "";
     if(source.privateProvider||resultIdentity!==identity){result=undefined;selected={};}
     requested={page:requestedPage,tag};
     try {
-      const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source)});
+      const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source),requestId});
       const response = tag===undefined?await fetchHistoryPage(source,platform,requestedPage,fetchPage):await fetchHistoryTag(source,platform,tag,fetchPage);
       if (disposed || generation !== request || original !== identity) return;
       result = response; resultIdentity=original; page = requestedPage; exact=tag;
       selected = Object.fromEntries(response.entries.filter(entry => entry.assets.length)
         .map(entry => [entry.release.tag_name!,entry.assets[0].browser_download_url]));
     } catch (e) { if (!disposed && generation === request && original===identity) error = e instanceof Error ? e.message : String(e); }
-    finally { if (!disposed && generation === request) busy = false; }
+    finally { if(activeRequest===requestId)activeRequest=undefined; if (!disposed && generation === request) busy = false; }
   }
 
   onMount(()=>{if(initialRequest){opened=true;tagDraft=initialRequest.tag??"";historyRoot?.scrollIntoView({block:"start"});void load(1,initialRequest.tag);}});
   function toggle() {
     if(installing)return;
-    if (opened) { opened = false; generation++; busy = false; result = undefined; error = ""; exact=undefined; requested={page:1}; page=1; }
+    if (opened) { opened = false; cancelRequest(); result = undefined; error = ""; exact=undefined; requested={page:1}; page=1; }
     else { opened = true; tagDraft=""; void load(1); }
   }
   async function install(release: Release, asset: ReleaseAsset, repair=false) {
