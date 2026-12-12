@@ -21,6 +21,8 @@ pub struct NativeActionRequest {
     pub(super) expected_installed:Option<String>,
     pub(super) target:Option<String>,
     pub(super) options:Option<NativeOptions>,
+    pub(super) expected_revision:Option<String>,
+    pub(super) target_revision:Option<String>,
 }
 #[derive(Debug,Clone,Default,PartialEq,Eq,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -144,6 +146,13 @@ fn conflicting_slot(left:&Identity,right:&Identity)->bool{
         _=>false,
     }
 }
+pub(super) fn valid_revision(manager:&str,value:&str)->bool{
+    match manager{
+        "flatpak"=>value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)),
+        "snap"=>!value.starts_with('0')&&value.bytes().all(|b|b.is_ascii_digit())&&value.parse::<i64>().is_ok_and(|n|n>0),
+        _=>false,
+    }
+}
 fn history_target(request:&NativeActionRequest)->Option<&str>{
     match request.kind{Kind::Install=>request.options.as_ref().and_then(|v|v.install_version.as_deref()),Kind::Update=>request.target.as_deref(),Kind::Uninstall=>None}
 }
@@ -159,7 +168,7 @@ fn require_history_attempt(root:&serde_json::Value,request:&NativeActionRequest,
     let exact=|value:&serde_json::Value,expected:Option<&str>|match expected{Some(v)=>value.as_str()==Some(v),None=>value.is_null()};
     if matched.next().is_some()||entry["sourceId"].as_str()!=Some(request.source_id.as_str())||
         entry["sourceRef"].as_str()!=Some(source_ref.as_str())||entry["operation"].as_str()!=Some(request.kind.name())||
-        entry["outcome"]!="reconciliation-required"||!exact(&entry["from"],request.expected_installed.as_deref())||!exact(&entry["to"],history_target(request)){
+        entry["outcome"]!="reconciliation-required"||!exact(&entry["from"],request.expected_installed.as_deref())||!exact(&entry["to"],history_target(request))||!exact(&entry["fromRevision"],request.expected_revision.as_deref())||!exact(&entry["toRevision"],request.target_revision.as_deref()){
         return Err("Native operation attempt does not match the reviewed catalog action.".into());
     }
     Ok(())
@@ -178,6 +187,12 @@ fn approved_catalog(directory:&Path,request:&NativeActionRequest,attempt_id:&str
     crate::tracked_authority::native(row)?;
     if !super::valid_catalog_binding(row){return Err("Saved native package binding is inconsistent. Review the catalog again.".into());}
     let identity:Identity=serde_json::from_value(row["packageIdentity"].clone()).map_err(|_|"Invalid saved native identity.")?;
+    let revision_bound=request.kind==Kind::Update&&matches!(request.identity.manager.as_str(),"flatpak"|"snap");
+    if revision_bound{
+        let from=request.expected_revision.as_deref().filter(|v|valid_revision(&request.identity.manager,v)).ok_or("Missing reviewed installed revision.")?;
+        let to=request.target_revision.as_deref().filter(|v|valid_revision(&request.identity.manager,v)).ok_or("Missing reviewed target revision.")?;
+        if from==to||row["nativeInstalledRevision"].as_str()!=Some(from)||row["nativeTargetRevision"].as_str()!=Some(to){return Err("Reviewed package revision changed; refresh inventory.".into());}
+    }else if request.expected_revision.is_some()||request.target_revision.is_some(){return Err("Unexpected native revision evidence.".into());}
     let options:Option<NativeOptions>=serde_json::from_value(row["nativeOptions"].clone()).map_err(|_|"Invalid saved native options.")?;
     if sources.iter().any(|other|other["id"].as_str()!=Some(request.source_id.as_str())&&serde_json::from_value::<Identity>(other["packageIdentity"].clone()).is_ok_and(|other|conflicting_slot(&identity,&other))){return Err("Conflicting native installation identities are tracked. Resolve the duplicate or competing source entries first.".into());}
     if identity!=request.identity||options.unwrap_or_default()!=request.options.clone().unwrap_or_default(){return Err("Native identity or options changed. Review again.".into());}
@@ -245,13 +260,13 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         let reference=format!("app/{}/{}",identity.id,identity.variant.as_deref().ok_or("Missing Flatpak architecture and branch.")?);
         let old=query::flatpak_installed_commit(&executable,&identity.scope,&reference)?;
         let target=query::flatpak_update_commit(&executable,&identity.scope,&reference,&identity.source,request.target.as_deref().ok_or("Missing reviewed Flatpak version.")?)?;
-        if old==target{return Err("Flatpak commit already matches the candidate; refresh inventory.".into());}
+        if old==target||request.expected_revision.as_deref()!=Some(old.as_str())||request.target_revision.as_deref()!=Some(target.as_str()){return Err("Flatpak commits changed since review; refresh inventory.".into());}
         arguments.insert(1,format!("--commit={target}"));
         Some(target)
     }else if request.kind==Kind::Update&&identity.manager=="snap"{
         let old=query::snap_revision(&executable,&identity.id,before.as_deref().ok_or("Missing installed Snap version.")?,true)?;
         let target=query::snap_revision(&executable,&identity.id,request.target.as_deref().ok_or("Missing reviewed Snap version.")?,false)?;
-        if old==target{return Err("Snap revision already matches the candidate; refresh inventory.".into());}
+        if old==target||request.expected_revision.as_deref()!=Some(old.as_str())||request.target_revision.as_deref()!=Some(target.as_str()){return Err("Snap revisions changed since review; refresh inventory.".into());}
         arguments.push(format!("--revision={target}"));
         Some(target)
     }else{None};
@@ -277,7 +292,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let pending=super::journal::PendingNative{schema:2,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
-        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),process:None};
+        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),from_revision:request.expected_revision.clone(),to_revision:request.target_revision.clone(),process:None};
     let token=super::journal::begin(directory,&pending)?;
     let mut child=match command.spawn(){
         Ok(child)=>child,
@@ -336,7 +351,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn request()->NativeActionRequest{NativeActionRequest{source_id:"test".into(),identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into()),options:None}}
+    fn request()->NativeActionRequest{NativeActionRequest{source_id:"test".into(),identity:Identity{manager:"flatpak".into(),id:"org.example.App".into(),source:"flathub".into(),scope:"user".into(),variant:Some("x86_64/stable".into())},kind:Kind::Update,expected_installed:Some("1.0".into()),target:Some("2.0".into()),options:None,expected_revision:None,target_revision:None}}
     #[test]fn advertised_operation_matrix_matches_argument_planners(){
         let fixtures:Vec<serde_json::Value>=serde_json::from_str(include_str!("../../../tests/fixtures/native-identities.json")).unwrap();
         let mut checked=0;
@@ -350,7 +365,7 @@ mod tests{
                     let rpm=identity.manager=="dnf";
                     let macports=identity.manager=="macports";
                     let options=if matches!(identity.manager.as_str(),"apt"|"chocolatey"|"dnf")&&kind==Kind::Install{Some(NativeOptions{install_version:Some(if rpm{"0:2.0-1"}else{"1:2.0-1"}.into()),..Default::default()})}else{None};
-                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else if macports{"1.0_0"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else if macports{"2.0_0"}else{"2.0"}.into())}else{None},options};
+                    let request=NativeActionRequest{source_id:"test".into(),identity,kind,expected_installed:if kind==Kind::Install{None}else{Some(if rpm{"0:1.0-1"}else if macports{"1.0_0"}else{"1.0"}.into())},target:if kind==Kind::Update{Some(if rpm{"0:2.0-1"}else if macports{"2.0_0"}else{"2.0"}.into())}else{None},options,expected_revision:None,target_revision:None};
                     let result=args(&request);
                     assert_eq!(result.is_ok(),expected,"{}/{}/{}: {:?}",request.identity.manager,scope,kind.name(),result);
                     if let Ok(argv)=result{assert!(!argv.is_empty());assert!(!argv.iter().any(|arg|matches!(arg.as_str(),"--force"|"--nodeps"|"--allow-unauthenticated"|"--allow-downgrades")));}
