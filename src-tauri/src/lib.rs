@@ -364,11 +364,11 @@ pub fn run() {
                     "open" => show_main_window(app),
                     "show-updates" => {
                         show_main_window(app);
-                        let _ = app.emit("tray-show-updates", ());
+                        deep_link::enqueue_tray_action(app,external::Kind::Review);
                     }
                     "check-now" => {
                         show_main_window(app);
-                        let _ = app.emit("tray-check-updates", ());
+                        deep_link::enqueue_tray_action(app,external::Kind::Refresh);
                     }
                     "safe-appearance" => {enable_safe_appearance(app);show_main_window(app);}
                     "quit" => app.exit(0),
