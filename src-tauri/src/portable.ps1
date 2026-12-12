@@ -155,16 +155,32 @@ function Read-Manifest([string]$root) {
 }
 function Write-Manifest([string]$root, $manifest) {
     $json = ConvertTo-Json -InputObject $manifest -Depth 6 -Compress
-    [IO.File]::WriteAllText((Join-Path $root $marker), $json, [Text.UTF8Encoding]::new($false))
+    $stream=[IO.File]::Open((Join-Path $root $marker),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$bytes=[Text.UTF8Encoding]::new($false).GetBytes($json);$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
 }
 function Copy-Safe([string]$from, [string]$to) {
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
     [IO.File]::Copy($from, $to, $false)
+    Flush-File $to
+}
+function Flush-File([string]$path) {
+    $item=Check-Item $path
+    if(!$item -or $item.PSIsContainer){Fail "Cannot verify staged file before flushing: $path"}
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+    try{$stream.Flush($true)}finally{$stream.Dispose()}
+}
+function Compare-UserSecurity([string]$source,[string]$target,[bool]$directory) {
+    $null=[UpdainiumNativeMetadata]::Verify($source,$directory)
+    $null=[UpdainiumNativeMetadata]::Verify($target,$directory)
+    $before=Get-Acl -LiteralPath $source
+    $after=Get-Acl -LiteralPath $target
+    if(!$before -or !$after -or $before.Sddl -cne $after.Sddl){Fail "User-data access metadata differs at $source. The original installation remains unchanged; review ownership and permissions before retrying."}
 }
 function Preserve-Data([string]$old, $manifest, [string]$stage) {
     if (!$manifest) { return }
     Initialize-ReclaimMetadata
     $null=[UpdainiumNativeMetadata]::Verify($old,$true)
+    Compare-UserSecurity $old $stage $true
     $owned = @{}
     foreach ($f in $manifest.files) { $owned[[string]$f.path] = [string]$f.sha256 }
     foreach ($f in @(Safe-Entries $old)) {
@@ -176,6 +192,7 @@ function Preserve-Data([string]$old, $manifest, [string]$stage) {
         if ($f.PSIsContainer) {
             if (Test-Path -LiteralPath $target -PathType Leaf) { Fail "Package conflicts with an existing folder: $relative" }
             [IO.Directory]::CreateDirectory($target) | Out-Null
+            Compare-UserSecurity $f.FullName $target $true
             continue
         }
         $hash = Hash $f.FullName
@@ -185,6 +202,8 @@ function Preserve-Data([string]$old, $manifest, [string]$stage) {
                 Fail "Update would overwrite a user-created or modified file: $relative. Move it aside or back it up first."
             }
         } else { Copy-Safe $f.FullName $target }
+        if ((Hash $target) -ine $hash -or (Hash $f.FullName) -ine $hash){Fail "User data changed during staging: $relative"}
+        Compare-UserSecurity $f.FullName $target $false
     }
 }
 function Extract-Zip([string]$archive, [string]$stage, [string]$expectedHash) {
@@ -454,8 +473,9 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
             [IO.Directory]::Move($retired, $backup)
         }
     } else {
-        # The stage was promoted; finish rotating the previous version before cleanup.
-        $null = Read-Manifest $root
+        # The stage was promoted; verify its package before rotating or retiring original evidence.
+        $promotedManifest = Read-Manifest $root
+        if (!(Test-PackageIntact $root $promotedManifest)) { Fail "Promoted portable package integrity is uncertain. Original and recovery transaction remain protected: $txn" }
         if ($currentItem) {
             $oldManifest = Read-Manifest $current
             if (Test-PackageIntact $current $oldManifest) {
@@ -1149,6 +1169,9 @@ try {
             }
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
+            $stagedManifest = Read-Manifest $stage
+            if (!(Test-PackageIntact $stage $stagedManifest)) { Fail "Staged portable package does not match its manifest." }
+            foreach($file in @(Safe-Tree $stage)){Flush-File $file.FullName}
             Assert-Stopped $root
             $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
             try { $readyStream.WriteByte(1); $readyStream.Flush($true) } finally { $readyStream.Dispose() }
