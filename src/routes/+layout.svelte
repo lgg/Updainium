@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "../lib/nativeControls.css";
   import OperationCenter from "#lib/OperationCenter.svelte";
   import { onMount, untrack, tick } from "svelte";
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
