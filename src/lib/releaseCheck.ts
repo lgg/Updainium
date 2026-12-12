@@ -19,6 +19,7 @@ import { normalizeRelease } from "./providers/shared.ts";
 import { isVersionSkipped } from "./versionComparison.ts";
 import { t } from "./i18n.ts";
 import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
+import {refreshedCache} from "./downloadCache.ts";
 
 export type ReleaseCheckDependencies = {
   fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess) => Promise<unknown>;
@@ -215,18 +216,7 @@ export function mergeReleaseObservation(source:TrackedSource,release:Release,ass
       releaseCheckSucceeded: true,
       error: "",
       iconUrl: source.privateProvider?undefined:iconUrl ?? source.iconUrl,
-      downloadPath: sameAsset ? source.downloadPath : undefined,
-      downloadedSha256: sameAsset ? source.downloadedSha256 : undefined,
-      hashVerified: sameAsset ? source.hashVerified : undefined,
-      verificationStatus: sameAsset && source.hashVerified === true
-        ? "verified"
-        : sameAsset && source.hashVerified === false
-          ? "failed"
-          : asset.sha256
-            ? "pending"
-            : "unavailable",
-      signatureStatus: sameAsset ? source.signatureStatus ?? "unavailable" : "unavailable",
-      signatureIdentity: sameAsset ? source.signatureIdentity : undefined,
+      ...refreshedCache(source,sameAsset,asset.sha256??undefined),
     };
 }
 

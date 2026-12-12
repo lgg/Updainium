@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {hasVerifiedCacheEvidence,downloadedCache,failedCache,mergeDownloadCache,recheckedCache,uncheckedCache,downloadVerificationFailure,type CacheFields} from "../src/lib/downloadCache.ts";
+import {hasVerifiedCacheEvidence,refreshedCache,downloadedCache,failedCache,mergeDownloadCache,recheckedCache,uncheckedCache,downloadVerificationFailure,type CacheFields} from "../src/lib/downloadCache.ts";
 const digest="a".repeat(64);
 const prior:CacheFields={downloadPath:"/cache/old",downloadedSha256:digest,hashVerified:true,verificationStatus:"verified",signatureStatus:"valid",signatureIdentity:"publisher"};
 test("unchanged or failed-before-transfer result preserves existing evidence",()=>{
@@ -66,4 +66,16 @@ test("contradictory or explicitly non-verified cache evidence is never shown as 
   assert.equal(hasVerifiedCacheEvidence(value as CacheFields),false);
  }
  for(const value of [{hashVerified:true},{verificationStatus:"verified"},{hashVerified:true,verificationStatus:"verified"}])assert.equal(hasVerifiedCacheEvidence(value),true);
+});
+
+test("metadata refresh retains only coherent existing evidence (shared native fixture)",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const cases=JSON.parse(readFileSync(new URL("./fixtures/cache-refresh-evidence.json",import.meta.url),"utf8"));
+ for(const row of cases){
+  const result=refreshedCache(row.source,row.same,row.expected??undefined);
+  assert.equal(result.verificationStatus,row.status,row.name);
+  assert.equal(result.hashVerified??null,row.hash,row.name);
+  assert.equal(!!result.downloadPath,row.retainPath,row.name);
+  if(row.status==="failed"||!row.same){assert.equal(result.signatureStatus,"unavailable",row.name);assert.equal(result.signatureIdentity,undefined,row.name);}
+ }
 });

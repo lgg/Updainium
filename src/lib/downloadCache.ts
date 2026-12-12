@@ -28,6 +28,20 @@ const digest=(value:unknown):value is string=>typeof value==="string"&&value.len
 export function failedCache(computed?:unknown):CacheFields{
   return {downloadPath:undefined,downloadedSha256:digest(computed)?computed.toLowerCase():undefined,hashVerified:false,verificationStatus:"failed",signatureStatus:"unavailable",signatureIdentity:undefined};
 }
+/** Metadata refresh does not hash bytes. It can retain existing evidence only
+ * for the same asset, never promote failed, pending or unsigned evidence. */
+export function refreshedCache(source:CacheFields,sameAsset:boolean,expected:string|undefined):CacheFields{
+  if(!sameAsset)return {downloadPath:undefined,downloadedSha256:undefined,hashVerified:undefined,verificationStatus:expected?"pending":"unavailable",signatureStatus:"unavailable",signatureIdentity:undefined};
+  const actual=source.downloadedSha256;
+  const status=source.verificationStatus;
+  if(source.hashVerified!==undefined&&source.hashVerified!==true||
+     status!==undefined&&!["verified","pending","unverified","unavailable"].includes(status)||
+     actual!==undefined&&(!digest(actual)||!!expected&&actual.toLowerCase()!==expected.toLowerCase())){
+    return failedCache(actual);
+  }
+  const verified=!!expected&&source.hashVerified===true&&(status===undefined||status==="verified")&&digest(actual)&&actual.toLowerCase()===expected.toLowerCase()&&typeof source.downloadPath==="string"&&!!source.downloadPath.trim();
+  return {...cacheFields(source),hashVerified:verified?true:undefined,verificationStatus:verified?"verified":expected?"pending":"unavailable",signatureStatus:source.signatureStatus??"unavailable"};
+}
 export function downloadedCache(source:CacheFields&{sha256?:string},value:unknown):{ok:boolean;fields:CacheFields}{
   const artifact=value&&typeof value==="object"?value as Partial<DownloadedArtifact>:{};
   const expected=typeof source.sha256==="string"?source.sha256.replace(/^sha256:/i,"").toLowerCase():undefined;

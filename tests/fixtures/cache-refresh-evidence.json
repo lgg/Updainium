@@ -1,0 +1,159 @@
+[
+  {
+    "name": "same coherent evidence",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": true,
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "verified",
+    "hash": true,
+    "retainPath": true
+  },
+  {
+    "name": "changed identity",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": true,
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": false,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "pending",
+    "hash": null,
+    "retainPath": false
+  },
+  {
+    "name": "unsigned legacy evidence",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": true,
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": null,
+    "status": "unavailable",
+    "hash": null,
+    "retainPath": true
+  },
+  {
+    "name": "contradictory failed status",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": true,
+      "verificationStatus": "failed",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "failed",
+    "hash": false,
+    "retainPath": false
+  },
+  {
+    "name": "contradictory failed flag",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": false,
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "failed",
+    "hash": false,
+    "retainPath": false
+  },
+  {
+    "name": "pending cannot become verified",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": true,
+      "verificationStatus": "pending",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "pending",
+    "hash": null,
+    "retainPath": true
+  },
+  {
+    "name": "different computed digest",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "hashVerified": true,
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "failed",
+    "hash": false,
+    "retainPath": false
+  },
+  {
+    "name": "missing computed digest",
+    "source": {
+      "downloadPath": "/cache/app",
+      "hashVerified": true,
+      "verificationStatus": "verified"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "pending",
+    "hash": null,
+    "retainPath": true
+  },
+  {
+    "name": "malformed flag",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hashVerified": "true",
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "failed",
+    "hash": false,
+    "retainPath": false
+  },
+  {
+    "name": "malformed computed digest",
+    "source": {
+      "downloadPath": "/cache/app",
+      "downloadedSha256": 42,
+      "hashVerified": true,
+      "verificationStatus": "verified",
+      "signatureStatus": "valid",
+      "signatureIdentity": "publisher"
+    },
+    "same": true,
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "failed",
+    "hash": false,
+    "retainPath": false
+  }
+]

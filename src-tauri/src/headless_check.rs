@@ -66,6 +66,30 @@ fn failed_direct(row:&mut Value,id:&str,reason:&str)->Value{
     row["checkedAt"]=json!(httpdate::fmt_http_date(SystemTime::now()));
     json!({"id":id,"updateState":"unknown","reason":reason})
 }
+// A metadata refresh never re-hashes the cache. Retain only coherent evidence
+// for the unchanged published asset; a failed check cannot be promoted by a refresh.
+fn refresh_integrity_evidence(row:&mut Value,same:bool,expected:Option<&str>){
+    let valid_digest=|value:&str|value.len()==64&&value.bytes().all(|b|b.is_ascii_hexdigit());
+    let actual=row["downloadedSha256"].as_str();
+    let status=&row["verificationStatus"];
+    let failed=same&&(!matches!(&row["hashVerified"],Value::Null|Value::Bool(true))||
+        !(status.is_null()||status.as_str().is_some_and(|s|matches!(s,"verified"|"pending"|"unverified"|"unavailable")))||
+        (!row["downloadedSha256"].is_null()&&!actual.is_some_and(|v|valid_digest(v)&&expected.is_none_or(|e|v.eq_ignore_ascii_case(e)))));
+    let verified=same&&!failed&&expected.is_some_and(|e|actual.is_some_and(|v|valid_digest(v)&&v.eq_ignore_ascii_case(e)))&&
+        row["hashVerified"].as_bool()==Some(true)&&(status.is_null()||status.as_str()==Some("verified"))&&
+        row["downloadPath"].as_str().is_some_and(|v|!v.trim().is_empty());
+    let actual=actual.filter(|v|valid_digest(v)).map(str::to_ascii_lowercase);
+    if !same||failed{
+        for field in ["downloadPath","downloadedSha256","hashVerified","signatureIdentity"]{row.as_object_mut().expect("validated source").remove(field);}
+        row["signatureStatus"]=json!("unavailable");
+        if failed{if let Some(value)=actual{row["downloadedSha256"]=json!(value);}}
+    }
+    if failed{row["hashVerified"]=json!(false);}
+    else if verified{row["hashVerified"]=json!(true);}
+    else{row.as_object_mut().expect("validated source").remove("hashVerified");}
+    row["verificationStatus"]=json!(if failed{"failed"}else if verified{"verified"}else if expected.is_some(){"pending"}else{"unavailable"});
+    if row["signatureStatus"].is_null(){row["signatureStatus"]=json!("unavailable");}
+}
 fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,tokens:&crate::github::ApiTokenState,deadline:Instant,plugins:bool)->(bool,Value){
     if plugins&&row["privateProvider"].is_null(){return (true,failed_direct(row,id,"custom-provider-review"));}
     let remaining=deadline.saturating_duration_since(Instant::now());
@@ -86,13 +110,7 @@ fn direct_check(row:&mut Value,id:&str,cache:&crate::provider_http::PageCache,to
     let old_tag=row["releaseTag"].as_str().or(row["version"].as_str());
     let new_tag=observation.tag.as_deref().unwrap_or(&observation.version);
     let same=old_tag==Some(new_tag)&&row["assetName"].as_str()==Some(observation.name.as_str())&&row["assetUrl"].as_str()==Some(observation.url.as_str())&&row["sha256"].as_str()==observation.sha256.as_deref();
-    if !same{
-        for field in ["downloadPath","downloadedSha256","hashVerified","signatureIdentity"]{row.as_object_mut().expect("validated source").remove(field);}
-        row["verificationStatus"]=json!(if observation.sha256.is_some(){"pending"}else{"unavailable"});
-        row["signatureStatus"]=json!("unavailable");
-    }
-    row["verificationStatus"]=json!(if same&&row["hashVerified"].as_bool()==Some(true){"verified"}else if same&&row["hashVerified"].as_bool()==Some(false){"failed"}else if observation.sha256.is_some(){"pending"}else{"unavailable"});
-    if row["signatureStatus"].is_null(){row["signatureStatus"]=json!("unavailable");}
+    refresh_integrity_evidence(row,same,observation.sha256.as_deref());
     row["version"]=json!(observation.version);
     row["releaseTag"]=json!(observation.tag);
     row["releaseDate"]=json!(observation.date);
@@ -271,5 +289,19 @@ mod tests{
         drop(lease);
         assert_eq!(run_in(&path,CheckScope::All).0,0);
         std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cache_refresh_evidence_matches_frontend_fixture(){
+    let rows:Vec<Value>=serde_json::from_str(include_str!("../../tests/fixtures/cache-refresh-evidence.json")).unwrap();
+    for case in rows{
+        let mut row=case["source"].clone();
+        refresh_integrity_evidence(&mut row,case["same"].as_bool().unwrap(),case["expected"].as_str());
+        assert_eq!(row["verificationStatus"],case["status"],"{}",case["name"]);
+        assert_eq!(row["hashVerified"],case["hash"],"{}",case["name"]);
+        assert_eq!(row["downloadPath"].is_string(),case["retainPath"].as_bool().unwrap(),"{}",case["name"]);
+        if case["status"]=="failed"||case["same"]==false{assert_eq!(row["signatureStatus"],"unavailable");assert!(row["signatureIdentity"].is_null());}
     }
 }

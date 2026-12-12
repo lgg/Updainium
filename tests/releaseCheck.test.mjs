@@ -289,11 +289,11 @@ test("release verification is retained only for the same release and asset ident
   const name = "app-linux-x86_64.AppImage";
   const url = "https://host/app.AppImage";
   const cached = {...source, version:"v1", releaseTag:"v1", assetName:name, assetUrl:url,
-    downloadPath:"/cache/app", downloadedSha256:"a".repeat(64), hashVerified:true,
+    sha256:"a".repeat(64), downloadPath:"/cache/app", downloadedSha256:"a".repeat(64), hashVerified:true,
     verificationStatus:"verified", signatureStatus:"valid", signatureIdentity:"previous"};
   for (const [tag, assetName, retain] of [["v1",name,true],["v2",name,false],["v1","other-linux-x86_64.AppImage",false]]) {
     const result = await checkSourceFlow(cached, platform, {fetchReleaseMetadata:async()=>({
-      tag_name:tag, assets:[{name:assetName,browser_download_url:url}]
+      tag_name:tag, assets:[{name:assetName,browser_download_url:url,digest:"sha256:"+"a".repeat(64)}]
     })});
     assert.equal(result.ok,true);
     assert.equal(result.source.downloadPath,retain?cached.downloadPath:undefined);
