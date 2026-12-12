@@ -34,6 +34,25 @@ mod tests{
         drop(second);assert!(gate.close_if_idle());assert!(gate.admit().is_err());
         gate.reopen();assert!(gate.admit().is_ok());
     }
+    #[test]fn detached_worker_holds_admission_until_actual_completion(){
+        let gate=MutationGate::default();
+        let lease=Arc::new(gate.admit().unwrap());
+        let worker_lease=lease.clone();
+        let (ready_tx,ready_rx)=std::sync::mpsc::channel();
+        let (finish_tx,finish_rx)=std::sync::mpsc::channel();
+        let worker=std::thread::spawn(move||{
+            let _lease=worker_lease;
+            ready_tx.send(()).unwrap();
+            finish_rx.recv().unwrap();
+        });
+        ready_rx.recv().unwrap();
+        drop(lease);
+        assert!(!gate.close_if_idle());
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(gate.close_if_idle());
+        assert!(gate.admit().is_err());
+    }
     #[test]fn concurrent_admission_and_exit_never_both_succeed(){
         use std::sync::Barrier;
         for _ in 0..64{

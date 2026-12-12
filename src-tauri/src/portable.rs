@@ -350,8 +350,9 @@ pub(crate) fn installed_version(directory:&str,id:&str,url:&str)->Result<Option<
     Ok(state.version)
 }
 #[tauri::command]
-pub async fn portable_state(directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
+pub async fn portable_state(app:tauri::AppHandle,directory: String, source_id: String, source_url: String) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         if let Some(state) = current_portable_state(&directory, &source_url)? { return Ok(state); }
         run(serde_json::json!({
             "operation": "status", "directory": directory, "sourceId": source_id, "sourceUrl": source_url
@@ -761,6 +762,7 @@ pub async fn portable_open_folder(app:tauri::AppHandle,directory: String, source
     #[cfg(any(windows,target_os="linux",target_os="macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            let _admission=crate::admit_gui_mutation(&app)?;
             use tauri::Manager;
             crate::external::repository_url(&source_url)?;
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;

@@ -402,7 +402,10 @@ pub async fn package_adapter_remove(app:tauri::AppHandle,id:String)->Result<(),S
 #[tauri::command]
 pub async fn package_adapter_query(app:tauri::AppHandle,id:String,request:ManagerQuery,request_id:String)->Result<QueryResult,String>{
     let active=Active::begin(request_id)?;
-    tauri::async_runtime::spawn_blocking(move||query_manual_with_cancel(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)).await.map_err(|_|"External adapter query failed.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
+        query_manual_with_cancel(&app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?,&id,request,&active.flag)
+    }).await.map_err(|_|"External adapter query failed.".to_owned())?
 }
 #[tauri::command]
 pub fn package_adapter_cancel(request_id:String)->Result<bool,String>{
