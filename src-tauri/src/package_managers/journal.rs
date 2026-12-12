@@ -80,15 +80,59 @@ pub(super) fn guard_catalog_write(dir:&Path,next:&serde_json::Value)->Result<(),
     }
     Ok(())
 }
+// Publish a complete, flushed file without replacing an unresolved operation.
+// A crash before publication leaves only an uncommitted staging file.
+#[cfg(target_os="linux")]
+fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    let from=CString::new(from.as_os_str().as_bytes())?;
+    let to=CString::new(to.as_os_str().as_bytes())?;
+    if unsafe{libc::renameat2(libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),libc::RENAME_NOREPLACE)}==0{Ok(())}
+    else{Err(std::io::Error::last_os_error())}
+}
+#[cfg(target_os="macos")]
+fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    let from=CString::new(from.as_os_str().as_bytes())?;
+    let to=CString::new(to.as_os_str().as_bytes())?;
+    extern "C"{fn renamex_np(from:*const libc::c_char,to:*const libc::c_char,flags:libc::c_uint)->libc::c_int;}
+    const RENAME_EXCL:libc::c_uint=0x00000004;
+    if unsafe{renamex_np(from.as_ptr(),to.as_ptr(),RENAME_EXCL)}==0{Ok(())}
+    else{Err(std::io::Error::last_os_error())}
+}
+#[cfg(windows)]
+fn publish_new(from:&Path,to:&Path)->std::io::Result<()>{
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name="kernel32")]
+    extern "system"{fn MoveFileExW(from:*const u16,to:*const u16,flags:u32)->i32;}
+    let from:Vec<_>=from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to:Vec<_>=to.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),0x8)}!=0{Ok(())}
+    else{Err(std::io::Error::last_os_error())}
+}
+#[cfg(not(any(target_os="linux",target_os="macos",windows)))]
+fn publish_new(_: &Path,_: &Path)->std::io::Result<()>{
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"Atomic no-replace journal publication is unavailable."))
+}
 pub(super) fn begin(dir:&Path,record:&PendingNative)->Result<String,String>{
     if !valid(record){return Err("Invalid native operation journal entry.".into());}
     let content=serde_json::to_string(record).map_err(|_|"Cannot encode native operation journal.")?;
     if content.len() as u64>MAX{return Err("Native operation journal exceeds its limit.".into());}
+    require_idle(dir)?;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let stage=dir.join(format!(".native-package-stage-{}-{}-{}.tmp",std::process::id(),crate::external_store::now_ms(),NEXT.fetch_add(1,Ordering::Relaxed)));
     let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
     #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
-    let mut file=options.open(dir.join(NAME)).map_err(|_|"Cannot create native operation journal; review the pending operation first.")?;
-    file.write_all(content.as_bytes()).and_then(|_|file.sync_all()).map_err(|_|"Cannot persist native operation journal.")?;
-    drop(file);sync_directory(dir)?;
+    let mut file=options.open(&stage).map_err(|_|"Cannot stage native operation journal.")?;
+    let written=file.write_all(content.as_bytes()).and_then(|_|file.sync_all());
+    drop(file);
+    if written.is_err(){let _=fs::remove_file(&stage);return Err("Cannot persist native operation journal stage.".into());}
+    if publish_new(&stage,&dir.join(NAME)).is_err(){
+        let _=fs::remove_file(&stage);
+        return Err("Cannot publish native operation journal without replacing existing evidence.".into());
+    }
+    sync_directory(dir)?;
     Ok(crate::external_store::content_revision(&content))
 }
 pub(super) fn clear(dir:&Path,token:&str)->Result<(),String>{
@@ -111,6 +155,21 @@ mod tests{
         let mut next=data.clone();next["operationHistory"][0]["to"]="3".into();assert!(!preserves_pending(&pending,&next));
         let mut next=data.clone();next["operationHistory"][0]["errorCode"]="conflict".into();assert!(preserves_pending(&pending,&next));
         let mut next=data;next["operationHistory"]=serde_json::json!([]);assert!(!preserves_pending(&pending,&next));
+    }
+    #[test]fn incomplete_stage_is_not_pending_and_publication_never_replaces(){
+        let dir=std::env::temp_dir().join(format!("updainium-native-stage-{}-{}",std::process::id(),crate::external_store::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let stage=dir.join(".native-package-stage-interrupted.tmp");
+        fs::write(&stage,b"{partial").unwrap();
+        assert!(require_idle(&dir).is_ok());
+        let token=begin(&dir,&record()).unwrap();
+        let original=fs::read(dir.join(NAME)).unwrap();
+        assert!(publish_new(&stage,&dir.join(NAME)).is_err());
+        assert_eq!(fs::read(dir.join(NAME)).unwrap(),original);
+        assert!(stage.exists());
+        clear(&dir,&token).unwrap();
+        assert!(require_idle(&dir).is_ok());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn journal_survives_restart_and_requires_exact_review(){
         let dir=std::env::temp_dir().join(format!("updainium-native-journal-{}-{}",std::process::id(),crate::external_store::now_ms()));

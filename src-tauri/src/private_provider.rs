@@ -1,6 +1,6 @@
 use reqwest::{Client, Url, RequestBuilder, Response, header::{ACCEPT,LOCATION,RANGE,IF_RANGE}};
 use serde::{Deserialize,Serialize};
-use std::time::Duration;
+use std::{time::Duration,collections::HashMap,sync::{Arc,Weak,Mutex,OnceLock,atomic::{AtomicU64,Ordering}}};
 use crate::github::{self,ApiTokenState};
 
 #[derive(Clone,Copy,Debug,Deserialize,Serialize,PartialEq,Eq)]
@@ -195,17 +195,46 @@ async fn verify_account(provider:Provider,base:&Url,token:&str)->Result<String,S
         .filter(|v|!v.is_empty()&&v.len()<=256&&!v.chars().any(char::is_control)).ok_or("Provider did not return an account identity.")?;
     Ok(account.into())
 }
+// Only the latest admitted mutation for an origin may commit a credential.
+// The worker owns its lease even when the requesting view is destroyed.
+#[derive(Default)]
+struct CredentialMutation{generation:AtomicU64,commit:Mutex<()>}
+type MutationRegistry=Mutex<HashMap<String,Weak<CredentialMutation>>>;
+fn mutation_registry()->&'static MutationRegistry{
+    static REGISTRY:OnceLock<MutationRegistry>=OnceLock::new();
+    REGISTRY.get_or_init(||Mutex::new(HashMap::new()))
+}
+fn begin_mutation(provider:Provider,base:&Url)->Result<(Arc<CredentialMutation>,u64),String>{
+    let key=format!("{provider:?}:{}",base.origin().ascii_serialization());
+    let mut registry=mutation_registry().lock().map_err(|_|"Credential mutation state unavailable.")?;
+    registry.retain(|_,value|value.strong_count()>0);
+    let state=if let Some(state)=registry.get(&key).and_then(Weak::upgrade){state}else{
+        if registry.len()>=128{return Err("Too many active credential mutations.".into());}
+        let state=Arc::new(CredentialMutation::default());
+        registry.insert(key,Arc::downgrade(&state));state
+    };
+    let generation=state.generation.fetch_add(1,Ordering::SeqCst)+1;
+    Ok((state,generation))
+}
+impl CredentialMutation{
+    fn apply<T>(&self,generation:u64,work:impl FnOnce()->Result<T,String>)->Result<T,String>{
+        let _guard=self.commit.lock().map_err(|_|"Credential mutation state unavailable.")?;
+        if self.generation.load(Ordering::SeqCst)!=generation{return Err("A newer credential change superseded this request.".into());}
+        work()
+    }
+}
 #[tauri::command]
 pub async fn private_provider_save(provider:Provider,provider_origin:String,access_token:String)->Result<Account,String>{
     if provider==Provider::Github{return Err("Use the existing GitHub API token settings.".into());}
     let base=origin(&provider_origin)?;let token=access_token.trim().to_owned();
     if !valid_token(&token){return Err("Enter a valid private provider access token.".into());}
+    let (mutation,generation)=begin_mutation(provider,&base)?;
     let account=verify_account(provider,&base,&token).await?;
     let saved=Saved{account:account.clone(),token};
-    tauri::async_runtime::spawn_blocking(move||{
+    tauri::async_runtime::spawn_blocking(move||mutation.apply(generation,||{
         let text=serde_json::to_string(&saved).map_err(|_|"Could not serialize private provider credential.")?;
         entry(provider,&base)?.set_password(&text).map_err(|_|"Could not save private provider credential.".to_owned())
-    }).await.map_err(|_|"Could not save private provider credential.")??;
+    })).await.map_err(|_|"Could not save private provider credential.")??;
     Ok(Account{account})
 }
 #[tauri::command]
@@ -215,11 +244,13 @@ pub async fn private_provider_status(provider:Provider,provider_origin:String)->
 }
 #[tauri::command]
 pub async fn private_provider_clear(provider:Provider,provider_origin:String)->Result<(),String>{
+    if provider==Provider::Github{return Err("Use the existing GitHub API token settings.".into());}
     let base=origin(&provider_origin)?;
-    tauri::async_runtime::spawn_blocking(move||match entry(provider,&base)?.delete_credential(){
+    let (mutation,generation)=begin_mutation(provider,&base)?;
+    tauri::async_runtime::spawn_blocking(move||mutation.apply(generation,||match entry(provider,&base)?.delete_credential(){
         Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),
         Err(_)=>Err("Could not remove private provider credential.".into()),
-    }).await.map_err(|_|"Could not remove private provider credential.")?
+    })).await.map_err(|_|"Could not remove private provider credential.")?
 }
 fn github_storage(url:&Url)->bool{
     matches!(url.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github-releases.githubusercontent.com"))&&url.port().is_none()
@@ -327,4 +358,21 @@ mod tests{
         assert!(gitea.validate_asset(&Url::parse("https://forge.example/owner/repo/releases/download/v1/app.zip").unwrap()).is_ok());
         assert!(gitea.validate_asset(&Url::parse("https://forge.example/owner/other/releases/download/v1/app.zip").unwrap()).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn credential_mutation_rejects_late_save_after_clear_or_replacement(){
+    let base=origin("https://mutation-regression.invalid").unwrap();
+    let other=origin("https://other-mutation-regression.invalid").unwrap();
+    let (old,a)=begin_mutation(Provider::Gitlab,&base).unwrap();
+    let (independent,x)=begin_mutation(Provider::Gitlab,&other).unwrap();
+    let (clear,b)=begin_mutation(Provider::Gitlab,&base).unwrap();
+    assert!(Arc::ptr_eq(&old,&clear));
+    assert!(old.apply(a,||->Result<(),String>{panic!("superseded credential must not write")}).is_err());
+    assert_eq!(clear.apply(b,||Ok("cleared")).unwrap(),"cleared");
+    let (new,c)=begin_mutation(Provider::Gitlab,&base).unwrap();
+    assert!(clear.apply(b,||->Result<(),String>{panic!("superseded clear must not write")}).is_err());
+    assert_eq!(new.apply(c,||Ok("new")).unwrap(),"new");
+    assert_eq!(independent.apply(x,||Ok("other")).unwrap(),"other");
 }
