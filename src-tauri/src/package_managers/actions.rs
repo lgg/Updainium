@@ -37,7 +37,7 @@ fn valid_channel(value:&str)->bool{
 }
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String}
+pub struct NativeActionResult {outcome:&'static str,installed_version:Option<String>,message:String,completion_token:Option<String>}
 
 fn version_safe(value:&str)->bool{
     !value.is_empty()&&value.len()<=256&&value.as_bytes()[0].is_ascii_alphanumeric()&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b".+~:_-".contains(&b))
@@ -298,13 +298,13 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let pending=super::journal::PendingNative{schema:2,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
-        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),from_revision:request.expected_revision.clone(),to_revision:request.target_revision.clone(),process:None,exit_observed:false};
+        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),from_revision:request.expected_revision.clone(),to_revision:request.target_revision.clone(),process:None,exit_observed:false,started_at:Some(crate::external_store::now_ms()),verified_completion:None};
     let token=super::journal::begin(directory,&pending)?;
     let mut child=match command.spawn(){
         Ok(child)=>child,
         Err(_)=>{super::journal::clear(directory,&token)?;return Err("Could not start the native package manager.".into());}
     };
-    let process_token=super::journal::record_child(directory,&token,child.id());
+    let process_token=super::journal::record_owned_child(directory,&token,&child);
     drop(settings_guard);
     // The durable native journal and ACTION guard now own mutation exclusion.
     // The manager does not consume the direct installer cache. Let unrelated
@@ -312,17 +312,17 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     if process_token.is_ok(){release_transfer();}
     let exit=match child.wait(){
         Ok(status)=>status,
-        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
+        Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
     };
-    let token=match process_token{Ok(token)=>token,Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its process identity could not be durably recorded. Review before retrying.".into()})};
+    let token=match process_token{Ok(token)=>token,Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its process identity could not be durably recorded. Review before retrying.".into()})};
     let token=match super::journal::record_exit(directory,&token){
         Ok(token)=>token,
-        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its exit evidence could not be durably recorded. Review before retrying.".into()}),
+        Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its exit evidence could not be durably recorded. Review before retrying.".into()}),
     };
     let after_inventory=inventory(identity,false);
     let after=match after_inventory.as_ref().map_err(|e|e.clone()).and_then(|result|observed(result,identity)){
         Ok(version)=>version,
-        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
+        Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:None,message:"The native command exited, but the resulting package state could not be verified. Refresh before retrying.".into()}),
     };
     let matches=if identity.manager=="macports"{
         // MacPorts reports active variants on installed versions, but catalog
@@ -353,13 +353,16 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
     let repository_matches=rpm_target_repository.as_deref().is_none_or(|repo|after_inventory.as_ref().is_ok_and(|result|query::rpm_repository_observation(result,&identity.id,repo,false).is_ok())&&after.is_some());
     let slot_matches=!matches!(identity.manager.as_str(),"winget"|"msstore")||query::verify_winget_slot(&executable,&identity.manager,&identity.id,&identity.scope,after.as_deref()).is_ok();
     if exit.success()&&matches&&revision_matches&&repository_matches&&slot_matches{
-        if super::journal::clear(directory,&token).is_err(){
-            return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but the operation journal could not be finalized. Review before retrying.".into()});
-        }
-        Ok(NativeActionResult{outcome:"completed",installed_version:after,message:"Native operation completed and package state was verified.".into()})
+        let completion_token=match super::journal::mark_verified(directory,&token,after.clone()){
+            Ok(token)=>token,
+            Err(_)=>return Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:after,message:"Package state was observed, but verified completion could not be persisted. Review before retrying.".into()}),
+        };
+        // Keep verified completion until the exact history attempt is committed.
+        // A dropped/expired IPC response must not erase the recovery evidence.
+        Ok(NativeActionResult{completion_token:Some(completion_token),outcome:"completed",installed_version:after,message:"Native operation completed and package state was verified.".into()})
     }else{
         let message=if exit.success(){"Native command exited successfully but the resulting package version differs from the approved operation."}else{"Native command reported a failure. Review the resulting package state and native manager permissions before retrying."};
-        Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:after,message:message.into()})
+        Ok(NativeActionResult{completion_token:None,outcome:"reconciliation-required",installed_version:after,message:message.into()})
     }
 }
 #[cfg(test)]

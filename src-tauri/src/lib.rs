@@ -434,6 +434,7 @@ pub fn run() {
             package_managers::execute_package_action,
             package_managers::pending_package_action,
             package_managers::acknowledge_package_action,
+            package_managers::finish_verified_package_action,
             package_managers::extension::package_adapter_preview,
             package_managers::extension::package_adapter_register,
             package_managers::extension::package_adapter_list,

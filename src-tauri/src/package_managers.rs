@@ -344,6 +344,17 @@ pub async fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Resu
     }).await.map_err(|_|"Native journal acknowledgement worker failed.".to_owned())?
 }
 #[tauri::command]
+pub async fn finish_verified_package_action(app:tauri::AppHandle,token:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<crate::DownloadsState>();
+        let _transfer=state.transfer.try_lock().map_err(|_|"An installer is still active.")?;
+        let _guard=actions::ACTION.try_lock().map_err(|_|"A native package operation is still active.")?;
+        let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
+        let _settings=crate::SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
+        journal::clear_verified(&directory,&token)
+    }).await.map_err(|_|"Native completion worker failed.".to_owned())?
+}
+#[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{
     if request_id.starts_with("internal-"){return Err("Reserved package query identifier.".into());}
     let active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;

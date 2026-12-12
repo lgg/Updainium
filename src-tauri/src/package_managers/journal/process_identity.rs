@@ -9,7 +9,11 @@ impl State{pub fn label(self)->&'static str{match self{Self::Running=>"running",
 #[cfg(target_os="linux")]
 fn observed(pid:u32)->Result<Option<String>,String>{
     let stat=match std::fs::read_to_string(format!("/proc/{pid}/stat")){
-        Ok(value)=>value,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Ok(value)=>value,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+            let pid:i32=pid.try_into().map_err(|_|"Invalid process identity.")?;
+            if pid>0&&unsafe{libc::kill(pid,0)}==-1&&std::io::Error::last_os_error().raw_os_error()==Some(libc::ESRCH){return Ok(None);}
+            return Err("Process identity unavailable.".into());
+        },
         Err(_)=>return Err("Process identity unavailable.".into()),
     };
     let start=parse_start(&stat).ok_or("Malformed process identity.")?;
@@ -56,6 +60,20 @@ fn observed(pid:u32)->Result<Option<String>,String>{
 #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
 fn observed(_:u32)->Result<Option<String>,String>{Err("Process identity unsupported on this platform.".into())}
 pub(super) fn capture(pid:u32)->Option<Identity>{observed(pid).ok().flatten().map(|creation|Identity{pid,creation})}
+/// Capture from the actual unreaped child, rather than reopening an
+/// untrusted PID that may already have been recycled on Windows.
+pub(super) fn capture_child(child:&std::process::Child)->Option<Identity>{
+    #[cfg(windows)]{
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{Foundation::FILETIME,System::Threading::GetProcessTimes};
+        let mut created:FILETIME=unsafe{std::mem::zeroed()};let mut exit=created;let mut kernel=created;let mut user=created;
+        if unsafe{GetProcessTimes(child.as_raw_handle(),&mut created,&mut exit,&mut kernel,&mut user)}==0{return None;}
+        let creation=(u64::from(created.dwHighDateTime)<<32)|u64::from(created.dwLowDateTime);
+        if creation==0{return None;}
+        Some(Identity{pid:child.id(),creation:creation.to_string()})
+    }
+    #[cfg(not(windows))]{capture(child.id())}
+}
 pub(super) fn status(identity:Option<&Identity>)->State{
     let Some(identity)=identity else{return State::Unknown;};
     match observed(identity.pid){Ok(Some(value)) if value==identity.creation=>State::Running,Ok(_)=>State::Exited,Err(_)=>State::Unknown}
@@ -67,6 +85,20 @@ mod tests{
         let text=format!("123 (a ) b) S {} 345 0", (0..18).map(|_|"0").collect::<Vec<_>>().join(" "));
         assert_eq!(parse_start(&text),Some("345"));
         assert_eq!(parse_start("123 (broken) S"),None);
+    }
+    #[cfg(any(windows,target_os="linux",target_os="macos"))]
+    #[test]fn owned_child_identity_is_distinct_from_parent(){
+        #[cfg(windows)]
+        let mut command={let mut c=std::process::Command::new(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe"));c.args(["/d","/c","ping -n 3 127.0.0.1 >nul"]);c};
+        #[cfg(not(windows))]
+        let mut command={let mut c=std::process::Command::new("/bin/sleep");c.arg("2");c};
+        let mut child=command.spawn().unwrap();
+        let identity=capture_child(&child);
+        let current=capture(std::process::id()).unwrap();
+        let _=child.wait();
+        let identity=identity.expect("owned child creation identity");
+        assert_ne!(identity.pid,current.pid);
+        assert_eq!(status(Some(&identity)),State::Exited);
     }
     #[cfg(any(windows,target_os="linux",target_os="macos"))]
     #[test]fn current_identity_and_pid_reuse(){
