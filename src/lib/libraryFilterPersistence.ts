@@ -19,6 +19,7 @@ const queue=createLibraryFilterQueue(
 export const reviewedLibraryFilters=queue.review;
 export const scheduleLibraryFilters=queue.schedule;
 export const flushLibraryFilters=queue.flush;
+export const drainLibraryFilters=queue.drain;
 export function onLibraryFilterWriteFailure(listener:(committed:unknown)=>void):()=>void{
   listeners.add(listener);return ()=>{listeners.delete(listener);};
 }

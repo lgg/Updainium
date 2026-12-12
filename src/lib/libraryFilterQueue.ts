@@ -8,7 +8,7 @@ export function createLibraryFilterQueue(
   failed:(error:unknown,committed:unknown)=>void,
 ){
   let pending:Draft|undefined,inFlight:Draft|undefined;
-  let baseline:string|undefined,reviewed=false;
+  let baseline:string|undefined,reviewed=false,failures=0;
   let timer:ReturnType<typeof setTimeout>|undefined,writing:Promise<void>|undefined;
   function review():unknown{
     if(pending||inFlight)return {...(pending??inFlight)!.value};
@@ -33,6 +33,7 @@ export function createLibraryFilterQueue(
           await write(draft.expected,draft.value);
           baseline=filterRevision(draft.value);
         }catch(error){
+          failures++;
           // A dependent draft was reviewed against an uncommitted predecessor.
           // Reapplying it would overwrite an independently changed preference.
           pending=undefined;
@@ -45,5 +46,14 @@ export function createLibraryFilterQueue(
     })().finally(()=>{writing=undefined;if(pending)void flush();});
     return writing;
   }
-  return {review,schedule,flush};
+  async function drain(){
+    const before=failures;
+    for(let turn=0;turn<16;turn++){
+      await flush();
+      if(failures!==before)throw Error("Library filter persistence failed.");
+      if(!pending&&!writing)return;
+    }
+    throw Error("Library filters are still pending.");
+  }
+  return {review,schedule,flush,drain};
 }
