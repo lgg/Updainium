@@ -167,6 +167,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let versionExtractionSource = $state<VersionExtractionSource>("tag");
   let policyPreview = $state("");
   let previewGeneration=0;
+  let previewRequestId:string|undefined;
+  function cancelPreviewMetadata(){const id=previewRequestId;previewRequestId=undefined;if(id)void invoke("cancel_metadata_request",{requestId:id}).catch(console.error);}
   let editorInstance=0;
   let editorBaseline=$state("");
   let initialIgnoreDays="";
@@ -204,6 +206,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   }
   $effect(()=>{
     previewBinding();
+    cancelPreviewMetadata();
     previewGeneration++;
     patternPreviewAssets=null;
     patternPreviewError="";
@@ -1643,6 +1646,7 @@ const downloadStatusLabel = $derived(
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     return () => {
+      cancelPreviewMetadata();
       void flushLibraryFilters();
       libraryViewCache.save({filter,filterName,filterAuthor,filterAppId,filterSource,filterCategory,filterSystemCategory,filterTag,filterUpdatedOnly,filterNotInstalledOnly,filterIntelOnly,filterDiscontinued,filterCheckFailures,filterFavorites,filterRecent,primaryView,scrollTop:scrollState.libraryOffset()});
       unregister();
@@ -2414,6 +2418,7 @@ const downloadStatusLabel = $derived(
         : `.${extensionInput}`
       : "";
     patternPreviewLoading = true;
+    const requestId=crypto.randomUUID();previewRequestId=requestId;
     try {
       const { provider, reference } = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined);
       const apiUrls = provider.releaseApiUrls(reference, legacyProviderChannel(editUpdateChannel));
@@ -2427,7 +2432,7 @@ const downloadStatusLabel = $derived(
         assetArchitecture: sourceArchitecture,updateChannel:editUpdateChannel,
       };
       const device=platform?{...platform}:null;
-      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(previewSource) });
+      const payload = await invoke<unknown>("fetch_release_metadata", { apiUrls,...privateArgs(previewSource),requestId });
       if(!current())return;
       const { release, asset, normalizedVersion } = selectCompatibleRelease(payload, previewSource.updateChannel??"stable", (candidate) => provider.normalize(candidate), previewSource, device,isBuiltInProvider(provider,previewSource.privateProvider)&&selfPortable&&previewSource.portableDirectory&&normalizedPortablePath(previewSource.portableDirectory)===normalizedPortablePath(selfPortable.directory)?selfPortable.sourceUrl:undefined);
       policyPreview = t("releasePolicy.previewResult",{tag:release.tag_name || release.name || "—",version:normalizedVersion || "—",asset:asset?.name || "—"});
@@ -2449,6 +2454,7 @@ const downloadStatusLabel = $derived(
     } catch (error) {
       if(current())patternPreviewError = t("errors.couldNotPreviewAssets", { error: messageOf(error) });
     } finally {
+      if(previewRequestId===requestId)previewRequestId=undefined;
       if(current())patternPreviewLoading = false;
     }
   }
