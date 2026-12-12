@@ -298,7 +298,7 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         .env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let pending=super::journal::PendingNative{schema:2,attempt_id:attempt_id.into(),source_id:request.source_id.clone(),
-        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),from_revision:request.expected_revision.clone(),to_revision:request.target_revision.clone(),process:None};
+        identity:identity.clone(),kind:request.kind,from:request.expected_installed.clone(),to:history_target(&request).map(str::to_owned),from_revision:request.expected_revision.clone(),to_revision:request.target_revision.clone(),process:None,exit_observed:false};
     let token=super::journal::begin(directory,&pending)?;
     let mut child=match command.spawn(){
         Ok(child)=>child,
@@ -315,6 +315,10 @@ pub(super) fn execute(directory:&Path,request:NativeActionRequest,attempt_id:&st
         Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process started but its exit could not be observed. Check the manager and refresh inventory before retrying.".into()}),
     };
     let token=match process_token{Ok(token)=>token,Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its process identity could not be durably recorded. Review before retrying.".into()})};
+    let token=match super::journal::record_exit(directory,&token){
+        Ok(token)=>token,
+        Err(_)=>return Ok(NativeActionResult{outcome:"reconciliation-required",installed_version:None,message:"The native process exited, but its exit evidence could not be durably recorded. Review before retrying.".into()}),
+    };
     let after_inventory=inventory(identity,false);
     let after=match after_inventory.as_ref().map_err(|e|e.clone()).and_then(|result|observed(result,identity)){
         Ok(version)=>version,
