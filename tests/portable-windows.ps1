@@ -167,6 +167,19 @@ try {
         Run-Operation launch '' '' $directory $true '' 'App.exe' 'Login launch requires' 1 '' '' $true
     } finally { Remove-Item -LiteralPath $extra -Force }
     Set-Content -LiteralPath (Join-Path $directory 'user.txt') -Value 'user data'
+    # The package bytes are unchanged but its ACL is locally customized.
+    $packageAcl=Get-Acl -LiteralPath $exePath
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $output=& $icacls $exePath /grant ('*'+$sid.Value+':(R)') /Q
+    Assert ($LASTEXITCODE -eq 0) "Package ACL fixture failed: $output"
+    $customAcl=(Get-Acl -LiteralPath $exePath).Sddl
+    Assert ($customAcl -cne $packageAcl.Sddl) 'Package ACL fixture did not change metadata'
+    try {
+        Run-Operation install $v2 'v2' $directory $true '' 'App.exe' 'access metadata differs'
+        Assert ((Get-Acl -LiteralPath $exePath).Sddl -ceq $customAcl) 'Rejected update changed package ACL'
+        Assert ((Get-Content -LiteralPath $exePath -Raw) -eq 'version 1') 'Rejected ACL update changed package bytes'
+    } finally { Set-Acl -LiteralPath $exePath -AclObject $packageAcl }
     $state = Run-Operation install $v2 'v2'
     Assert ($state.version -eq 'v2' -and $state.rollback) 'Update or backup failed'
     Assert (!(Test-Path (Join-Path $directory 'obsolete.txt'))) 'Obsolete package file was not removed'
@@ -179,6 +192,33 @@ try {
         @{ schema = 1; sourceId = $sourceId; sourceUrl = $sourceUrl; directoryKey = $manifest.directoryKey } |
             ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $txn 'transaction.json') -Encoding UTF8
     }
+    # Simulate interruption after promotion, before the final recovery call.
+    # Alter only an ACL and require the original package to remain protected.
+    $aclDir=Join-Path $root 'AclRecovery'
+    $null=Run-Operation install $v1 'v1' $aclDir
+    $aclManifest=Get-Content -LiteralPath (Join-Path $aclDir '.updainium-portable.json') -Raw | ConvertFrom-Json
+    $aclTxn=Join-Path $root ('.updainium-txn-'+$aclManifest.directoryKey)
+    $originalScript=$script
+    $boundary='        } finally {'+[Environment]::NewLine+'            Recover-Transaction $txn $root $backup'
+    if(!$script.Contains($boundary)){$boundary='        } finally {'+"`n"+'            Recover-Transaction $txn $root $backup'}
+    Assert ($script.Contains($boundary)) 'Promotion recovery fixture boundary missing'
+    try {
+        $script=$script.Replace($boundary,('        } finally {'+"`n"+'            Fail "fixture interrupted after promotion"'))
+        Run-Operation install $v2 'v2' $aclDir $true '' 'App.exe' 'fixture interrupted after promotion'
+    } finally {$script=$originalScript}
+    $ready=Get-Content -LiteralPath (Join-Path $aclTxn 'ready') -Raw | ConvertFrom-Json
+    Assert ($ready.schema -eq 3 -and $ready.originalDigest -match '^[a-fA-F0-9]{64}$') 'Missing metadata-bound ready evidence'
+    $promotedExe=Join-Path $aclDir 'App.exe'
+    $promotedAcl=Get-Acl -LiteralPath $promotedExe
+    $output=& $icacls $promotedExe /grant ('*'+$sid.Value+':(R)') /Q
+    Assert ($LASTEXITCODE -eq 0) "Promoted ACL fixture failed: $output"
+    Assert ((Get-Acl -LiteralPath $promotedExe).Sddl -cne $promotedAcl.Sddl) 'Promoted ACL fixture did not change metadata'
+    try {
+        Run-Operation status '' '' $aclDir $true '' 'App.exe' 'Promoted tree differs'
+        Assert (Test-Path -LiteralPath (Join-Path $aclTxn 'current\App.exe')) 'ACL mismatch consumed original package'
+        Assert (Test-Path -LiteralPath (Join-Path $aclTxn 'ready')) 'ACL mismatch consumed ready evidence'
+    } finally { Set-Acl -LiteralPath $promotedExe -AclObject $promotedAcl }
+    Assert ((Run-Operation status '' '' $aclDir).version -eq 'v2') 'Restored ACL could not recover promotion'
     # Oversized/unrecognized metadata must never trigger recovery or mutate live data.
     [IO.Directory]::CreateDirectory($txn) | Out-Null
     [IO.File]::WriteAllText((Join-Path $txn 'transaction.json'),('x'*65537))
