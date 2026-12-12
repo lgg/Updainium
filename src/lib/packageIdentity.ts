@@ -145,7 +145,16 @@ export function nativeVersionState(source:NativeVersionPolicy&{version:string;re
   if(installed===null)return "not-installed";
   if(!nativeDisplayVersion(installed))return "unknown";
   if(source.releaseCheckSucceeded!==true||!nativeDisplayVersion(source.version))return "installed";
-  if(source.version===installed&&!nativeRevisionChanged(source))return "up-to-date";
+  const manager=source.packageIdentity?.manager??"";
+  if(manager==="flatpak"||manager==="snap"){
+    const current=source.nativeInstalledRevision,target=source.nativeTargetRevision;
+    // An absent candidate revision is valid only for a complete no-update
+    // observation, which stores the installed display version as latest.
+    if(!nativeRevisionValid(manager,current))return "installed";
+    if(target===undefined)return source.version===installed?"up-to-date":"installed";
+    if(!nativeRevisionValid(manager,target))return "installed";
+    if(current===target)return source.version===installed?"up-to-date":"installed";
+  }else if(source.version===installed)return "up-to-date";
   return nativeVersionBlocked(source,source.version)?"blocked":"update-available";
 }
 export function nativeUpdateAllowed(identity:PackageIdentity,source:NativeVersionPolicy,version:string):boolean{
