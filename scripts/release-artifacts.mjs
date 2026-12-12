@@ -10,7 +10,7 @@ const rawNames=["updainium.exe","updainium-cli.exe"];
 const digestPattern=/^[a-f0-9]{64}$/;
 export function packageName(version){
  assert.match(version??"",stableVersion);
- return "Updainium_"+version+"_x64_portable.zip";
+ return "Updainium_x64_portable.zip";
 }
 export async function readArtifact(dir,name){
  assert.ok(typeof name==="string"&&/^[A-Za-z0-9_.-]+$/.test(name)&&name!=="."&&name!=="..","Invalid artifact name");

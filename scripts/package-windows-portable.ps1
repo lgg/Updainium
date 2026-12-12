@@ -40,11 +40,10 @@ try {
     if ($BinaryDirectory) {
         if ((Get-FileHash -LiteralPath $gui -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedGuiSha256 -or (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedCliSha256) { throw "Prebuilt binaries differ from the verified build." }
     }
-    $version = (Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
     $arch = if ($Target.StartsWith('aarch64')) { 'arm64' } else { 'x64' }
     $out = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $bin 'bundle\portable' }
     [IO.Directory]::CreateDirectory($out) | Out-Null
-    $archive = Join-Path $out "Updainium_$($version)_$($arch)_portable.zip"
+    $archive = Join-Path $out "Updainium_$($arch)_portable.zip"
     $stage = Join-Path ([IO.Path]::GetTempPath()) ('updainium-package-' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     try {

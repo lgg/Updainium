@@ -65,3 +65,12 @@ test("all shared routes use the same accessible chrome and full locale metadata"
   assert.doesNotMatch(html,/data-site-chrome/);
  }
 });
+
+test("stable portable name works for all versions; matching legacy alias is accepted but conflicts fail closed",()=>{
+ const canonical="Updainium_x64_portable.zip",legacy="Updainium_2.0.1_x64_portable.zip";
+ const r=release();r.assets[0]=asset(canonical);assert.equal(selectPackage(r,"windows","x64")?.asset.name,canonical);
+ r.assets.push(asset(legacy));assert.equal(selectPackage(r,"windows","x64")?.asset.name,canonical);
+ r.assets[2].digest="sha256:"+"b".repeat(64);assert.equal(selectPackage(r,"windows","x64"),null);
+ r.assets[2]=asset(legacy);r.assets[0].digest=null;assert.equal(selectPackage(r,"windows","x64"),null);
+ const next={...release(),tag_name:"v3.4.5",assets:[canonical,"SHA256SUMS"].map(name=>({...asset(name),browser_download_url:"https://github.com/lgg/Updainium/releases/download/v3.4.5/"+name}))};assert.equal(selectPackage(next,"windows","x64")?.asset.name,canonical);
+});

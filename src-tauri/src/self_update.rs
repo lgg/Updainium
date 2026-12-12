@@ -322,6 +322,12 @@ fn release_version(tag:&str)->Option<[u32;3]>{
 }
 
 #[cfg(any(windows,test))]
+fn portable_release_name(name:&str,version:[u32;3],arch:&str)->bool{
+    matches!(arch,"x64"|"arm64") && (name==format!("Updainium_{arch}_portable.zip") ||
+        name==format!("Updainium_{}.{}.{}_{arch}_portable.zip",version[0],version[1],version[2]))
+}
+
+#[cfg(any(windows,test))]
 fn exact_published_asset(response:&serde_json::Value,tag:&str,name:&str,url:&str,sha256:&str)->bool{
     if release_version(tag).is_none()||sha256.len()!=64||!sha256.bytes().all(|byte|byte.is_ascii_hexdigit())||
        response["tag_name"].as_str()!=Some(tag)||response["draft"].as_bool()!=Some(false)||response["prerelease"].as_bool()!=Some(false){return false;}
@@ -355,8 +361,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
         let version=release_version(&tag).ok_or("Automatic replacement requires a stable release version.")?;
         if version<=release_version(env!("CARGO_PKG_VERSION")).ok_or("Invalid running version.")?{return Err("Self-update must be newer than the running package.".into());}
         let arch=match std::env::consts::ARCH{"x86_64"=>"x64","aarch64"=>"arm64",_=>return Err("Unsupported portable architecture.".into())};
-        let expected=format!("Updainium_{}.{}.{}_{arch}_portable.zip",version[0],version[1],version[2]);
-        if asset_name!=expected{return Err("The selected asset does not match the running portable architecture.".into());}
+        if !portable_release_name(&asset_name,version,arch){return Err("The selected asset does not match the running portable architecture.".into());}
         let repo=source_url.strip_prefix("https://github.com/").ok_or("Invalid release source.")?;
         let api=format!("https://api.github.com/repos/{repo}/releases/tags/{tag}");
         let cache=app.state::<crate::provider_http::PageCache>();let tokens=app.state::<crate::github::ApiTokenState>();
@@ -433,4 +438,13 @@ fn self_update_respects_current_catalog_policy_and_verification(){
         let mut denied=row.clone();denied.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
         assert!(reviewed_self_update_row(&denied,tag,url,name,&digest).is_err());
     }
+}
+
+#[test]
+fn portable_release_name_accepts_stable_and_exact_legacy_architecture(){
+    let v=[2,0,1];
+    for name in ["Updainium_x64_portable.zip","Updainium_2.0.1_x64_portable.zip"]{assert!(portable_release_name(name,v,"x64"));}
+    for name in ["Updainium_arm64_portable.zip","Updainium_2.0.2_x64_portable.zip","updainium_x64_portable.zip","../Updainium_x64_portable.zip"]{assert!(!portable_release_name(name,v,"x64"));}
+    assert!(portable_release_name("Updainium_arm64_portable.zip",v,"arm64"));
+    assert!(!portable_release_name("Updainium_x86_portable.zip",v,"x86"));
 }
