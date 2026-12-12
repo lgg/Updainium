@@ -21,6 +21,7 @@ export type TrackedSource = CacheFields & {
   repo: string;
   url: string;
   privateProvider?: PrivateProvider;
+  privateCatalogOrigin?: true;
   packageIdentity?: PackageIdentity;
   nativeOptions?: NativeOptions;
   appIdentifier?: string;
@@ -157,6 +158,7 @@ export function isValidTrackedSource(value: unknown): value is TrackedSource {
     typeof source.url === "string" &&
     (source.packageIdentity === undefined ? !source.url.startsWith("pkg:") && source.nativeOptions===undefined : validPackageSource(source)) &&
     (source.privateProvider === undefined || isPrivateProvider(source.privateProvider)) &&
+    (source.privateCatalogOrigin === undefined || source.privateCatalogOrigin === true) &&
     (source.appIdentifier === undefined || typeof source.appIdentifier === "string") &&
     (source.trackingOnly === undefined || typeof source.trackingOnly === "boolean") &&
     (source.installationOrigin === undefined || validOrigin(source.installationOrigin)) &&
