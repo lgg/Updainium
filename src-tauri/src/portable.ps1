@@ -196,7 +196,15 @@ function Preserve-Data([string]$old, $manifest, [string]$stage) {
             continue
         }
         $hash = Hash $f.FullName
-        if ($owned.ContainsKey($relative) -and $owned[$relative] -eq $hash) { continue }
+        if ($owned.ContainsKey($relative) -and $owned[$relative] -eq $hash) {
+            $replacement=Check-Item $target
+            if($replacement -and !$replacement.PSIsContainer){
+                Compare-UserSecurity $f.FullName $target $false
+            } else {
+                $null=Reclaim-Metadata $f.FullName $false
+            }
+            continue
+        }
         if (Test-Path -LiteralPath $target) {
             if (!(Test-Path -LiteralPath $target -PathType Leaf) -or (Hash $target) -ne $hash) {
                 Fail "Update would overwrite a user-created or modified file: $relative. Move it aside or back it up first."
@@ -420,16 +428,34 @@ function Test-PackageIntact([string]$root, $manifest) {
     }
     return $true
 }
-function Staged-TreeDigest([string]$root) {
+function Tree-SecurityEvidence([string]$path,[bool]$directory){
+    $null=Check-Item $path
+    $attributes=[UpdainiumNativeMetadata]::Verify($path,$directory)
+    $acl=Get-Acl -LiteralPath $path
+    if(!$acl -or !$acl.Sddl){Fail 'Portable access metadata cannot be verified.'}
+    return ([string]$attributes+'|'+$acl.Sddl)
+}
+function Staged-TreeDigest([string]$root,[bool]$includeSecurity=$false) {
+    if($includeSecurity){Initialize-ReclaimMetadata}
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $bytes=0L
     $entries = @(Safe-Entries $root | ForEach-Object {
+        if($includeSecurity){
+            if($clock.Elapsed.TotalSeconds -gt 180){Fail 'Portable tree evidence time budget exceeded.'}
+            if(!$_.PSIsContainer){$bytes += [long]$_.Length;if($bytes -gt 16GB){Fail 'Portable tree evidence size budget exceeded.'}}
+        }
         $relative = Rel $root $_.FullName
         if ($relative -ceq $marker) {
             if ($_.PSIsContainer) { Fail 'Invalid manifest in staged tree.' }
         } else { $relative = Relative-Path $relative }
-        if ($_.PSIsContainer) { [pscustomobject][ordered]@{path=$relative;kind='directory';sha256=''} }
-        else { [pscustomobject][ordered]@{path=$relative;kind='file';sha256=(Hash $_.FullName)} }
+        $entry=[ordered]@{path=$relative;kind=$(if($_.PSIsContainer){'directory'}else{'file'});sha256=$(if($_.PSIsContainer){''}else{Hash $_.FullName})}
+        if($includeSecurity){$entry['security']=Tree-SecurityEvidence $_.FullName ([bool]$_.PSIsContainer)}
+        [pscustomobject]$entry
     } | Sort-Object -Property path -CaseSensitive)
-    $raw = ConvertTo-Json -InputObject $entries -Depth 4 -Compress
+    $raw = if($includeSecurity){
+        if($clock.Elapsed.TotalSeconds -gt 180){Fail 'Portable tree evidence time budget exceeded.'}
+        ConvertTo-Json -InputObject ([ordered]@{root=(Tree-SecurityEvidence $root $true);entries=$entries}) -Depth 5 -Compress
+    }else{ConvertTo-Json -InputObject $entries -Depth 4 -Compress}
     $sha=[Security.Cryptography.SHA256]::Create()
     try{return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($raw))).Replace('-','')}finally{$sha.Dispose()}
 }
@@ -499,7 +525,10 @@ function Recover-Transaction([string]$txn, [string]$root, [string]$backup) {
         if($journal.operation){
             if(!$readyItem){Fail "Promoted portable tree has no durability evidence."}
             $readyEvidence=(Read-BoundedText $readyPath 4KB)|ConvertFrom-Json
-            if($readyEvidence.schema -ne 2 -or $readyEvidence.digest -notmatch '^[a-fA-F0-9]{64}$' -or (Staged-TreeDigest $root) -ine $readyEvidence.digest){Fail "Promoted tree differs from the flushed staging evidence. Original and recovery transaction remain protected: $txn"}
+            if($readyEvidence.schema -notin @(2,3) -or $readyEvidence.digest -notmatch '^[a-fA-F0-9]{64}$' -or ($journal.readySchema -and $readyEvidence.schema -ne $journal.readySchema) -or (Staged-TreeDigest $root ($readyEvidence.schema -eq 3)) -ine $readyEvidence.digest){Fail "Promoted tree differs from the flushed staging evidence. Original and recovery transaction remain protected: $txn"}
+            if($readyEvidence.schema -eq 3 -and $currentItem){
+                if($readyEvidence.originalDigest -notmatch '^[a-fA-F0-9]{64}$' -or (Staged-TreeDigest $current $true) -ine $readyEvidence.originalDigest){Fail "Original portable tree changed during promotion. Recovery transaction remains protected: $txn"}
+            }
         }
         if ($currentItem) {
             $oldManifest = Read-Manifest $current
@@ -1121,7 +1150,7 @@ try {
         [IO.Directory]::CreateDirectory($parent) | Out-Null
         [IO.Directory]::CreateDirectory($txn) | Out-Null
         $snapshotId = [DateTime]::UtcNow.Ticks.ToString('D19') + '-' + [Guid]::NewGuid().ToString('N')
-        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot; operation = [string]$inputData.operation } | ConvertTo-Json -Compress
+        $journal = @{ schema = 1; sourceId = $inputData.sourceId; sourceUrl = $inputData.sourceUrl; directoryKey = $key; retention = $retention; retentionBudgetGiB = $budgetGiB; snapshotId = $snapshotId; selectedSnapshot = $selectedSnapshot; operation = [string]$inputData.operation; readySchema = 3 } | ConvertTo-Json -Compress
         $pending = Join-Path $txn 'transaction.pending'
         $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
@@ -1192,15 +1221,18 @@ try {
                     if (!$original.ContainsKey($file.path) -or $original[$file.path] -ine $file.sha256) { Fail 'The release does not match the installed package manifest.' }
                 }
             }
+            $originalDigest=if(Check-Item $root){Staged-TreeDigest $root $true}else{$null}
             Preserve-Data $root $old $stage
             Write-Manifest $stage $manifest
             $stagedManifest = Read-Manifest $stage
             if (!(Test-StagedManifest $stage $stagedManifest ([string]$inputData.operation))) { Fail "Staged portable package does not match its manifest." }
             foreach($file in @(Safe-Tree $stage)){Flush-File $file.FullName}
-            $readyDigest=Staged-TreeDigest $stage
+            $readyDigest=Staged-TreeDigest $stage $true
             Assert-Stopped $root
+            $currentDigest=if(Check-Item $root){Staged-TreeDigest $root $true}else{$null}
+            if($originalDigest -cne $currentDigest){Fail 'Original portable tree changed during staging; no files were promoted.'}
             $readyStream = [IO.File]::Open((Join-Path $txn 'ready'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $readyBytes=[Text.Encoding]::UTF8.GetBytes((@{schema=2;digest=$readyDigest}|ConvertTo-Json -Compress));$readyStream.Write($readyBytes,0,$readyBytes.Length);$readyStream.Flush($true) } finally { $readyStream.Dispose() }
+            try { $readyBytes=[Text.Encoding]::UTF8.GetBytes((@{schema=3;digest=$readyDigest;originalDigest=$originalDigest}|ConvertTo-Json -Compress));$readyStream.Write($readyBytes,0,$readyBytes.Length);$readyStream.Flush($true) } finally { $readyStream.Dispose() }
             if (Check-Item $root) { [IO.Directory]::Move($root, $current) }
             [IO.Directory]::Move($stage, $root)
         } finally {
