@@ -247,6 +247,7 @@ pub fn run() {
         .manage(github::ApiTokenState::default())
         .manage(provider_http::PageCache::default())
         .manage(provider_http::SearchRequests::default())
+        .manage(provider_http::MetadataRequests::default())
         .manage(shared_catalog::CatalogFetch::default())
         .manage(deep_link::PendingDeepLinks::default())
         .manage(WindowLifecycle::default())
@@ -486,6 +487,7 @@ pub fn run() {
             shared_catalog::accept_shared_catalog,
             provider_http::search_github_repositories,
             provider_http::cancel_github_repository_search,
+            provider_http::cancel_metadata_request,
             fetch_repository_icon,
             open_cached_installer,
             review_historical_release,
@@ -1032,8 +1034,9 @@ async fn fetch_release_metadata(
     private_access: Option<private_provider::PrivateAccess>,
     token_state: tauri::State<'_, github::ApiTokenState>,
     cache: tauri::State<'_, provider_http::PageCache>,
+    request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>,
 ) -> Result<serde_json::Value, String> {
-    provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access)
+    requests.run(request_id,provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access))
         .await.map(|page| page.payload)
 }
 
