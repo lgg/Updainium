@@ -2,7 +2,7 @@
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 use sha2::{Sha256,Digest};
-use std::{collections::{HashSet,BTreeMap},fs,io::Read,path::{Path,PathBuf,Component},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration,UNIX_EPOCH}};
+use std::{collections::{HashSet,BTreeMap},fs,io::Read,path::{Path,PathBuf,Component},sync::{OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration,UNIX_EPOCH}};
 use tauri::{Manager,Emitter};
 const MAX_ENTRIES:usize=100_000;
 const MAX_CLEANUP_SELECTION:usize=256;
@@ -27,18 +27,8 @@ impl Budget<'_>{
     fn check(&self)->Result<(),String>{if self.cancel.load(Ordering::Acquire){Err("Storage scan cancelled.".into())}else if Instant::now()>=self.deadline{Err("Storage scan time budget exceeded.".into())}else{Ok(())}}
     fn entry(&mut self)->Result<(),String>{self.check()?;self.entries+=1;if self.entries>MAX_ENTRIES{return Err("Storage entry budget exceeded.".into());}Ok(())}
 }
-static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
-fn active()->&'static Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
-struct Lease{flag:std::sync::Arc<AtomicBool>}
-impl Lease{
-    fn acquire(id:String)->Result<Self,String>{
-        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid storage request identifier.".into());}
-        let mut a=active().lock().map_err(|_|"Storage registry unavailable.")?;
-        if a.is_some(){return Err("Another storage operation is active.".into());}
-        let flag=std::sync::Arc::new(AtomicBool::new(false));*a=Some((id,flag.clone()));Ok(Self{flag})
-    }
-}
-impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+static ACTIVE:OnceLock<crate::request_registry::SingleRequestRegistry>=OnceLock::new();
+fn active()->&'static crate::request_registry::SingleRequestRegistry{ACTIVE.get_or_init(Default::default)}
 fn settings(dir:&Path)->Result<Vec<Value>,String>{
     let raw=crate::external_store::read_settings(dir)?.ok_or("No catalog is available.")?;
     let value:Value=serde_json::from_str(&raw).map_err(|_|"Invalid catalog.")?;
@@ -359,7 +349,7 @@ fn native_size(row:&Value,evidence:&[crate::installed_inventory::SizeEvidence],b
 }
 #[tauri::command]
 pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_files:bool)->Result<StorageInventory,String>{
-    let lease=Lease::acquire(request_id.clone())?;
+    let lease=active().start(request_id.clone())?;
     let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let flag=lease.flag.clone();
     let worker=tauri::async_runtime::spawn_blocking(move||{
@@ -393,8 +383,7 @@ pub async fn storage_inventory(app:tauri::AppHandle,request_id:String,verify_fil
 }
 #[tauri::command]
 pub fn cancel_storage_inventory(request_id:String)->Result<bool,String>{
-    let a=active().lock().map_err(|_|"Storage registry unavailable.")?;
-    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+    active().cancel(&request_id)
 }
 #[derive(Serialize,Deserialize,Clone)]
 #[serde(rename_all="camelCase")]

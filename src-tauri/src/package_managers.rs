@@ -19,6 +19,10 @@ static NEXT_QUERY:AtomicU64=AtomicU64::new(1);
 struct ActiveQuery {manager:String,flag:Arc<AtomicBool>}
 static QUERIES:OnceLock<Mutex<HashMap<String,ActiveQuery>>>=OnceLock::new();
 fn queries()->&'static Mutex<HashMap<String,ActiveQuery>>{QUERIES.get_or_init(||Mutex::new(HashMap::new()))}
+fn early_cancellations()->&'static Mutex<crate::request_registry::EarlyCancellation>{
+    static EARLY:OnceLock<Mutex<crate::request_registry::EarlyCancellation>>=OnceLock::new();
+    EARLY.get_or_init(Default::default)
+}
 struct QueryLease{id:String,flag:Arc<AtomicBool>}
 impl Drop for QueryLease{
     fn drop(&mut self){
@@ -37,9 +41,12 @@ fn insert_active_query(active:&mut HashMap<String,ActiveQuery>,id:&str,manager:&
     Ok(flag)
 }
 fn register_query(manager:&str,request_id:Option<String>)->Result<QueryLease,String>{
+    let external=request_id.is_some();
     let id=request_id.unwrap_or_else(||format!("internal-{}",NEXT_QUERY.fetch_add(1,Ordering::Relaxed)));
+    if external&&id.starts_with("internal-"){return Err("Reserved package query identifier.".into());}
     let flag={
         let mut active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
+        if external{early_cancellations().lock().map_err(|_|"Cancellation registry unavailable.")?.check(&id)?;}
         insert_active_query(&mut active,&id,manager)?
     };
     Ok(QueryLease{id,flag})
@@ -326,8 +333,11 @@ pub async fn acknowledge_package_action(app:tauri::AppHandle,token:String)->Resu
 }
 #[tauri::command]
 pub fn cancel_package_query(request_id:String)->Result<bool,String>{
+    if request_id.starts_with("internal-"){return Err("Reserved package query identifier.".into());}
     let active=queries().lock().map_err(|_|"Package query registry is unavailable.")?;
-    if let Some(query)=active.get(&request_id){query.flag.store(true,Ordering::Release);Ok(true)}else{Ok(false)}
+    early_cancellations().lock().map_err(|_|"Cancellation registry unavailable.")?.remember(&request_id)?;
+    if let Some(query)=active.get(&request_id){query.flag.store(true,Ordering::Release);}
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Explicit, device-local startup inventory and verified mutations.
 use serde::{Deserialize,Serialize};
-use std::{path::{Path,PathBuf},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration}};
+use std::{path::{Path,PathBuf},sync::{OnceLock,atomic::{AtomicBool,Ordering}},time::{Instant,Duration}};
 mod xdg;
 pub(crate) fn xdg_user_root(create:bool)->Result<PathBuf,String>{xdg::writable_user_root(create)}
 pub(crate) fn xdg_owned_file(path:&Path)->bool{xdg::user_owned(path)}
@@ -61,19 +61,8 @@ const ADAPTERS:&[Adapter]=&[
     Adapter{id:"windows-packaged-startup",platform:"windows",scan:windows::packaged,toggle:None,review:None,runtime:None,diagnostic:true,association_prefix:None},
     Adapter{id:"macos-background-items",platform:"macos",scan:macos::background_items,toggle:None,review:None,runtime:None,diagnostic:true,association_prefix:None},
 ];
-static ACTIVE:OnceLock<Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>>=OnceLock::new();
-fn active()->&'static Mutex<Option<(String,std::sync::Arc<AtomicBool>)>>{ACTIVE.get_or_init(||Mutex::new(None))}
-struct Lease{flag:std::sync::Arc<AtomicBool>}
-impl Lease{
-    fn acquire(id:String)->Result<Self,String>{
-        if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("Invalid startup request identifier.".into());}
-        let mut a=active().lock().map_err(|_|"Startup registry unavailable.")?;
-        if a.is_some(){return Err("Another startup operation is active.".into());}
-        let flag=std::sync::Arc::new(AtomicBool::new(false));
-        *a=Some((id,flag.clone()));Ok(Self{flag})
-    }
-}
-impl Drop for Lease{fn drop(&mut self){if let Ok(mut a)=active().lock(){*a=None;}}}
+static ACTIVE:OnceLock<crate::request_registry::SingleRequestRegistry>=OnceLock::new();
+fn active()->&'static crate::request_registry::SingleRequestRegistry{ACTIVE.get_or_init(Default::default)}
 pub(super) fn clean(value:&str)->bool{!value.is_empty()&&value.len()<=1024&&!value.chars().any(char::is_control)}
 fn managed_reserved(adapter:&Adapter,id:&str)->bool{
     let Some(prefix)=adapter.association_prefix else{return false;};
@@ -149,7 +138,7 @@ fn unique_entry(mut rows:Vec<Entry>,adapter:&str,id:&str)->Result<Entry,String>{
     if matched.next().is_some()||row.adapter!=adapter{return Err("Startup identity is ambiguous; refresh and review again.".into());}
     Ok(row)
 }
-async fn reviewed_worker(lease:Lease,work:impl FnOnce(&Context<'_>)->Result<Entry,String>+Send+'static,mutation:bool)->Result<Entry,String>{
+async fn reviewed_worker(lease:crate::request_registry::RequestLease<'static>,work:impl FnOnce(&Context<'_>)->Result<Entry,String>+Send+'static,mutation:bool)->Result<Entry,String>{
     let flag=lease.flag.clone();
     let worker=tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag};
@@ -165,7 +154,7 @@ async fn reviewed_worker(lease:Lease,work:impl FnOnce(&Context<'_>)->Result<Entr
 #[tauri::command]
 pub async fn startup_inventory(app:tauri::AppHandle,request_id:String,include_diagnostics:Option<bool>)->Result<Inventory,String>{
     let diagnostic=include_diagnostics.unwrap_or(false);
-    let lease=Lease::acquire(request_id)?;
+    let lease=active().start(request_id)?;
     let flag=lease.flag.clone();
     let worker=tauri::async_runtime::spawn_blocking(move||scan_inventory(&lease.flag,Some(&app),diagnostic));
     let timeout=TIMEOUT+Duration::from_secs(if diagnostic{17}else{2});
@@ -176,8 +165,7 @@ pub async fn startup_inventory(app:tauri::AppHandle,request_id:String,include_di
 }
 #[tauri::command]
 pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
-    let a=active().lock().map_err(|_|"Startup registry unavailable.")?;
-    if let Some((id,flag))=&*a{if id==&request_id{flag.store(true,Ordering::Release);return Ok(true);}}Ok(false)
+    active().cancel(&request_id)
 }
 #[tauri::command]
 pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String>{
@@ -185,7 +173,7 @@ pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
     require_native_mutation(a,&id)?;
     let review=a.review.ok_or("This startup source does not support additional review.")?;
-    let lease=Lease::acquire("review".into())?;
+    let lease=active().start_internal()?;
     reviewed_worker(lease,move|ctx|checked_response(review(ctx,&id)?,a,&id),false).await
 }
 #[tauri::command]
@@ -196,7 +184,7 @@ pub async fn startup_set_enabled(app:tauri::AppHandle,adapter:String,id:String,r
     let toggle=a.toggle.ok_or("This startup source is read-only.")?;
     use tauri::Manager;
     let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-    let lease=Lease::acquire("mutation".into())?;
+    let lease=active().start_internal()?;
     reviewed_worker(lease,move|ctx|{
         if a.review.is_none(){
             let (rows,complete)=(a.scan)(ctx)?;
@@ -224,7 +212,7 @@ pub async fn startup_runtime_action(app:tauri::AppHandle,adapter:String,id:Strin
     let run=a.runtime.ok_or("Runtime control is unavailable for this source.")?;
     use tauri::Manager;
     let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-    let lease=Lease::acquire("runtime-action".into())?;
+    let lease=active().start_internal()?;
     reviewed_worker(lease,move|ctx|{
         let after=if action=="stop"{"inactive"}else{"active"};
         history::perform(&config,a.id,&id,&action,&expected_runtime,after,||{
@@ -246,7 +234,7 @@ pub(crate) async fn startup_acknowledge_history(app:tauri::AppHandle,attempt:Str
     use tauri::Manager;
     if !crate::external::valid_id(&attempt){return Err("Invalid startup history attempt.".into());}
     let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
-    let lease=Lease::acquire("history-review".into())?;
+    let lease=active().start_internal()?;
     tauri::async_runtime::spawn_blocking(move||{
         let _lease=lease;
         history::acknowledge(&config,&attempt)

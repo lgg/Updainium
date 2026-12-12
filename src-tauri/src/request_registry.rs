@@ -1,0 +1,86 @@
+//! Cancellation tombstones are checked under the same admission lock as active
+//! requests. Saturation fails closed rather than evicting an unexpired cancel.
+use std::{collections::HashMap,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+const TTL:Duration=Duration::from_secs(60);
+const CAPACITY:usize=256;
+pub(crate) fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=100&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')}
+#[derive(Default)]
+pub(crate) struct EarlyCancellation{ids:HashMap<String,Instant>,blocked_until:Option<Instant>}
+impl EarlyCancellation{
+    fn prune(&mut self,now:Instant){
+        self.ids.retain(|_,expiry|*expiry>now);
+        if self.blocked_until.is_some_and(|expiry|expiry<=now){self.blocked_until=None;}
+    }
+    pub(crate) fn check(&mut self,id:&str)->Result<(),String>{
+        if !valid_id(id){return Err("Invalid request identifier.".into());}
+        let now=Instant::now();self.prune(now);
+        if self.ids.contains_key(id)||self.blocked_until.is_some(){return Err("Request cancelled or cancellation registry temporarily saturated.".into());}
+        Ok(())
+    }
+    pub(crate) fn remember(&mut self,id:&str)->Result<(),String>{
+        if !valid_id(id){return Err("Invalid request identifier.".into());}
+        let now=Instant::now();self.prune(now);
+        if self.ids.contains_key(id)||self.ids.len()<CAPACITY{self.ids.insert(id.to_owned(),now+TTL);}
+        else{self.blocked_until=Some(now+TTL);}
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct State{active:Option<(Option<String>,Arc<AtomicBool>)>,early:EarlyCancellation}
+#[derive(Default)]
+pub(crate) struct SingleRequestRegistry(Mutex<State>);
+pub(crate) struct RequestLease<'a>{registry:&'a SingleRequestRegistry,pub(crate) flag:Arc<AtomicBool>}
+impl Drop for RequestLease<'_>{
+    fn drop(&mut self){
+        if let Ok(mut state)=self.registry.0.lock(){
+            if state.active.as_ref().is_some_and(|(_,flag)|Arc::ptr_eq(flag,&self.flag)){state.active=None;}
+        }
+    }
+}
+impl SingleRequestRegistry{
+    pub(crate) fn start(&self,id:String)->Result<RequestLease<'_>,String>{self.admit(Some(id))}
+    pub(crate) fn start_internal(&self)->Result<RequestLease<'_>,String>{self.admit(None)}
+    fn admit(&self,id:Option<String>)->Result<RequestLease<'_>,String>{
+        let mut state=self.0.lock().map_err(|_|"Request registry unavailable.")?;
+        if let Some(id)=&id{state.early.check(id)?;}
+        if state.active.is_some(){return Err("Another operation is active.".into());}
+        let flag=Arc::new(AtomicBool::new(false));
+        state.active=Some((id,flag.clone()));
+        Ok(RequestLease{registry:self,flag})
+    }
+    pub(crate) fn cancel(&self,id:&str)->Result<bool,String>{
+        let mut state=self.0.lock().map_err(|_|"Request registry unavailable.")?;
+        state.early.remember(id)?;
+        if let Some((Some(active),flag))=&state.active{if active==id{flag.store(true,Ordering::Release);}}
+        Ok(true)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn cancellation_before_registration_and_internal_isolation(){
+        let registry=SingleRequestRegistry::default();
+        assert!(registry.cancel("early").unwrap());
+        assert!(registry.start("early".into()).is_err());
+        assert!(registry.cancel("early").unwrap());
+        let active=registry.start("current".into()).unwrap();
+        registry.cancel("other").unwrap();
+        assert!(!active.flag.load(Ordering::Acquire));
+        registry.cancel("current").unwrap();
+        assert!(active.flag.load(Ordering::Acquire));drop(active);
+        assert!(registry.start("current".into()).is_err());
+        let internal=registry.start_internal().unwrap();
+        registry.cancel("mutation").unwrap();
+        assert!(!internal.flag.load(Ordering::Acquire));
+    }
+    #[test]fn capacity_does_not_evict_unexpired_cancel(){
+        let mut early=EarlyCancellation::default();
+        for i in 0..=CAPACITY{early.remember(&format!("request-{i}")).unwrap();}
+        assert_eq!(early.ids.len(),CAPACITY);
+        assert!(early.check("request-0").is_err());
+        assert!(early.check("request-256").is_err());
+        assert!(early.check("unrelated").is_err());
+        early.prune(Instant::now()+TTL+Duration::from_secs(1));
+        assert!(early.check("unrelated").is_ok());
+    }
+}
