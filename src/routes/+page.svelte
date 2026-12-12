@@ -3,7 +3,7 @@
   import {publishCenter,clearCenter,type CenterControl} from "#lib/operationCenter.svelte";
   import {transferPercent,transferFor} from "#lib/transferPresentation";
   import type {DownloadProgress} from "#lib/downloadFlow";
-  import {editorReviewKey,reviewIsCurrent,editedIgnoreDeadline} from "#lib/editorIntegrity";
+  import {editorReviewKey,reviewIsCurrent,editedIgnoreDeadline,editorCapabilities,type EditorMode} from "#lib/editorIntegrity";
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired, automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
   import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
@@ -140,6 +140,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let sourceAppIdentifier = $state("");
   let sourceInstallerDirectory=$state("");
   let sourceTrackingOnly=$state(false);
+  let sourceLinkRequired=$state(false);
+  const editorMode=$derived<EditorMode>(sourcePortable?"managed":sourceTrackingOnly?"tracking":sourceLinkRequired?"link":"installer");
+  const editorFeatures=$derived(editorCapabilities(editorMode,platform?.os));
   let sourcePortable = $state(false);
   let sourcePortableDirectory = $state("");
   let sourcePortableExecutable = $state("");
@@ -167,7 +170,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let initialIgnoreDays="";
   let identificationRequest=0;
   function editorFields(){
-    return [editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceInstallerDirectory,sourceTrackingOnly,sourceLaunchArguments,sourceLaunchEnvironment,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,editIgnoreDays,editIgnoreIndefinitely,editIgnoredUntil];
+    return [editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceInstallerDirectory,sourceTrackingOnly,sourceLinkRequired,sourceLaunchArguments,sourceLaunchEnvironment,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,editIgnoreDays,editIgnoreIndefinitely,editIgnoredUntil];
   }
   function editorKey(){return editorReviewKey(editorInstance,[...editorFields(),platform?.os,platform?.arch]);}
   function editorDirty(){return showAddSection&&JSON.stringify(editorFields())!==editorBaseline;}
@@ -1336,6 +1339,7 @@ const downloadStatusLabel = $derived(
     sourceAppIdentifier = "";
     sourceInstallerDirectory = "";
     sourceTrackingOnly=false;
+    sourceLinkRequired=false;
     sourcePortable = false;
     sourcePortableDirectory = "";
     sourcePortableExecutable = "";
@@ -2029,6 +2033,7 @@ const downloadStatusLabel = $derived(
     sourceAppIdentifier = source.appIdentifier ?? "";
     sourceInstallerDirectory=source.installerDirectory??"";
     sourceTrackingOnly=source.trackingOnly===true;
+    sourceLinkRequired=!sourceTrackingOnly&&!!source.appIdentifier&&!source.portableDirectory;
     sourcePortable = Boolean(source.portableDirectory);
     sourcePortableDirectory = source.portableDirectory ?? "";
     sourcePortableExecutable = source.portableExecutable ?? "";
@@ -2059,7 +2064,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function identifyAppIdentifier(): Promise<void> {
-    if (identifyingAppIdentifier) return;
+    if (identifyingAppIdentifier||!editorFeatures.identify||adding) return;
     const binding = editorKey(), request=++identificationRequest;
     const current = () => request===identificationRequest&&editorCurrent(binding)&&!adding;
     identifyingAppIdentifier = true;
@@ -2153,18 +2158,18 @@ const downloadStatusLabel = $derived(
   }
 
   function portableSupported():boolean{return platform?.os==="windows"||platform?.os==="linux"||platform?.os==="macos";}
-  function changeInstallMode(): void {
-    if (sourcePortable) {
-      sourceExtension = platform?.os==="linux"?".appimage":".zip";
-      if(platform?.os==="linux")sourcePortableExecutable="";
-      sourceAppIdentifier = "";
-    sourceInstallerDirectory = "";
-    sourceTrackingOnly=false;
-      if (!sourcePortableDirectory && sourceUrl.trim()) void useDefaultPortableDirectory();
-    } else {
-      sourcePortableDirectory = "";
-      sourcePortableExecutable = "";
-      sourceExtension = "";
+  function changeEditorMode(mode:EditorMode):void{
+    if(adding||!editorCapabilities(mode,platform?.os).supported)return;
+    const wasManaged=sourcePortable;
+    resetEditorRequests();
+    sourcePortable=mode==="managed";
+    sourceTrackingOnly=mode==="tracking";
+    sourceLinkRequired=mode==="link";
+    if(sourcePortable&&!wasManaged){
+      if(platform?.os==="linux"&&![".appimage",".zip",".tar.gz"].includes(sourceExtension))sourceExtension=".appimage";
+      else if(platform?.os==="macos"&&![".zip",".dmg"].includes(sourceExtension))sourceExtension=".zip";
+      else if(platform?.os==="windows"&&![".zip",".exe"].includes(sourceExtension))sourceExtension=".zip";
+      if(!sourcePortableDirectory&&sourceUrl.trim())void useDefaultPortableDirectory();
     }
   }
 
@@ -2195,7 +2200,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function chooseAppFile(): Promise<void> {
-    if(adding||identifyingAppIdentifier||sourcePortable)return;
+    if(adding||identifyingAppIdentifier||!editorFeatures.identify)return;
     const binding=editorKey();
     try {
       const path = await openFileDialog({
@@ -2210,7 +2215,7 @@ const downloadStatusLabel = $derived(
   }
 
   async function identifyAppFromPath(path: string): Promise<void> {
-    if(!showAddSection||adding||sourcePortable)return;
+    if(!showAddSection||adding||!editorFeatures.identify)return;
     const binding=editorKey(),request=++identificationRequest;
     const current=()=>request===identificationRequest&&editorCurrent(binding)&&!adding;
     identifyingAppIdentifier = true;
@@ -2235,7 +2240,14 @@ const downloadStatusLabel = $derived(
       requireReview();
       const currentSource = sources.find((source) => source.id === editingSourceId);
       const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
-      const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
+      const features=editorCapabilities(editorMode,platform?.os);
+      if(!features.supported)throw Error(t("addApp.modeUnsupported"));
+      const appIdentifier=features.identify?sourceAppIdentifier.trim():sourceTrackingOnly&&currentSource?.url===repo.url?currentSource.appIdentifier??"":"";
+      if(features.identifierRequired&&!appIdentifier)throw Error(t("addApp.linkIdentifierRequired"));
+      if(currentSource&&((!!currentSource.portableDirectory!==sourcePortable)||(!!currentSource.trackingOnly!==sourceTrackingOnly)||(!features.installerDirectory&&!!currentSource.installerDirectory)||(!features.launchEnvironment&&!!currentSource.launchEnvironment)||(!features.launchArguments&&!!currentSource.launchArguments))){
+        if(!await requestConfirm(t("addApp.modeChangeReview"),{actionLabel:t("actions.saveChanges")}))return;
+        requireReview();
+      }
       const sourceIdForSave = editingSourceId ?? crypto.randomUUID();
       if(editingSourceId&&!currentSource)throw new Error(t("external.unknownApp"));
       if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
@@ -2289,11 +2301,11 @@ const downloadStatusLabel = $derived(
       if (assetPattern && !isValidAssetPattern(assetPattern, sourceAssetPatternMode)) {
         throw new Error(t("errors.invalidAssetPattern"));
       }
-      if(sourceInstallerDirectory.length>1024||/[\x00-\x1f\x7f]/.test(sourceInstallerDirectory))throw new Error(t("installerLocation.invalid"));
-      const launchArguments = normalizeLaunchArguments(sourceLaunchArguments);
+      if(features.installerDirectory&&(sourceInstallerDirectory.length>1024||/[\x00-\x1f\x7f]/.test(sourceInstallerDirectory)))throw new Error(t("installerLocation.invalid"));
+      const launchArguments = features.launchArguments?normalizeLaunchArguments(sourceLaunchArguments):undefined;
       let launchEnvironment: string | undefined;
       try {
-        launchEnvironment = normalizeLaunchEnvironment(sourceLaunchEnvironment);
+        launchEnvironment = features.launchEnvironment?normalizeLaunchEnvironment(sourceLaunchEnvironment):undefined;
       } catch {
         throw new Error(t("errors.invalidLaunchEnvironment"));
       }
@@ -2311,14 +2323,14 @@ const downloadStatusLabel = $derived(
         url: repo.url,
         privateProvider:sourcePrivateProvider||undefined,
         appIdentifier: appIdentifier || undefined,
-        installerDirectory: !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"?sourceInstallerDirectory.trim()||undefined:undefined,
+        installerDirectory: features.installerDirectory?sourceInstallerDirectory.trim()||undefined:undefined,
         trackingOnly:!sourcePortable&&sourceTrackingOnly?true:undefined,
         installationOrigin:currentSource?.installationOrigin,
         updateAuthority:currentSource?.updateAuthority,
         portableDirectory: sourcePortable ? sourcePortableDirectory.trim() : undefined,
         portableExecutable: sourcePortable&&(platform?.os==="windows"||extensionInput!==".appimage") ? sourcePortableExecutable.trim() || undefined : undefined,
         launchArguments,
-        launchEnvironment:sourcePortable&&platform?.os==="macos"?undefined:launchEnvironment,
+        launchEnvironment,
         assetExtension: extension || undefined,
         assetArchitecture: sourceArchitecture,
         assetPattern: assetPattern || undefined,
@@ -3931,15 +3943,18 @@ const downloadStatusLabel = $derived(
               {#if selfPortable && (!editingSourceId || sources.some((item) => item.id === editingSourceId && item.url.toLowerCase() === selfPortable?.sourceUrl.toLowerCase()))}
                 <Button class="primary-button" variant="unelevated" type="button" onclick={trackCurrentPortable}>{t("portable.trackSelf")}</Button>
               {/if}
-              <label class="add-field">
-                <span class="visually-hidden">{t("portable.mode")}</span>
-                <select bind:value={sourcePortable} onchange={changeInstallMode}>
-                  <option value={false}>{t("portable.installer")}</option>
-                  <option value={true}>{t(platform?.os==="macos"?"portable.macManaged":platform?.os==="linux"?"portable.linuxManaged":"portable.zip")}</option>
-                </select>
-              </label>
             {/if}
-            {#if sourcePortable}
+            <label class="add-field">
+              <span>{t("portable.mode")}</span>
+              <select value={editorMode} onchange={event=>changeEditorMode(event.currentTarget.value as EditorMode)}>
+                <option value="tracking">{t("addApp.modeTracking")}</option>
+                <option value="link" disabled={!portableSupported()}>{t("addApp.modeLink")}</option>
+                <option value="installer" disabled={!portableSupported()}>{t("addApp.modeInstaller")}</option>
+                <option value="managed" disabled={!portableSupported()}>{t(platform?.os==="macos"?"portable.macManaged":platform?.os==="linux"?"portable.linuxManaged":"portable.zip")}</option>
+              </select>
+            </label>
+            {#if sourceTrackingOnly}<p class="app-file-hint">{t("addApp.modeTrackingHint")}</p>{/if}
+            {#if sourcePortable&&editorFeatures.supported}
               <label class="add-field">
                 <span class="visually-hidden">{t("portable.folder")}</span>
                 <input bind:value={sourcePortableDirectory} placeholder={t("portable.folder")} required />
@@ -3956,11 +3971,11 @@ const downloadStatusLabel = $derived(
                 <input bind:value={sourcePortableExecutable} required={platform?.os==="windows"&&sourceExtension===".exe"} placeholder={t(platform?.os==="macos"?"portable.bundlePath":sourceExtension===".exe"?"portable.standaloneNameRequired":"portable.executable")} />
               </label>{/if}
               <p class="app-file-hint">{t(platform?.os==="macos"?"portable.macHint":platform?.os==="linux"?(sourceExtension===".appimage"?"portable.appimageHint":"portable.archiveHint"):sourceExtension===".exe"?"portable.standaloneHint":"portable.hint")}</p>
-            {:else}
+            {:else if editorFeatures.identify}
             <div class:app-file-drag-over={appFileDragOver} class="identifier-field-row">
               <label class="add-field">
                 <span class="visually-hidden">{t("addApp.appIdentifier")}</span>
-                <input bind:value={sourceAppIdentifier} placeholder={t("addApp.appIdentifier")} type="text" />
+                <input bind:value={sourceAppIdentifier} required={editorFeatures.identifierRequired} placeholder={t("addApp.appIdentifier")} type="text" />
                 <span class="field-symbol" aria-hidden="true">
                   <svg viewBox="0 0 24 24"><path d="M12 3 4 7v5c0 5 3.4 8 8 9 4.6-1 8-4 8-9V7l-8-4Z"></path><path d="m9 12 2 2 4-4"></path></svg>
                 </span>
@@ -3986,22 +4001,21 @@ const downloadStatusLabel = $derived(
             </div>
             <p class="app-file-hint">{t("addApp.dragHint")}</p>
             {/if}
-            {#if !sourcePortable}<label class="filter-field"><input type="checkbox" bind:checked={sourceTrackingOnly}/>{t("installationLink.trackingOnly")}</label>{/if}
-            {#if !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"}
+            {#if editorFeatures.installerDirectory}
               <label class="add-field"><span>{t("installerLocation.title")}</span><input bind:value={sourceInstallerDirectory} maxlength="1024" placeholder={t("installerLocation.placeholder")} /></label>
               <button type="button" class="secondary-button" onclick={chooseInstallerDirectory}>{t("portable.chooseFolder")}</button>
               <button type="button" class="secondary-button" disabled={!sourceUrl.trim()} onclick={useDefaultInstallerDirectory}>{t("installerLocation.useDefault")}</button>
               <p class="app-file-hint">{t("installerLocation.hint")}</p>
             {/if}
-            <label class="add-field add-field-multiline">
+            {#if editorFeatures.launchArguments}<label class="add-field add-field-multiline">
               <span class="visually-hidden">{t("addApp.launchArguments")}</span>
               <input bind:value={sourceLaunchArguments} placeholder={t("addApp.launchArguments")} type="text" autocomplete="off" />
-            </label>
-            <label class="add-field add-field-multiline">
+            </label>{/if}
+            {#if editorFeatures.launchEnvironment}<label class="add-field add-field-multiline">
               <span class="visually-hidden">{t("addApp.launchEnvironment")}</span>
               <textarea bind:value={sourceLaunchEnvironment} disabled={sourcePortable&&platform?.os==="macos"} placeholder={t("addApp.launchEnvironment")} rows="3"></textarea>
             </label>
-            <p class="app-file-hint">{t("addApp.launchEnvironmentHint")}</p>
+            <p class="app-file-hint">{t("addApp.launchEnvironmentHint")}</p>{/if}
             <label class="add-field">
               <span class="visually-hidden">{t("addApp.extension")}</span>
               <input bind:value={sourceExtension} placeholder={t("addApp.extension")} type="text" disabled={sourcePortable} />

@@ -13,3 +13,12 @@ export function editedIgnoreDeadline(previous:string|undefined,initialDays:strin
  if(!Number.isFinite(time)||time>8640000000000000)throw Error("Invalid ignore deadline.");
  return new Date(time).toISOString();
 }
+
+export type EditorMode="tracking"|"link"|"installer"|"managed";
+export function editorCapabilities(mode:EditorMode,os:string|undefined){
+ const supported=os==="windows"||os==="macos"||os==="linux";
+ const execution=supported&&mode!=="tracking";
+ return {supported:mode==="tracking"||supported,identify:execution&&mode!=="managed",
+   identifierRequired:mode==="link",installerDirectory:execution&&mode!=="managed"&&os==="windows",
+   launchArguments:execution,launchEnvironment:execution&&!(mode==="managed"&&os==="macos")};
+}

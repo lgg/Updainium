@@ -171,6 +171,13 @@
     "trackedApps": "Tracked applications"
   },
   "addApp": {
+    "modeTracking": "Track releases only",
+    "modeLink": "Link an installed application",
+    "modeInstaller": "Direct installer",
+    "modeTrackingHint": "No installation, uninstall or launch configuration will be saved. An existing unchanged identifier may be retained for read-only version tracking.",
+    "modeUnsupported": "This installation mode is unavailable on the current platform.",
+    "linkIdentifierRequired": "Choose or identify the installed application.",
+    "modeChangeReview": "Changing installation mode can remove inactive installation paths and launch settings from this tracked entry. No installed files will be removed. Continue?",
     "sourceUrl": "Source URL of the application",
     "appIdentifier": "Installed app/package identifier (optional)",
     "launchArguments": "Launch arguments (optional)",

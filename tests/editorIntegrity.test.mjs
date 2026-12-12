@@ -17,3 +17,18 @@ test("editing unrelated settings does not extend an existing ignore deadline",()
  assert.equal(editedIgnoreDeadline(old,"1","1",true,now),undefined);
  assert.throws(()=>editedIgnoreDeadline(old,"1","1e100",false,now));
 });
+
+import {editorCapabilities} from "../src/lib/editorIntegrity.ts";
+test("editor mode capabilities exclude inactive execution configuration",()=>{
+ for(const os of ["windows","macos","linux",undefined]){
+  const tracking=editorCapabilities("tracking",os);
+  assert.equal(tracking.supported,true);assert.equal(tracking.identify,false);
+  assert.equal(tracking.installerDirectory,false);assert.equal(tracking.launchArguments,false);assert.equal(tracking.launchEnvironment,false);
+ }
+ assert.equal(editorCapabilities("link","windows").identifierRequired,true);
+ assert.equal(editorCapabilities("installer","windows").installerDirectory,true);
+ assert.equal(editorCapabilities("managed","windows").installerDirectory,false);
+ assert.equal(editorCapabilities("managed","macos").launchEnvironment,false);
+ assert.equal(editorCapabilities("managed","linux").launchEnvironment,true);
+ assert.equal(editorCapabilities("installer",undefined).supported,false);
+});
