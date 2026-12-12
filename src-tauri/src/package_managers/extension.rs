@@ -270,7 +270,7 @@ fn parse_items(text:&str,id:&str,limit:usize)->Result<Vec<Item>,String>{
     Ok(reply.items)
 }
 fn package(row:Item)->Package{
-    Package{id:row.identity.id,version:Some(row.version),source:Some(row.identity.source),scope:Some(row.identity.scope),variant:None,channel:None,repository:None}
+    Package{id:row.identity.id,version:Some(row.version),source:Some(row.identity.source),scope:Some(row.identity.scope),variant:None,channel:None,repository:None,revision:None}
 }
 fn candidate(text:&str,installed:&Item)->Result<(Option<String>,bool),String>{
     let reply:UpdateReply=serde_json::from_str(text).map_err(|_|"Invalid external update response.")?;
