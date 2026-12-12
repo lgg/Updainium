@@ -932,7 +932,20 @@
     "completed": "completed",
     "reviewLimit": "Select at most {max} actionable applications for one reviewed batch.",
     "directReview": "{operation}: {repo} · {version} · {asset}",
-    "confirmOperations": "Proceed with {count} reviewed operations? {skipped} selected applications are not actionable. Ordinary installer completion is not inferred from opening a file. Native package changes are independently verified.\n\n{list}"
+    "confirmOperations": "Proceed with {count} reviewed operations? {skipped} selected applications are not actionable. Ordinary installer completion is not inferred from opening a file. Native package changes are independently verified.\n\n{list}",
+    "queueStop": "Stop after current item",
+    "queueStopping": "Stopping after current item",
+    "results": "Last batch results",
+    "outcomeSummary": "Verified: {verified} · Installer opened: {opened} · Downloaded only: {downloaded} · Review needed: {review} · Failed: {failed} · Cancelled: {cancelled} · Skipped: {skipped}",
+    "outcome": {
+      "verified": "Verified installation",
+      "installer-opened": "Installer opened; installation not verified",
+      "downloaded-only": "Downloaded only",
+      "reconciliation-required": "Reconciliation required",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "skipped": "Skipped"
+    }
   },
   "validation": {
     "enterValidUrl": "Enter a valid URL.",
