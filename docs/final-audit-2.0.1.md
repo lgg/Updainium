@@ -108,3 +108,21 @@ Remaining specific evidence matrix:
 - 18-110: remaining whole-project semantic audit sign-off and integrated exact candidate evidence. Previous targeted coverage must not be confused with comprehensive sign-off; no new known defect from this pass remains unfixed.
 
 Final CI preflight: exact PR base remains ff25c8e8bf5f177e4aa0315e9862901906ecf8e1 and candidate branch is synchronized. Current runner status could not be verified: GitHub connector rejects /actions/runners; an agent-opened BrowserOS GitHub settings page returned logged-out 404. Browser tabs opened for the check were closed. No attempt to sign in or change runner settings. Local git clone still fails DNS and Cargo is unavailable. The release request remains unchanged; no CI authorization or launch. Final release requires the explicit owner authorization and runner availability in #18/RELEASE.md. No claim that all remaining integrated acceptance or full source review is complete.
+
+
+## Audit #29 reconciliation — exact source checkpoint 771f574
+
+The preceding source checkpoint reports are historical and do not establish acceptance of the current branch. [Audit remediation matrix](audit-remediation-29.md) now records all 109 findings, including the 57 previously undocumented commits after ca39916 and 18 subsequent source/test commits. A15 is a documentation/evidence criterion. 109 findings have recorded work, **zero have final acceptance**; no issue closure, merge or publication. The 115-row inherited matrix remains 92 source-implemented, 2 resolved conditional, 8 missing/evidence and 13 owner-dependent native rows. The traceability overlay records all 39 child criteria for #12/#13/#22/#23/#26 separately.
+
+| Audit area | Targeted source recheck / new evidence | Remaining gate |
+|---|---|---|
+| Provider/network/security | A20 scoped device-local private cache, credential disappearance invalidation (46e11d6) | Native transport/restart/revocation/cancellation and platform protection |
+| Versions/identity/library/CLI | A43 exact Flatpak/Snap revisions, headless parity (479e031), status contradictions (d678940); A67 CLI receipt; A27 redaction (738a19f) | Actual CLI/native delivery and mutation; history/provenance presentation |
+| Portable/installer transactions | A31 readiness binding and guarded old-package rollback (0e62379), A36 durable login outcome | Real GUI/process interruption, locked files, startup with reviewed user data |
+| Native inventory/startup | A41 process identity, A26 bounded Windows retries (771f574), A42 independent transfer lane and mutation interlock | Stalled manager integration, concurrent GUI/headless, platform and descendant-process acceptance |
+| Queues/automation/UI | A74 tray protection after native transfer handoff; A88 scoped shared controls | Whole-app runtime ownership and all-route actual GUI evidence |
+| Settings/backup/sync | Separate private catalog origin from release authentication, retained in editor/restore, Gist private detection | Full backup/Gist redaction, migration and recovery suite |
+| Catalog/theme trust | Mixed auth fixture (1af0eda), private snapshot and scope; previous theme cancellation and safe appearance | Catalog schema/docs auth parity, full catalog/theme contract and integration tests |
+| Site/release/CI | JS coverage artifact step, early-exit/rollback fixtures, updated matrix | Whole-tree semantic recheck, native coverage baseline, full candidate CI, actual live Pages and exact release verification |
+
+**Executed evidence:** Node 22.16: 26/26 isolated checks of extracted native revision-state functions from packageIdentity.ts blob 8534f293481efac7e0eafa5180e83211cd7af561. Exact dependency blob hashes d600b73d4932a684f135d792ebb11aa856c58602 and 255e5f115547601e0aa2458e25f9ae4877418b85 verified. Standalone strict TypeScript passed. This is not a full repository test, Svelte or Rust build. New native and frontend repository fixtures remain unexecuted. Local checkout retry failed DNS; Cargo unavailable. No intermediate CI dispatched. Full audit exit criteria remain unmet; do not mark #29 or #18 complete.
