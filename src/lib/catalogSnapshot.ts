@@ -51,3 +51,27 @@ export function advanceCatalogBaseline(base:readonly TrackedSource[],proposed:re
  const next=byId(proposed);
  return snapshotCatalog(base.map(row=>next.get(row.id)??row));
 }
+
+/** Rebase a persistent workspace when another route commits a catalog change.
+ * Keep independent local observations; persisted membership and conflicting
+ * rows are authoritative. Conflicts are reported rather than silently saved. */
+export function rebaseCatalogWorkspace(base:readonly TrackedSource[],local:readonly TrackedSource[],persisted:readonly TrackedSource[]){
+ const before=byId(base),working=byId(local),saved=byId(persisted);
+ const invalidated=new Set<string>(),conflicts=new Set<string>();
+ for(const [id,row] of working){
+  if(saved.has(id))continue;
+  invalidated.add(id);
+  if(stable(row)!==stable(before.get(id)))conflicts.add(id);
+ }
+ const rows=persisted.map(row=>{
+  const previous=before.get(row.id),draft=working.get(row.id);
+  if(previous&&draft&&stable(row)===stable(previous))return draft;
+  if(!draft||stable(draft)!==stable(row))invalidated.add(row.id);
+  if(draft&&stable(draft)!==stable(previous)&&stable(draft)!==stable(row))conflicts.add(row.id);
+  return row;
+ });
+ return {rows:snapshotCatalog(rows),baseline:snapshotCatalog(persisted),invalidated:[...invalidated],conflicts:[...conflicts]};
+}
+export function catalogSnapshotMatches(left:readonly TrackedSource[],right:readonly TrackedSource[]):boolean{
+ return stable(left)===stable(right);
+}

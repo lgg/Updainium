@@ -11,6 +11,7 @@ export function createLibraryScrollState(initialOffset=0){
   if(Number.isFinite(initialOffset)&&initialOffset>=0)positions.set("library",initialOffset);
   return {
     libraryOffset:()=>positions.get("library")??0,
+    offset:(screen:LibraryScreen)=>positions.get(screen)??0,
     observe(screen:LibraryScreen,offset:number){
       if(screen===current&&Number.isFinite(offset)&&offset>=0)positions.set(screen,offset);
     },

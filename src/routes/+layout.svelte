@@ -1,6 +1,7 @@
 <script lang="ts">
   import "../lib/nativeControls.css";
   import OperationCenter from "#lib/OperationCenter.svelte";
+  import LibraryWorkspace from "#lib/LibraryWorkspace.svelte";
   import {resumeOrdinaryInstallWatches,stopOrdinaryInstallWatches} from "#lib/ordinaryInstallWatch";
   import { onMount, untrack, tick } from "svelte";
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
@@ -129,7 +130,7 @@
     const unlisteners: (() => void)[] = [];
     const consumer = createLaneExternalConsumer({
       peek: lane => invoke<PendingAction | null>("peek_pending_deep_link",{lane}),
-      dispatchControl:async action=>!guiShutdown.pending()&&page.url.pathname==="/"?dispatchToLibrary(action):false,
+      dispatchControl:async action=>!guiShutdown.pending()?dispatchToLibrary(action):false,
       ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
       dispatch: async (action) => {
         if(guiShutdown.pending())return false;
@@ -138,6 +139,7 @@
           await goto("/catalogs?"+query.toString());
           return page.url.pathname==="/catalogs"&&page.url.searchParams.get("url")===action.payload;
         }
+        if(action.kind==="refresh"&&action.fromTray&&!action.payload)return dispatchToLibrary(action);
         if (page.url.pathname === "/settings" && action.kind === "settings") return true;
         if (page.url.pathname !== "/") await goto("/");
         return dispatchToLibrary(action);
@@ -418,7 +420,7 @@
 <div class="workspace-shell" inert={closing}>
 <OperationCenter />
 {#if isSettingsRestartRequired()}<div class="catalog-blocked" role="alert">{t("settings.restartRequired")}</div>{/if}
-<div class="workspace-content">{@render children()}</div>
+<div class="workspace-content"><LibraryWorkspace visible={page.url.pathname==="/"}/>{@render children()}</div>
 </div>
 <svelte:window
   onmouseover={onTooltipEnter}
@@ -438,7 +440,7 @@
     style="left: {tooltip.x}px; top: {tooltip.y}px;"
   >{tooltip.text}</div>
 {/if}
-<CommandPalette />
+{#if !closing}<CommandPalette />{/if}
 {#if snackbar.open}
   <div
     class="snackbar"

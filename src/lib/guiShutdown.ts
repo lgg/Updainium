@@ -39,6 +39,6 @@ export function createGuiShutdown(){
     }
     return "timeout";
   }
-  return {begin,finish,register,prepare,pending:()=>owner!==undefined};
+  return {begin,finish,register,prepare,blocker:check,pending:()=>owner!==undefined};
 }
 export const guiShutdown=createGuiShutdown();
