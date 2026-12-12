@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {onDestroy} from "svelte";
  import {invoke} from "@tauri-apps/api/core";
  import {confirm} from "@tauri-apps/plugin-dialog";
  import type {TrackedSource} from "./catalog";
@@ -11,18 +12,29 @@
  function argumentsForSource(){return {sourceId:source.id,sourceUrl:source.url,directory:source.portableDirectory};}
  function binding(){return managedReviewKey(source,"leftovers");}
  let inspected=$state("");
+ let scanGeneration=0;
+ let scanning=$state(false);
+ let disposed=false;
+ onDestroy(()=>{disposed=true;scanGeneration++;});
  const current=$derived(result!==null&&inspected===binding());
  const chosen=$derived(current&&result?reviewedLeftovers(result.rows,selected,result.complete):[]);
- async function inspect(){if(disabled||busy)return;busy=true;result=null;selected=[];error="";try{const key=binding();const args=argumentsForSource();const response=await withOperation(()=>{if(key!==binding())throw Error(t("relocation.changed"));return invoke<Inventory>("leftover_scan",args);});if(key===binding()){result=response;inspected=key;}}catch(e){error=String(e);}finally{busy=false;}}
+ async function inspect(){
+   if(disabled||busy||scanning)return;
+   const generation=++scanGeneration,key=binding();
+   scanning=true;result=null;selected=[];error="";
+   try{const response=await invoke<Inventory>("leftover_scan",argumentsForSource());if(!disposed&&generation===scanGeneration&&key===binding()){result=response;inspected=key;}}
+   catch(e){if(!disposed&&generation===scanGeneration)error=String(e);}
+   finally{if(!disposed&&generation===scanGeneration)scanning=false;}
+ }
  async function cleanup(){
-   if(disabled||busy||!chosen.length)return;
+   if(disabled||busy||scanning||!chosen.length)return;
    const rows=[...chosen],key=binding(),args=argumentsForSource();
    busy=true;error="";
    try{if(!await confirm(t("leftovers.confirm",{paths:rows.map(r=>r.path).join("\n")}),{title:t("leftovers.title")}))return;if(key!==binding()||disabled){result=null;selected=[];return;}const response=await withOperation(()=>{if(key!==binding())throw Error(t("relocation.changed"));return invoke<Inventory>("leftover_remove",{...args,selection:rows.map(row=>({location:row.location,revision:row.revision}))});});if(key===binding()){result=response;inspected=key;}else result=null;selected=[];}
    catch(e){error=String(e);result=null;selected=[];}finally{busy=false;}
  }
 </script>
-<section class="leftovers"><strong>{t("leftovers.title")}</strong><p>{t("leftovers.hint")}</p><button type="button" disabled={busy||disabled} onclick={inspect}>{t("leftovers.scan")}</button>
+<section class="leftovers"><strong>{t("leftovers.title")}</strong><p>{t("leftovers.hint")}</p><button type="button" disabled={busy||disabled||scanning} onclick={inspect}>{t("leftovers.scan")}</button>{#if scanning}<p role="status">{t("status.checking")}</p>{/if}
  {#if result&&current}<p role="status">{t(result.complete?"startup.complete":"startup.partial")}</p>{#each result.errors as item}<p role="alert">{item}</p>{/each}
  {#each result.rows as row (row.path)}<div class="entry">{#if row.location&&isSelectableLeftover(row)}<label><input type="checkbox" value={row.location} bind:group={selected} disabled={!result.complete||busy||disabled||(selected.length>=cleanupSelectionLimit&&!selected.includes(row.location))}/>{row.path}</label>{:else}<p>{row.path}</p>{/if}<p>{t("leftovers.kind."+row.kind)} · {row.bytes==null?t("leftovers.sizeUnknown"):t("leftovers.bytes",{count:row.bytes.toLocaleString()})}</p>{#if row.reason}<p>{row.reason}</p>{/if}</div>{/each}
  <button type="button" disabled={busy||disabled||!chosen.length} onclick={cleanup}>{t("leftovers.remove",{count:selected.length})}</button>{/if}{#if error}<p role="alert">{error}</p>{/if}
