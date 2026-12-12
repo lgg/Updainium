@@ -365,6 +365,7 @@ pub async fn portable_install(
     version: String, sha256: String, executable: Option<String>, retention: Option<u8>, repair:Option<bool>, retention_budget_gib:Option<u16>, automatic_from:Option<String>, automatic_attempt:Option<String>, asset_name:Option<String>, asset_url:Option<String>, expected_sha256:Option<String>, historical:Option<bool>,
 ) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         use tauri::Manager;
         let transfers=app.state::<crate::DownloadsState>();
         let _transfer=transfers.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
@@ -812,6 +813,7 @@ fn require_rollback_review(state:&PortableState,expected:Option<&str>,snapshot:&
 #[tauri::command]
 pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, snapshot_id: String, expected_current:serde_json::Value,expected_target:String, retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         crate::external::repository_url(&source_url)?;
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
@@ -835,6 +837,7 @@ pub async fn portable_rollback(app:tauri::AppHandle,directory: String, source_id
 #[tauri::command]
 pub async fn portable_uninstall(app:tauri::AppHandle,directory: String, source_id: String, source_url: String, expected_version:String,retention: Option<u8>,retention_budget_gib:Option<u16>) -> Result<PortableState, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         crate::external::repository_url(&source_url)?;
         ensure_not_current_directory(&directory)?;
         use tauri::Manager;
@@ -912,6 +915,7 @@ pub(crate) fn launch_startup_installation(directory:&str,id:&str,url:&str,data_r
 #[tauri::command]
 pub async fn portable_launch(app: tauri::AppHandle, directory: String, source_id: String, source_url: String, launch_arguments: Option<String>, launch_environment: Option<String>) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         use tauri::Manager;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
         crate::tracked_authority::managed(&config,&source_id,&source_url,&directory)?;

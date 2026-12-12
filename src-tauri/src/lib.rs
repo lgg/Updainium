@@ -17,6 +17,7 @@ mod cache_permissions;
 mod download_control;
 mod download_budget;
 mod request_registry;
+mod shutdown_gate;
 use download_control::{transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod theme_manager;
@@ -583,14 +584,18 @@ pub fn run() {
                 let request=state.exit_request.load(Ordering::Acquire);
                 if request&EXIT_APPROVED!=0{
                     let id=request&!EXIT_APPROVED;
-                    if let Some(reason)=shutdown_blocker(app){
+                    let closed=state.mutations.close_if_idle();
+                    let blocker=if closed{shutdown_blocker(app)}else{Some("frontend")};
+                    if let Some(reason)=blocker{
                         api.prevent_exit();
+                        if closed{state.mutations.reopen();}
                         if state.exit_request.compare_exchange(request,0,Ordering::AcqRel,Ordering::Acquire).is_ok(){
                             discard_exit_update(&state,id);
                             report_blocked_exit(app,reason,Some(id));
                         }
                     }else if let Err(error)=launch_exit_update(&state,id){
                         api.prevent_exit();
+                        state.mutations.reopen();
                         let _=state.exit_request.compare_exchange(request,0,Ordering::AcqRel,Ordering::Acquire);
                         eprintln!("Self-update launch refused: {error}");
                         report_blocked_exit(app,"selfUpdate",Some(id));
@@ -749,7 +754,10 @@ async fn verify_cached_release_signature(app:tauri::AppHandle,path:String,url:St
 
 #[tauri::command]
 async fn open_cached_installer(app: tauri::AppHandle, path: String, sha256: String, source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:Option<bool>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move||open_cached_installer_inner(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical.unwrap_or(false)))
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=admit_gui_mutation(&app)?;
+        open_cached_installer_inner(app,path,sha256,source_id,source_url,version,asset_url,file_name,expected_sha256,historical.unwrap_or(false))
+    })
         .await.map_err(|_|"Installer launch worker failed.".to_owned())?
 }
 
@@ -1070,6 +1078,7 @@ static SETTINGS_TRANSACTION:std::sync::Mutex<()>=std::sync::Mutex::new(());
 async fn recover_settings(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>) -> Result<Option<String>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
         let _transfer=state.transfer.try_lock().map_err(|_|"An installation or transfer is active; recovery is blocked.")?;
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
@@ -1086,6 +1095,7 @@ async fn recover_settings(app: tauri::AppHandle, content: String,expected_revisi
 async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_revision:String,appearance:Option<appearance::Appearance>,restoring_backup:Option<bool>) -> Result<String, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
         let _transfer=if restoring_backup==Some(true){Some(state.transfer.try_lock().map_err(|_|"An installation or transfer is active; backup restore is blocked.")?)}else{None};
         let _transaction=SETTINGS_TRANSACTION.lock().map_err(|_|"Settings transaction unavailable.")?;
@@ -1103,7 +1113,12 @@ struct TrayStatusItem(MenuItem<tauri::Wry>);
 struct WindowLifecycle{
     background:AtomicBool,shown:AtomicBool,safe_appearance:AtomicBool,
     exit_sequence:AtomicU64,exit_request:AtomicU64,
+    mutations:shutdown_gate::MutationGate,
     exit_update:std::sync::Mutex<Option<(u64,self_update::PreparedExit)>>,
+}
+
+pub(crate) fn admit_gui_mutation(app:&tauri::AppHandle)->Result<shutdown_gate::MutationLease,String>{
+    app.state::<WindowLifecycle>().mutations.admit()
 }
 
 fn enable_safe_appearance(app:&tauri::AppHandle){
@@ -1316,6 +1331,7 @@ pub(crate) fn validate_identifier(identifier: &str) -> Result<(), String> {
 async fn uninstall_app(app:tauri::AppHandle,identifier: String) -> Result<(), String> {
     validate_identifier(&identifier)?;
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=admit_gui_mutation(&app)?;
         let state=app.state::<DownloadsState>();
         let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
@@ -1763,6 +1779,7 @@ async fn download_release_asset_resilient(
     historical:Option<bool>,
     reviewed_version:Option<String>,
 ) -> Result<DownloadedAsset, String> {
+    let _admission=admit_gui_mutation(&app)?;
     let max_retries = max_retries.unwrap_or(5).clamp(1,5);
     let parsed_url = parse_https_url(&url, "The download must come from an HTTPS source.")?;
     let expected_sha256 = normalize_expected_sha256(expected_sha256)?;

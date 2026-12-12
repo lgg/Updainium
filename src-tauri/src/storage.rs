@@ -546,6 +546,7 @@ pub async fn cache_cleanup_preview(app:tauri::AppHandle)->Result<CachePreview,St
 pub async fn cache_cleanup_selected(app:tauri::AppHandle,entries:Vec<CacheCandidate>)->Result<CleanupResult,String>{
     if entries.is_empty()||entries.len()>MAX_CLEANUP_SELECTION{return Err("Select 1–256 cache entries per cleanup.".into());}
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"A download or cache operation is active.")?;
         let cache=app.path().app_cache_dir().map_err(|_|"Cache unavailable.")?;
         let dir=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
