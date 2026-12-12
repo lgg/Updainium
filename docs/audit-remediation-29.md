@@ -32,3 +32,8 @@ Run focused editorIntegrity regressions and full existing checks only at the aut
 - A02 (partial): release the shared cache mutex before network and credential operations, retain per-provider rate-budget serialization, recheck public cache after acquiring the budget, reuse clients with separate redirect policies and bound network fallback requests. Full multi-provider integration test remains required.
 - A04: move pending native journal read and acknowledgment (including settings lock) to blocking workers, preserving the original lock order and token checks.
 - A72 (partial): review systemd NeedDaemonReload, include it in revision and deny runtime actions until manager definition is current; enablement inspection remains available. Added fail-closed regression test. Actual systemd integration remains pending.
+
+## Sixth implementation batch — catalog policy and destructive selection
+
+- A52 (partial): release channel, skip/unskip, version pin and ignore/restore policy use revision-checked durable catalog mutations, not optimistic UI changes. Confirmation feedback is shown only after persistence. Additional concurrent observation and restart tests remain pending.
+- A53: selection is intersected with currently visible sources, delete confirmation lists exact repositories and rechecks visibility after confirmation. Added pure selection regression test.

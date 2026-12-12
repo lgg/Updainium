@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {retainVisibleSelection} from "$lib/visibleSelection";
   import {publishCenter,clearCenter,type CenterControl} from "#lib/operationCenter.svelte";
   import {transferPercent,transferFor} from "#lib/transferPresentation";
   import type {DownloadProgress} from "#lib/downloadFlow";
@@ -2830,10 +2831,24 @@ const downloadStatusLabel = $derived(
     persistSources();
   }
 
+  async function commitSourcePolicy(source:TrackedSource,change:(current:TrackedSource)=>TrackedSource):Promise<boolean>{
+    if(operationInFlight(source)||!installedSourceIsCurrent(source))return false;
+    const reviewed=JSON.stringify([executionBinding(source),releaseSignature(source),source.ignoredUntil,source.ignoreIndefinitely]);
+    try{
+      await withCatalogMutation(async()=>{
+        await updateSettings(current=>{
+          const item=current.sources.find(item=>item.id===source.id);
+          if(!item||JSON.stringify([executionBinding(item),releaseSignature(item),item.ignoredUntil,item.ignoreIndefinitely])!==reviewed)throw Error(t("operations.notCompleted"));
+          return {...current,sources:current.sources.map(item=>item.id===source.id?change(item):item)};
+        });
+      });
+      return true;
+    }catch(error){showSnackbar(t("errors.couldNotSaveCatalog",{error:messageOf(error)}),6000,"error");return false;}
+  }
+
   function setUpdateChannel(source: TrackedSource, channel: UpdateChannel): void {
     if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
-    sources = sources.map((item) => (item.id === source.id ? { ...item, updateChannel: channel } : item));
-    persistSources();
+    void commitSourcePolicy(source,item=>({...item,updateChannel:channel}));
   }
 
   function skipThisVersion(source: TrackedSource): void {
@@ -2844,22 +2859,18 @@ const downloadStatusLabel = $derived(
       showSnackbar(t("detail.skipLimit"), 6000, "error");
       return;
     }
-    sources = sources.map((item) => item.id === source.id ? skipVersion(item, identity) : item);
-    void persistSources();
-    showSnackbar(t("snackbar.versionSkipped", { version: identity, appName: appNameFor(source) }));
+    void commitSourcePolicy(source,item=>skipVersion(item,identity)).then(ok=>{if(ok)showSnackbar(t("snackbar.versionSkipped",{version:identity,appName:appNameFor(source)}));});
   }
 
   function reconsiderSkippedVersion(source: TrackedSource, version: string): void {
     if (operationInFlight(source) || checking.includes(source.id)) return;
-    sources = sources.map((item) => item.id === source.id ? unskipVersion(item, version) : item);
-    void persistSources();
+    void commitSourcePolicy(source,item=>unskipVersion(item,version));
   }
 
   function setNativePin(source:TrackedSource,pin:boolean):void{
     const version=installedVersions[source.id];
     if(!source.packageIdentity||operationInFlight(source)||checking.includes(source.id)||checkingInstalledIds.includes(source.id)||scheduledCheckRunning||pin&&(!validVersionIdentity(version)||nativeInstalledComplete[source.id]!==true||!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager)))return;
-    sources=sources.map(item=>item.id===source.id?{...item,pinnedVersion:pin?version??undefined:undefined}:item);
-    void persistSources();
+    void commitSourcePolicy(source,item=>({...item,pinnedVersion:pin?version??undefined:undefined}));
   }
 
   function setVersionPin(source: TrackedSource, pin: boolean): void {
@@ -2867,36 +2878,23 @@ const downloadStatusLabel = $derived(
     const installed = installedVersionForComparison(source);
     const identity = installed && !versionsEqual(installed, source.version) ? installed : releaseIdentity(source);
     if (pin && (!validVersionIdentity(identity) || identity === t("cards.unversionedRelease"))) return;
-    sources = sources.map((item) => item.id === source.id ? { ...item, pinnedVersion: pin ? identity : undefined } : item);
-    void persistSources();
+    void commitSourcePolicy(source,item=>({...item,pinnedVersion:pin?identity:undefined}));
   }
 
   function ignoreAppTemporarily(source: TrackedSource, days: number): void {
     if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
     const until = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
-    sources = sources.map((item) =>
-      item.id === source.id ? { ...item, ignoredUntil: until, ignoreIndefinitely: false } : item,
-    );
-    persistSources();
-    showSnackbar(t("snackbar.appIgnoredUntil", { appName: appNameFor(source), date: new Date(until).toLocaleDateString() }));
+    void commitSourcePolicy(source,item=>({...item,ignoredUntil:until,ignoreIndefinitely:false})).then(ok=>{if(ok)showSnackbar(t("snackbar.appIgnoredUntil",{appName:appNameFor(source),date:new Date(until).toLocaleDateString()}));});
   }
 
   function ignoreAppIndefinitely(source: TrackedSource): void {
     if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
-    sources = sources.map((item) =>
-      item.id === source.id ? { ...item, ignoreIndefinitely: true, ignoredUntil: undefined } : item,
-    );
-    persistSources();
-    showSnackbar(t("snackbar.appIgnoredIndefinitely", { appName: appNameFor(source) }));
+    void commitSourcePolicy(source,item=>({...item,ignoreIndefinitely:true,ignoredUntil:undefined})).then(ok=>{if(ok)showSnackbar(t("snackbar.appIgnoredIndefinitely",{appName:appNameFor(source)}));});
   }
 
   function restoreIgnoredApp(source: TrackedSource): void {
     if(operationInFlight(source)||!installedSourceIsCurrent(source))return;
-    sources = sources.map((item) =>
-      item.id === source.id ? { ...item, ignoredUntil: undefined, ignoreIndefinitely: false } : item,
-    );
-    persistSources();
-    showSnackbar(t("snackbar.notificationsRestored", { appName: appNameFor(source) }));
+    void commitSourcePolicy(source,item=>({...item,ignoredUntil:undefined,ignoreIndefinitely:false})).then(ok=>{if(ok)showSnackbar(t("snackbar.notificationsRestored",{appName:appNameFor(source)}));});
   }
 
   function installedVersionIsCurrent(source: TrackedSource): boolean {
@@ -3354,7 +3352,14 @@ const downloadStatusLabel = $derived(
     return t(versionEvidenceLabel({manual:!source.packageIdentity&&!source.portableDirectory&&source.installedVersionSource==="manual",observed:installedVersions[source.id],checking:checkingInstalledIds.includes(source.id),failed:installedCheckErrors.includes(source.id),complete:source.packageIdentity?nativeInstalledComplete[source.id]===true:source.portableDirectory?managedObservationComplete(portableStates[source.id]):true}));
   }
 
+  // Selection follows the currently visible list, never a hidden destructive target.
+  $effect(()=>{
+    const next=retainVisibleSelection(selectedAppIds,visibleSources.map(source=>source.id));
+    if(next.size!==selectedAppIds.size){selectedAppIds=next;selectionMode=next.size>0;if(!next.size)showActionsSheet=false;}
+  });
+
   function toggleSelection(sourceId: string): void {
+    if(!visibleSources.some(source=>source.id===sourceId))return;
     const newSelection = new Set(selectedAppIds);
     if (newSelection.has(sourceId)) {
       newSelection.delete(sourceId);
@@ -3367,7 +3372,7 @@ const downloadStatusLabel = $derived(
 
   function selectAll(): void {
     selectedAppIds = new Set(visibleSources.map((s) => s.id));
-    selectionMode = true;
+    selectionMode = selectedAppIds.size>0;
   }
 
   function clearSelection(): void {
@@ -3431,9 +3436,10 @@ const downloadStatusLabel = $derived(
     showActionsSheet=false;
   }
   async function batchDelete(): Promise<void> {
-    const targets=[...selectedAppIds].map(id=>sources.find(source=>source.id===id)).filter((source):source is TrackedSource=>!!source);
+    const targets=visibleSources.filter(source=>selectedAppIds.has(source.id));
     if (!targets.length) return;
-    if (!(await requestConfirm(t("dialogs.batchDeleteConfirm", { count: targets.length })))) return;
+    if (!(await requestConfirm(t("dialogs.batchDeleteConfirm", { count: targets.length })+"\n\n"+targets.map(source=>source.repo).join("\n")))) return;
+    if(!targets.every(source=>selectedAppIds.has(source.id)&&visibleSources.some(item=>item.id===source.id))){showSnackbar(t("operations.notCompleted"),6000,"error");return;}
     const reviewed=new Map(targets.map(source=>[source.id,source]));
     const summary = await runBatchOperation(
       reviewed.keys(),
