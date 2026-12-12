@@ -308,6 +308,7 @@ pub(crate) async fn os_scheduler_status(app:tauri::AppHandle)->Result<Status,Str
 #[tauri::command]
 pub(crate) async fn os_scheduler_set(app:tauri::AppHandle,enabled:bool)->Result<Status,String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let _guard=MUTATION.try_lock().map_err(|_|"Scheduler registration is busy.")?;
         let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
         let previous=load(&config)?;

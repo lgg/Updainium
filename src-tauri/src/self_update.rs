@@ -626,7 +626,10 @@ pub(crate) async fn confirm_self_update_ready(app:tauri::AppHandle)->Result<(),S
     #[cfg(windows)]{
         use tauri::Manager;
         let config=app.path().app_config_dir().map_err(|e|e.to_string())?;
-        tauri::async_runtime::spawn_blocking(move||windows::acknowledge_ready(&config)).await.map_err(|_|"Self-update readiness worker failed.".to_owned())?
+        tauri::async_runtime::spawn_blocking(move||{
+            let _admission=crate::admit_gui_mutation(&app)?;
+            windows::acknowledge_ready(&config)
+        }).await.map_err(|_|"Self-update readiness worker failed.".to_owned())?
     }
     #[cfg(not(windows))]{let _=app;Ok(())}
 }

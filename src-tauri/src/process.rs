@@ -250,6 +250,7 @@ pub async fn quit_running_app(
     let own_identifier = app.config().identifier.clone();
     let own_name = app.package_info().name.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         let name = validate_process_name(&app_name)?;
         if let Some(identifier) = app_identifier.as_deref() {
             crate::validate_identifier(identifier)?;
@@ -282,6 +283,7 @@ pub async fn open_installed_app(
     let own_identifier = app.config().identifier.clone();
     let own_name = app.package_info().name.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _admission=crate::admit_gui_mutation(&app)?;
         let name = validate_process_name(&app_name)?;
         if let Some(identifier) = app_identifier.as_deref() {
             crate::validate_identifier(identifier)?;

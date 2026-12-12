@@ -988,6 +988,7 @@ fn strip_appdir_environment(command: &mut Command) {
 #[tauri::command]
 async fn open_in_editor(app:tauri::AppHandle,path:String)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let requested=Path::new(&path);
         let name=requested.file_name().and_then(|v|v.to_str()).ok_or("Invalid editor file.")?;
         if !matches!(name,"settings.json"|"keymap.json"|"styles.css"|"init.js"|"theme"){return Err("Only Updainium configuration files can be opened in the editor.".into());}
@@ -1509,6 +1510,7 @@ fn review_prefetch_cache(directory:&Path,name:&str,expected:&str,deadline:std::t
 
 #[tauri::command]
 async fn prefetch_release_asset(app: tauri::AppHandle, url: String, file_name: String, expected_sha256: String, source_id: String, private_access: Option<private_provider::PrivateAccess>) -> Result<DownloadedAsset, String> {
+    let _admission=crate::admit_gui_mutation(&app)?;
     let state = app.state::<DownloadsState>();
     let _transfer = state.transfer.try_lock().map_err(|_| "Another download is active.")?;
     let config=app.path().app_config_dir().map_err(|e|e.to_string())?;

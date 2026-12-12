@@ -224,17 +224,19 @@ impl CredentialMutation{
     }
 }
 #[tauri::command]
-pub async fn private_provider_save(provider:Provider,provider_origin:String,access_token:String)->Result<Account,String>{
+pub async fn private_provider_save(app:tauri::AppHandle,provider:Provider,provider_origin:String,access_token:String)->Result<Account,String>{
     if provider==Provider::Github{return Err("Use the existing GitHub API token settings.".into());}
     let base=origin(&provider_origin)?;let token=access_token.trim().to_owned();
     if !valid_token(&token){return Err("Enter a valid private provider access token.".into());}
     let (mutation,generation)=begin_mutation(provider,&base)?;
     let account=verify_account(provider,&base,&token).await?;
     let saved=Saved{account:account.clone(),token};
-    tauri::async_runtime::spawn_blocking(move||mutation.apply(generation,||{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
+        mutation.apply(generation,||{
         let text=serde_json::to_string(&saved).map_err(|_|"Could not serialize private provider credential.")?;
         entry(provider,&base)?.set_password(&text).map_err(|_|"Could not save private provider credential.".to_owned())
-    })).await.map_err(|_|"Could not save private provider credential.")??;
+    })}).await.map_err(|_|"Could not save private provider credential.")??;
     Ok(Account{account})
 }
 #[tauri::command]
@@ -243,14 +245,16 @@ pub async fn private_provider_status(provider:Provider,provider_origin:String)->
     tauri::async_runtime::spawn_blocking(move||load(provider,&base).map(|saved|saved.map(|s|Account{account:s.account}))).await.map_err(|_|"Could not load private provider credential.")?
 }
 #[tauri::command]
-pub async fn private_provider_clear(provider:Provider,provider_origin:String)->Result<(),String>{
+pub async fn private_provider_clear(app:tauri::AppHandle,provider:Provider,provider_origin:String)->Result<(),String>{
     if provider==Provider::Github{return Err("Use the existing GitHub API token settings.".into());}
     let base=origin(&provider_origin)?;
     let (mutation,generation)=begin_mutation(provider,&base)?;
-    tauri::async_runtime::spawn_blocking(move||mutation.apply(generation,||match entry(provider,&base)?.delete_credential(){
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
+        mutation.apply(generation,||match entry(provider,&base)?.delete_credential(){
         Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),
         Err(_)=>Err("Could not remove private provider credential.".into()),
-    })).await.map_err(|_|"Could not remove private provider credential.")?
+    })}).await.map_err(|_|"Could not remove private provider credential.")?
 }
 fn github_storage(url:&Url)->bool{
     matches!(url.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github-releases.githubusercontent.com"))&&url.port().is_none()

@@ -207,6 +207,7 @@ pub async fn inspect_installer_location(app:tauri::AppHandle,path:String,sha256:
 pub async fn open_installer_with_location(app:tauri::AppHandle,path:String,sha256:String,source_id:String,source_url:String,version:String,asset_url:String,file_name:String,expected_sha256:Option<String>,historical:Option<bool>,property:String,location:String)->Result<(),String>{
     #[cfg(windows)]{
         tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
             let state=app.state::<crate::DownloadsState>();let _guard=state.transfer.try_lock().map_err(|_|"Installer cache is busy.")?;
             let directory=app.path().app_cache_dir().map_err(|e|e.to_string())?;
             let config=app.path().app_config_dir().map_err(|e|e.to_string())?;

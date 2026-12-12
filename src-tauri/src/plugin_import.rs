@@ -40,6 +40,7 @@ fn install(config:&Path,name:&str,script:&str)->Result<String,String>{
 #[tauri::command]
 pub(crate) async fn plugin_install_local(app:tauri::AppHandle)->Result<Option<String>,String>{
     tauri::async_runtime::spawn_blocking(move||{
+        let _admission=crate::admit_gui_mutation(&app)?;
         let Some(selected)=app.dialog().file().add_filter("Trusted JavaScript plugin",&["js"]).blocking_pick_file()else{return Ok(None);};
         let path=selected.into_path().map_err(|e|e.to_string())?;
         let name=path.file_name().and_then(|v|v.to_str()).filter(|v|valid_name(v)).ok_or("Invalid JavaScript plugin filename.")?;
