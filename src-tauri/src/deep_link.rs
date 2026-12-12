@@ -10,13 +10,14 @@ const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct PendingAction { pub delivery_id: u64, pub action: Action }
+pub struct PendingAction { pub delivery_id: u64, pub action: Action, pub from_tray: bool }
 
 #[derive(Default)]
 struct Queue { entries: VecDeque<PendingAction>, controls:VecDeque<PendingAction>, next: u64, bytes: usize }
 
 impl Queue {
-    fn push(&mut self, action: Action) -> Result<(), String> {
+    fn push(&mut self, action: Action) -> Result<(), String> { self.push_origin(action,false) }
+    fn push_origin(&mut self, action: Action, from_tray: bool) -> Result<(), String> {
         let size = action.payload.as_ref().map_or(0, String::len);
         let control=matches!(action.kind,Kind::QueueReview|Kind::QueuePause|Kind::QueueResume|Kind::QueueCancel|Kind::QueueSkip);
         if self.entries.len()+self.controls.len()>=MAX_PENDING||
@@ -27,7 +28,7 @@ impl Queue {
         }
         self.next = self.next.checked_add(1).ok_or("External command sequence exhausted.")?;
         self.bytes += size;
-        let entry=PendingAction { delivery_id: self.next, action };
+        let entry=PendingAction { delivery_id: self.next, action, from_tray };
         if control{self.controls.push_back(entry);}else{self.entries.push_back(entry);}
         Ok(())
     }
@@ -67,7 +68,7 @@ pub(crate) fn enqueue_tray_action<R:Runtime>(app:&tauri::AppHandle<R>,kind:Kind)
     let result=Action::new(kind,None).and_then(|action|{
         let pending=app.try_state::<PendingDeepLinks>().ok_or("External command queue unavailable.")?;
         let mut queue=pending.0.lock().map_err(|_|"External command queue unavailable.")?;
-        queue.push(action)
+        queue.push_origin(action,true)
     });
     match result{
         Ok(())=>{let _=app.emit("deep-link://action",());},
