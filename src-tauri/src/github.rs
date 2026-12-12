@@ -873,7 +873,7 @@ pub async fn github_atomic_backup_available() -> Result<bool,String> {
 fn ensure_gist_private_consent(content:&str,allowed:bool)->Result<(),String>{
     let backup:Value=serde_json::from_str(content).map_err(|_|"Invalid backup JSON.")?;
     let sources=backup["sources"].as_array().ok_or("Backup catalog is missing.")?;
-    if !allowed&&sources.iter().any(|source|!source["privateProvider"].is_null()){
+    if !allowed&&sources.iter().any(|source|!source["privateProvider"].is_null()||source["privateCatalogOrigin"]==true){
         return Err("This backup contains private repository identities. Explicitly allow sharing them with this Gist, or export local JSON instead.".into());
     }
     Ok(())
