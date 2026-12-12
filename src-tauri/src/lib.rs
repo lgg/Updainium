@@ -23,6 +23,7 @@ mod theme_manager;
 mod plugin_import;
 mod theme_package;
 mod deep_link;
+pub mod cli_delivery;
 pub mod external;
 pub mod external_store;
 pub mod headless_check;
@@ -256,7 +257,7 @@ pub fn run() {
             // OS URL events are consumed separately on macOS, where the plugin does
             // not translate argv into URL events.
             if argv.iter().skip(1).any(|arg|arg=="--safe-appearance"){enable_safe_appearance(app);}
-            deep_link::handle_urls(app, &argv.into_iter().skip(1).collect::<Vec<_>>());
+            deep_link::handle_args(app, &argv.into_iter().skip(1).collect::<Vec<_>>());
             show_main_window(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -332,7 +333,7 @@ pub fn run() {
                     .unwrap_or_default().into_iter().map(|url| url.to_string()).collect();
                 deep_link::handle_urls(app.handle(), &startup_urls);
             }
-            deep_link::handle_urls(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
+            deep_link::handle_args(app.handle(), &std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()).collect::<Vec<_>>());
 
             // A missing tray host is not a reason to crash the desktop app.
             let tray_result=(||->Result<(),Box<dyn std::error::Error>>{
