@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {editorReviewKey,reviewIsCurrent,editedIgnoreDeadline} from "#lib/editorIntegrity";
   import { privateArgs, type PrivateProvider } from "#lib/privateAccess";
   import {automaticCandidate,automaticConsent,setAutomaticConsent,automaticReviewRequired, automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "#lib/automaticUpdates";
   import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
@@ -155,6 +156,15 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
   let versionExtractionSource = $state<VersionExtractionSource>("tag");
   let policyPreview = $state("");
   let previewGeneration=0;
+  let editorInstance=0;
+  let initialIgnoreDays="";
+  let identificationRequest=0;
+  function editorKey(){
+    return editorReviewKey(editorInstance,[editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceInstallerDirectory,sourceTrackingOnly,sourceLaunchArguments,sourceLaunchEnvironment,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,editIgnoreDays,editIgnoreIndefinitely,platform?.os,platform?.arch]);
+  }
+  function editorCurrent(key:string){return reviewIsCurrent(key,editorKey(),showAddSection,pageDisposed);}
+  function resetEditorRequests(){editorInstance++;identificationRequest++;identifyingAppIdentifier=false;}
+  function closeEditor(){if(adding)return;resetEditorRequests();showAddSection=false;editingSourceId=null;}
   function previewBinding(){
     return JSON.stringify([showAddSection,editingSourceId,sourceUrl,sourcePrivateProvider,sourcePortable,sourcePortableDirectory,sourcePortableExecutable,sourceExtension,sourceArchitecture,sourceAssetPattern,sourceAssetPatternMode,editUpdateChannel,releaseTagPattern,versionExtractionPattern,versionExtractionSource,platform?.os,platform?.arch]);
   }
@@ -1246,7 +1256,9 @@ const downloadStatusLabel = $derived(
   }
 
   function startAdd(url = ""): void {
-    if(batchBusy)return;
+    if(batchBusy||adding)return;
+    resetEditorRequests();
+    initialIgnoreDays="";
     editingSourceId = null;
     sourceAppIdentifier = "";
     sourceInstallerDirectory = "";
@@ -1528,7 +1540,7 @@ const downloadStatusLabel = $derived(
     // A read-only release/inventory sweep can be abandoned on navigation.
     // Actual catalog mutations, transfers and weekly claims still protect
     // their durable operation state until the current step settles.
-    if(!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)return;
+    if(!adding&&!anyOperationInFlight()&&!updateAllInProgress&&!batchBusy&&!weeklyRunning)return;
     navigation.cancel();
     if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
   });
@@ -1616,6 +1628,7 @@ const downloadStatusLabel = $derived(
     };
     register(
       listen("tray-show-updates", () => {
+        if(adding||showAddSection)return;
         showAddSection = false;
         selectedSourceId = null;
         filterUpdatedOnly = true;
@@ -1917,7 +1930,8 @@ const downloadStatusLabel = $derived(
   }
 
   function editSource(source: TrackedSource): void {
-    if (batchBusy || operationInFlight(source) || source.packageIdentity) return;
+    if (batchBusy || adding || operationInFlight(source) || source.packageIdentity) return;
+    resetEditorRequests();
     editingSourceId = source.id;
     sourceUrl = source.url;
     sourcePrivateProvider=source.privateProvider??"";
@@ -1948,13 +1962,14 @@ const downloadStatusLabel = $derived(
       editIgnoreDays = "";
     }
     editIgnoreIndefinitely = source.ignoreIndefinitely ?? false;
+    initialIgnoreDays=editIgnoreDays;
     showAddSection = true;
   }
 
   async function identifyAppIdentifier(): Promise<void> {
     if (identifyingAppIdentifier) return;
-    const binding = JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable]);
-    const current = () => showAddSection && binding === JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceAppIdentifier,sourcePortable]);
+    const binding = editorKey(), request=++identificationRequest;
+    const current = () => request===identificationRequest&&editorCurrent(binding)&&!adding;
     identifyingAppIdentifier = true;
     try {
       const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
@@ -1966,36 +1981,47 @@ const downloadStatusLabel = $derived(
     } catch (error) {
       if (current()) showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
     } finally {
-      identifyingAppIdentifier = false;
+      if(request===identificationRequest)identifyingAppIdentifier = false;
     }
   }
 
   async function choosePortableDirectory(): Promise<void> {
     try {
+      const binding=editorKey();
       const path = await openFileDialog({ directory: true, multiple: false, title: t("portable.chooseFolder") });
-      if (typeof path === "string") sourcePortableDirectory = path;
+      if (typeof path === "string"&&editorCurrent(binding)&&!adding&&sourcePortable) sourcePortableDirectory = path;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
   }
 
   async function useDefaultPortableDirectory(): Promise<void> {
     try {
+      const binding=editorKey();
       const url = sourceUrl.trim();
       const previousDirectory = sourcePortableDirectory;
       const repo = resolveProvider(url,sourcePrivateProvider||undefined).reference;
       const root = getSettings().portableRoot || await invoke<string>("portable_default_root");
-      if (!sourcePortable || sourceUrl.trim() !== url || sourcePortableDirectory !== previousDirectory) return;
+      if (!editorCurrent(binding)||adding||!sourcePortable || sourceUrl.trim() !== url || sourcePortableDirectory !== previousDirectory) return;
       const name = repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g, "-");
       sourcePortableDirectory = root.replace(/[\\/]+$/, "") + (platform?.os==="windows"?"\\":"/") + name;
     } catch (error) { showSnackbar(messageOf(error), 6000, "error"); }
   }
 
+  async function chooseInstallerDirectory():Promise<void>{
+    if(adding||sourcePortable||sourceTrackingOnly||platform?.os!=="windows")return;
+    const binding=editorKey();
+    try{
+      const path=await openFileDialog({directory:true,multiple:false,title:t("portable.chooseFolder")});
+      if(typeof path==="string"&&editorCurrent(binding)&&!adding)sourceInstallerDirectory=path;
+    }catch(error){if(editorCurrent(binding))showSnackbar(messageOf(error),6000,"error");}
+  }
+
   async function useDefaultInstallerDirectory():Promise<void>{
     try{
-      const current=()=>JSON.stringify([editingSourceId,sourceUrl,sourcePrivateProvider,sourceInstallerDirectory,sourcePortable,sourceTrackingOnly]);
+      const current=editorKey;
       const binding=current();
       const repo=resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const root=getSettings().portableRoot||await invoke<string>("portable_default_root");
-      if(!showAddSection||binding!==current()||sourcePortable||sourceTrackingOnly||platform?.os!=="windows")return;
+      if(!editorCurrent(binding)||adding||sourcePortable||sourceTrackingOnly||platform?.os!=="windows")return;
       const name="installer-"+repo.repositoryPath.replace(/[^a-zA-Z0-9._-]+/g,"-").slice(0,160).replace(/[. ]+$/,"");
       const path=root.replace(/[\\/]+$/,"")+"\\"+name;
       if(portablePathConflicts(path,editingSourceId??""))throw Error(t("portable.folderConflict"));
@@ -2077,26 +2103,32 @@ const downloadStatusLabel = $derived(
   }
 
   async function chooseAppFile(): Promise<void> {
+    if(adding||identifyingAppIdentifier||sourcePortable)return;
+    const binding=editorKey();
     try {
       const path = await openFileDialog({
         multiple: false,
         directory: platform?.os === "macos",
         title: t("addApp.selectInstalledApp"),
       });
-      if (typeof path === "string") await identifyAppFromPath(path);
+      if (typeof path === "string"&&editorCurrent(binding)&&!adding) await identifyAppFromPath(path);
     } catch (error) {
       showSnackbar(t("errors.couldNotSelectAppFile", { error: messageOf(error) }), 6000, "error");
     }
   }
 
   async function identifyAppFromPath(path: string): Promise<void> {
+    if(!showAddSection||adding||sourcePortable)return;
+    const binding=editorKey(),request=++identificationRequest;
+    const current=()=>request===identificationRequest&&editorCurrent(binding)&&!adding;
     identifyingAppIdentifier = true;
     try {
-      sourceAppIdentifier = await invoke<string>("identify_app_identifier_from_path", { path });
+      const identifier=await invoke<string>("identify_app_identifier_from_path",{path});
+      if(current())sourceAppIdentifier=identifier;
     } catch (error) {
-      showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
+      if(current())showSnackbar(t("errors.couldNotIdentifyAppId", { error: messageOf(error) }), 6000, "error");
     } finally {
-      identifyingAppIdentifier = false;
+      if(request===identificationRequest)identifyingAppIdentifier = false;
     }
   }
 
@@ -2104,8 +2136,11 @@ const downloadStatusLabel = $derived(
     event.preventDefault();
     if (adding || anyOperationInFlight()) return;
     if (!isSettingsFileValid()) { showSnackbar(t("external.invalidCatalog"), 6000, "error"); return; }
+    const review=editorKey();
+    const requireReview=()=>{if(!editorCurrent(review))throw Error(t("operations.notCompleted"));};
     adding = true;
     try {
+      requireReview();
       const currentSource = sources.find((source) => source.id === editingSourceId);
       const repo = resolveProvider(sourceUrl.trim(),sourcePrivateProvider||undefined).reference;
       const appIdentifier = sourcePortable ? "" : sourceAppIdentifier.trim();
@@ -2113,6 +2148,7 @@ const downloadStatusLabel = $derived(
       if(editingSourceId&&!currentSource)throw new Error(t("external.unknownApp"));
       if (currentSource?.portableDirectory && currentSource.url !== repo.url) {
         const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
+        requireReview();
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
       if (sourcePortable) {
@@ -2120,21 +2156,26 @@ const downloadStatusLabel = $derived(
         if (portablePathConflicts(sourcePortableDirectory, sourceIdForSave)) throw new Error(t("portable.folderConflict"));
         if (currentSource?.portableDirectory && normalizedPortablePath(currentSource.portableDirectory) !== normalizedPortablePath(sourcePortableDirectory)) {
           const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
+        requireReview();
           if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
         }
         await invoke<PortableState>("portable_state", { directory: sourcePortableDirectory.trim(), sourceId: sourceIdForSave, sourceUrl: repo.url });
+        requireReview();
       } else if (currentSource?.portableDirectory) {
         const oldState = await invoke<PortableState>("portable_state", { directory: currentSource.portableDirectory, sourceId: currentSource.id, sourceUrl: currentSource.url });
+        requireReview();
         if (oldState.version || oldState.rollback) throw new Error(t("portable.moveNotSupported"));
       }
       const extensionInput = sourcePortable ? (platform?.os==="linux"&&[".appimage",".zip",".tar.gz"].includes(sourceExtension)?sourceExtension:platform?.os==="linux"?".appimage":platform?.os==="macos"&&sourceExtension===".dmg"?".dmg":platform?.os==="windows"&&sourceExtension===".exe"?".exe":".zip") : sourceExtension.trim();
       if(sourcePortable&&platform?.os==="windows"&&extensionInput===".exe"&&!/^[^<>:"/\\|?*\x00-\x1f]+\.exe$/i.test(sourcePortableExecutable.trim()))throw Error(t("portable.standaloneNameRequired"));
       if(sourcePortable&&platform?.os==="windows"&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&((currentSource.assetExtension??".zip")===".exe")!==(extensionInput===".exe")){
         const state=await invoke<PortableState>("portable_state",{directory:currentSource.portableDirectory,sourceId:currentSource.id,sourceUrl:currentSource.url});
+        requireReview();
         if(state.version||state.rollback)throw Error(t("portable.archiveRootChange"));
       }
       if(sourcePortable&&platform?.os==="windows"&&extensionInput===".exe"&&currentSource?.portableDirectory&&normalizedPortablePath(currentSource.portableDirectory)===normalizedPortablePath(sourcePortableDirectory)&&currentSource.assetExtension===".exe"&&currentSource.portableExecutable!==sourcePortableExecutable.trim()){
         const state=await invoke<PortableState>("portable_state",{directory:currentSource.portableDirectory,sourceId:currentSource.id,sourceUrl:currentSource.url});
+        requireReview();
         if(state.version||state.rollback)throw Error(t("portable.standaloneNameLocked"));
       }
       if(sourcePortable&&platform?.os==="linux"&&extensionInput!==".appimage"&&!sourcePortableExecutable.trim())throw Error(t("portable.archiveExecutableRequired"));
@@ -2197,7 +2238,7 @@ const downloadStatusLabel = $derived(
         skippedVersion: currentSource?.url === repo.url ? currentSource.skippedVersion : undefined,
         skippedVersions: currentSource?.url === repo.url ? currentSource.skippedVersions : undefined,
         pinnedVersion: currentSource?.url === repo.url ? currentSource.pinnedVersion : undefined,
-        ignoredUntil: editIgnoreIndefinitely ? undefined : Number(editIgnoreDays) > 0 ? new Date(Date.now() + Number(editIgnoreDays) * 24 * 60 * 60 * 1000).toISOString() : undefined,
+        ignoredUntil: editedIgnoreDeadline(editIgnoredUntil,initialIgnoreDays,editIgnoreDays,editIgnoreIndefinitely),
         ignoreIndefinitely: editIgnoreIndefinitely || undefined,
         version: "",
         assetName: "",
@@ -2209,11 +2250,12 @@ const downloadStatusLabel = $derived(
       };
       const expected=currentSource?JSON.stringify([installedSignature(currentSource),releaseSignature(currentSource)]):undefined;
       await withCatalogMutation(async()=>{
+        requireReview();
         const latest=sources.find(item=>item.id===source.id);
         if(currentSource&&(!latest||JSON.stringify([installedSignature(latest),releaseSignature(latest)])!==expected))throw new Error(t("operations.notCompleted"));
         source.iconUrl=!source.privateProvider&&latest?.url===repo.url?latest.iconUrl:undefined;
         source.addedAt=latest?.addedAt??new Date().toISOString();
-        await updateSettings(current=>saveTrackedSource(current,source,currentSource?.url));
+        await updateSettings(current=>{requireReview();return saveTrackedSource(current,source,currentSource?.url);});
         if(currentSource){
           if(!latest||installedSignature(latest)!==installedSignature(source)){
             delete installedVersions[source.id];
@@ -3747,7 +3789,7 @@ const downloadStatusLabel = $derived(
       {#if showAddSection}
         <section class="add-section" aria-labelledby="add-title">
           <div class="add-heading">
-            <button class="back-button" type="button" aria-label={t("dialogs.backToApps")} data-tooltip={t("dialogs.backToApps")} onclick={() => { showAddSection = false; editingSourceId = null; }}>
+            <button class="back-button" type="button" aria-label={t("dialogs.backToApps")} data-tooltip={t("dialogs.backToApps")} disabled={adding} onclick={closeEditor}>
               <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 -960 960 960" width="24px" fill="currentColor" aria-hidden="true"><path d="M640-80 240-480l400-400 71 71-329 329 329 329-71 71Z"/></svg>
             </button>
             <div>
@@ -3761,6 +3803,7 @@ const downloadStatusLabel = $derived(
             <p><a href="/inventory" onclick={async event=>{event.preventDefault();if(anyOperationInFlight()||updateAllInProgress||batchBusy||weeklyRunning)return;try{await persistSources(true);await goto("/inventory");}catch(error){showSnackbar(messageOf(error),6000,"error");}}}>{t("localInventory.title")}</a></p>
           {/if}
           <form class="add-form" onsubmit={saveSource}>
+            <fieldset disabled={adding} style="display:contents">
             <label class="add-field">
               <span class="visually-hidden">{t("addApp.sourceUrl")}</span>
               <input bind:value={sourceUrl} placeholder={t("addApp.sourceUrl")} type="url" required />
@@ -3834,6 +3877,7 @@ const downloadStatusLabel = $derived(
             {#if !sourcePortable}<label class="filter-field"><input type="checkbox" bind:checked={sourceTrackingOnly}/>{t("installationLink.trackingOnly")}</label>{/if}
             {#if !sourcePortable&&!sourceTrackingOnly&&platform?.os==="windows"}
               <label class="add-field"><span>{t("installerLocation.title")}</span><input bind:value={sourceInstallerDirectory} maxlength="1024" placeholder={t("installerLocation.placeholder")} /></label>
+              <button type="button" class="secondary-button" onclick={chooseInstallerDirectory}>{t("portable.chooseFolder")}</button>
               <button type="button" class="secondary-button" disabled={!sourceUrl.trim()} onclick={useDefaultInstallerDirectory}>{t("installerLocation.useDefault")}</button>
               <p class="app-file-hint">{t("installerLocation.hint")}</p>
             {/if}
@@ -3979,11 +4023,12 @@ const downloadStatusLabel = $derived(
               </label>
             {/if}
             <div class="add-actions">
-              <button class="back-link" type="button" onclick={() => { showAddSection = false; editingSourceId = null; }}>{t("actions.cancel")}</button>
+              <button class="back-link" type="button" disabled={adding} onclick={closeEditor}>{t("actions.cancel")}</button>
               <Button class="primary-button" variant="unelevated" type="submit" disabled={adding}>
                 {adding ? (editingSourceId ? t("actions.saving") : t("actions.adding")) : editingSourceId ? t("actions.saveChanges") : t("actions.addApplication")}
               </Button>
             </div>
+            </fieldset>
           </form>
         </section>
       {:else if selectedSource?.packageIdentity}

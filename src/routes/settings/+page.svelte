@@ -211,7 +211,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   beforeNavigate((navigation) => {
-    if (busy) navigation.cancel();
+    if (busy||releaseNotesTranslationPending) {navigation.cancel();if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);}
   });
 
   onMount(() => {
@@ -297,8 +297,8 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   async function setUpdateCheckInterval(interval: UpdateCheckInterval): Promise<void> {
-    updateCheckInterval = interval;
-    await setSetting("plugins.updateChecks.interval", interval);
+    try{await setSetting("plugins.updateChecks.interval", interval);}
+    finally{updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));}
   }
 
   async function runGithub(action: () => Promise<void>): Promise<void> {
@@ -658,7 +658,9 @@ import { locale, locales, t } from "#lib/i18n";
         const match = status.match(/(\d+)%/);
         if (match) releaseNotesTranslationDownloadPct = Number(match[1]);
       });
-      await setReleaseNotesTranslationEnabled(true);
+      await setSetting("plugins.releaseNotes.enabled",true);
+      releaseNotesTranslationEnabled=getSetting("plugins.releaseNotes.enabled")===true;
+      if(!releaseNotesTranslationEnabled)throw Error(t("operations.notCompleted"));
       releaseNotesTranslationConfirmOpen = false;
       releaseNotesTranslationDownloadProgress = null;
       releaseNotesTranslationDownloadPct = 0;
@@ -672,6 +674,7 @@ import { locale, locales, t } from "#lib/i18n";
   }
 
   function cancelReleaseNotesTranslation(): void {
+    if(releaseNotesTranslationPending)return;
     releaseNotesTranslationConfirmOpen = false;
   }
 

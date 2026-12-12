@@ -1,0 +1,16 @@
+# Issue #29 remediation
+
+Baseline: 8c57ea96e16a1a31014f95a193e67c34ee94194c. All A01–A109 remain tracked in [Issue #29](https://github.com/lgg/Updainium/issues/29); no issue is closed by this checkpoint. No intermediate CI or release.
+
+## First implementation batch (source changes; tests not executed)
+
+- A62: retain original ignore deadline when the displayed duration was not edited.
+- A82/A91: native directory chooser for ordinary Windows installer and supported native-manager install location.
+- A83/A84: editor-instance and form-binding guards around native selection/inspection and persistence; disable form during save. Remaining navigation and full interactive verification still required.
+- A92/A93: split history reads from mutation eligibility; preserve last public result on page fetch failure; private results cleared before fresh read.
+- A101/A102/A103: do not report enabling translation if persistence failed; keep pending dialog on Escape; frequency slider restores committed value on failure. Native model cancellation still open (A24).
+- A97: navigation feedback while parent settings operation is busy; child operation lifecycle still open.
+
+## Acceptance
+
+Run focused editorIntegrity regressions and full existing checks only at the authorized final gate. No coverage assertions or native visual verification claimed. Preserve exact platform permissions and all prior tests. Remaining findings include app-lifetime scheduling, download center/queue lifecycle, storage, IPC, package managers, backup durability, self-update, native GUI acceptance and roadmap evidence. See #29 for full criteria. No master merge or release until the consolidated implementation is ready.

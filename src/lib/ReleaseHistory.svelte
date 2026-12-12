@@ -24,6 +24,7 @@
   let busy = $state(false);
   let page = $state(1);
   let exact = $state<string | undefined>(undefined);
+  let requested = $state<{page:number;tag?:string}>({page:1});
   let tagDraft = $state("");
   let result = $state<HistoryPage | undefined>(undefined);
   let resultIdentity=$state("");
@@ -46,13 +47,13 @@
     const request = ++generation;
     const original = identity;
     busy = true; error = "";
-    if(source.privateProvider||exact!==tag||tag!==undefined||requestedPage!==page||resultIdentity!==identity){result=undefined;selected={};}
-    exact=tag;page=requestedPage;
+    if(source.privateProvider||resultIdentity!==identity){result=undefined;selected={};}
+    requested={page:requestedPage,tag};
     try {
       const fetchPage=(apiUrls:string[])=>invoke<ProviderPage>("fetch_provider_page",{apiUrls,...privateArgs(source)});
       const response = tag===undefined?await fetchHistoryPage(source,platform,requestedPage,fetchPage):await fetchHistoryTag(source,platform,tag,fetchPage);
       if (disposed || generation !== request || original !== identity) return;
-      result = response; resultIdentity=original; page = requestedPage;
+      result = response; resultIdentity=original; page = requestedPage; exact=tag;
       selected = Object.fromEntries(response.entries.filter(entry => entry.assets.length)
         .map(entry => [entry.release.tag_name!,entry.assets[0].browser_download_url]));
     } catch (e) { if (!disposed && generation === request && original===identity) error = e instanceof Error ? e.message : String(e); }
@@ -62,7 +63,7 @@
   onMount(()=>{if(initialRequest){opened=true;tagDraft=initialRequest.tag??"";historyRoot?.scrollIntoView({block:"start"});void load(1,initialRequest.tag);}});
   function toggle() {
     if(installing)return;
-    if (opened) { opened = false; generation++; busy = false; result = undefined; error = ""; exact=undefined; }
+    if (opened) { opened = false; generation++; busy = false; result = undefined; error = ""; exact=undefined; requested={page:1}; page=1; }
     else { opened = true; tagDraft=""; void load(1); }
   }
   async function install(release: Release, asset: ReleaseAsset, repair=false) {
@@ -86,16 +87,16 @@
     <p>{t("history.hint")}</p>
     {#if exactSupported}
       <form class="exact-lookup" onsubmit={event=>{event.preventDefault();void load(1,tagDraft);}}>
-        <label>{t("history.exactTag")}<input bind:value={tagDraft} maxlength="1024" disabled={busy || installing || disabled} required /></label>
-        <button type="submit" disabled={busy || installing || disabled || !tagDraft.trim()}>{t("history.findExact")}</button>
+        <label>{t("history.exactTag")}<input bind:value={tagDraft} maxlength="1024" disabled={busy || installing} required /></label>
+        <button type="submit" disabled={busy || installing || !tagDraft.trim()}>{t("history.findExact")}</button>
       </form>
     {/if}
-    {#if exactSupported&&onRepair&&source.portableDirectory&&installedVersion}<button type="button" disabled={busy||installing||disabled} onclick={()=>{tagDraft=installedVersion!;void load(1,tagDraft);}}>{t("history.findInstalled")}</button>{/if}
-    {#if exact!==undefined && supported}<button type="button" disabled={busy || installing || disabled} onclick={()=>void load(1)}>{t("history.browse")}</button>{/if}
+    {#if exactSupported&&onRepair&&source.portableDirectory&&installedVersion}<button type="button" disabled={busy||installing} onclick={()=>{tagDraft=installedVersion!;void load(1,tagDraft);}}>{t("history.findInstalled")}</button>{/if}
+    {#if exact!==undefined && supported}<button type="button" disabled={busy || installing} onclick={()=>void load(1)}>{t("history.browse")}</button>{/if}
     {#if busy || installing}<p role="status">{t("repositorySearch.loading")}</p>{/if}
-    {#if error}<p class="error" role="alert">{error}</p><button type="button" disabled={busy || installing || disabled} onclick={() => void load(page,exact)}>{t("cards.checkAgain")}</button>{/if}
+    {#if error}<p class="error" role="alert">{error}</p><button type="button" disabled={busy || installing} onclick={() => void load(requested.page,requested.tag)}>{t("cards.checkAgain")}</button>{#if !result&&supported}<button type="button" disabled={busy||installing} onclick={()=>void load(Math.max(1,requested.page-1))}>{t("repositorySearch.previous")}</button>{/if}{/if}
     {#if resultIdentity!==identity && !busy && !error}
-      <button type="button" disabled={installing || disabled} onclick={() => void load(page,exact)}>{t("cards.checkAgain")}</button>
+      <button type="button" disabled={installing} onclick={() => void load(requested.page,requested.tag)}>{t("cards.checkAgain")}</button>
     {/if}
     {#if result && resultIdentity===identity}
       {#if error}<p>{t("repositorySearch.previousResults")}</p>{/if}
@@ -113,7 +114,7 @@
           {#if entry.release.published_at}<p>{new Date(entry.release.published_at).toLocaleDateString()}</p>{/if}
           {#if entry.assets.length}
             <label>{t("history.asset")}
-              <select value={selected[tag]} disabled={busy || installing || disabled} onchange={(e) => { selected = {...selected,[tag]:e.currentTarget.value}; }}>
+              <select value={selected[tag]} disabled={busy || installing} onchange={(e) => { selected = {...selected,[tag]:e.currentTarget.value}; }}>
                 {#each entry.assets as item (item.browser_download_url)}
                   <option value={item.browser_download_url}>{item.name}</option>
                 {/each}
@@ -130,9 +131,9 @@
         </article>
       {/each}
       {#if exact===undefined}<div class="pager">
-        <button type="button" disabled={busy || installing || disabled || page <= 1} onclick={() => void load(page-1)}>{t("repositorySearch.previous")}</button>
+        <button type="button" disabled={busy || installing || page <= 1} onclick={() => void load(page-1)}>{t("repositorySearch.previous")}</button>
         <span>{t("repositorySearch.page",{page})}</span>
-        <button type="button" disabled={busy || installing || disabled || !result.hasNext} onclick={() => void load(page+1)}>{t("repositorySearch.next")}</button>
+        <button type="button" disabled={busy || installing || !result.hasNext} onclick={() => void load(page+1)}>{t("repositorySearch.next")}</button>
       </div>{/if}
       {#if result.cached}<p>{t("repositorySearch.cached",{date:new Date(result.fetchedAt*1000).toLocaleString()})}</p>{/if}
     {/if}

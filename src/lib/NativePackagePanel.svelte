@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {open} from "@tauri-apps/plugin-dialog";
+  import {onDestroy} from "svelte";
   import AurReview from "./AurReview.svelte";
   import { t } from "./i18n.ts";
   import type { TrackedSource } from "./catalog.ts";
@@ -15,7 +17,19 @@
     onOptions:(options:NativeOptions)=>void;onPin:(pin:boolean)=>void;onSkip:()=>void;onUnskip:(version:string)=>void;
     onCheck:()=>void;onAction:(kind:NativeActionKind)=>void;onRemove:()=>void;
   }=$props();
-  const optionsDisabled=$derived(!enabled||busy||checking||checkingInstalled||scheduled);
+  let pickingLocation=$state(false),pickerError=$state(""),disposed=false;
+  onDestroy(()=>{disposed=true;});
+  const optionsDisabled=$derived(!enabled||busy||checking||checkingInstalled||scheduled||pickingLocation);
+  const locationBinding=()=>JSON.stringify([source.id,identity,source.nativeOptions,installed]);
+  async function chooseLocation(){
+    if(optionsDisabled||installed!==null||!nativeOptionSupported(identity,"installLocation"))return;
+    const binding=locationBinding();pickingLocation=true;pickerError="";
+    try{
+      const path=await open({directory:true,multiple:false,title:t("portable.chooseFolder")});
+      if(!disposed&&binding===locationBinding()&&enabled&&!busy&&!checking&&!checkingInstalled&&!scheduled&&typeof path==="string")onOptions({...source.nativeOptions,installLocation:path});
+    }catch(e){if(!disposed&&binding===locationBinding())pickerError=String(e);}
+    finally{pickingLocation=false;}
+  }
   const actionDisabled=$derived(optionsDisabled||scheduled);
   const observation=$derived({enabled,installed,installedComplete,updatesComplete});
   const actionReady=(kind:NativeActionKind)=>!!reviewNativeAction(source,observation,kind);
@@ -66,6 +80,8 @@
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"installLocation")}
         <label>{t("nativeManagers.installLocation")}<input type="text" maxlength="240" placeholder="C:\Apps\Example" disabled={optionsDisabled} value={source.nativeOptions?.installLocation??""} onchange={event=>onOptions({...source.nativeOptions,installLocation:event.currentTarget.value.trim()||undefined})}/></label>
+        <button type="button" disabled={optionsDisabled} onclick={chooseLocation}>{t("portable.chooseFolder")}</button>
+        {#if pickerError}<p role="alert" class="error">{pickerError}</p>{/if}
       {/if}
       {#if installed===null&&nativeOptionSupported(identity,"channel")}
         <label>{t("nativeManagers.channel")}<input type="text" maxlength="128" placeholder="latest/stable" disabled={optionsDisabled} value={source.nativeOptions?.channel??""} onchange={event=>onOptions({...source.nativeOptions,channel:event.currentTarget.value.trim()||undefined})}/></label>
