@@ -57,7 +57,12 @@
     exitRequest=undefined;closing=false;
   }
   async function prepareExit(id:string){
-    if(!/^\d+$/.test(id)||!guiShutdown.begin(id))return;
+    if(!/^\d+$/.test(id))return;
+    if(exitRequest!==undefined){
+      if(BigInt(id)<=BigInt(exitRequest))return;
+      clearExitRequest();
+    }
+    if(!guiShutdown.begin(id))return;
     exitRequest=id;closing=true;
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{
@@ -154,9 +159,11 @@
       register(listen("deep-link://action", () => { void consumer.wake(); })),
       register(listen("external-command-error", () => showSnackbar(t("external.rejected"), 6000, "error"))),
       register(listen<string>("shutdown-request",({payload})=>{void prepareExit(payload);})),
-      register(listen<string>("shutdown-blocked", ({payload}) => {
-        clearExitRequest();
-        showSnackbar(t("shutdown."+([ "transfer","native","startup","settings","frontend","draft","timeout" ].includes(payload)?payload:"settings")), 8000, "error");
+      register(listen<{reason:string;requestId:string|null}>("shutdown-blocked", ({payload}) => {
+        if(payload.requestId!==null&&payload.requestId!==exitRequest)return;
+        if(payload.requestId!==null)clearExitRequest();
+        const reason=payload.reason;
+        showSnackbar(t("shutdown."+([ "transfer","native","startup","settings","frontend","draft","timeout" ].includes(reason)?reason:"settings")), 8000, "error");
         void consumer.wake();
       })),
     ]).then(() => { if (!disposed) void consumer.wake(); });

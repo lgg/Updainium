@@ -506,6 +506,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
       catch(error){showSnackbar(messageOf(error),6000,"error");return;}
     }
+    if(guiShutdown.pending()||workspaceBusy()||guiShutdown.blocker())return;
+    reconcileWorkspace();
     const due=nextDueJob(jobs.filter(job=>sources.some(source=>source.id===job.sourceId&&source.url===job.url)),jobClock);
     if(due)await runWeeklyJob(due.id);
     else if(dueSources().length)await runUpdateCheck({notify:false});
@@ -848,8 +850,8 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
         return a.repo.localeCompare(b.repo);
       });
   });
-  function workspaceBusy(){
-    return !ready||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length>0||checkingInstalledIds.length>0||!!removeConfirmResolver||sourceSavePending>0||editorDirty();
+  function workspaceBusy(allowDraft=false){
+    return !ready||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length>0||checkingInstalledIds.length>0||!!removeConfirmResolver||sourceSavePending>0||(!allowDraft&&editorDirty());
   }
   function reconcileWorkspace(){
     if(!isSettingsFileValid()||workspaceBusy())return;
@@ -868,7 +870,12 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       installedCheckErrors=installedCheckErrors.filter(id=>!invalidated.has(id));
       committedSources=rebased.baseline;sources=rebased.rows;
       libraryObservations.retain(new Set(sources.map(row=>row.id)));
-      if(selectedSourceId&&!sources.some(row=>row.id===selectedSourceId)){selectedSourceId=null;inventoryReview=null;historyRequest=null;}
+      if(editingSourceId&&invalidated.has(editingSourceId))clearEditor();
+      if(selectedSourceId&&invalidated.has(selectedSourceId)){inventoryReview=null;historyRequest=null;}
+      if(selectedSourceId&&!sources.some(row=>row.id===selectedSourceId))selectedSourceId=null;
+      organization=normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(row=>row.id));
+      appPinned=new Set(normalizePreferenceIds(getSetting("plugins.pinned"),sources.map(row=>row.id)));
+      favoriteIds=new Set(normalizePreferenceIds(getSetting("plugins.favorites"),sources.map(row=>row.id)));
       if(rebased.conflicts.length)showSnackbar(t("errors.couldNotSaveCatalog",{error:"Concurrent catalog change; conflicting local observations were discarded."}),6000,"error");
     }
   }
@@ -1483,8 +1490,7 @@ const downloadStatusLabel = $derived(
     }
     if (adding || batchBusy || weeklyRunning || scheduledCheckRunning || anyOperationInFlight() || launchingApp) return false;
     if (action.kind === "open") return true;
-    if(workspaceBusy()||guiShutdown.blocker())return false;
-    reconcileWorkspace();
+    if(workspaceBusy(true)||(!visible&&guiShutdown.blocker()))return false;
     if (!isSettingsFileValid()) {
       showSnackbar(t("external.invalidCatalog"), 6000, "error");
       return true;
@@ -1492,6 +1498,7 @@ const downloadStatusLabel = $derived(
     try {
       if(!await mayLeaveEditor())return true;
       if(showAddSection)clearEditor();
+      reconcileWorkspace();
       const source = action.payload ? sources.find((item) => item.id === action.payload) : undefined;
       switch (action.kind) {
         case "add":
@@ -1694,7 +1701,7 @@ const downloadStatusLabel = $derived(
     // A read-only release/inventory sweep can be abandoned on navigation.
     // Actual catalog mutations, transfers and weekly claims still protect
     // their durable operation state until the current step settles.
-    if(navigationBlocked()||removeConfirmResolver){
+    if((navigation.willUnload||visible)&&navigationBlocked()||removeConfirmResolver){
       navigation.cancel();
       if(!navigation.willUnload)showSnackbar(t("operations.finishBeforeNavigation"),4000);
       return;
