@@ -13,3 +13,10 @@ export async function catalogNotificationClaim(input:{
   if(revision===input.previous)return;
   return {revision,count:keys.length};
 }
+
+/** Claim is persisted before delivery. A failure is visible but cannot cause a
+ * duplicate notification on retry; do not leak the OS error or private feed. */
+export async function deliverCatalogNotification(claim:{count:number},notify:(count:number)=>Promise<void>):Promise<void>{
+  try{await notify(claim.count);}
+  catch{throw Error("Catalog refreshed, but notification delivery failed. Review new entries in Catalogs.");}
+}

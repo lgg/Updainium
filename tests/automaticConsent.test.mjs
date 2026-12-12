@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {automaticConsent,setAutomaticConsent,automaticReviewRequired,automaticReviewToken,beginAutomaticAttempt,finishAutomaticAttempt} from "../src/lib/automaticConsent.ts";
-const app={id:"app",url:"https://github.com/a/b",portableDirectory:"/apps/a",version:"1.3.0",assetName:"app.zip",assetUrl:"https://github.com/a/b/releases/download/1.3.0/app.zip",sha256:"a".repeat(64)};
+const app={id:"app",url:"https://github.com/a/b",portableDirectory:"/apps/a",version:"1.3.0",assetName:"app.zip",assetUrl:"https://github.com/a/b/releases/download/1.3.0/app.zip",sha256:"a".repeat(64),releaseCheckSucceeded:true};
 const configured=()=>setAutomaticConsent({enabled:true},app,true,true);
 test("automatic journal survives JSON persistence and rejects a second claim",()=>{
   const first=configured(),pending=JSON.parse(JSON.stringify(beginAutomaticAttempt(first,app,"attempt","1.2.3")));
@@ -68,4 +68,14 @@ test("malformed automatic binding, checksum or release policy cannot acquire con
  }
  const pending=beginAutomaticAttempt(raw,app,"attempt","1.2.3");
  assert.equal(finishAutomaticAttempt(pending,app,"attempt","1.2.3","true"),pending);
+});
+
+test("a durable claim requires a successful release check, current automation window and legacy skip equivalence",()=>{
+ const raw=configured();
+ for(const patch of [{releaseCheckSucceeded:undefined},{releaseCheckSucceeded:null},{releaseCheckSucceeded:false},{releaseCheckSucceeded:"true"},{skippedVersion:"v1.3.0"},{assetUrl:{}},{assetName:42}]){
+   assert.throws(()=>beginAutomaticAttempt(raw,{...app,...patch},"attempt","1.2.3"));
+ }
+ assert.throws(()=>beginAutomaticAttempt({...raw,policy:{mode:"manual"}},app,"attempt","1.2.3"));
+ assert.throws(()=>beginAutomaticAttempt({...raw,appPolicies:{app:{mode:"manual"}}},app,"attempt","1.2.3"));
+ assert.equal(automaticReviewRequired(raw,app.id),false);
 });

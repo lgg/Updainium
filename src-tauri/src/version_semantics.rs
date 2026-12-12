@@ -30,10 +30,6 @@ fn parse(raw:&str)->Option<(Vec<&str>,Option<&str>)>{
     let c=re.captures(raw)?;
     Some((numeric(c.get(1)?.as_str(),false)?,c.get(2).map(|v|v.as_str())))
 }
-fn channel(raw:&str)->u8{
-    let text=raw.split('+').next().unwrap_or("").to_ascii_lowercase();
-    if text.contains("canary"){0}else if text.contains('-')||["beta","alpha","rc","pre","dev","nightly","preview"].iter().any(|v|text.contains(v)){1}else{2}
-}
 fn prerelease(a:&str,b:&str)->Ordering{
     let mut a=a.split('.');let mut b=b.split('.');
     loop{match (a.next(),b.next()){
@@ -87,7 +83,7 @@ pub(crate) fn compare(a:&str,b:&str)->Option<Ordering>{
     let order=core(&ac,&bc);if !order.is_eq(){return Some(order);}
     Some(match (ap,bp){
         (None,None)=>Ordering::Equal,(None,Some(_))=>Ordering::Greater,(Some(_),None)=>Ordering::Less,
-        (Some(ap),Some(bp))=>channel(a).cmp(&channel(b)).then_with(||prerelease(ap,bp)),
+        (Some(ap),Some(bp))=>prerelease(ap,bp),
     })
 }
 pub(crate) fn equivalent(a:&str,b:&str)->bool{
@@ -171,6 +167,14 @@ pub(crate) fn policy_ignored(row:&serde_json::Value,now:u64)->bool{
         assert_eq!(normalized_installed(&source,"unknown"),None);
         assert_eq!(normalized_installed(&source,"build-new").as_deref(),Some("4.0.0.9"));
         assert!(template_extract(pattern,"版本1.2").is_none());
+    }
+    #[test]fn shared_prerelease_precedence_is_independent_of_channel_eligibility(){
+        let cases:Vec<(String,String,i8)>=serde_json::from_str(include_str!("../../tests/fixtures/prerelease-precedence.json")).unwrap();
+        for (a,b,order) in cases{
+            let expected=match order{-1=>Ordering::Less,0=>Ordering::Equal,1=>Ordering::Greater,_=>panic!("invalid fixture")};
+            assert_eq!(compare(&a,&b),Some(expected),"{a} vs {b}");
+            assert_eq!(compare(&b,&a),Some(expected.reverse()),"{b} vs {a}");
+        }
     }
     #[test]fn numeric_precision_and_unknown(){
         assert_eq!(compare("4.0.0.8","4.0.0.9"),Some(Ordering::Less));

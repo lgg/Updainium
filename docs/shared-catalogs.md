@@ -13,3 +13,5 @@ Public backup descriptors retain the reviewed catalog ID (when known) and always
 The native transport has deterministic local HTTP fixtures for conditional responses and credential isolation; production requests cannot use loopback. Acceptance of a staged cache entry repeats its credential check, and cancellation discards pending candidates. Integrated acceptance is deferred to the shared final verification.
 
 Restore a private location through the explicit shared-reference review form. It accepts only the repository/ref/path descriptor, never credentials or an authorization grant. Public addresses can be reviewed and changed by subscribing separately; the original remains until explicit unsubscribe. GitHub catalog metadata now shares the existing API core rate budget; rate-limit headers distinguish throttling from permission loss, so a rate-limited token is not revoked. Local backoff remains bounded.
+
+Notification revisions are persisted before attempting delivery, so an OS delivery failure is reported separately from the already committed refresh and does not retry the same revision or expose private feed details.

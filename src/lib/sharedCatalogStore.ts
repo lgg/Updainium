@@ -1,5 +1,5 @@
 import {invoke} from "@tauri-apps/api/core";
-import {catalogNotificationClaim} from "./catalogNotifications.ts";
+import {catalogNotificationClaim,deliverCatalogNotification} from "./catalogNotifications.ts";
 import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
 import {catalogLocation,diffCatalog,localSubscriptions,locationKey,nextRefresh,parseCatalog,MAX_SUBSCRIPTIONS,type Location,type Catalog,type Subscription,type CatalogCredentialRef} from "./sharedCatalog.ts";
 
@@ -79,7 +79,7 @@ export async function refreshSubscription(reviewed:Subscription,requestId:string
     };
     return {...current,plugins:{...current.plugins,sharedCatalogs:localSubscriptions(rows.map(r=>locationKey(r.location)===key?updated:r))}};
   });
-  if(claim&&valid()&&notify)await notify(claim.count).catch(()=>{});
+  if(claim&&valid()&&notify)await deliverCatalogNotification(claim,notify);
   if(!result)throw Error(problem??"Catalog refresh failed.");
   return result;
 }

@@ -110,3 +110,14 @@ test("malformed numeric or opaque version text cannot prove an installed match",
  }
  assert.equal(versionsEqual(" 1.2 ","v1.2"),true);
 });
+
+test("shared semantic prerelease precedence is independent of channel eligibility",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const cases=JSON.parse(readFileSync(new URL("./fixtures/prerelease-precedence.json",import.meta.url),"utf8"));
+ for(const [a,b,order] of cases){
+  assert.equal(compareVersions(a,b),order,`${a} vs ${b}`);
+  assert.equal(compareVersions(b,a),order===0?0:-order,`${b} vs ${a}`);
+ }
+ assert.equal(hasUpdate("1.0.0-beta","1.0.0-canary","pre-release","canary"),false);
+ assert.equal(hasTrackedVersionUpdate({version:"1.0.0-canary",updateChannel:"pre-release"},"1.0.0-beta"),true);
+});

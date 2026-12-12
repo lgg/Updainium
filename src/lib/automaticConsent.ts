@@ -2,7 +2,8 @@ import {lifecycleAllowed} from "./lifecycleAuthority.ts";
 import type {TrackedSource} from "./catalog.ts";
 import {validSourceId} from "./sourceId.ts";
 import {sameMajorUpgrade} from "./numericVersion.ts";
-import {validExactVersionPolicy} from "./versionIdentity.ts";
+import {isReleaseBlocked} from "./versionComparison.ts";
+import {automationTimeAllowed} from "./automationPolicy.ts";
 import {isIgnored} from "./ignorePolicy.ts";
 
 // Device-local consent is bound to the reviewed installation and selection policy.
@@ -64,7 +65,7 @@ export function automaticReviewRequired(raw:unknown,id:string):boolean{
   return reviewOnlyEntry(raw,id)!==undefined;
 }
 export function beginAutomaticAttempt(raw:unknown,source:TrackedSource,id:string,from:string):Record<string,unknown>{
-  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!validSourceId(id)||!sameMajorUpgrade(from,source.version)||!source.assetUrl||!source.assetName||!automaticDigest(source.sha256)||!validExactVersionPolicy(source)||source.pinnedVersion!==undefined||source.skippedVersion===source.version||source.skippedVersions?.includes(source.version)||isIgnored(source)||source.releaseCheckSucceeded===false||source.verificationStatus==="failed"||source.hashVerified===false||source.releasePrerelease!=null&&source.releasePrerelease!==false||source.releaseTag!==undefined&&source.releaseTag!==source.version||source.versionExtractionPattern!==undefined)throw Error("Automatic update requires a current reviewed authorization.");
+  if(!record(raw)||raw.enabled!==true||!automaticConsent(raw,source)||!validSourceId(id)||!sameMajorUpgrade(from,source.version)||typeof source.assetUrl!=="string"||!source.assetUrl||typeof source.assetName!=="string"||!source.assetName||!automaticDigest(source.sha256)||source.pinnedVersion!==undefined||isReleaseBlocked(source)||isIgnored(source)||!automationTimeAllowed(raw,source.id)||source.releaseCheckSucceeded!==true||source.verificationStatus==="failed"||source.hashVerified===false||source.releasePrerelease!=null&&source.releasePrerelease!==false||source.releaseTag!==undefined&&source.releaseTag!==source.version||source.versionExtractionPattern!==undefined)throw Error("Automatic update requires a current reviewed authorization.");
   const apps=raw.apps as Record<string,Record<string,unknown>>;
   return {...raw,apps:{...apps,[source.id]:{...apps[source.id],pendingAttempt:{id,from,to:source.version,sha256:source.sha256.toLowerCase(),assetUrl:source.assetUrl,assetName:source.assetName}}}};
 }

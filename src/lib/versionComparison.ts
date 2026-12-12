@@ -25,12 +25,6 @@ function normalizeChannel(value: unknown): ReleaseChannel {
   return "stable";
 }
 
-function channelRank(channel: ReleaseChannel): number {
-  if (channel === "canary") return 0;
-  if (channel === "pre-release") return 1;
-  return 2;
-}
-
 function versionChannel(value: string | null | undefined): ReleaseChannel {
   const text = String(value ?? "").split("+", 1)[0];
   if (/canary/i.test(text)) return "canary";
@@ -108,11 +102,8 @@ export function compareVersions(
   if (!leftHasPrerelease && !rightHasPrerelease) return 0;
   if (!leftHasPrerelease) return 1;
   if (!rightHasPrerelease) return -1;
-  const leftChannel = versionChannel(left);
-  const rightChannel = versionChannel(right);
-  if (channelRank(leftChannel) !== channelRank(rightChannel)) {
-    return channelRank(leftChannel) < channelRank(rightChannel) ? -1 : 1;
-  }
+  // Channel eligibility is a separate policy (hasUpdate/releaseMatchesPreferences).
+  // Semantic version precedence must compare prerelease identifiers themselves.
   return comparePrereleaseIdentifiers(leftParsed.prerelease, rightParsed.prerelease);
 }
 
