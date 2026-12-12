@@ -590,8 +590,13 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
     if tree.entries.iter().all(|e|found.contains_key(&e.path)){
         if known{
             // A previous repair may have completed before its verified stage was retired.
-            if !super::relocate_unix::absent(&stage)?{retire_repair_stage(store,p,deadline)?;}
-            else{clear_preparation(store,&p.digest)?;}
+            if !super::relocate_unix::absent(&stage)?{
+                // A crash during stage retirement can leave a partial tree even
+                // though the installed payload is complete. Preserve that tree,
+                // using the same owned-intent and mount checks as interrupted preparation.
+                if verify(&stage,p,deadline,true).is_ok(){retire_repair_stage(store,p,deadline)?;}
+                else{check(deadline)?;begin_preparation(store,&p.digest)?;clear_preparation(store,&p.digest)?;}
+            }else{clear_preparation(store,&p.digest)?;}
         }
         return Ok(());
     }
@@ -611,6 +616,8 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
         owned_dir(parent,dev)?;
         if e.directory{
             fs::DirBuilder::new().mode(0o700).create(&target).map_err(|_|"Repair directory appeared or could not be created; review again.")?;
+            fs::File::open(&target).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+            fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
         }else{
             let mut input=crate::open_regular_file(&stage.join("payload").join(&rel))?;
             let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
@@ -624,7 +631,7 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
                 super::relocate_unix::publish(&temp,&target)?;
                 fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
             })();
-            let _=fs::remove_file(&temp);result?;
+            if result.is_err()&&!super::relocate_unix::absent(&temp)?{let _=fs::remove_file(&temp);}result?;
         }
     }
     verify(&dir,p,deadline,false)?;
@@ -663,8 +670,10 @@ fn recover(root:&Path,store:&Path,m:&mut Manifest,deadline:Instant)->Result<(),S
     if staged{
         verify(&stage,&p.package,deadline,true)?;
         super::relocate_unix::publish(&stage,&target)?;
-        fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     }
+    // A previous process may have published the directory but crashed before
+    // syncing its parent. Confirm durability on both paths before selecting it.
+    fs::File::open(store).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
     verify(&target,&p.package,deadline,true)?;
     launch_evidence(&target.join("payload"),&p.package.launch,deadline)?;
     let prepared_digest=p.package.digest.clone();
@@ -916,6 +925,14 @@ mod tests{
         restore_missing(&store,&package,&archive,deadline).unwrap();assert_eq!(fs::read(payload.join("data")).unwrap(),b"original");assert_eq!(fs::read(payload.join("user")).unwrap(),b"keep");
         assert!(!preparation_exists(&store,&package.digest).unwrap());
         let quarantined=fs::read_dir(&store).unwrap().flatten().find(|e|e.file_name().to_string_lossy().starts_with(".quarantine-")).unwrap();assert_eq!(fs::read(quarantined.path().join("partial")).unwrap(),b"keep interrupted");
+        // Simulate a crash during verified stage retirement, after all missing files were restored.
+        begin_preparation(&store,&package.digest).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&interrupted).unwrap();
+        fs::write(interrupted.join("remaining"),b"preserve after crash").unwrap();
+        restore_missing(&store,&package,&archive,deadline).unwrap();
+        assert!(!preparation_exists(&store,&package.digest).unwrap());assert!(!interrupted.exists());
+        assert_eq!(fs::read(payload.join("user")).unwrap(),b"keep");
+        assert!(fs::read_dir(&store).unwrap().filter_map(Result::ok).any(|e|fs::read(e.path().join("remaining")).ok().as_deref()==Some(b"preserve after crash")));
         fs::write(payload.join("data"),b"modified").unwrap();fs::remove_file(payload.join("app")).unwrap();
         assert!(restore_missing(&store,&package,&archive,deadline).is_err());assert!(!payload.join("app").exists());assert_eq!(fs::read(payload.join("data")).unwrap(),b"modified");
     }

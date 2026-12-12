@@ -82,11 +82,14 @@ fn require_native_mutation(adapter:&Adapter,id:&str)->Result<(),String>{
 fn valid_entry_identity(row:&Entry,adapter:&str)->bool{
     row.adapter==adapter&&clean(&row.id)&&clean(&row.name)&&clean(&row.scope)&&clean(&row.kind)&&clean(&row.trigger)&&clean(&row.configured)&&clean(&row.runtime)
 }
+fn identity_key(adapter:&str,id:&str)->String{
+    if adapter.starts_with("windows-"){id.to_lowercase()}else{id.to_owned()}
+}
 fn normalize_entries(entries:&mut Vec<Entry>,adapter:&str)->bool{
     let mut counts=std::collections::HashMap::new();
-    for row in entries.iter(){*counts.entry(row.id.clone()).or_insert(0usize)+=1;}
+    for row in entries.iter(){*counts.entry(identity_key(adapter,&row.id)).or_insert(0usize)+=1;}
     let before=entries.len();
-    entries.retain(|row|valid_entry_identity(row,adapter)&&counts.get(&row.id)==Some(&1));
+    entries.retain(|row|valid_entry_identity(row,adapter)&&counts.get(&identity_key(adapter,&row.id))==Some(&1));
     let complete=entries.len()==before&&entries.len()<=MAX_ROWS;
     entries.truncate(MAX_ROWS);
     complete
@@ -165,6 +168,9 @@ fn unique_entry(mut rows:Vec<Entry>,adapter:&str,id:&str)->Result<Entry,String>{
 }
 async fn reviewed_worker(lease:crate::request_registry::RequestLease<'static>,work:impl FnOnce(&Context<'_>)->Result<Entry,String>+Send+'static,mutation:bool)->Result<Entry,String>{
     let flag=lease.flag.clone();
+    // Read-only reviews can be cancelled if their IPC waiter disappears.
+    // Mutation workers instead retain journal and recovery ownership.
+    let _cancel_on_drop=(!mutation).then(||crate::request_registry::CancelOnDrop(flag.clone()));
     let worker=tauri::async_runtime::spawn_blocking(move||{
         let ctx=Context{deadline:Instant::now()+TIMEOUT,cancel:&lease.flag,dispatch:None};
         let result=work(&ctx)?;
@@ -194,13 +200,18 @@ pub fn cancel_startup_inventory(request_id:String)->Result<bool,String>{
     active().cancel(&request_id)
 }
 #[tauri::command]
-pub async fn startup_review_entry(adapter:String,id:String)->Result<Entry,String>{
+pub async fn startup_review_entry(app:tauri::AppHandle,adapter:String,id:String)->Result<Entry,String>{
     if !clean(&id){return Err("Invalid startup identity.".into());}
     let a=ADAPTERS.iter().find(|a|a.id==adapter&&a.platform==std::env::consts::OS).ok_or("Unsupported startup source.")?;
     require_native_mutation(a,&id)?;
     let review=a.review.ok_or("This startup source does not support additional review.")?;
+    use tauri::Manager;
+    let config=app.path().app_config_dir().map_err(|_|"Configuration unavailable.")?;
     let lease=active().start_internal()?;
-    reviewed_worker(lease,move|ctx|checked_response(review(ctx,&id)?,a,&id),false).await
+    reviewed_worker(lease,move|ctx|{
+        history::require_reconciled(&history::read(&config)?,a.id,&id)?;
+        checked_response(review(ctx,&id)?,a,&id)
+    },false).await
 }
 #[tauri::command]
 pub async fn startup_set_enabled(app:tauri::AppHandle,adapter:String,id:String,revision:String,enabled:bool)->Result<Entry,String>{
@@ -356,6 +367,10 @@ mod tests{
         assert!(checked_response(invalid,adapter,&other.id).is_err());
         assert!(checked_response(other.clone(),adapter,"different.desktop").is_err());
         assert!(checked_response(other.clone(),adapter,&other.id).is_ok());
+    }
+    #[test]fn windows_identity_equivalence_does_not_apply_to_unix(){
+        assert_eq!(identity_key("windows-tasks","\\Folder\\Task"),identity_key("windows-tasks","\\folder\\task"));
+        assert_ne!(identity_key("systemd-user","App.service"),identity_key("systemd-user","app.service"));
     }
     #[test]fn cancelled_context_never_starts_an_adapter(){let flag=AtomicBool::new(true);let x=scan_inventory(&flag,None,true);assert!(x.cancelled);assert!(x.adapters.iter().all(|r|!r.complete&&r.entries.is_empty()));}
 }

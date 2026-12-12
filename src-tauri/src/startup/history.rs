@@ -56,9 +56,9 @@ fn parse(raw:Option<&str>)->Result<Journal,String>{
 pub(super) fn read(dir:&Path)->Result<Vec<Record>,String>{Ok(parse(read_raw(dir)?.as_deref())?.rows)}
 pub(super) fn pending_for(rows:&[Record],adapter:&str,id:&str)->bool{
     rows.iter().any(|row|row.outcome=="reconciliation-required"&&row.adapter==adapter&&
-        (row.entry_id==id||adapter.starts_with("windows-")&&row.entry_id.to_lowercase()==id.to_lowercase()))
+        super::identity_key(adapter,&row.entry_id)==super::identity_key(adapter,id))
 }
-fn require_reconciled(rows:&[Record],adapter:&str,id:&str)->Result<(),String>{
+pub(super) fn require_reconciled(rows:&[Record],adapter:&str,id:&str)->Result<(),String>{
     if pending_for(rows,adapter,id){return Err("A previous startup operation for this entry needs reconciliation. Inspect native state and acknowledge its history before retrying.".into());}
     Ok(())
 }
