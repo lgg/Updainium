@@ -11,6 +11,7 @@ mod journal;
 pub mod extension;
 pub(crate) use journal::PendingReview;
 pub(crate) fn require_native_idle(directory:&Path)->Result<(),String>{journal::require_idle(directory)}
+pub(crate) fn native_action_active()->bool{actions::ACTION.try_lock().is_err()}
 pub(crate) fn guard_native_catalog_write(directory:&Path,next:&serde_json::Value)->Result<(),String>{journal::guard_catalog_write(directory,next)}
 pub use actions::{NativeActionRequest,NativeActionResult};
 pub use query::{query, ManagerQuery, QueryResult};
@@ -309,8 +310,8 @@ pub async fn execute_package_action(app:tauri::AppHandle,request:NativeActionReq
     let directory=app.path().app_config_dir().map_err(|_|"Could not locate application configuration.")?;
     let worker=tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<crate::DownloadsState>();
-        let _transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
-        actions::execute(&directory,request,&attempt_id)
+        let transfer=state.transfer.try_lock().map_err(|_|"Another installer or cache operation is active.")?;
+        actions::execute(&directory,request,&attempt_id,move||drop(transfer))
     });
     // Dropping the join handle does not stop the blocking worker or release its
     // mutation lock; it continues observing the original native process.
