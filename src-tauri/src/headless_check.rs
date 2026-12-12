@@ -156,6 +156,7 @@ fn run_in(directory:&Path,scope:CheckScope)->(u8,Value){
         Err(e) if e=="Catalog writer is busy."=>return response(6,"busy","catalog-writer"),
         Err(_)=>return response(4,"error","catalog-lease"),
     };
+    if crate::appearance::recover_pending(directory).is_err(){return response(4,"error","appearance-recovery");}
     let original=match external_store::read_settings(directory){
         Ok(Some(raw))=>raw,Ok(None)=>return response(0,"missing","catalog-missing"),Err(_)=>return response(4,"error","catalog-read")
     };
