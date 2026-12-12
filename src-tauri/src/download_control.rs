@@ -41,14 +41,6 @@ impl DownloadControl{
     }
 }
 
-pub(super) async fn transfer_or_cancel<T>(control:&DownloadControl,future:impl Future<Output=T>)->Option<T>{
-    if control.cancelled.load(Ordering::SeqCst){return None;}
-    let cancelled=async{while !control.cancelled.load(Ordering::SeqCst){tokio::time::sleep(Duration::from_millis(100)).await;}};
-    match select(Box::pin(cancelled),Box::pin(future)).await{
-        Either::Left(_)=>None,
-        Either::Right((value,_))=>if control.cancelled.load(Ordering::SeqCst){None}else{Some(value)},
-    }
-}
 pub(super) async fn budgeted_transfer<T>(control:&DownloadControl,future:impl Future<Output=T>)->Result<Option<T>,String>{
     control.check_budget()?;
     let guard=async{
@@ -274,7 +266,7 @@ mod tests{
             let control=control();
             let signal=control.clone();
             let task=tauri::async_runtime::spawn(async move{tokio::time::sleep(Duration::from_millis(10)).await;signal.cancelled.store(true,Ordering::SeqCst);});
-            let result=tokio::time::timeout(Duration::from_secs(2),transfer_or_cancel(&control,std::future::pending::<()>())).await.unwrap();
+            let result=tokio::time::timeout(Duration::from_secs(2),budgeted_transfer(&control,std::future::pending::<()>())).await.unwrap().unwrap();
             assert_eq!(result,None);task.await.unwrap();
         });
     }

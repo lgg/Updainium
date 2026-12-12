@@ -17,7 +17,7 @@ mod cache_permissions;
 mod download_control;
 mod download_budget;
 mod request_registry;
-use download_control::{transfer_or_cancel,transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
+use download_control::{transfer_ready,controlled_digest,reviewed_digest,DigestReview,open_partial,backoff_delay,is_strong_etag,parse_resume_range};
 mod appearance;
 mod theme_manager;
 mod plugin_import;

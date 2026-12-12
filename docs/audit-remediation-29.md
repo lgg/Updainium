@@ -106,3 +106,25 @@ The global center still needs app-lifetime scheduling/ownership (A01/A80); nativ
 - A106 (source implementation): explicitly require selected-only review, list exact names and byte sizes in native confirmation, preserve revision validation; native confirmation of large selections remains unverified.
 - A96 (partial): distinct source discovery status, cancel/retry and coalesce an in-flight discovery within component lifetime; aggregate separate provider errors. Native cancellation and cross-remount coalescing remain open.
 - A39: direct security reports to the maintained fork rather than upstream, explain secret Gist privacy and remove unsupported response promises. Private reporting form availability not verified.
+
+
+## Fifteenth implementation batch — cancellation, library lifecycle and transfer limits
+
+- A22 (partial): bounded early-cancellation tombstones with a 60-second lifetime, no silent eviction on saturation, distinct internal request owners, and exact cancellation registration for native inventory, storage, startup and package queries. Native cancellation integration, external adapters and remaining commands need review. New Rust registry tests not executed.
+- A06 (partial): coalesce plugin initialization and use explicit reload after plugin changes; short-lived bounded same-binding cache for completed installed observations, preserving the original observation time and invalidating on lifecycle/catalog mutations. Pending direct installer observations bypass cache. Full off-route service ownership and native integration remain open.
+- A12 (partial): prevent disposed library pages from publishing late tray status. Native tray delivery ordering needs integration verification.
+- A17 (partial): limit foreground assets to 8 GiB, top-level cache to 32 GiB, reserve 512 MiB free disk space, enforce two-hour active transfer deadline excluding pause; check declared and actual bytes and resume offsets, verify free space before writes. Cache subdirectories, cross-process concurrency, native disk-full and deadline tests remain open. Limits are explicit conservative implementation choices, not a configurable UI policy yet.
+- A18 (partial): move foreground chunk writes, durable resume checkpoints and final flush onto blocking workers; existing hash worker now shares byte/deadline limits. Remaining filesystem operations and platform responsiveness need review. Native tests not executed.
+
+## Sixteenth implementation batch — draft ownership and navigation
+
+- A99 (partial): snapshot all editable fields on opening, require confirmation only for changed drafts, bind confirmation to the exact editor generation and current fields, invalidate outstanding identification/preview when leaving, centralize Add/Edit, route, header and tray guards. Keep dirty editor open after native package import. Browser navigation is guarded; exact back/forward history semantics and native quit handshake remain unverified. Rendered Svelte tests not executed.
+- A86 (partial): header links expose disabled state visually and via ARIA, give feedback when navigation is blocked, share a revalidated route helper. Remaining cross-page navigation and accessibility review pending.
+
+## Latest consolidated checkpoint (supersedes prior counts)
+
+- Source implementation touched 61/109 findings; 48 have no remediation claim. **0/109 have final acceptance.** No finding closed; all acceptance criteria and roadmap #18 remain open.
+- Touched: A02, A03, A04, A06, A100, A101, A102, A103, A104, A105, A106, A107, A108, A109, A12, A14, A17, A18, A22, A39, A40, A45, A46, A48, A50, A51, A52, A53, A56, A57, A58, A59, A62, A63, A64, A65, A66, A71, A72, A76, A77, A78, A79, A80, A81, A82, A83, A84, A86, A87, A89, A90, A91, A92, A93, A94, A95, A96, A97, A98, A99.
+- Remaining: A01, A05, A07, A08, A09, A10, A11, A13, A15, A16, A19, A20, A21, A23, A24, A25, A26, A27, A28, A29, A30, A31, A32, A33, A34, A35, A36, A37, A38, A41, A42, A43, A44, A47, A49, A54, A55, A60, A61, A67, A68, A69, A70, A73, A74, A75, A85, A88.
+- This continuation: 12 newly touched findings, six source commits before this checkpoint commit. Two new isolated Node tests for library observation cache passed, 0 failed, 0 skipped; the source and test Git blob hashes match the committed files exactly. Previous checkpoint's 19 isolated passes are historical evidence, not a rerun against this tree. New normalization, restore and Rust tests have not executed. No full checkout (GitHub DNS failure in sandbox), no Rust toolchain, no full Svelte/Tauri or platform tests. No intermediate remote CI, merge or release.
+- Priority: A01/A80 operation/scheduling ownership, remaining cancellation and IPC, storage and cache durability, backup/restore and self-update, package-manager coverage, full localization/accessibility, visual acceptance and platform evidence. A85 and other untouched findings still require source work. Do not start final CI while implementation and code audit remain incomplete.
