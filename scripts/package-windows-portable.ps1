@@ -41,6 +41,22 @@ try {
         if ((Get-FileHash -LiteralPath $gui -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedGuiSha256 -or (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedCliSha256) { throw "Prebuilt binaries differ from the verified build." }
     }
     $arch = if ($Target.StartsWith('aarch64')) { 'arm64' } else { 'x64' }
+    $version = [string]((Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version)
+    if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Portable package requires an exact stable version.' }
+    $expectedMachine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+    foreach ($path in @($gui,$cli)) {
+        $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        $reader=[IO.BinaryReader]::new($stream)
+        try {
+            if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid portable PE header.' }
+            $stream.Position=60; $offset=$reader.ReadUInt32()
+            if ($offset -lt 64 -or $offset -gt 1MB -or [long]$offset+26 -gt $stream.Length) { throw 'Invalid portable PE offset.' }
+            $stream.Position=$offset
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $expectedMachine) { throw 'Portable binary architecture differs from selected target.' }
+            $stream.Position=[long]$offset+24
+            if ($reader.ReadUInt16() -ne 0x20B) { throw 'Expected a PE32+ portable binary.' }
+        } finally { $reader.Dispose() }
+    }
     $out = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $bin 'bundle\portable' }
     [IO.Directory]::CreateDirectory($out) | Out-Null
     $archive = Join-Path $out "Updainium_$($arch)_portable.zip"
@@ -48,7 +64,7 @@ try {
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     try {
         $marker = Join-Path $stage 'updainium.portable'
-        $identity = @{ schema = 1; sourceUrl = "https://github.com/$Repository" } | ConvertTo-Json -Compress
+        $identity = @{ schema = 1; sourceUrl = "https://github.com/$Repository"; version = $version; architecture = $arch } | ConvertTo-Json -Compress
         [IO.File]::WriteAllText($marker, $identity, [Text.UTF8Encoding]::new($false))
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -77,7 +93,7 @@ try {
         }
         if ($VerifyCli) {
             $identity = Get-Content -LiteralPath (Join-Path $extracted 'updainium.portable') -Raw | ConvertFrom-Json
-            if ($identity.schema -ne 1 -or $identity.sourceUrl -cne "https://github.com/$Repository") { throw 'Incorrect portable repository identity.' }
+            if ($identity.schema -ne 1 -or $identity.sourceUrl -cne "https://github.com/$Repository" -or $identity.version -cne $version -or $identity.architecture -cne $arch) { throw 'Incorrect portable repository identity.' }
             $previousConfig = $env:UPDAINIUM_CONFIG_DIR
             try {
                 $env:UPDAINIUM_CONFIG_DIR = $null
