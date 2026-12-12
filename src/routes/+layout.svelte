@@ -6,7 +6,7 @@
   import { startCatalogScheduler } from "#lib/sharedCatalogStore";
   import {isPermissionGranted as catalogNotificationPermission,sendNotification as sendCatalogNotification} from "@tauri-apps/plugin-notification";
   import { localSubscriptions } from "#lib/sharedCatalog";
-  import { getSyncConfig, startSyncScheduler } from "#lib/gistSync.svelte";
+  import { getSyncConfig, startSyncScheduler,syncBusy } from "#lib/gistSync.svelte";
   import { syncIdentity } from "#lib/gistSync";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
@@ -40,12 +40,38 @@
     initKeymap,
     isEditableTarget,
   } from "#lib/keymap";
-  import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired } from "#lib/settings.svelte";
+  import { getSettings, loadSettings, isSettingsFileValid, isSettingsRestartRequired,drainSettingsWrites } from "#lib/settings.svelte";
+  import {drainLibraryFilters} from "#lib/libraryFilterPersistence";
+  import {guiShutdown,type ExitBlocker} from "#lib/guiShutdown";
   import { t } from "#lib/i18n";
 
   let { children }: { children: Snippet } = $props();
   let copiedNotice = $state<number|null>(null);
   let syncReady=$state(false);
+  let closing=$state(false);
+  let exitRequest:string|undefined;
+  function clearExitRequest(){
+    if(exitRequest!==undefined)guiShutdown.finish(exitRequest);
+    exitRequest=undefined;closing=false;
+  }
+  async function prepareExit(id:string){
+    if(!/^\d+$/.test(id)||!guiShutdown.begin(id))return;
+    exitRequest=id;closing=true;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await tick();
+      const reason=await Promise.race([
+        guiShutdown.prepare(id,async()=>{await drainLibraryFilters();await drainSettingsWrites();}),
+        new Promise<ExitBlocker>(resolve=>{timer=setTimeout(()=>resolve("timeout"),10000);}),
+      ]);
+      if(exitRequest!==id)return;
+      const approved=await invoke<boolean>("complete_gui_exit",{requestId:id,reason:reason??null});
+      if(!approved&&exitRequest===id)clearExitRequest();
+    }catch(error){
+      if(exitRequest===id){clearExitRequest();showSnackbar(String(error),8000,"error");}
+    }finally{if(timer!==undefined)clearTimeout(timer);}
+  }
+  onMount(()=>guiShutdown.register({check:()=>!syncReady||syncBusy()?"busy":undefined}));
   const syncKey=$derived.by(()=>{const config=getSyncConfig();return config?syncIdentity(config):"";});
   onMount(()=>{let disposed=false;void loadSettings().then(async()=>{syncReady=true;await tick();if(!disposed&&isSettingsFileValid())await invoke("confirm_self_update_ready");}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});return()=>{disposed=true;};});
   onMount(()=>{
@@ -53,9 +79,9 @@
     void loadSettings().then(()=>{if(!disposed)resumeOrdinaryInstallWatches();}).catch(error=>{if(!disposed)showSnackbar(String(error),6000,"error");});
     return ()=>{disposed=true;stopOrdinaryInstallWatches();};
   });
-  $effect(()=>{if(syncReady&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
+  $effect(()=>{if(syncReady&&!closing&&syncKey&&isSettingsFileValid())return untrack(()=>startSyncScheduler(error=>showSnackbar(String(error),6000,"error")));});
   const catalogRefreshEnabled=$derived(localSubscriptions(getSettings().plugins.sharedCatalogs).some(row=>!row.paused&&(row.location.kind==="public"||!!row.credentialScope)));
-  $effect(()=>{if(syncReady&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission,send:async count=>{await sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}}));});
+  $effect(()=>{if(syncReady&&!closing&&catalogRefreshEnabled&&isSettingsFileValid())return untrack(()=>startCatalogScheduler(error=>showSnackbar(String(error),6000,"error"),{allowed:catalogNotificationPermission,send:async count=>{await sendCatalogNotification({title:"Updainium catalogs",body:`${count} new catalog entries are available for review.`});}}));});
 
   async function copyErrorMessage(): Promise<void> {
     try {
@@ -87,9 +113,10 @@
     const unlisteners: (() => void)[] = [];
     const consumer = createLaneExternalConsumer({
       peek: lane => invoke<PendingAction | null>("peek_pending_deep_link",{lane}),
-      dispatchControl:async action=>page.url.pathname==="/"?dispatchToLibrary(action):false,
+      dispatchControl:async action=>!guiShutdown.pending()&&page.url.pathname==="/"?dispatchToLibrary(action):false,
       ack: (deliveryId) => invoke<void>("ack_pending_deep_link", { deliveryId }),
       dispatch: async (action) => {
+        if(guiShutdown.pending())return false;
         if(action.kind==="catalog"||action.kind==="subscribe-catalog"){
           const query=new URLSearchParams({url:action.payload??"",intent:action.kind});
           await goto("/catalogs?"+query.toString());
@@ -108,13 +135,19 @@
     void Promise.all([
       register(listen("deep-link://action", () => { void consumer.wake(); })),
       register(listen("external-command-error", () => showSnackbar(t("external.rejected"), 6000, "error"))),
-      register(listen<string>("shutdown-blocked", ({payload}) => showSnackbar(t("shutdown."+([ "transfer","native","startup","settings" ].includes(payload)?payload:"settings")), 8000, "error"))),
+      register(listen<string>("shutdown-request",({payload})=>{void prepareExit(payload);})),
+      register(listen<string>("shutdown-blocked", ({payload}) => {
+        clearExitRequest();
+        showSnackbar(t("shutdown."+([ "transfer","native","startup","settings","frontend","draft","timeout" ].includes(payload)?payload:"settings")), 8000, "error");
+        void consumer.wake();
+      })),
     ]).then(() => { if (!disposed) void consumer.wake(); });
     const window = getCurrentWindow();
     void register(window.onFocusChanged(({ payload }) => { if (payload) void consumer.wake(); }));
     return () => {
       disposed = true;
       consumer.stop();
+      clearExitRequest();
       unregister();
       unlisteners.forEach((stop) => stop());
     };
@@ -134,7 +167,7 @@
 
   onMount(() => {
     function onWindowKeydown(event: KeyboardEvent): void {
-      if (event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||hasBlockingModal()) return;
+      if (guiShutdown.pending()||event.defaultPrevented||event.repeat||event.isComposing||isEditableTarget(event.target)||hasBlockingModal()) return;
       const command = findCommandForKeymap(getActiveKeymap(), eventToCombo(event));
       const reviewed=command?listCommands().find(item=>item.id===command):undefined;
       if (!reviewed) return;
@@ -364,7 +397,8 @@
   }
 </script>
 
-<div class="workspace-shell">
+{#if closing}<div class="shutdown-status" role="status">{t("shutdown.preparing")}</div>{/if}
+<div class="workspace-shell" inert={closing}>
 <OperationCenter />
 {#if isSettingsRestartRequired()}<div class="catalog-blocked" role="alert">{t("settings.restartRequired")}</div>{/if}
 <div class="workspace-content">{@render children()}</div>
@@ -412,6 +446,7 @@
 {/if}
 
 <style>
+  .shutdown-status{position:fixed;inset:auto 16px 16px;z-index:10000;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);text-align:center}
   .workspace-shell{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.workspace-content{flex:1;min-height:0;min-width:0;overflow:auto;--workspace-height:100%}
   .catalog-blocked { flex:none;max-height:30dvh;overflow:auto;padding: 12px 20px; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); font-weight: 600; }
   :global(:root) { color-scheme:light; --base-page:#fff8ff; --page:var(--base-page); --base-surface:#f7f0f8; --surface:var(--base-surface); --base-surface-raised:#fffaff; --surface-raised:var(--base-surface-raised); --base-surface-muted:#eee7f0; --surface-muted:var(--base-surface-muted); --base-text:#24212a; --text:var(--base-text); --base-muted:#56515d; --muted:var(--base-muted); --base-subtle:#625b69; --subtle:var(--base-subtle); --base-border:#e9e0ec; --border:var(--base-border); --base-accent:#705394; --accent:var(--base-accent); --base-accent-strong:#60427f; --accent-strong:var(--base-accent-strong); --base-on-accent:#ffffff; --on-accent:var(--base-on-accent); --base-danger:#a12e31; --danger:var(--base-danger); }

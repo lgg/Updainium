@@ -449,6 +449,7 @@ pub fn run() {
             plugin_import::plugin_install_local,
             plugin_import::plugin_read_source,
             safe_appearance_enabled,
+            complete_gui_exit,
             theme_manager::theme_state,
             theme_manager::theme_pick_import,
             theme_manager::theme_install_css,
@@ -576,9 +577,15 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app,event|{
             if let tauri::RunEvent::ExitRequested{api,..}=event{
-                if let Some(reason)=shutdown_blocker(app){
+                let state=app.state::<WindowLifecycle>();
+                if state.exit_approved.swap(false,Ordering::AcqRel){
+                    if let Some(reason)=shutdown_blocker(app){
+                        api.prevent_exit();
+                        report_blocked_exit(app,reason);
+                    }
+                }else{
                     api.prevent_exit();
-                    report_blocked_exit(app,reason);
+                    request_gui_exit(app);
                 }
             }
         });
@@ -599,8 +606,39 @@ fn report_blocked_exit(app:&tauri::AppHandle,reason:&'static str){
     let _=app.emit("shutdown-blocked",reason);
 }
 fn request_gui_exit(app:&tauri::AppHandle){
-    if let Some(reason)=shutdown_blocker(app){report_blocked_exit(app,reason);}
-    else{app.exit(0);}
+    let state=app.state::<WindowLifecycle>();
+    if state.exit_request.load(Ordering::Acquire)!=0{return;}
+    if let Some(reason)=shutdown_blocker(app){report_blocked_exit(app,reason);return;}
+    let id=state.exit_sequence.fetch_add(1,Ordering::AcqRel).wrapping_add(1).max(1);
+    if state.exit_request.compare_exchange(0,id,Ordering::AcqRel,Ordering::Acquire).is_err(){return;}
+    if app.emit("shutdown-request",id.to_string()).is_err(){
+        let _=state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire);
+        report_blocked_exit(app,"frontend");return;
+    }
+    let handle=app.clone();
+    tauri::async_runtime::spawn(async move{
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let state=handle.state::<WindowLifecycle>();
+        if state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire).is_ok(){
+            report_blocked_exit(&handle,"timeout");
+        }
+    });
+}
+#[tauri::command]
+fn complete_gui_exit(app:tauri::AppHandle,request_id:String,reason:Option<String>)->Result<bool,String>{
+    let id=request_id.parse::<u64>().map_err(|_|"Invalid shutdown request.")?;
+    let state=app.state::<WindowLifecycle>();
+    if id==0||state.exit_request.compare_exchange(id,0,Ordering::AcqRel,Ordering::Acquire).is_err(){
+        return Err("The shutdown request expired or was superseded.".into());
+    }
+    if let Some(reason)=reason{
+        let reason=match reason.as_str(){"draft"=>"draft","busy"=>"frontend","settings"=>"settings","timeout"=>"timeout",_=>"frontend"};
+        report_blocked_exit(&app,reason);return Ok(false);
+    }
+    if let Some(reason)=shutdown_blocker(&app){report_blocked_exit(&app,reason);return Ok(false);}
+    state.exit_approved.store(true,Ordering::Release);
+    app.exit(0);
+    Ok(true)
 }
 
 // Keep the verified file handle alive through the open request. On Windows it denies
@@ -1022,7 +1060,10 @@ async fn write_settings_atomic(app: tauri::AppHandle, content: String,expected_r
 
 struct TrayStatusItem(MenuItem<tauri::Wry>);
 #[derive(Default)]
-struct WindowLifecycle{background:AtomicBool,shown:AtomicBool,safe_appearance:AtomicBool}
+struct WindowLifecycle{
+    background:AtomicBool,shown:AtomicBool,safe_appearance:AtomicBool,
+    exit_sequence:AtomicU64,exit_request:AtomicU64,exit_approved:AtomicBool,
+}
 
 fn enable_safe_appearance(app:&tauri::AppHandle){
     app.state::<WindowLifecycle>().safe_appearance.store(true,Ordering::Release);

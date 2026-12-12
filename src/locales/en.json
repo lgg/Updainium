@@ -1244,7 +1244,11 @@
     "transfer": "A download or installation is active. Finish or cancel the transfer before quitting.",
     "native": "A native package manager is still active. Wait for the operation to finish before quitting.",
     "startup": "A startup or service operation is active. Wait for it to finish before quitting.",
-    "settings": "Settings are being saved. Retry Quit when the transaction finishes."
+    "settings": "Settings are being saved or could not be saved. Review the error and retry Quit.",
+    "frontend": "An application operation is still active. Wait for it to finish before quitting.",
+    "draft": "An unsaved or unconfirmed review is open. Save, apply or dismiss it before quitting.",
+    "timeout": "The application did not confirm a safe shutdown. No forced exit was performed. Retry Quit.",
+    "preparing": "Finishing pending operations and saving settings…"
   },
   "nativeManagers": {
     "revisionTransition": "Revision: {from} → {to}",

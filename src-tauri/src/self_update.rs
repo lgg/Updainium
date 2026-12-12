@@ -539,7 +539,7 @@ pub async fn start_portable_self_update(app:tauri::AppHandle,source_url:String,t
             if crate::tracked_authority::source(&config,&id)?!=row{return Err("Self-update catalog selection changed during preparation.".into());}
             windows::prepare(&root,&archive,&digest,&source_url,version,arch)
         }).await.map_err(|e|e.to_string())??;
-        app.exit(0);
+        crate::request_gui_exit(&app);
         Ok(())
     }
     #[cfg(not(windows))]
