@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {cargoPackageVersion,validateRequest,inspectCandidate,mergeVerified,validateArtifactProof,verifyCheckout,root,repository,branch,baseBranch,tag} from "../scripts/release-gate.mjs";
 const sha="a".repeat(40),base="b".repeat(40),parent="c".repeat(40),tree="d".repeat(40),merged="e".repeat(40);
 const request={schema:3,profile:"windows-portable",pr:20,tag,sourceSha:parent,baseSha:base};
-function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false,deletedBranch=false}={}){
+function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,behind=false,alreadyMerged=false,deletedBranch=false,hiddenMergeSetting=false,mergeSetting=true}={}){
  let done=alreadyMerged,calls=[];
  const api=async(path,options={})=>{
   calls.push([path,options.method??"GET"]);
@@ -13,8 +13,8 @@ function fixture({draft=false,wrongTree=false,wrongParent=false,baseMoved=false,
   if(path===root+"/git/commits/"+sha)return {tree:{sha:tree},parents:[{sha:parent}]};
   if(path===root+"/git/commits/"+merged)return {tree:{sha:wrongTree?"f".repeat(40):tree},parents:[{sha:wrongParent?parent:base},{sha}]};
   if(path.startsWith(root+"/compare/"))return {merge_base_commit:{sha:base},behind_by:behind?1:0,status:behind?"diverged":"ahead"};
-  if(path===root)return {allow_merge_commit:true};
-  if(path===root+"/pulls/20/merge"){assert.equal(options.method,"PUT");assert.equal(options.json.sha,sha);done=true;return {merged:true,sha:merged};}
+  if(path===root)return hiddenMergeSetting?{}:{allow_merge_commit:mergeSetting};
+  if(path===root+"/pulls/20/merge"){assert.equal(options.method,"PUT");assert.equal(options.json.sha,sha);assert.equal(options.json.merge_method,"merge");done=true;return {merged:true,sha:merged};}
   throw Error("Unexpected request "+path);
  };
  return {api,calls};
@@ -60,4 +60,13 @@ test("Cargo version gate accepts LF and Windows CRLF without relaxing package id
   assert.equal(cargoPackageVersion(source.replace('"updainium"','"other"')),undefined);
  }
  assert.equal(cargoPackageVersion('name = "updainium"\nversion = "2.0.1" trailing'),undefined);
+});
+
+test("scoped Actions token may omit merge preferences, but never bypasses exact merge proof",async()=>{
+ const scoped=fixture({hiddenMergeSetting:true});
+ assert.equal((await inspectCandidate(scoped.api,request,sha,tree)).tree,tree);
+ assert.ok(scoped.calls.every(([,method])=>method==="GET"));
+ assert.equal(await mergeVerified(scoped.api,request,sha,tree),merged);
+ for(const value of [false,null,"true"]){const blocked=fixture({mergeSetting:value});await assert.rejects(mergeVerified(blocked.api,request,sha,tree));assert.ok(blocked.calls.every(([,method])=>method==="GET"));}
+ for(const opts of [{wrongTree:true},{wrongParent:true}])await assert.rejects(mergeVerified(fixture({...opts,hiddenMergeSetting:true}).api,request,sha,tree));
 });

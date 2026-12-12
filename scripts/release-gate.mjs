@@ -56,7 +56,10 @@ export async function inspectCandidate(api,request,sha,verifiedTree,{allowMerged
  assert.equal(compare.behind_by,0,"Candidate does not contain master");
  assert.equal(compare.status,"ahead");
  const settings=await api(root);
- assert.equal(settings.allow_merge_commit,true,"Merge commits are required for exact parent evidence");
+ // Repository merge preferences can be omitted from the scoped Actions token response.
+ // An explicit prohibition still blocks preflight. The merge API and exact post-merge
+ // tree/parent proof remain mandatory even when this advisory field is unavailable.
+ if(settings.allow_merge_commit!==undefined)assert.equal(settings.allow_merge_commit,true,"Merge commits are required for exact parent evidence");
  return {tree,merged:null};
 }
 export async function verifyMerged(api,sha,tree,base,mergeSha){
