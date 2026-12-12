@@ -1888,6 +1888,7 @@
     "page": "Page {current} / {total}",
     "eligible": "{count} eligible applications · {scope}",
     "addConfirm": "Add {count} reviewed sources to the library? No applications will be installed. Existing sources and their settings will remain unchanged. Review source visibility before sharing.",
-    "addResult": "Added {added}; skipped {skipped} already tracked. Open the library to check updates."
+    "addResult": "Added {added}; skipped {skipped} already tracked. Open the library to check updates.",
+    "accessConflicts": "{count} selections conflict with existing authentication, private provenance or duplicate identities. Existing entries were not changed; review them in the library."
   }
 }

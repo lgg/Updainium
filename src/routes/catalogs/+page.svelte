@@ -125,13 +125,13 @@
         if(verified.stale||JSON.stringify(verified.catalog)!==JSON.stringify(reviewed))throw Error(t("catalogs.privateChanged"));
       }
       if(disposed||manifest!==reviewed)throw Error(t("catalogs.previewChanged"));
-      let count=0,skipped=0;
+      let count=0,skipped=0,conflicts=0;
       await updateSettings(current=>{
         if(entries.some(s=>s.packageIdentity&&!enabledManagerIds(current.plugins.nativeManagers).includes(s.packageIdentity.manager)))throw Error(t("catalogs.managerDisabled"));
-        const result=mergeCatalogSelection(current.sources,entries);count=result.added;skipped=result.skipped;
+        const result=mergeCatalogSelection(current.sources,entries);count=result.added;skipped=result.skipped;conflicts=result.conflicts;
         return {...current,sources:result.sources};
       });
-      selected=new Set();message=t("catalogs.addResult",{added:count,skipped});
+      selected=new Set();message=t("catalogs.addResult",{added:count,skipped})+(conflicts?" "+t("catalogs.accessConflicts",{count:conflicts}):"");
     }catch(e){error=String(e);}finally{writing=false;}
   }
   async function subscribe(){

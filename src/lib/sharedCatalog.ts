@@ -1,4 +1,5 @@
 import {parseNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
+import {mergeReviewedCatalog} from "./catalogScopeMerge.ts";
 import {packageIdentity,packageIdentityKey,packageUrl,type PackageIdentity} from "./packageIdentity.ts";
 import {sourceKey} from "./sourceIdentity.ts";
 import type {TrackedSource} from "./catalog.ts";
@@ -42,7 +43,7 @@ export function variantKey(v:Variant):string{return v.packageIdentity?packageIde
 const platformManagers:Record<string,string[]>={windows:["winget","scoop","chocolatey"],macos:["homebrew","macports"],linux:["flatpak","snap","apt","dnf","pacman","aur"]};
 export function compatible(v:Variant,os:string,arch:string,enabled:readonly string[]):boolean{return ["windows","macos","linux"].includes(os)&&v.provider!=="metadata"&&(v.platform===os||v.platform==="any")&&(v.arch===arch||v.arch==="any")&&(!v.packageIdentity||(enabled.includes(v.packageIdentity.manager)&&(platformManagers[os]??[]).includes(v.packageIdentity.manager)));}
 export function variantsFor(c:Catalog,group:string){const ids=collectionApps(c,group);return c.apps.filter(a=>ids.has(a.id)).flatMap(app=>app.variants.map(variant=>({app,variant,key:app.id+"/"+variant.id})));}
-export function selectedSources(c:Catalog,keys:ReadonlySet<string>,os:string,arch:string,enabled:readonly string[],nextId:()=>string,privateFeed=false):TrackedSource[]{const rows=variantsFor(c,"").filter(row=>keys.has(row.key));if(rows.length!==keys.size||rows.length>100)throw Error("Review at most 100 current entries.");const seen=new Set<string>(),logical=new Set<string>();return rows.flatMap(({app,variant:v}):TrackedSource[]=>{if(logical.has(app.id))throw Error("Choose one variant per logical application.");logical.add(app.id);if(!compatible(v,os,arch,enabled))throw Error("Selected package is unavailable on this device.");const key=variantKey(v);if(seen.has(key))return [];seen.add(key);const base={...(privateFeed?{privateCatalogOrigin:true as const}:{}),id:nextId(),repo:v.packageIdentity?v.packageIdentity.manager+"/"+v.packageIdentity.id:new URL(v.url!).hostname+new URL(v.url!).pathname,url:v.packageIdentity?packageUrl(v.packageIdentity):v.url!,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};if(v.packageIdentity)return [{...base,packageIdentity:v.packageIdentity}];const auth=variantAuthentication(v,privateFeed);return [{...base,...(auth==="private"?{privateProvider:v.provider as PrivateProvider}:{}),assetExtension:v.extension,assetPattern:v.asset,assetPatternMode:v.asset?"exact" as const:undefined,updateChannel:v.channel,assetArchitecture:["x86_64","aarch64","x86","arm"].includes(v.arch)?v.arch as TrackedSource["assetArchitecture"]:undefined}];});}
+export function selectedSources(c:Catalog,keys:ReadonlySet<string>,os:string,arch:string,enabled:readonly string[],nextId:()=>string,privateFeed=false):TrackedSource[]{const rows=variantsFor(c,"").filter(row=>keys.has(row.key));if(rows.length!==keys.size||rows.length>100)throw Error("Review at most 100 current entries.");const seen=new Map<string,string>(),logical=new Set<string>();return rows.flatMap(({app,variant:v}):TrackedSource[]=>{if(logical.has(app.id))throw Error("Choose one variant per logical application.");logical.add(app.id);if(!compatible(v,os,arch,enabled))throw Error("Selected package is unavailable on this device.");const key=variantKey(v),auth=variantAuthentication(v,privateFeed),scope=JSON.stringify([v.provider,auth]);if(seen.has(key)){if(seen.get(key)!==scope)throw Error("Selected variants disagree on authentication for the same repository.");return [];}seen.set(key,scope);const base={...(privateFeed?{privateCatalogOrigin:true as const}:{}),id:nextId(),repo:v.packageIdentity?v.packageIdentity.manager+"/"+v.packageIdentity.id:new URL(v.url!).hostname+new URL(v.url!).pathname,url:v.packageIdentity?packageUrl(v.packageIdentity):v.url!,version:"",assetName:"",assetUrl:"",checkedAt:"",error:""};if(v.packageIdentity)return [{...base,packageIdentity:v.packageIdentity}];return [{...base,...(auth==="private"?{privateProvider:v.provider as PrivateProvider}:{}),assetExtension:v.extension,assetPattern:v.asset,assetPatternMode:v.asset?"exact" as const:undefined,updateChannel:v.channel,assetArchitecture:["x86_64","aarch64","x86","arm"].includes(v.arch)?v.arch as TrackedSource["assetArchitecture"]:undefined}];});}
 export function diffCatalog(old:Catalog,next:Catalog){
   if(old.id!==next.id)throw Error("Publisher changed catalog identity; review a new subscription.");
   const snapshot=(c:Catalog)=>{
@@ -96,16 +97,6 @@ export function publicExport(sources:readonly TrackedSource[],name:string,makeId
   }
   return parseCatalog(JSON.stringify({format:"updainium-catalog",version:1,id:makeId(),name,author:"Local collection",description:"",apps,collections:[{id:"apps",name,apps:apps.map(a=>a.id),groups:[]}]}));
 }
-export function mergeCatalogSelection(current:readonly TrackedSource[],incoming:readonly TrackedSource[]):{sources:TrackedSource[];added:number;skipped:number}{
-  const keys=new Set<string>(),ids=new Set(current.map(s=>s.id));
-  for(const row of current){try{keys.add(row.packageIdentity?packageIdentityKey(row.packageIdentity):sourceKey(row.url));}catch{/* Existing legacy invalid identity is not a match. */}}
-  const added:TrackedSource[]=[];
-  for(const source of incoming){
-    const key=source.packageIdentity?packageIdentityKey(source.packageIdentity):sourceKey(source.url);
-    if(keys.has(key))continue;
-    if(ids.has(source.id))throw Error("Duplicate local source ID.");
-    ids.add(source.id);keys.add(key);added.push(source);
-  }
-  if(current.length+added.length>1000)throw Error("The catalog limit of 1000 applications has been reached.");
-  return {sources:[...current,...added],added:added.length,skipped:incoming.length-added.length};
+export function mergeCatalogSelection(current:readonly TrackedSource[],incoming:readonly TrackedSource[]){
+  return mergeReviewedCatalog(current,incoming,row=>row.packageIdentity?packageIdentityKey(row.packageIdentity):sourceKey(row.url));
 }

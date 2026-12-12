@@ -123,3 +123,11 @@ test("private feed provenance is independent of explicitly reviewed release auth
   raw.apps[1].variants[0].url="https://git.example.com/group/private?token=secret";
   assert.throws(()=>parseCatalog(JSON.stringify(raw)));
 });
+
+test("selected aliases cannot silently choose conflicting release credential modes",()=>{
+ const raw=fixture();
+ raw.apps[0].variants[0].auth="public";
+ raw.apps[1].variants[0]={...raw.apps[0].variants[0],auth:"private"};
+ const c=parseCatalog(JSON.stringify(raw));let id=0;
+ assert.throws(()=>selectedSources(c,new Set(["editor/win","network/win"]),"windows","x86_64",[],()=>String(++id),true),/disagree on authentication/);
+});
