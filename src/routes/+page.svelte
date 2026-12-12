@@ -9,11 +9,11 @@
   import {patchAutomationPolicy,windowRetryDue,deferredRetryDue,type AutomationOverride} from "#lib/automationPolicy";
   import AutomationPolicyEditor from "#lib/AutomationPolicyEditor.svelte";
   import {normalizeJobs,editJob,deleteJob,nextJobRun,nextDueJob,finishJob,recoverJobClaims,acquireJobExecution,type WeeklyJob,type JobOutcome} from "#lib/automationJobs";
-  import { onMount,tick } from "svelte";
+  import { onMount,tick,untrack } from "svelte";
   import {createLibraryScrollState,libraryScreen,libraryViewCache} from "#lib/libraryView";
   import {libraryObservations} from "#lib/libraryObservations";
   import {publicRepositoryIcons} from "#lib/optionalIconQueue";
-  import {scheduleLibraryFilters,flushLibraryFilters,reviewedLibraryFilters} from "#lib/libraryFilterPersistence";
+  import {scheduleLibraryFilters,flushLibraryFilters,reviewedLibraryFilters,onLibraryFilterWriteFailure} from "#lib/libraryFilterPersistence";
   import {portablePathKey,sameOrNestedPortablePath} from "#lib/portablePaths";
   import { beforeNavigate,goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
@@ -1043,13 +1043,7 @@ const downloadStatusLabel = $derived(
       committedSources=snapshotCatalog(getSettings().sources);
       await refreshNativeRecovery();
       organization = normalizeOrganization(getSetting("plugins.libraryOrganization"),sources.map(source=>source.id));
-       const saved = reviewedLibraryFilters() as Record<string,unknown> | undefined;
-      const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
-      const bool = (key:string) => saved?.[key] === true;
-      filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
-      filterCategory=str("category"); if(!organization.categories.includes(filterCategory))filterCategory="";
-      const savedSystemCategory=str("systemCategory"); filterSystemCategory=validSystemCategory(savedSystemCategory)?savedSystemCategory:""; filterTag=str("tag"); filterUpdatedOnly=bool("updated"); filterNotInstalledOnly=bool("notInstalled");
-      filterIntelOnly=bool("intel"); filterDiscontinued=bool("discontinued"); filterCheckFailures=bool("failures"); filterFavorites=bool("favorites"); filterRecent=bool("recent");
+      applyReviewedLibraryFilters(reviewedLibraryFilters());
       if (!isSettingsFileValid()) showSnackbar(t("external.invalidCatalog"), 10000, "error");
       const savedSort = getSetting("plugins.sort") as { sortBy?: string; sortDirection?: string } | undefined;
       if (savedSort?.sortBy && ["name", "author", "lastUpdated", "updateStatus", "pinned", "favorites", "provider"].includes(savedSort.sortBy)) {
@@ -1651,7 +1645,9 @@ const downloadStatusLabel = $derived(
   });
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
+    const stopFilterFailure=onLibraryFilterWriteFailure(committed=>{if(!pageDisposed)applyReviewedLibraryFilters(committed);});
     return () => {
+      stopFilterFailure();
       cancelPreviewMetadata();
       void flushLibraryFilters();
       libraryViewCache.save({filter,filterName,filterAuthor,filterAppId,filterSource,filterCategory,filterSystemCategory,filterTag,filterUpdatedOnly,filterNotInstalledOnly,filterIntelOnly,filterDiscontinued,filterCheckFailures,filterFavorites,filterRecent,primaryView,scrollTop:scrollState.libraryOffset()});
@@ -3756,10 +3752,26 @@ const downloadStatusLabel = $derived(
 
   const allSources = $derived([...new Set(sources.flatMap(s=>{try{return [new URL(s.url).hostname];}catch{return [];}}))].sort());
   const allTags = $derived(tagOptions(organization));
+  let lastFilterView:string|undefined;
+  function filterPreferences(){
+    return { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,systemCategory:filterSystemCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
+  }
+  function applyReviewedLibraryFilters(value:unknown){
+      const saved=value as Record<string,unknown>|undefined;
+      const str = (key:string) => typeof saved?.[key] === "string" ? String(saved[key]).slice(0,256) : "";
+      const bool = (key:string) => saved?.[key] === true;
+      filterName=str("name"); filterAuthor=str("author"); filterAppId=str("appId"); filterSource=str("source");
+      filterCategory=str("category"); if(!organization.categories.includes(filterCategory))filterCategory="";
+      const savedSystemCategory=str("systemCategory"); filterSystemCategory=validSystemCategory(savedSystemCategory)?savedSystemCategory:""; filterTag=str("tag"); filterUpdatedOnly=bool("updated"); filterNotInstalledOnly=bool("notInstalled");
+      filterIntelOnly=bool("intel"); filterDiscontinued=bool("discontinued"); filterCheckFailures=bool("failures"); filterFavorites=bool("favorites"); filterRecent=bool("recent");
+      lastFilterView=JSON.stringify(filterPreferences());
+  }
   $effect(() => {
     if (!ready || !isSettingsFileValid()) return;
-    const preferences = { name:filterName,author:filterAuthor,appId:filterAppId,source:filterSource,category:filterCategory,systemCategory:filterSystemCategory,tag:filterTag,updated:filterUpdatedOnly,notInstalled:filterNotInstalledOnly,intel:filterIntelOnly,discontinued:filterDiscontinued,failures:filterCheckFailures,favorites:filterFavorites,recent:filterRecent };
-    scheduleLibraryFilters(preferences);
+    const preferences=filterPreferences(),revision=JSON.stringify(preferences);
+    if(revision===lastFilterView)return;
+    lastFilterView=revision;
+    untrack(()=>scheduleLibraryFilters(preferences));
   });
 
 </script>

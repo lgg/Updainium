@@ -272,3 +272,8 @@ Exact source checkpoint `68a77be1f9411ef3ecd37283ba33d3f073231e5f`, 15 source/te
 Actual local verification: Node 22.16.0 executed all four tests in tests/boundedObservation.test.ts (4/4 passed); standalone strict TypeScript for the module and test passed. Both local Git blob hashes verified against branch: src/lib/boundedObservation.ts 8e614535912a733bef76782a3328cef6b373f528; tests/boundedObservation.test.ts 61814aff916e7b30a9918cb403c41308876bb9dc. Full installWatchBudget suite and native fixtures authored but not executed; local full repository access still fails GitHub DNS and Cargo/Rust compiler are absent. No intermediate remote CI, merge or release.
 
 Consolidated accounting remains 109/109 findings with recorded remediation/evidence, zero final acceptances. Roadmap baseline 92 source-implemented + two resolved conditional decisions, eight missing/evidence and 13 owner-dependent native rows; 94/115 source/decision classifications, not a fully accepted release. Continue outstanding implementation and integration without repeating these fixes.
+
+
+## Twenty-sixth implementation batch — library preference transaction (A66)
+
+- A66: bind debounced filter drafts to the exact previously reviewed preference revision; compare within the serialized settings transaction so a concurrent restore or other preference write cannot be overwritten by stale UI. A failed predecessor discards dependent drafts, restores the last committed filter view, and reports the failure. Initial hydration and failure restoration are not new edits; untracked scheduling avoids reacting to unrelated settings writes. Added four deterministic queue regressions; full mounted Svelte behavior, native quit handshake and final CI remain pending. No acceptance count increased.

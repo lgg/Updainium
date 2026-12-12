@@ -641,6 +641,7 @@
     "restartRequired": "The catalog changed on disk or its current state cannot be confirmed. Changes and backup recovery are paused. Close Updainium completely and reopen it to review the current catalog.",
     "unsupportedVersion": "Unsupported settings version.",
     "pluginsOnly": "Plugins can only write settings under 'plugins'.",
+    "libraryFiltersChanged": "Library filters changed in another settings operation. The saved filters have been restored; review and edit them again.",
     "recoveryRequiresReplace": "The catalog is unreadable. Select Replace to restore a backup while preserving the original file.",
     "recoveredOriginal": "The original settings were preserved as {file}."
   },
