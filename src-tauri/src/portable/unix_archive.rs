@@ -623,15 +623,17 @@ fn restore_missing(store:&Path,p:&Package,archive:&Path,deadline:Instant)->Resul
             let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos();
             let temp=parent.join(format!(".updainium-repair-{}-{nonce}",std::process::id()));
             let mut out=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e|e.to_string())?;
+            let mut published=false;
             let result=(||->Result<(),String>{
                 let mut sha=Sha256::new();let mut bytes=0u64;let mut buf=[0u8;65536];
                 loop{check(deadline)?;let n=input.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}bytes+=n as u64;if bytes>e.bytes{return Err("Staged repair source changed.".into());}sha.update(&buf[..n]);out.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
                 if bytes!=e.bytes||e.digest.as_deref()!=Some(format!("{:x}",sha.finalize()).as_str()){return Err("Staged repair checksum mismatch.".into());}
                 out.set_permissions(fs::Permissions::from_mode(if e.executable{0o700}else{0o600})).and_then(|_|out.sync_all()).map_err(|e|e.to_string())?;drop(out);
                 super::relocate_unix::publish(&temp,&target)?;
+                published=true;
                 fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
             })();
-            if result.is_err()&&!super::relocate_unix::absent(&temp)?{let _=fs::remove_file(&temp);}result?;
+            if result.is_err()&&!published{let _=fs::remove_file(&temp);}result?;
         }
     }
     verify(&dir,p,deadline,false)?;
