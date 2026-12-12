@@ -2326,6 +2326,7 @@ const downloadStatusLabel = $derived(
         repo: repo.repo,
         url: repo.url,
         privateProvider:sourcePrivateProvider||undefined,
+        privateCatalogOrigin:currentSource?.privateCatalogOrigin,
         appIdentifier: appIdentifier || undefined,
         installerDirectory: features.installerDirectory?sourceInstallerDirectory.trim()||undefined:undefined,
         trackingOnly:!sourcePortable&&sourceTrackingOnly?true:undefined,
