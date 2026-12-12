@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Updainium site layout regression</title>
+<h1>Updainium site layout regression</h1><p id="status" role="status">Running…</p><pre id="results"></pre>
+<script type="module">
+import {checkSiteLayout} from "./site-layout.browser.js";
+const status=document.querySelector("#status"),output=document.querySelector("#results");
+try{
+ const results=await checkSiteLayout(["","guide/","developers/","catalogs/"].map(route=>({route,url:new URL("./"+route,location.href).href})));
+ const failures=results.filter(row=>!row.pass);
+ status.textContent=failures.length?("FAIL: "+failures.length+" / "+results.length):("PASS: "+results.length+" / "+results.length);
+ document.documentElement.dataset.result=failures.length?"failed":"passed";
+ output.textContent=JSON.stringify(results,null,2);
+}catch(error){status.textContent="ERROR: "+String(error);document.documentElement.dataset.result="failed";}
+</script></html>
