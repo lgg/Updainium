@@ -67,12 +67,11 @@ impl Request{
     pub fn await_status(&self)->Result<&'static str,String>{
         let started=Instant::now();
         loop{
-            let row=read(&self.path,&self.id)?;
-            match row.status.as_str(){
+            if let Ok(row)=read(&self.path,&self.id){match row.status.as_str(){
                 "accepted"=>{let _=fs::remove_file(&self.path);return Ok("accepted");},
                 "rejected"=>{let _=fs::remove_file(&self.path);return Ok("rejected");},
                 _=>(),
-            }
+            }}
             if started.elapsed()>=Duration::from_secs(8){return Ok("timeout");}
             std::thread::sleep(Duration::from_millis(100));
         }
