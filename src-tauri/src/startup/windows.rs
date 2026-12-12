@@ -118,6 +118,13 @@ if($null -ne $d.revision){
 }
 Task-Row $task $true
 "#);
+    if let Some((revision,enabled))=change{
+        let reviewed=review_task(ctx,id)?;
+        if reviewed.revision.as_deref()!=Some(revision){return Err("Task changed; review again.".into());}
+        if reviewed.configured==if enabled{"enabled"}else{"disabled"}{return Ok(reviewed);}
+        // PowerShell repeats the exact review inside the mutation process.
+        ctx.mutation_boundary()?;
+    }
     let(rows,complete)=ps(ctx,"windows-tasks",&script)?;
     if !complete||rows.len()!=1{return Err("Task evidence incomplete or ambiguous.".into());}
     let row=rows.into_iter().next().filter(|r|r.id==id&&r.can_toggle).ok_or("Task review did not return exact writable evidence.")?;
