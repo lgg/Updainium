@@ -123,9 +123,82 @@ pub(crate) fn atomic(path:&Path,data:&[u8])->Result<(),String>{
     drop(file);
     let result=result.and_then(|_|crate::external_store::replace_file(&tmp,path));
     if result.is_err(){let _=fs::remove_file(tmp);}
-    result.map_err(|e|e.to_string())
+    result.map_err(|e|e.to_string())?;
+    sync_dir(dir)
 }
-pub fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
+fn sync_dir(dir:&Path)->Result<(),String>{
+    #[cfg(unix)] fs::File::open(dir).and_then(|f|f.sync_all()).map_err(|e|format!("Cannot confirm appearance directory durability: {e}"))?;
+    #[cfg(not(unix))] let _=dir;
+    Ok(())
+}
+const JOURNAL:&str="appearance-restore-pending.json";
+const JOURNAL_LIMIT:usize=16*1024*1024;
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreFile{relative:String,old:Option<Vec<u8>>,new:Vec<u8>}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreJournal{schema:u8,old_revision:String,new_revision:String,files:Vec<RestoreFile>}
+fn restore_path(dir:&Path,relative:&str)->Result<PathBuf,String>{
+    checked_dir(dir)?;
+    if matches!(relative,"styles.css"|"keymap.json"|"theme"){return Ok(dir.join(relative));}
+    let name=relative.strip_prefix("themes/").filter(|v|name_valid(v)).ok_or("Invalid appearance journal file.")?;
+    checked_dir(&dir.join("themes"))?;
+    Ok(dir.join("themes").join(name))
+}
+fn valid_revision(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())}
+fn load_restore(dir:&Path)->Result<Option<(RestoreJournal,Vec<u8>)>,String>{
+    let Some(raw)=read(&dir.join(JOURNAL),JOURNAL_LIMIT)?else{return Ok(None);};
+    let journal:RestoreJournal=serde_json::from_slice(&raw).map_err(|_|"Appearance recovery journal is invalid; preserve it for review.")?;
+    let mut names=BTreeSet::new();
+    if journal.schema!=1||!(journal.old_revision=="missing"||valid_revision(&journal.old_revision))||!valid_revision(&journal.new_revision)||journal.files.len()>MAX_THEMES+3||
+        journal.files.iter().any(|row|!names.insert(row.relative.to_ascii_lowercase())||row.new.len()>CSS_LIMIT||row.old.as_ref().is_some_and(|v|v.len()>CSS_LIMIT)||restore_path(dir,&row.relative).is_err()){
+        return Err("Appearance recovery journal is invalid; preserve it for review.".into());
+    }
+    Ok(Some((journal,raw)))
+}
+fn retire_restore(dir:&Path,raw:&[u8])->Result<(),String>{
+    if read(&dir.join(JOURNAL),JOURNAL_LIMIT)?.as_deref()!=Some(raw){return Err("Appearance recovery journal changed; review before continuing.".into());}
+    fs::remove_file(dir.join(JOURNAL)).map_err(|e|e.to_string())?;
+    sync_dir(dir)
+}
+/// Must be called under the device catalog writer lease before any new writer
+/// operation. Unknown catalog revisions or third-party appearance edits leave
+/// the journal intact, rather than guessing which files belong to the restore.
+pub(crate) fn recover_pending(dir:&Path)->Result<(),String>{
+    let Some((journal,raw))=load_restore(dir)?else{return Ok(());};
+    let revision=crate::external_store::settings_revision(dir)?;
+    let forward=revision==journal.new_revision&&journal.new_revision!=journal.old_revision;
+    if !forward&&revision!=journal.old_revision{return Err("Catalog changed during interrupted appearance restore; manual review required.".into());}
+    for row in &journal.files{
+        let path=restore_path(dir,&row.relative)?;
+        let current=read(&path,CSS_LIMIT)?;
+        if current!=row.old&&current.as_ref()!=Some(&row.new){return Err("Appearance file changed outside the interrupted restore; manual review required.".into());}
+    }
+    for row in &journal.files{
+        let path=restore_path(dir,&row.relative)?;
+        let current=read(&path,CSS_LIMIT)?;
+        let desired=if forward{Some(&row.new)}else{row.old.as_ref()};
+        if current.as_ref()==desired{continue;}
+        if current!=row.old&&current.as_ref()!=Some(&row.new){return Err("Appearance changed during recovery; manual review required.".into());}
+        match desired{
+            Some(bytes)=>atomic(&path,bytes)?,
+            None=>{fs::remove_file(&path).map_err(|e|e.to_string())?;sync_dir(path.parent().ok_or("Invalid appearance path.")?)?;}
+        }
+    }
+    crate::external_store::require_revision(dir,&revision)?;
+    retire_restore(dir,&raw)
+}
+pub(crate) fn with_appearance_checked<T>(dir:&Path,appearance:Option<Appearance>,expected:&str,content:&str,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    recover_pending(dir)?;
+    crate::external_store::require_revision(dir,expected)?;
+    with_appearance_inner(dir,appearance,Some((expected,crate::external_store::content_revision(content))),commit)
+}
+#[cfg(test)]
+fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    with_appearance_inner(dir,appearance,None,commit)
+}
+fn with_appearance_inner<T>(dir:&Path,appearance:Option<Appearance>,revision:Option<(&str,String)>,commit:impl FnOnce()->Result<T,String>)->Result<T,String>{
     let Some(appearance)=appearance else{return commit();};
     appearance.validate()?;
     fs::create_dir_all(dir).map_err(|e|e.to_string())?;checked_dir(dir)?;
@@ -171,6 +244,39 @@ pub fn with_appearance<T>(dir:&Path,appearance:Option<Appearance>,commit:impl Fn
         total+=original.as_ref().map_or(0,Vec::len);
         if total>2*TOTAL_LIMIT{return Err("Local appearance rollback data exceeds its size limit.".into());}
         previous.push(original);
+    }
+    if let Some((expected,new_revision))=revision{
+        let mut records=Vec::new();
+        for ((path,new),old) in files.iter().zip(&previous){
+            let name=path.file_name().and_then(|v|v.to_str()).ok_or("Invalid appearance restore filename.")?;
+            let relative=if path.parent()==Some(theme_dir.as_path()){format!("themes/{name}")}else{name.to_owned()};
+            if restore_path(dir,&relative)?!=*path{return Err("Invalid appearance restore destination.".into());}
+            records.push(RestoreFile{relative,old:old.clone(),new:new.clone()});
+        }
+        let journal=RestoreJournal{schema:1,old_revision:expected.into(),new_revision,files:records};
+        let raw=serde_json::to_vec(&journal).map_err(|e|e.to_string())?;
+        if raw.len()>JOURNAL_LIMIT{return Err("Appearance restore journal exceeds its limit.".into());}
+        if load_restore(dir)?.is_some(){return Err("Previous appearance restore needs recovery.".into());}
+        // All participating files and revisions are durable before the first replacement.
+        sync_dir(dir)?;
+        atomic(&dir.join(JOURNAL),&raw)?;
+        let result=(||{
+            for ((path,data),old) in files.iter().zip(&previous){
+                if read(path,CSS_LIMIT)?.as_ref()!=old.as_ref(){return Err("Local appearance changed during restore; review again.".into());}
+                atomic(path,data)?;
+            }
+            commit()
+        })();
+        return match result{
+            Ok(value)=>{
+                crate::external_store::require_revision(dir,&journal.new_revision)?;
+                for row in &journal.files{
+                    if read(&restore_path(dir,&row.relative)?,CSS_LIMIT)?.as_ref()!=Some(&row.new){return Err("Appearance changed before restore completion; manual review required.".into());}
+                }
+                retire_restore(dir,&raw)?;Ok(value)
+            },
+            Err(error)=>match recover_pending(dir){Ok(())=>Err(error),Err(recovery)=>Err(format!("{error} Appearance rollback failed or requires recovery: {recovery}"))},
+        };
     }
     let mut changed=0usize;
     let result=(||{
@@ -220,6 +326,31 @@ mod tests{
         let result=with_appearance(&dir,Some(data),||{fs::write(&style,"new local edit").unwrap();Err::<(),_>("catalog write failed".into())});
         assert!(result.unwrap_err().contains("Appearance rollback failed"));
         assert_eq!(fs::read_to_string(&style).unwrap(),"new local edit");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn interrupted_restore_recovers_by_exact_catalog_revision(){
+        let dir=std::env::temp_dir().join(format!("updainium-appearance-journal-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();
+        let initial=r#"{"version":1,"sources":[]}"#;
+        let next=r#"{"version":1,"sources":[],"plugins":{"changed":true}}"#;
+        fs::write(dir.join("settings.json"),initial).unwrap();
+        let old_revision=crate::external_store::content_revision(initial);
+        let new_revision=crate::external_store::content_revision(next);
+        let journal=RestoreJournal{schema:1,old_revision,new_revision,files:vec![RestoreFile{relative:"styles.css".into(),old:Some(b"old".to_vec()),new:b"new".to_vec()}]};
+        let raw=serde_json::to_vec(&journal).unwrap();
+        atomic(&dir.join(JOURNAL),&raw).unwrap();
+        fs::write(dir.join("styles.css"),"new").unwrap();
+        recover_pending(&dir).unwrap();
+        assert_eq!(fs::read(dir.join("styles.css")).unwrap(),b"old");
+        atomic(&dir.join(JOURNAL),&raw).unwrap();
+        fs::write(dir.join("settings.json"),next).unwrap();
+        recover_pending(&dir).unwrap();
+        assert_eq!(fs::read(dir.join("styles.css")).unwrap(),b"new");
+        atomic(&dir.join(JOURNAL),&raw).unwrap();
+        fs::write(dir.join("styles.css"),"external edit").unwrap();
+        assert!(recover_pending(&dir).is_err());
+        assert_eq!(fs::read(dir.join("styles.css")).unwrap(),b"external edit");
+        assert!(dir.join(JOURNAL).exists());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn failed_catalog_commit_restores_original_appearance(){
