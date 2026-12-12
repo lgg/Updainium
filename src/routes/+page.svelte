@@ -1263,8 +1263,9 @@ const downloadStatusLabel = $derived(
     return !pageDisposed&&isSettingsFileValid()&&!nativePending&&!nativeRecoveryError&&!nativeRecoveryBusy&&!anyOperationInFlight()&&!weeklyRunning&&!scheduledCheckRunning&&!checking.includes(source.id)&&!checkingInstalledIds.includes(source.id)&&installedSourceIsCurrent(source);
   }
   function nativeReviewMessage(plan:NativeActionReview):string{
-    const {identity,kind,expectedInstalled:installed,target,options}=plan;
+    const {identity,kind,expectedInstalled:installed,target,options,expectedRevision,targetRevision}=plan;
     return t("nativeManagers.confirmAction",{manager:identity.manager,package:identity.id,source:identity.source,scope:identity.scope,variant:identity.variant??"—",operation:t("actions."+kind),version:target??(kind==="install"?options?.installVersion:installed)??"—"})+
+      (expectedRevision&&targetRevision?"\n"+t("nativeManagers.revisionTransition",{from:expectedRevision,to:targetRevision}):"")+
       (options&&identity.manager==="winget"?"\n"+t("nativeManagers.optionsReview",{architecture:options.architecture??"auto",mode:options.interactive?"interactive":"noninteractive"}):"")+
       (kind==="install"&&options?.installLocation?"\n"+t("nativeManagers.installLocation")+": "+options.installLocation:"")+
       (kind==="install"&&options?.channel?"\n"+t("nativeManagers.channel")+": "+options.channel:"")+
@@ -1281,7 +1282,7 @@ const downloadStatusLabel = $derived(
     if(!reviewed&&!await requestConfirm(nativeReviewMessage(plan),{actionLabel:t("actions."+kind)}))return "cancelled";
     const current=sources.find(item=>item.id===source.id);
     if(!current||!canReviewNativeAction(current)||reviewNativeAction(current,nativeObservationState(current),kind)?.key!==plan.key)return "blocked";
-    const {identity,expectedInstalled:installed,target,options}=plan;
+    const {identity,expectedInstalled:installed,target,options,expectedRevision,targetRevision}=plan;
     nativeActionId=current.id;
     let attemptId:string|undefined;
     const plannedTarget=kind==="update"?target:kind==="install"?options?.installVersion:undefined;
@@ -1289,7 +1290,7 @@ const downloadStatusLabel = $derived(
       await persistSources(true);
       const result=await operationCoordinator.run(current.id,kind,async()=>{
         attemptId=await beginOperationAttempt(current,kind,installed,plannedTarget);
-        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options}});
+        return invoke<{outcome:"completed"|"reconciliation-required";installedVersion:string|null;message:string}>("execute_package_action",{attemptId,request:{sourceId:current.id,identity,kind,expectedInstalled:installed,target,options,expectedRevision,targetRevision}});
       });
       await finalizeOperationAttempt(attemptId,current,kind,result.outcome,installed,kind==="install"?plannedTarget??(result.outcome==="completed"?result.installedVersion:null):plannedTarget,result.outcome==="completed"?undefined:result.message);
       nativeInventoryBatch.invalidate(identity.manager);
@@ -1319,7 +1320,7 @@ const downloadStatusLabel = $derived(
     if(!identity)return;
     const id=source.id;
     nativeUpdatesComplete[id]=false;
-    sources=sources.map(item=>item.id===id?{...item,releaseCheckSucceeded:false}:item);
+    sources=sources.map(item=>item.id===id?{...item,releaseCheckSucceeded:false,nativeTargetRevision:undefined}:item);
     try{
       await checkInstalled(source);
       if(!isCurrent())return;
@@ -1335,10 +1336,13 @@ const downloadStatusLabel = $derived(
         if(isCurrent())sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false}:item);
         return;
       }
-      const {version,complete}=observation;
+      const {version,complete,revision}=observation;
       if(version===undefined)throw new Error(t("nativeManagers.incompleteUpdates"));
-      nativeUpdatesComplete[id]=complete;
-      sources=sources.map(item=>item.id===id?{...item,version:version??installed,releaseTag:undefined,releaseCheckSucceeded:complete&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:""}:item);
+      const revisionManager=identity.manager==="flatpak"||identity.manager==="snap";
+      const installedRevision=sources.find(item=>item.id===id)?.nativeInstalledRevision;
+      const verified=complete&&(!revisionManager||version===null||!!revision&&!!installedRevision);
+      nativeUpdatesComplete[id]=verified;
+      sources=sources.map(item=>item.id===id?{...item,version:version??installed,nativeTargetRevision:revisionManager?revision:undefined,releaseTag:undefined,releaseCheckSucceeded:verified&&nativeInstalledComplete[id]===true,checkedAt:new Date().toISOString(),error:verified?"":t("nativeManagers.incompleteUpdates")}:item);
     }catch(error){
       if(isCurrent())sources=sources.map(item=>item.id===id?{...item,version:"",releaseTag:undefined,releaseCheckSucceeded:false,checkedAt:new Date().toISOString(),error:messageOf(error)}:item);
     }
@@ -2717,15 +2721,16 @@ const downloadStatusLabel = $derived(
     if(source.packageIdentity){
       installedVersions[source.id]=undefined;
       nativeInstalledComplete[source.id]=false;
+      sources=sources.map(item=>item.id===source.id?{...item,nativeInstalledRevision:undefined}:item);
       if(!managerEnabled(getSettings().plugins.nativeManagers,source.packageIdentity.manager))return;
       try{
         const observation=await observeNative(source.packageIdentity,"installed",isCurrent,source.nativeOptions?.rpmRepository);
         if(!observation)return;
-        const {version,complete}=observation;
+        const {version,complete,revision}=observation;
         installedVersions[source.id]=version;
         if(version===undefined)throw new Error(t("nativeManagers.unknownInstalled"));
         nativeInstalledComplete[source.id]=complete;
-        sources=sources.map(item=>item.id===source.id?{...item,lastKnownInstalledVersion:version??undefined,installedVersionSource:version?"detected":undefined,error:""}:item);
+        sources=sources.map(item=>item.id===source.id?{...item,nativeInstalledRevision:revision,lastKnownInstalledVersion:version??undefined,installedVersionSource:version?"detected":undefined,error:""}:item);
         if(version&&complete)await reconcileDetected(source,version);
       }catch(error){
         if(!isCurrent())return;
