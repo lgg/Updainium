@@ -333,3 +333,10 @@ Local execution: 6/6 Node 22.16 tests on exact Git blobs (nativeCompletionHistor
 - A15 / 18-68 (`e71bbb5`, `00ea212`): validate search routes, anchors, duplicates and input bounds; single-flight index load and stale result protection; validate pinned Markdown anchor references and reject symlink traversal or credentials in external URLs. Two isolated tests of extracted search/anchor functions passed; full site build and deployed Pages remain unverified.
 
 No CI, merge or release. Native Rust/Cargo and PowerShell unavailable; direct GitHub checkout blocked by DNS. These are source improvements, not final acceptance. Original accounting remains 94/115 source/decision classifications, eight evidence/implementation criteria and 13 owner-dependent native criteria, 109/109 findings with evidence and 0/109 final acceptance.
+
+
+## Targeted backup, archive and inventory continuation
+
+- Source commit `6550c58`: backup reads require stable same-handle metadata and exact byte count; Unix hard-linked export destinations are refused. This detects ordinary concurrent changes, not all adversarial filesystem races. ZIP and TAR packages containing no regular files are rejected. OpenRC excludes contradictory duplicate and malformed service rows instead of presenting merged enabled evidence. MSIX excludes ambiguous case-insensitive package families and marks the scan partial. Regression fixtures added for these boundaries.
+- Follow-up: backup assembly refuses a changed committed settings object, invalid catalog or changed locale after the asynchronous appearance read; first cancelled startup scan remains explicitly stale/read-only; directory-only ZIP regression added. No claim of atomic cross-process appearance/catalog snapshot or mounted UI acceptance.
+- Native fixtures and full Svelte integration not executed. No remote CI, merge or release. Accounting remains 109/109 findings with recorded remediation/evidence, zero final acceptances; 94/115 roadmap source/decision classifications (92 implemented + two conditional), eight evidence/implementation criteria and 13 owner-dependent native rows.

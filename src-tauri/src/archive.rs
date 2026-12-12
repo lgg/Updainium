@@ -412,6 +412,12 @@ mod tests {
     }
 
     #[test]
+    fn directory_only_zip_is_not_a_package() {
+        let stage=Stage::new();
+        let zip=fixture(&[("folder/",0,0,0x10,vec![],0,0)]);
+        assert!(extract_into(std::io::Cursor::new(zip),&stage.0,10,1024).is_err());
+    }
+    #[test]
     fn supported_methods_decode_identical_content() {
         let data = b"portable ZIP test data\n".repeat(20);
         for (method, flags, compressed) in [

@@ -43,5 +43,5 @@ export function acceptStartupScan(previous:StartupInventory|null, next:StartupIn
      next.adapters.some(adapter=>!adapter||typeof adapter.adapter!=="string"||typeof adapter.complete!=="boolean"||!Array.isArray(adapter.entries)))
     throw Error("Invalid startup inventory response.");
   if(next.cancelled&&previous)return {result:previous,stale:true,cancelled:true};
-  return {result:next,stale:false,cancelled:next.cancelled};
+  return {result:next,stale:next.cancelled,cancelled:next.cancelled};
 }
