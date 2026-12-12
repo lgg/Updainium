@@ -1,0 +1,42 @@
+name: Diagnose source checkout mutation
+on:
+  push:
+    branches: [develop/v1.8.0-core-management]
+    paths: [.github/workflows/diagnose-source-mutation.yml]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Identify actual Tauri and frontend build source changes without Rust compilation
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm.cmd ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          $before = @(git status --porcelain --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $before.Count) { throw "Unexpected initial changes: $before" }
+          $config=Join-Path $env:RUNNER_TEMP 'diagnose-source-mutation.json'
+          $hook='npm run build && echo DIAGNOSTIC_FRONTEND_BUILD_COMPLETE && exit /b 17'
+          [IO.File]::WriteAllText($config,(@{build=@{beforeBuildCommand=$hook}}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+          $ErrorActionPreference='Continue'
+          npm.cmd run tauri -- build --no-bundle --target x86_64-pc-windows-msvc --config src-tauri/tauri.portable.conf.json --config $config 2>&1 | ForEach-Object {"$_"}
+          $code=$LASTEXITCODE
+          $ErrorActionPreference='Stop'
+          Write-Output "Expected intentional hook failure, exit $code"
+          git status --porcelain --untracked-files=all
+          git diff --no-ext-diff -- src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git diff --stat
+          if ($code -eq 0) { throw 'Expected to stop before Rust compilation' }
