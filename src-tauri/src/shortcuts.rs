@@ -488,6 +488,10 @@ pub async fn shortcut_apply(app:tauri::AppHandle,source_id:String,source_url:Str
                 let next=digest(&temp)?;
                 let checked=status(&app,&source_id,&source_url,&location)?;
                 if checked.state=="conflict"||checked.revision!=expected_revision{return Err("Shortcut changed before commit.".into());}
+                if let Some(directory)=startup_directory.as_deref(){
+                    let latest=source(&app,&source_id,&source_url)?;
+                    if !same_startup_route(&row,&latest)||startup_binding(&latest)?!=directory{return Err("Startup source changed before commit.".into());}
+                }
                 let mut record=Record{schema:1,id:source_id.clone(),location:location.clone(),source_url:source_url.clone(),path:before.path.clone(),digest:expected_revision.clone().unwrap_or_else(||next.clone()),pending:Some(next.clone()),startup_directory:startup_directory.clone(),startup_revoked:false,startup_data_revision:startup_data_revision.clone()};
                 write_record(&rec,&record)?;
                 if expected_revision.is_some(){if digest(&path).ok()!=expected_revision{return Err("Shortcut changed before replacement.".into());}crate::external_store::replace_file(&temp,&path).map_err(|e|e.to_string())?;}
@@ -617,12 +621,15 @@ pub(crate) fn startup_associations(app:&tauri::AppHandle,entries:&std::collectio
             let entry=if cfg!(windows){format!("user/{filename}")}else if cfg!(target_os="macos"){format!("user/{}",startup_label(id))}else{filename};
             if !entries.contains(&entry){continue;}
             if let Ok(record)=committed_startup_record(&config,id){
-                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row),startup_outcome(&config,id,&record.digest)));}
+                if check_startup_binding(&record,row).is_ok(){result.insert(entry,(id.to_owned(),label(row),startup_outcome(&config,id,&startup_outcome_binding(&record))));}
             }
         }
     }
     #[cfg(not(any(windows,target_os="linux",target_os="macos")))]{let _=(app,entries,check);}
     Ok(result)
+}
+fn startup_outcome_binding(record:&Record)->String{
+    hash(&serde_json::json!([record.id,record.source_url,record.path,record.digest,record.startup_directory,record.startup_data_revision,record.startup_revoked]).to_string())
 }
 fn startup_outcome(config:&Path,id:&str,binding:&str)->Option<String>{
     let records=config_records_at(config,false).ok()?;
@@ -656,7 +663,7 @@ pub(crate) fn launch_managed_startup(id:&str)->Result<(),String>{
                 if authorized_startup(&config,id)?!=(url.clone(),directory.clone(),data_revision.clone()){return Err("Startup consent changed.".into());}Ok(())
             })
         })();
-        if let Err(error)=save_startup_outcome(&config,id,&record.digest,result.is_ok()){
+        if let Err(error)=save_startup_outcome(&config,id,&startup_outcome_binding(&record),result.is_ok()){
             eprintln!("Cannot persist startup outcome: {error}");
         }
         result

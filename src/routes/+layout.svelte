@@ -52,11 +52,11 @@
   let syncReady=$state(false);
   let closing=$state(false);
   let exitRequest:string|undefined;
-  function clearExitRequest(){
+  function clearExitRequest(resumeWatches=true){
     const wasClosing=exitRequest!==undefined;
     if(exitRequest!==undefined)guiShutdown.finish(exitRequest);
     exitRequest=undefined;closing=false;
-    if(wasClosing)resumeOrdinaryInstallWatches();
+    if(wasClosing&&resumeWatches)resumeOrdinaryInstallWatches();
   }
   async function prepareExit(id:string){
     if(!/^\d+$/.test(id))return;
@@ -178,7 +178,7 @@
     return () => {
       disposed = true;
       consumer.stop();
-      clearExitRequest();
+      clearExitRequest(false);
       unregister();
       unlisteners.forEach((stop) => stop());
     };

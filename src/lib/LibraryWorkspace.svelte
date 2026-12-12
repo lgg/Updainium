@@ -518,9 +518,7 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
       catch(error){showSnackbar(messageOf(error),6000,"error");return;}
     }
-    // This scheduler owns its own active marker. Other route/command
-    // admission was checked before starting; do not veto our own flight.
-    if(guiShutdown.pending()||workspaceBusy())return;
+    if(guiShutdown.pending()||workspaceBusy()||guiShutdown.blocker())return;
     reconcileWorkspace();
     const due=nextDueJob(jobs.filter(job=>sources.some(source=>source.id===job.sourceId&&source.url===job.url)),jobClock);
     if(due)await runWeeklyJob(due.id);
@@ -1730,7 +1728,7 @@ const downloadStatusLabel = $derived(
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     const stopShutdown=guiShutdown.register({
-      check:()=>editorDirty()?"draft":!ready||schedulerTickActive||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length||checkingInstalledIds.length||removeConfirmResolver?"busy":undefined,
+      check:()=>editorDirty()?"draft":!ready||guiShutdown.pending()&&schedulerTickActive||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length||checkingInstalledIds.length||removeConfirmResolver?"busy":undefined,
       flush:async()=>{
         const failures=sourceSaveFailures;
         if(statusSaveTimer)await persistSources(true);

@@ -232,6 +232,7 @@ mod windows {
         let _guard=lock_wait(&txn)?;
         let plan=load_plan(&txn)?;
         if hashes(root)?!=plan.new{return Ok(());}
+        if !authorized(&txn,&plan)?{return Err("Replacement package lacks approved exit evidence.".into());}
         if fs::canonicalize(config).map_err(err)?!=fs::canonicalize(root.join("app-data")).map_err(err)?{return Err("Self-update settings location differs from the running package.".into());}
         let raw=crate::external_store::read_settings(config)?.ok_or("Self-update settings are missing.")?;
         let settings:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Self-update settings cannot be read.")?;
@@ -312,6 +313,9 @@ mod windows {
         let plan=load_plan(&txn)?;
         if !process_exited(&plan,0)?{return Err("A portable self-update is pending. Close the original Updainium window and tray before reopening.".into());}
         let _catalog=catalog_lease(root)?;
+        if plan.schema>=4&&!authorized(&txn,&plan)?&&hashes(root)?!=plan.old{
+            return Err("An unapproved self-update transaction changed package files. Recovery evidence was preserved.".into());
+        }
         recover(root,&txn,&plan)?;
         let pending_readiness=hashes(root)?==plan.new&&confirmation(&txn,&plan)?.is_none();
         drop(guard);
