@@ -57,7 +57,7 @@ type PluginLocation = {
 const MAX_PLUGIN_BYTES=1024*1024;
 type PluginBudget={bytes:number;files:number};
 async function readPluginSource(path:string,options:PluginLocation["options"],budget:PluginBudget):Promise<string>{
-  if(++budget.files>128)throw Error("Plugin source count limit exceeded.");
+  if(++budget.files>128||budget.bytes>=8*MAX_PLUGIN_BYTES)throw Error("Plugin source budget exceeded.");
   const source=options?.baseDir===BaseDirectory.AppConfig
     ? await invoke<string>("plugin_read_source",{relative:pluginRelativePath(path.slice("plugins/".length))})
     : await readTextFile(path);
