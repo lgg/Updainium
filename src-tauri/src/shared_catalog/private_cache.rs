@@ -61,7 +61,12 @@ pub(super) fn read(config:&Path,location:&str,scope:&str,key:&str)->Result<Optio
     let Some(dir)=directory(config,false)?else{return Ok(None);};
     let path=dir.join(format!("{location}.cache"));
     match fs::symlink_metadata(&path){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(_)=>return Err("Cannot inspect private catalog cache.".into()),Ok(_)=>()}
-    let file=crate::open_regular_file(&path)?;
+    let record=read_record(&path,location)?;
+    if record.scope!=scope||record.key!=key{remove(config,location)?;return Ok(None);}
+    Ok(Some(record))
+}
+fn read_record(path:&Path,location:&str)->Result<Stored,String>{
+    let file=crate::open_regular_file(path)?;
     let meta=file.metadata().map_err(|_|"Cannot inspect private cache.")?;
     #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if meta.uid()!=unsafe{libc::geteuid()}||meta.mode()&0o077!=0||meta.nlink()!=1{return Err("Private catalog cache is not owner-only.".into());}}
     if meta.len()>MAX as u64{return Err("Private catalog cache is oversized.".into());}
@@ -69,8 +74,25 @@ pub(super) fn read(config:&Path,location:&str,scope:&str,key:&str)->Result<Optio
     if bytes.len()>MAX{return Err("Private catalog cache is oversized.".into());}
     let record:Stored=serde_json::from_slice(&crypt(&bytes,false)?).map_err(|_|"Invalid private catalog cache.")?;
     if !valid(&record)||record.location!=location{return Err("Invalid private catalog cache identity.".into());}
-    if record.scope!=scope||record.key!=key{remove(config,location)?;return Ok(None);}
-    Ok(Some(record))
+    Ok(record)
+}
+/// Revocation of a credential is scope-wide, not just for the selected feed.
+/// Never interpret an unknown name or malformed record as owned cache data.
+pub(super) fn revoke_scope(config:&Path,scope:&str)->Result<(),String>{
+    if !hex(scope){return Err("Invalid private catalog credential scope.".into());}
+    let Some(dir)=directory(config,false)?else{return Ok(());};
+    let entries=fs::read_dir(&dir).map_err(|_|"Cannot inspect private catalog cache directory.")?.take(129).collect::<Result<Vec<_>,_>>().map_err(|_|"Cannot inspect private catalog cache directory.")?;
+    if entries.len()>128{return Err("Private catalog cache directory exceeds its review budget.".into());}
+    let mut matched=Vec::new();
+    for entry in entries{
+        let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
+        let Some(location)=name.strip_suffix(".cache").filter(|v|hex(v))else{continue;};
+        let record=read_record(&entry.path(),location)?;
+        if record.scope==scope{matched.push(location.to_owned());}
+    }
+    for location in matched{remove(config,&location)?;}
+    #[cfg(unix)]{fs::File::open(&dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot flush private catalog revocation.")?;}
+    Ok(())
 }
 pub(super) fn write(config:&Path,record:&Stored)->Result<(),String>{
     if !valid(record){return Err("Invalid private catalog cache record.".into());}
@@ -86,8 +108,8 @@ pub(super) fn write(config:&Path,record:&Stored)->Result<(),String>{
     let stage=dir.join(format!(".stage-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable.")?.as_nanos()));
     let mut options=fs::OpenOptions::new();options.write(true).create_new(true);
     #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    let mut file=options.open(&stage).map_err(|_|"Cannot stage private catalog cache.")?;
     let result=(||->Result<(),String>{
-        let mut file=options.open(&stage).map_err(|_|"Cannot stage private catalog cache.")?;
         file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|_|"Cannot persist private catalog cache.")?;drop(file);
         crate::external_store::replace_file(&stage,&path).map_err(|_|"Cannot publish private catalog cache.")?;
         #[cfg(unix)]{fs::File::open(&dir).and_then(|f|f.sync_all()).map_err(|_|"Cannot flush private catalog cache.")?;}
@@ -107,6 +129,21 @@ mod tests{
         assert_eq!(loaded.body,record.body);assert_eq!(loaded.etag,record.etag);
         assert!(read(&config,&record.location,&"d".repeat(64),&record.key).unwrap().is_none());
         assert!(read(&config,&record.location,&record.scope,&record.key).unwrap().is_none());
+        fs::remove_dir_all(config).unwrap();
+    }
+    #[test]fn revocation_removes_every_matching_feed_but_not_other_credentials(){
+        let config=std::env::temp_dir().join(format!("updainium-private-revoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&config).unwrap();
+        let body=r#"{"format":"updainium-catalog","version":1,"id":"private"}"#;
+        for (location,scope) in [("a","d"),("b","d"),("c","e")]{
+            write(&config,&Stored{schema:1,location:location.repeat(64),scope:scope.repeat(64),key:"f".repeat(64),body:body.into(),etag:Some("\"abc\"".into()),modified:None}).unwrap();
+        }
+        let folder=directory(&config,false).unwrap().unwrap();
+        fs::write(folder.join("unrelated.txt"),b"preserve").unwrap();
+        revoke_scope(&config,&"d".repeat(64)).unwrap();
+        for location in ["a","b"]{assert!(read(&config,&location.repeat(64),&"d".repeat(64),&"f".repeat(64)).unwrap().is_none());}
+        assert_eq!(read(&config,&"c".repeat(64),&"e".repeat(64),&"f".repeat(64)).unwrap().unwrap().body,body);
+        assert_eq!(fs::read(folder.join("unrelated.txt")).unwrap(),b"preserve");
         fs::remove_dir_all(config).unwrap();
     }
 }

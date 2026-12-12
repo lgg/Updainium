@@ -622,6 +622,7 @@ pub async fn github_api_token_status(state: State<'_, ApiTokenState>) -> Result<
 
 #[tauri::command]
 pub async fn github_api_token_save(
+    app:tauri::AppHandle,
     state: State<'_, ApiTokenState>,
     access_token: String,
 ) -> Result<(), String> {
@@ -630,18 +631,15 @@ pub async fn github_api_token_save(
         return Err("Enter a valid GitHub token.".into());
     }
     verify_api_token(&token).await?;
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store_api_token(&state, token))
-        .await
-        .map_err(|_| "Could not save your GitHub token.".to_owned())?
+    let tokens=state.inner().clone();
+    let reviewed=token.clone();
+    crate::shared_catalog::change_global_credential(&app,state.inner(),Some(&reviewed),move||store_api_token(&tokens,token)).await
 }
 
 #[tauri::command]
-pub async fn github_api_token_clear(state: State<'_, ApiTokenState>) -> Result<(), String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || remove_api_token(&state))
-        .await
-        .map_err(|_| "Could not remove your GitHub token.".to_owned())?
+pub async fn github_api_token_clear(app:tauri::AppHandle,state: State<'_, ApiTokenState>) -> Result<(), String> {
+    let tokens=state.inner().clone();
+    crate::shared_catalog::change_global_credential(&app,state.inner(),None,move||remove_api_token(&tokens)).await
 }
 
 #[tauri::command]

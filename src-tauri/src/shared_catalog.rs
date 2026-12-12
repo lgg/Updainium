@@ -61,6 +61,28 @@ fn revoke_cached_location(cache:&mut Cache,config:&std::path::Path,location:&str
     if cache.pending.as_ref().is_some_and(|(_,entry)|entry.location==location){cache.pending=None;}
     private_cache::remove(config,location)
 }
+fn revoke_cached_scope(cache:&mut Cache,config:&std::path::Path,scope:&str)->Result<(),String>{
+    cache.entries.retain(|entry|entry.scope.as_deref()!=Some(scope));
+    if cache.pending.as_ref().is_some_and(|(_,entry)|entry.scope.as_deref()==Some(scope)){cache.pending=None;}
+    private_cache::revoke_scope(config,scope)
+}
+/// Serialize global token mutation against fetch and acceptance, preventing
+/// an old credential's snapshot from being republished after revocation.
+pub(crate) async fn change_global_credential<T:Send+'static>(
+    app:&tauri::AppHandle,tokens:&crate::github::ApiTokenState,next:Option<&str>,
+    operation:impl FnOnce()->Result<T,String>+Send+'static,
+)->Result<T,String>{
+    let state=app.state::<CatalogFetch>();
+    let mut cache=state.0.try_lock().map_err(|_|"Another catalog refresh is active. Retry the credential change after it finishes.")?;
+    let previous=crate::github::api_token(tokens.clone()).await?;
+    if previous.as_deref()!=next{
+        let config=app.path().app_config_dir().map_err(|_|"Catalog cache directory unavailable.")?;
+        if let Some(old)=previous.as_deref(){revoke_cached_scope(&mut cache,&config,&scope_for(old,"global"))?;}
+        // Older versions might have left a baseline for a reused token.
+        if let Some(new)=next{revoke_cached_scope(&mut cache,&config,&scope_for(new,"global"))?;}
+    }
+    tauri::async_runtime::spawn_blocking(operation).await.map_err(|_|"Credential worker failed.".to_owned())?
+}
 fn credential_entry(key:&str)->Result<keyring::Entry,String>{
     keyring::Entry::new("com.livrasand.updainium.catalog",key).map_err(|_|"Catalog credential vault unavailable.".into())
 }
@@ -139,9 +161,14 @@ async fn fetch_inner(config:&std::path::Path,state:&CatalogFetch,tokens:&crate::
             }
         }
     }
-    let private=credential_scope.is_some();
+    let scope=credential_scope.clone();
     let result=request_catalog(&mut cache,client,url,token,location_id.clone(),credential_scope,credential,expected_scope.is_some()&&allow_offline,request_id).await;
-    if private&&result.as_ref().is_err_and(|e|e.starts_with("Catalog access denied")){private_cache::remove(config,&location_id)?;}
+    if let Some(scope)=scope.as_deref(){
+        if let Err(error)=&result{
+            if error=="Catalog access denied or unavailable (HTTP 401)."{revoke_cached_scope(&mut cache,config,scope)?;}
+            else if error.starts_with("Catalog access denied"){revoke_cached_location(&mut cache,config,&location_id)?;}
+        }
+    }
     result
 }
 // URL and credential selection are exclusively performed by fetch_inner.
