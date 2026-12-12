@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import {guiShutdown} from "./guiShutdown.ts";
 import { t } from "./i18n.ts";
 import type {PortableAppearance} from "./appearanceModel.ts";
 import {revokeChangedBindings} from "./sourceAuthorization.ts";
@@ -233,7 +234,7 @@ function installConfigApi(): void {
     ...window.updainium,
     config: {
       get: getSetting,
-      set: setSetting,
+      set: (path,value)=>guiShutdown.track(()=>setSetting(path,value)),
     },
   };
 }

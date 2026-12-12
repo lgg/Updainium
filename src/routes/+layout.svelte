@@ -53,8 +53,10 @@
   let closing=$state(false);
   let exitRequest:string|undefined;
   function clearExitRequest(){
+    const wasClosing=exitRequest!==undefined;
     if(exitRequest!==undefined)guiShutdown.finish(exitRequest);
     exitRequest=undefined;closing=false;
+    if(wasClosing)resumeOrdinaryInstallWatches();
   }
   async function prepareExit(id:string){
     if(!/^\d+$/.test(id))return;
@@ -63,7 +65,7 @@
       clearExitRequest();
     }
     if(!guiShutdown.begin(id))return;
-    exitRequest=id;closing=true;
+    exitRequest=id;closing=true;stopOrdinaryInstallWatches();
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{
       await tick();
@@ -75,7 +77,11 @@
       const approved=await invoke<boolean>("complete_gui_exit",{requestId:id,reason:reason??null});
       if(!approved&&exitRequest===id)clearExitRequest();
     }catch(error){
-      if(exitRequest===id){clearExitRequest();showSnackbar(String(error),8000,"error");}
+      if(exitRequest===id){
+        try{await invoke("complete_gui_exit",{requestId:id,reason:"settings"});}catch{/* Native expiry remains fail-closed. */}
+        if(exitRequest===id)clearExitRequest();
+        showSnackbar(String(error),8000,"error");
+      }
     }finally{if(timer!==undefined)clearTimeout(timer);}
   }
   onMount(()=>guiShutdown.register({check:()=>!syncReady||syncBusy()?"busy":undefined}));

@@ -1,4 +1,5 @@
 import {invoke} from "@tauri-apps/api/core";
+import {guiShutdown} from "./guiShutdown.ts";
 import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
 import {watchForInstalledVersion,confirmedInstallReadback} from "./installedDetection";
 import {boundedObservation} from "./boundedObservation";
@@ -24,7 +25,7 @@ export const cancelOrdinaryInstallWatch=registry.cancel;
 export const stopOrdinaryInstallWatches=registry.stop;
 
 export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?:string,recovering=false){
-  if(!isSettingsFileValid()||!eligible(reviewed))return;
+  if(guiShutdown.pending()||!isSettingsFileValid()||!eligible(reviewed))return;
   const settings=getSettings(),row=settings.sources.find(source=>source.id===reviewed.id);
   if(!row||!eligible(row)||binding(row)!==binding(reviewed))return;
   const pending=pendingInstaller(normalizeHistory(settings.operationHistory),row);
@@ -36,7 +37,7 @@ export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?
   const {mode,deadline}=window;
   registry.submit(source.id,JSON.stringify([pending.id,binding(source)]),async(cancelled)=>{
     const current=(settings=getSettings())=>{
-      if(cancelled()||!isSettingsFileValid())return undefined;
+      if(cancelled()||guiShutdown.pending()||!isSettingsFileValid())return undefined;
       const row=settings.sources.find(item=>item.id===source.id);
       if(!row||binding(row)!==binding(source))return undefined;
       const latest=pendingInstaller(normalizeHistory(settings.operationHistory),row);
@@ -71,6 +72,9 @@ export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?
       const observedAt=Date.now();
       if(!current())return;
       if(remaining()<=0||!confirmedInstallReadback(observed,target,observedAt,false)||!observed){unconfirmed();return;}
+      const release=guiShutdown.acquire();
+      if(!release)return;
+      try{
       let committed=false;
       await updateSettings(saved=>{
         const row=current(saved);
@@ -87,6 +91,7 @@ export function startOrdinaryInstallWatch(reviewed:TrackedSource,expectedTarget?
       // library exists, the durable history remains authoritative and the
       // next library mount will perform a fresh local observation.
       for(const listener of [...listeners])if(listeners.has(listener))notifyObserver(listener,source);
+      }finally{release();}
     }catch(error){
       if(error instanceof StaleWatch){unconfirmed();return;}
       unconfirmed(errorText(error));

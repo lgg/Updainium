@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import {guiShutdown} from "./guiShutdown.ts";
 import { parseBackup } from "./backup.ts";
 import { ManualSyncGate } from "./manualSyncGate.ts";
 import { portableBackupContent } from "./portableBackup.svelte";
@@ -12,7 +13,7 @@ let generation=0;
 let running:Promise<void>|undefined;
 const manual=new ManualSyncGate();
 export function getSyncConfig(){return normalizeSyncConfig(getSettings().plugins.gistSync);}
-export function syncBusy(){return busy;}
+export function syncBusy(){return busy||manual.busy;}
 function current(identity:string,attempt:number):SyncConfig|null{
   const config=getSyncConfig();
   return attempt===generation&&config&&syncTargetsMain(config,getSettings().mainBackups)&&syncIdentity(config)===identity?config:null;
@@ -31,7 +32,7 @@ export async function stopSync(){
   if(active){try{await invoke("github_cancel_sync");}finally{await active;}}
 }
 export async function withManualSync<T>(action:()=>Promise<T>):Promise<T>{
-  return manual.run(stopSync,action);
+  return guiShutdown.track(()=>manual.run(stopSync,action));
 }
 export async function disableSync(){
   await withManualSync(async()=>{if(getSyncConfig()&&isSettingsFileValid())await setSetting(key,null);});
@@ -51,7 +52,7 @@ export async function configureSync(login:string,gistId:string,interval:SyncInte
 }
 export async function runSync(force=false):Promise<void>{
   if(running)return running;
-  if(manual.busy)return;
+  if(manual.busy||guiShutdown.pending())return;
   const config=getSyncConfig();
   if(!config||!syncTargetsMain(config,getSettings().mainBackups)||(!force&&!syncDue(config,Date.now())))return;
   const identity=syncIdentity(config),attempt=++generation;

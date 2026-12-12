@@ -1,4 +1,5 @@
 import {invoke} from "@tauri-apps/api/core";
+import {guiShutdown} from "./guiShutdown.ts";
 import {catalogNotificationClaim,deliverCatalogNotification,nextNotificationIntent,type NotificationIntent} from "./catalogNotifications.ts";
 import {getSettings,isSettingsFileValid,updateSettings} from "./settings.svelte";
 import {catalogLocation,diffCatalog,localSubscriptions,locationKey,nextRefresh,parseCatalog,MAX_SUBSCRIPTIONS,type Location,type Catalog,type Subscription,type CatalogCredentialRef} from "./sharedCatalog.ts";
@@ -11,6 +12,8 @@ function rememberDiff(location:Location,scope:string|undefined,diff:ReturnType<t
 export type CatalogPreview={catalog:Catalog;stale:boolean;warning?:string;credentialScope?:string;credentialRef?:CatalogCredentialRef;allowOffline?:boolean;diff?:ReturnType<typeof diffCatalog>;newDiff?:ReturnType<typeof diffCatalog>};
 export async function fetchCatalog(location:Location,requestId:string,expectedScope?:string,credentialRef?:CatalogCredentialRef,allowOffline=false,expectedCatalogId?:string):Promise<CatalogPreview>{
   if(active)throw Error("Another catalog refresh is active.");
+  const release=guiShutdown.acquire();
+  if(!release)throw Error("Application shutdown is pending.");
   active=requestId;cancelled=false;
   try{
     const reply=await invoke<{body:string;notModified:boolean;stale:boolean;warning?:string|null;credentialScope?:string|null;previousBody?:string|null;needsAcceptance?:boolean}>("fetch_shared_catalog",{location:catalogLocation(location),requestId,expectedScope,credentialRef,allowOffline});
@@ -23,7 +26,7 @@ export async function fetchCatalog(location:Location,requestId:string,expectedSc
     if(cancelled)throw Error("Catalog refresh cancelled.");
     if(newDiff)rememberDiff(location,scope,newDiff);
     return {catalog,diff,newDiff,stale:reply.stale===true,warning:reply.warning??undefined,credentialScope:reply.credentialScope??undefined,credentialRef:location.kind==="github"&&credentialRef==="dedicated"?credentialRef:undefined,allowOffline:location.kind==="github"&&allowOffline};
-  }catch(e){if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);throw e;}finally{if(active===requestId)active=null;}
+  }catch(e){if(location.kind==="github"&&/credential|reauthorize|access denied/i.test(String(e)))forgetCatalogDiff(location);throw e;}finally{if(active===requestId)active=null;release();}
 }
 export async function cancelCatalog(requestId:string):Promise<void>{if(active===requestId){cancelled=true;await invoke("cancel_shared_catalog",{requestId});}}
 export async function saveSubscription(location:Location,preview:CatalogPreview,intervalHours=24){
@@ -50,7 +53,17 @@ export async function changeSubscription(location:Location,change:{paused:boolea
   });
 }
 type NotificationDelivery={allowed:()=>Promise<boolean>;send:(count:number)=>Promise<void>};
+const refreshingSubscriptions=new Set<string>();
 export async function refreshSubscription(reviewed:Subscription,requestId:string,valid:()=>boolean=()=>true,notify?:NotificationDelivery):Promise<CatalogPreview>{
+  const key=locationKey(reviewed.location);
+  if(refreshingSubscriptions.has(key))throw Error("This subscription is already being refreshed.");
+  return guiShutdown.track(async()=>{
+    refreshingSubscriptions.add(key);
+    try{return await refreshSubscriptionInner(reviewed,requestId,valid,notify);}
+    finally{refreshingSubscriptions.delete(key);}
+  });
+}
+async function refreshSubscriptionInner(reviewed:Subscription,requestId:string,valid:()=>boolean,notify?:NotificationDelivery):Promise<CatalogPreview>{
   const key=locationKey(reviewed.location);
   const original=JSON.stringify(reviewed);
   let result:CatalogPreview|undefined,problem:string|undefined;
@@ -114,9 +127,9 @@ export function startCatalogScheduler(onError:(error:unknown)=>void,notify?:Noti
   const tick=async()=>{
     if(disposed)return;
     try{
-      if(!active&&isSettingsFileValid()){
+      if(!active&&!guiShutdown.pending()&&isSettingsFileValid()){
         const now=Date.now();
-        const due=localSubscriptions(getSettings().plugins.sharedCatalogs).filter(r=>nextRefresh(r,now)<=now).sort((a,b)=>nextRefresh(a,now)-nextRefresh(b,now))[0];
+        const due=localSubscriptions(getSettings().plugins.sharedCatalogs).filter(r=>!refreshingSubscriptions.has(locationKey(r.location))&&nextRefresh(r,now)<=now).sort((a,b)=>nextRefresh(a,now)-nextRefresh(b,now))[0];
         if(due){requestId=crypto.randomUUID();try{await refreshSubscription(due,requestId,()=>!disposed,notify);}catch(error){if(!disposed)onError(error);}finally{requestId=null;}}
       }
     }finally{if(!disposed)timer=setTimeout(()=>void tick(),60000);}

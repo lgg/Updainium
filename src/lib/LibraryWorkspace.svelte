@@ -518,14 +518,16 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       try{await updateSettings(current=>({...current,plugins:{...current.plugins,automationJobs:recoverJobClaims(current.plugins.automationJobs)}}));}
       catch(error){showSnackbar(messageOf(error),6000,"error");return;}
     }
-    if(guiShutdown.pending()||workspaceBusy()||guiShutdown.blocker())return;
+    // This scheduler owns its own active marker. Other route/command
+    // admission was checked before starting; do not veto our own flight.
+    if(guiShutdown.pending()||workspaceBusy())return;
     reconcileWorkspace();
     const due=nextDueJob(jobs.filter(job=>sources.some(source=>source.id===job.sourceId&&source.url===job.url)),jobClock);
     if(due)await runWeeklyJob(due.id);
     else if(dueSources().length)await runUpdateCheck({notify:false});
     }finally{schedulerTickActive=false;}
   }
-  let schedulerTickActive=false;
+  let schedulerTickActive=$state(false);
   let prefetching = $state(false);
   function automaticPreference(source:TrackedSource){return automaticConsent(getSettings().plugins.automaticUpdates,source);}
   async function changeAutomaticConsent(source:TrackedSource,enabled:boolean,allowUnsigned=false){
@@ -1728,7 +1730,7 @@ const downloadStatusLabel = $derived(
   onMount(() => {
     const unregister = registerExternalHandler(applyExternalAction);
     const stopShutdown=guiShutdown.register({
-      check:()=>editorDirty()?"draft":!ready||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length||checkingInstalledIds.length||removeConfirmResolver?"busy":undefined,
+      check:()=>editorDirty()?"draft":!ready||schedulerTickActive||navigationBlocked()||scheduledCheckRunning||organizationBusy||nativeRecoveryBusy||checking.length||checkingInstalledIds.length||removeConfirmResolver?"busy":undefined,
       flush:async()=>{
         const failures=sourceSaveFailures;
         if(statusSaveTimer)await persistSources(true);
@@ -1738,7 +1740,7 @@ const downloadStatusLabel = $derived(
     });
     const stopInstallVerified=onOrdinaryInstallVerified(reviewed=>{
       const current=sources.find(item=>item.id===reviewed.id&&installedSignature(item)===installedSignature(reviewed));
-      if(!ready||pageDisposed||!current)return;
+      if(!ready||pageDisposed||guiShutdown.pending()||!current)return;
       void checkInstalled(current,true).then(()=>{if(!pageDisposed)return persistSources();}).catch(error=>showSnackbar(messageOf(error),6000,"error"));
     });
     const stopFilterFailure=onLibraryFilterWriteFailure(committed=>{if(!pageDisposed)applyReviewedLibraryFilters(committed);});

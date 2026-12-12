@@ -3,6 +3,17 @@ type Participant={check:()=>ExitBlocker|undefined;flush?:()=>Promise<void>};
 export function createGuiShutdown(){
   let owner:string|undefined;
   const participants=new Set<Participant>();
+  const activities=new Set<symbol>();
+  function acquire(){
+    if(owner!==undefined)return undefined;
+    const token=Symbol("gui-activity");activities.add(token);
+    return ()=>{activities.delete(token);};
+  }
+  async function track<T>(operation:()=>Promise<T>|T):Promise<T>{
+    const release=acquire();
+    if(!release)throw Error("Application shutdown is pending.");
+    try{return await operation();}finally{release();}
+  }
   function begin(id:string){
     if(owner!==undefined)return false;
     owner=id;return true;
@@ -12,8 +23,8 @@ export function createGuiShutdown(){
     participants.add(participant);return ()=>{participants.delete(participant);};
   }
   function check(){
-    const reasons=[...participants].map(p=>p.check());
-    return reasons.includes("draft")?"draft":reasons.find(reason=>reason!==undefined);
+    const reasons=[...participants].map(p=>{try{return p.check();}catch{return "settings" as const;}});
+    return reasons.includes("draft")?"draft":reasons.includes("settings")?"settings":activities.size?"busy":reasons.find(reason=>reason!==undefined);
   }
   async function prepare(id:string,flush:()=>Promise<void>,now=()=>performance.now(),sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))):Promise<ExitBlocker|undefined>{
     const deadline=now()+8000;
@@ -39,6 +50,6 @@ export function createGuiShutdown(){
     }
     return "timeout";
   }
-  return {begin,finish,register,prepare,blocker:check,pending:()=>owner!==undefined};
+  return {begin,finish,register,prepare,acquire,track,blocker:check,pending:()=>owner!==undefined};
 }
 export const guiShutdown=createGuiShutdown();
