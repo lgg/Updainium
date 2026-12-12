@@ -21,7 +21,7 @@ export function createExternalConsumer(deps: {
           if (!pending || stopped) break;
           const lane=controls.has(pending.action.kind)?"control":"normal";
           if (handled.get(lane) !== pending.deliveryId) {
-            if (!(await deps.dispatch(pending.action))) break;
+            if (!(await deps.dispatch({...pending.action,...(pending.fromTray===true?{fromTray:true}:{})}))) break;
             handled.set(lane,pending.deliveryId);
           }
           await deps.ack(pending.deliveryId);
