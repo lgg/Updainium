@@ -10,7 +10,7 @@ export function migrationSourceSignature(source:TrackedSource):string{
 export function migrationTargetVersion(source:TrackedSource,target:PackageIdentity,inventory:NativeQueryResult):string{
   const id=packageIdentity(target);
   const binding=source.appIdentifier;
-  if(!lifecycleAllowed(source)||!id||!binding||source.installedVersionSource==="manual"||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
+  if(!lifecycleAllowed(source)||!id||!binding||source.trackingOnly===true||source.installedVersionSource==="manual"||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
   const version=installedPackageVersion(inventory,id);
   if(!nativeDisplayVersion(version))throw new Error("The exact installed native package version is unknown.");
   let matchesBinding:(raw:string)=>boolean;

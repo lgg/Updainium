@@ -75,3 +75,9 @@ test("manual installed-version override cannot be silently replaced by native tr
  assert.notEqual(migrationSourceSignature(manual),migrationSourceSignature(source));
  assert.equal(previewNativeMigration({...source,installedVersionSource:"detected"},target,"1","1",[],inventory).installed,"1");
 });
+
+test("tracking-only restrictions cannot be upgraded into native operation authority by migration",()=>{
+ const restricted={...source,trackingOnly:true};
+ assert.throws(()=>migrationTargetVersion(restricted,target,inventory));
+ assert.throws(()=>previewNativeMigration(restricted,target,"1","1",[],inventory));
+});
