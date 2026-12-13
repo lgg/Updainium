@@ -7,3 +7,7 @@ Updainium helps you discover, track, and download release assets published by th
 The authenticity, integrity, security, and behavior of third-party software remain outside Updainium's control. Downloading an asset directly from its original source does not guarantee that it is safe, free of malware, or suitable for your system.
 
 Users are responsible for evaluating the software they choose to download and run. Updainium does not guarantee the safety, availability, or continued compatibility of third-party releases.
+
+## Third-party components
+
+See [third-party source provenance and licenses](third-party/README.md), including the exact fxtranslate WASM source and Material Symbols revisions.

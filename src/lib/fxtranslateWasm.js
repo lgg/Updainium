@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+// Modified from fxtranslate 0.5.0; source and changes: third-party/README.md.
 // @ts-nocheck
 /* @ts-self-types="./fxtranslate_wasm.d.ts" */
 
