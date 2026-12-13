@@ -58,6 +58,7 @@ test("one read-only Windows producer, independent gates and resumable artifact h
  assert.doesNotMatch(jobs.package,/-VerifyCli|verify-cli\.mjs/);
  assert.equal((audit.match(/retention-days: 90/g)||[]).length,2);
  assert.match(jobs.integration,/needs: \[preflight, package\]/);
+ assert.ok(jobs.integration.includes("if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.package.result == 'success' }}"),"Integration must run after verified packaging even when upstream evidence jobs are skipped");
  assert.match(jobs.integration,/fail-fast: false/);assert.match(jobs.integration,/suite: \[portable, cli, ghost, reclaim\]/);
  assert.match(jobs.integration,/contains\(fromJSON\(needs\.preflight\.outputs\.plan\)\.suites, matrix\.suite\)/);
  for(const pattern of [/tests\/portable-windows\.ps1 -ExtractorPath/,/tests\/external-cli-windows\.ps1 -CliPath/,/tests\/ghost-zip-integration\.ps1 -ExtractorPath/,/tests\/portable-windows\.ps1 -ReclaimOnly/])assert.match(jobs.integration,pattern);
