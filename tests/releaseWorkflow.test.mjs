@@ -99,3 +99,18 @@ test("both candidate pipelines defer executable smoke tests to the single mandat
  assert.match(cli,/Read-only extracted package query created app-data/);
  assert.match(cli,/Live manager denial did not identify the read-only override/);
 });
+
+test("verification-only release-branch requests remain disjoint from publishing authorization",()=>{
+ const audit=read(".github/workflows/audit-candidate.yml");
+ assert.match(audit,/branches: \[audit\/fix-29, 'release\/v\*'\]/);
+ assert.match(audit,/paths: \[\.github\/audit-ci-request\.json\]/);
+ assert.match(audit,/\[verify audit candidate\]/);
+ assert.match(audit,/\$env:GITHUB_REF -cne \('refs\/heads\/release\/v' \+ \$version\)/);
+ assert.match(audit,/\$request\.sourceSha -cne \$parent -or \$parent -cne \$env:REQUEST_PARENT/);
+ assert.match(audit,/\$paths\.Count -ne 1 -or \$paths\[0\] -cne '\.github\/audit-ci-request\.json'/);
+ assert.deepEqual([...audit.matchAll(/^    runs-on: (.+)$/gm)].map(match=>match[1]),Array(6).fill("windows-2022"));
+ assert.match(audit,/permissions:\n  contents: read/);
+ assert.doesNotMatch(audit,/contents: write|pull-requests: write|publish-windows-release|^  publish:|workflow_dispatch/m);
+ assert.match(workflow,/paths: \[\.github\/release-request\.json\]/);
+ assert.doesNotMatch(workflow,/audit-ci-request\.json/);
+});
