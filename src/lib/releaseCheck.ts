@@ -23,7 +23,7 @@ import { resolveReleasePageUrl } from "./providers/releaseLinks.ts";
 import {refreshedCache} from "./downloadCache.ts";
 
 export type ReleaseCheckDependencies = {
-  fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess) => Promise<unknown>;
+  fetchReleaseMetadata: (apiUrls: string[], access?:PrivateAccess,completeReleaseList?:boolean) => Promise<unknown>;
   selectBuiltinRelease?: (payload:unknown,source:TrackedSource,platform:Platform)=>Promise<{release:Release;asset:ReleaseAsset|null;downloadUrl?:string}|null>;
   fetchRepositoryIcon?: (apiUrl: string, access?:PrivateAccess) => Promise<string | null | undefined>;
   now?: () => string;
@@ -265,7 +265,7 @@ export async function collectReleaseObservation(source:TrackedSource,platform:Pl
   const access=privateAccess(source);
   const apiUrls=provider.releaseApiUrls(reference,legacyProviderChannel(getUpdateChannel(source)));
   if(!active())return;
-  const payload=await dependencies.fetchReleaseMetadata(apiUrls,access);
+  const payload=await dependencies.fetchReleaseMetadata(apiUrls,access,isBuiltInProvider(provider,source.privateProvider));
   if(!active())return;
   const trustedSelfRepository=isBuiltInProvider(provider,source.privateProvider)?dependencies.trustedSelfRepository:undefined;
   const native=platform&&!isSelfAliasSelection(source,platform,trustedSelfRepository)&&dependencies.selectBuiltinRelease&&isBuiltInProvider(provider,source.privateProvider)

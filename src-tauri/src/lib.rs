@@ -1224,9 +1224,15 @@ async fn fetch_release_metadata(
     token_state: tauri::State<'_, github::ApiTokenState>,
     cache: tauri::State<'_, provider_http::PageCache>,
     request_id:Option<String>,requests:tauri::State<'_,provider_http::MetadataRequests>,
+    complete_release_list:Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    requests.run(request_id,provider_http::fetch_page(&cache, &token_state, api_urls, provider_http::Mode::PublicTracking,private_access))
-        .await.map(|page| page.payload)
+    requests.run(request_id,async{
+        let page=if complete_release_list==Some(true){
+            provider_http::fetch_release_list(&cache,&token_state,api_urls,provider_http::Mode::PublicTracking,private_access).await?
+        }else{provider_http::fetch_page(&cache,&token_state,api_urls,provider_http::Mode::PublicTracking,private_access).await?};
+        if complete_release_list==Some(true)&&page.has_next!=Some(false){return Err("Release search is incomplete after the page limit. Review exact releases in history.".into());}
+        Ok(page.payload)
+    }).await
 }
 
 #[tauri::command]

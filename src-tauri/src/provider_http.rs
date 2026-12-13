@@ -293,9 +293,32 @@ async fn fetch_one(cache: &PageCache, client: &Client, url: Url, credential: Opt
 }
 
 pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<String>, mode: Mode, private_access: Option<PrivateAccess>) -> Result<Page,String> {
+    fetch_page_inner(cache,tokens,urls,mode,private_access,false).await
+}
+/// Bounded continuation uses the successful endpoint, credential, cache,
+/// rate scope and original deadline; never follow an arbitrary Link URL.
+pub(crate) async fn fetch_release_list(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String>,mode:Mode,access:Option<PrivateAccess>)->Result<Page,String>{
+    fetch_page_inner(cache,tokens,urls,mode,access,true).await
+}
+fn release_page_size(url:&Url)->Result<usize,String>{
+    let sizes:Vec<_>=url.query_pairs().filter(|(k,_)|k=="per_page"||k=="limit").collect();
+    if !url.path().ends_with("/releases")||sizes.len()!=1||url.query_pairs().any(|(k,v)|k=="page"&&v!="1"){return Err("Invalid paginated release endpoint.".into());}
+    sizes[0].1.parse::<usize>().ok().filter(|v|matches!(*v,20|100)).ok_or_else(||"Invalid release page size.".into())
+}
+fn release_page_url(base:&Url,page:usize)->Url{
+    let pairs:Vec<_>=base.query_pairs().filter(|(k,_)|k!="page").map(|(k,v)|(k.into_owned(),v.into_owned())).collect();
+    let mut next=base.clone();next.set_query(None);next.query_pairs_mut().extend_pairs(pairs).append_pair("page",&page.to_string());next
+}
+fn release_page_more(page:&Page,size:usize)->Result<bool,String>{
+    let count=page.payload.as_array().ok_or("Invalid release list.")?.len();
+    if count>size{return Err("Provider exceeded the requested release page size.".into());}
+    Ok(page.has_next.unwrap_or(count==size))
+}
+async fn fetch_page_inner(cache:&PageCache,tokens:&ApiTokenState,urls:Vec<String>,mode:Mode,private_access:Option<PrivateAccess>,complete_list:bool)->Result<Page,String>{
     if urls.is_empty() || urls.len() > 5 { return Err("Invalid provider endpoint list.".into()); }
     let urls = urls.iter().map(|value| validated_url(value)).collect::<Result<Vec<_>,_>>()?;
     let search = matches!(mode,Mode::Search{..});
+    if complete_list{if search{return Err("Invalid release-list request mode.".into());}for url in &urls{release_page_size(url)?;}}
     if search && urls.iter().any(|url| !github_url(url) || url.path() != "/search/repositories") {
         return Err("Invalid GitHub search endpoint.".into());
     }
@@ -330,7 +353,7 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
         }
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
-        let result = tokio::time::timeout_at(deadline,fetch_one(cache,&client,url,credential,search,private_scope.is_some())).await.map_err(|_|"Provider request deadline exceeded.".to_owned())?;
+        let result = tokio::time::timeout_at(deadline,fetch_one(cache,&client,url.clone(),credential,search,private_scope.is_some())).await.map_err(|_|"Provider request deadline exceeded.".to_owned())?;
         if search&&github::api_token(tokens.clone()).await?.as_deref()!=public_credential.as_ref().map(|value|value.token.as_str()){return Err("GitHub search credential changed; review again.".into());}
         if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
             if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
@@ -338,6 +361,35 @@ pub async fn fetch_page(cache: &PageCache, tokens: &ApiTokenState, urls: Vec<Str
         match result {
             Ok(mut page) => {
                 if let Some(scope)=&private_scope{scope.prepare_release_payload(&mut page.payload);}
+                if !complete_list{return Ok(page);}
+                let size=release_page_size(&url)?;
+                let mut more=release_page_more(&page,size)?;
+                if !more{page.has_next=Some(false);return Ok(page);}
+                let mut bytes=serde_json::to_vec(&page.payload).map_err(|_|"Invalid release list.")?.len();
+                let mut rows=std::mem::take(page.payload.as_array_mut().ok_or("Invalid release list.")?);
+                let mut all_cached=page.cached;
+                for number in 2..=5{
+                    let next=release_page_url(&url,number);
+                    if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+                        scope.validate_metadata(&next)?;
+                        if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+                    }
+                    let mut part=tokio::time::timeout_at(deadline,fetch_one(cache,&client,next,credential,false,private_scope.is_some())).await
+                        .map_err(|_|"Provider request deadline exceeded.".to_owned())?.map_err(|e|e.message())?;
+                    if let (Some(scope),Some(credential))=(&private_scope,&private_credential){
+                        if scope.credential(tokens).await?.token!=credential.token{return Err("Private provider credential changed; review again.".into());}
+                        scope.prepare_release_payload(&mut part.payload);
+                    }
+                    more=release_page_more(&part,size)?;
+                    bytes=bytes.saturating_add(serde_json::to_vec(&part.payload).map_err(|_|"Invalid release list.")?.len());
+                    if bytes>8*1024*1024{return Err("Release search exceeded its bounded byte budget; results are incomplete.".into());}
+                    let next_rows=std::mem::take(part.payload.as_array_mut().ok_or("Invalid release list.")?);
+                    if rows.len().saturating_add(next_rows.len())>500{return Err("Release search exceeded its bounded row budget.".into());}
+                    rows.extend(next_rows);all_cached&=part.cached;
+                    page.fetched_at=page.fetched_at.min(part.fetched_at);
+                    if !more{break;}
+                }
+                page.payload=Value::Array(rows);page.has_next=Some(more);page.cached=all_cached;
                 return Ok(page);
             },
             Err(Failure::NotFound) => continue,
@@ -617,5 +669,26 @@ mod tests {
         assert_eq!(has_next(&headers,&url),Some(false));
         assert_ne!(rate_key(&url,Some("secret"),true),rate_key(&url,Some("secret"),false));
         assert!(!rate_key(&url,Some("secret"),true).contains("secret"));
+    }
+}
+
+#[cfg(test)]mod release_pagination_tests{
+    use super::*;
+    #[test]fn pagination_keeps_the_exact_endpoint_and_bounded_size(){
+        let base=Url::parse("https://git.example/api/v4/projects/a%2Fb/releases?per_page=100&page=1").unwrap();
+        assert_eq!(release_page_size(&base).unwrap(),100);
+        let next=release_page_url(&base,2);
+        assert_eq!(next.path(),base.path());
+        assert_eq!(next.origin(),base.origin());
+        assert_eq!(next.query(),Some("per_page=100&page=2"));
+        assert!(release_page_size(&next).is_err());
+        assert!(release_page_size(&Url::parse("https://git.example/releases?limit=999").unwrap()).is_err());
+    }
+    #[test]fn unknown_pagination_is_not_complete_on_a_saturated_page(){
+        let mut page=Page{payload:serde_json::json!(vec![0;20]),has_next:None,fetched_at:0,cached:false};
+        assert!(release_page_more(&page,20).unwrap());
+        page.has_next=Some(false);assert!(!release_page_more(&page,20).unwrap());
+        page.payload=serde_json::json!(vec![0;21]);assert!(release_page_more(&page,20).is_err());
+        page.payload=serde_json::json!([]);page.has_next=Some(true);assert!(release_page_more(&page,20).unwrap());
     }
 }

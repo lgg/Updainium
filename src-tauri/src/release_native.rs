@@ -375,7 +375,8 @@ pub(crate) async fn observe(source:&Value,cache:&crate::provider_http::PageCache
     let os=std::env::consts::OS;let arch=std::env::consts::ARCH;
     if !supported_policy(source,os,arch,true){return Err("This release policy still requires the GUI.".into());}
     let (urls,access,provider)=endpoints(source)?;
-    let page=crate::provider_http::fetch_page(cache,tokens,urls,crate::provider_http::Mode::PublicTracking,access).await?;
+    let page=crate::provider_http::fetch_release_list(cache,tokens,urls,crate::provider_http::Mode::PublicTracking,access).await?;
+    if page.has_next!=Some(false){return Err("Release search is incomplete after the page limit. Review exact releases in the GUI.".into());}
     let choice=select_policy(&page.payload,source,os,arch,true)?.ok_or("This release response still requires the GUI.")?;
     let asset=choice.asset.as_ref().ok_or("No unambiguous compatible release asset.")?;
     let version=choice.release.tag();

@@ -122,7 +122,7 @@ export function injectCustomCss(css: string): void {
 export type ThemeDescriptor={id:string;name:string;author:string;version:string;source:string;cssEntry:string;minAppVersion:string;maxAppVersionExclusive:string;tag:string;cssSha256:string};
 export type InstalledTheme={name:string;css:string;revision:string;valid:boolean;descriptor?:ThemeDescriptor|null};
 export type ThemeChoice={tag:string;version:string;asset:string;changelog:string;publishedSha256?:string|null};
-export type ThemeDiscovery={source:string;choices:ThemeChoice[]};
+export type ThemeDiscovery={source:string;choices:ThemeChoice[];complete:boolean};
 export type RemoteThemePreview={descriptor:ThemeDescriptor;filename:string;css:string;packageSha256:string;publisherVerified:boolean;changelog:string};
 export type ThemeState={active:string|null;themes:InstalledTheme[];warning:string|null};
 let queue:Promise<unknown>=Promise.resolve();
