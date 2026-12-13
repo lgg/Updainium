@@ -423,11 +423,14 @@ mod windows {
         let txn=exe.parent().ok_or("Missing update directory.")?;
         if txn.file_name().and_then(|n|n.to_str())!=Some(TXN)||exe.file_name().and_then(|n|n.to_str())!=Some("helper.exe"){return Err("Invalid self-update helper location.".into());}
         let root=txn.parent().ok_or("Missing package root.")?;
+        helper_at(root,txn,&exe,120_000,Duration::from_secs(90),|root|Command::new(root.join("updainium.exe")).current_dir(root).spawn())
+    }
+    fn helper_at(root:&Path,txn:&Path,exe:&Path,parent_timeout:u32,readiness_timeout:Duration,spawn:impl FnOnce(&Path)->std::io::Result<std::process::Child>)->Result<(),String>{
         let guard=lock_wait(txn)?;
         let plan=load_plan(txn)?;
         if package_digest(&exe)?!=plan.old[2]{return Err("Invalid self-update helper identity.".into());}
         if !authorized(txn,&plan)?{return Err("Self-update was not authorized by a completed GUI shutdown request. No package files were replaced.".into());}
-        if !process_exited(&plan,120_000)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
+        if !process_exited(&plan,parent_timeout)?{return Err("The original GUI or tray did not exit. No package files were replaced.".into());}
         let catalog=catalog_lease(root)?;
         let settings_before=crate::external_store::read_settings(&root.join("app-data"))?;
         if hashes(root)?!=plan.old{return Err("The original package changed after staging; no files were replaced.".into());}
@@ -441,11 +444,11 @@ mod windows {
             return Err(format!("Self-update stopped; the matching package was recovered: {error}"));
         }
         drop(catalog);drop(guard);
-        let mut child=match Command::new(root.join("updainium.exe")).current_dir(root).spawn(){
+        let mut child=match spawn(root){
             Ok(child)=>child,
             Err(error)=>return Err(failed_start_message(root,txn,&plan,&settings_before,format!("The replacement GUI could not be started: {error}."))),
         };
-        match await_replacement(txn,&plan,&mut child,Duration::from_secs(90)){
+        match await_replacement(txn,&plan,&mut child,readiness_timeout){
             Ok(())=>Ok(()),
             Err(reason) if child.try_wait().is_ok_and(|status|status.is_some())=>Err(failed_start_message(root,txn,&plan,&settings_before,reason)),
             Err(reason)=>Err(reason),
@@ -573,6 +576,7 @@ mod windows {
             if mode=="early-exit"{return;}
             let deadline=Instant::now()+Duration::from_secs(12);
             while Instant::now()<deadline&&!root.join("stop-fixture").exists(){std::thread::sleep(Duration::from_millis(40));}
+            fs::write(root.join("fixture-exited"),b"done").unwrap();
         }
         #[test]
         fn real_child_receipt_requires_stable_exact_process(){
@@ -609,6 +613,54 @@ mod windows {
                 fs::write(fixture.root.join("stop-fixture"),b"stop").unwrap();
                 assert!(fixture.child.wait().unwrap().success());
                 assert!(readiness(&fixture.root,&plan).unwrap().is_some(),"child fixture must actually publish its receipt");
+            }
+        }
+        #[test]
+        fn helper_transaction_replaces_or_recovers_after_real_child_exit(){
+            // The test uses the same durable transaction and helper routine as
+            // production; only the replacement executable is a test harness.
+            let repo=format!("https://github.com/{}",option_env!("UPDAINIUM_BUILD_REPOSITORY").expect("build repository for native integration"));
+            for mode in ["veto","parent-alive","launch-failed","early-exit","success"]{
+                let root=std::env::temp_dir().join(format!("updainium-helper-{}-{}-{mode}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+                fs::create_dir(&root).unwrap();let txn=root.join(TXN);fs::create_dir(&txn).unwrap();
+                let data=root.join("app-data");fs::create_dir(&data).unwrap();
+                let settings=b"{\"version\":1,\"sources\":[]}";fs::write(data.join("settings.json"),settings).unwrap();
+                let marker=serde_json::to_vec(&serde_json::json!({"schema":1,"sourceUrl":repo})).unwrap();
+                for folder in [&root,&txn.join("old"),&txn.join("new")]{
+                    if folder!=&root{fs::create_dir(folder).unwrap();}
+                    fs::write(folder.join("updainium.portable"),&marker).unwrap();
+                    for name in ["updainium.exe","updainium-cli.exe"]{
+                        fs::write(folder.join(name),format!("{}-{name}",if folder.ends_with("new"){"new"}else{"old"})).unwrap();
+                    }
+                }
+                fs::copy(root.join("updainium.exe"),txn.join("helper.exe")).unwrap();
+                let created=creation_time(unsafe{GetCurrentProcess()}).unwrap();
+                let plan=Plan{schema:4,repository:repo.clone(),parent_pid:std::process::id(),parent_created:Some(if mode=="parent-alive"{created}else{created.saturating_add(1)}),old:hashes(&root).unwrap(),new:hashes(&txn.join("new")).unwrap()};
+                fs::write(txn.join("plan.json"),serde_json::to_vec(&plan).unwrap()).unwrap();
+                if mode!="veto"{publish_evidence(&txn,"authorized.json",&Ready{schema:1,plan_revision:plan_revision(&plan).unwrap(),pid:plan.parent_pid,created:plan.parent_created.unwrap()},false).unwrap();}
+                let result=helper_at(&root,&txn,&txn.join("helper.exe"),0,Duration::from_secs(10),|_|{
+                    assert_eq!(hashes(&root).unwrap(),plan.new);
+                    assert!(!matches!(mode,"veto"|"parent-alive"));
+                    if mode=="launch-failed"{return Err(std::io::Error::other("fixture launch failure"));}
+                    let name=format!("{}::replacement_fixture_child",module_path!().split_once("::").unwrap().1);
+                    Command::new(std::env::current_exe().unwrap()).args(["--exact",&name,"--nocapture"]).env("UPDAINIUM_TEST_READY_ROOT",&txn).env("UPDAINIUM_TEST_READY_MODE",mode).spawn()
+                });
+                if mode=="success"{
+                    assert!(result.is_ok(),"{result:?}");
+                    assert!(confirmation(&txn,&plan).unwrap().is_some());
+                    assert_eq!(hashes(&root).unwrap(),plan.new);
+                    fs::write(txn.join("stop-fixture"),b"stop").unwrap();
+                    let deadline=Instant::now()+Duration::from_secs(3);
+                    while !txn.join("fixture-exited").exists()&&Instant::now()<deadline{std::thread::sleep(Duration::from_millis(40));}
+                    assert!(txn.join("fixture-exited").exists());
+                }else{
+                    assert!(result.is_err(),"{mode}");
+                    assert_eq!(hashes(&root).unwrap(),plan.old);
+                    assert!(confirmation(&txn,&plan).unwrap().is_none());
+                }
+                assert_eq!(fs::read(data.join("settings.json")).unwrap(),settings);
+                assert_eq!(hashes(&txn.join("old")).unwrap(),plan.old);
+                fs::remove_dir_all(root).unwrap();
             }
         }
         #[test]
