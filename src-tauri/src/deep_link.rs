@@ -133,7 +133,11 @@ pub fn handle_args<R:Runtime>(app:&tauri::AppHandle<R>,args:&[String]){
                     reservation.publish()?;
                     let _=app.emit("deep-link://action",());Ok(())
                 })();
-                if let Err(error)=result{let _=app.emit("external-command-error",error);}
+                if let Err(error)=result{
+                    let _=app.emit("external-command-error",error);
+                    // Rollback may uncover a later ready action in this lane.
+                    let _=app.emit("deep-link://action",());
+                }
             });
             Ok(())
         })();
