@@ -77,19 +77,19 @@ async function checkLink(out,from,raw){
   if(!ids.includes(decodeURIComponent(hash)))throw Error("Missing anchor: "+raw+" in "+from);
  }
 }
-export const documentationTag="v2.0.3";
+export const documentationTag="v2.0.4";
 const publicationEdits=[
  [
-  "Documentation · v2.0.3 candidate (not yet released)",
-  "Documentation · v2.0.3"
+  "Documentation · v2.0.4 candidate (not yet released)",
+  "Documentation · v2.0.4"
  ],
  [
-  "The v2.0.3 candidate includes reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. The download panel shows only published stable builds.",
-  "Updainium v2.0.3 includes reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. The download panel shows only published stable builds."
+  "The v2.0.4 candidate includes reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. The download panel shows only published stable builds.",
+  "Updainium v2.0.4 includes reviewed shared catalogs, subscriptions, local CSS and public GitHub themes. The download panel shows only published stable builds."
  ],
  [
-  "The v2.0.3 candidate supports reviewed JSON collections.",
-  "Updainium v2.0.3 supports reviewed JSON collections."
+  "The v2.0.4 candidate supports reviewed JSON collections.",
+  "Updainium v2.0.4 supports reviewed JSON collections."
  ]
 ];
 export function renderPublishedPage(html,tag,docRef=tag){
@@ -97,7 +97,7 @@ export function renderPublishedPage(html,tag,docRef=tag){
  if(docRef!==tag&&!/^[a-f0-9]{40}$/.test(docRef))throw Error("Documentation ref must be the release tag or exact master commit.");
  for(const [before,after] of publicationEdits)html=html.replaceAll(before,after);
  html=html.replaceAll("/blob/master/","/blob/"+docRef+"/").replaceAll("/tree/master/","/tree/"+docRef+"/");
- if(/\bcandidate\b|\bv2\.0\.[012]\b|not yet released|\/(?:blob|tree)\/(?:master|develop\/v1\.8\.0-core-management)\//i.test(html))throw Error("Unreviewed candidate wording or development link in published page.");
+ if(/\bcandidate\b|\bv2\.0\.[0123]\b|not yet released|\/(?:blob|tree)\/(?:master|develop\/v1\.8\.0-core-management)\//i.test(html))throw Error("Unreviewed candidate wording or development link in published page.");
  return html;
 }
 export function checkPublishedRelease(version,release,head,tagCommit){

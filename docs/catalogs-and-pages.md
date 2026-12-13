@@ -1,6 +1,6 @@
 # Catalogs and website
 
-Catalogs, subscriptions and themes are part of the stable v2.0 line. See the [latest Windows x64 Portable release](https://github.com/lgg/Updainium/releases/latest). The current implementation is in master and the v2.0.3 follow-up candidate; see #18 for code and #24 for independent manual acceptance.
+Catalogs, subscriptions and themes are part of the stable v2.0 line. See the [latest Windows x64 Portable release](https://github.com/lgg/Updainium/releases/latest). The v2.0.4 source contains the follow-up fixes tracked in #35; see the published release and #24 for independent manual acceptance. A source change or a passed automated fixture is not itself a published release.
 
 ## Catalogs
 

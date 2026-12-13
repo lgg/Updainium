@@ -42,7 +42,7 @@
   {
     "title": "User guide — Collections and subscriptions",
     "path": "guide/#catalogs",
-    "text": "Collections and subscriptions The v2.0.3 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in for a reviewed credential scope; accepted snapshots use a protected device-local cache and known revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
+    "text": "Collections and subscriptions The v2.0.4 candidate supports reviewed JSON collections. Open Catalogs, preview a public URL or a private GitHub file, select one compatible variant per app, then explicitly add or subscribe. Review additions, changes and removals; optionally enable refresh and new-entry notifications. Private offline preview is opt-in for a reviewed credential scope; accepted snapshots use a protected device-local cache and known revocation blocks stale content. Restored public subscriptions are paused. No automatic installation. See the publisher guide for the current contract and limitations."
   },
   {
     "title": "User guide — Themes and appearance",
@@ -97,7 +97,7 @@
   {
     "title": "Catalog publisher guide — Versioned JSON contract",
     "path": "catalogs/#contract",
-    "text": "Versioned JSON contract Available in v2.0.3. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
+    "text": "Versioned JSON contract Available in v2.0.4. Catalog previews and subscriptions never grant automatic installation. A manifest uses format updainium-catalog , version 1, stable catalog ID, name, author, app records, variants and named collections. Collections refer to app IDs and optional nested group IDs. Maximum 512 KiB, 500 apps, 1000 variants, depth 8. Unknown fields and cyclic references are rejected. Download the example manifest · JSON schema"
   },
   {
     "title": "Catalog publisher guide — Public hosting",

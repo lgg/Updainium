@@ -9,7 +9,7 @@ Updainium combines optional native package manager tracking, unified search, aut
 
 [![Windows verification](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
 
-**Release status:** This development branch prepares v2.0.4; it is not a published release. The download links point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. [Previous successful Windows audit](https://github.com/lgg/Updainium/actions/runs/49057829073).
+**Source version:** v2.0.4. Download links always point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. See [changes](CHANGELOG.md), [release verification](RELEASE.md) and [independent device acceptance](https://github.com/lgg/Updainium/issues/24).
 
 **Fork builds:** [Download Windows x64 Portable](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Latest release](https://github.com/lgg/Updainium/releases/latest) · [CLI and deep links](docs/external-integration.md) · [Official website source and publication status](docs/website.md). The intended Pages address is https://lgg.github.io/Updainium/; updated publication is verified separately. CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 
@@ -294,3 +294,7 @@ Current releases are Windows x64 Portable ZIP only. The single explicitly author
 For repositories with platform-specific release tags, the GitHub release check searches the latest 100 releases in the selected channel and chooses the newest one that contains a compatible asset. For example, [Leaf](https://github.com/lgg/leaf/releases) uses Windows and Linux release candidates; select Pre-release and the Windows portable ZIP. Stable mode never silently switches to preview releases.
 
 Installed applications expose a separate Open action. On Windows, managed portable applications are checked by executable path: an existing visible window is restored and focused when Windows permits it; an already running background-only application is not started again. Release errors are shown in the detail view rather than looking like an unchecked repository.
+
+## Licenses and source
+
+Export embedded license notices without network access from Settings → Licenses and source or `updainium-cli.exe --licenses`. See [third-party provenance](third-party/README.md).
