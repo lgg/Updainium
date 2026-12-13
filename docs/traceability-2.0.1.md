@@ -465,3 +465,8 @@ Source range `593fd3a..4f7a390` adds actual filesystem regression evidence for b
 ## Follow-up audit evidence — recovery and exact identity/consent boundaries
 
 Source range `d9014aa..92db650` adds interrupted archive stage retirement recovery and durability checks (9-04), consistent Windows startup identity ambiguity and journal gating (18-96), and tested Gist pre-write privacy revalidation (15-05). Six local exact-blob tests and strict TS passed; full native, backup/Gist and mounted UI gates remain pending. No classification promotion, CI, merge or release. The eight remaining criteria are 18-68, 18-89, 18-96, 18-110, 9-04, 10-05, 14-05 and 15-05; 13 additional owner-dependent native criteria remain.
+
+
+## Follow-up audit evidence — native recovery and expanded exact-blob tests
+
+At `2090f5e`, pending archive collision/capacity and running-app recovery checks (9-04), exclusive new backup publication (14-05), and bounded, stable Linux desktop observation reads (18-89) are implemented with new native fixtures. All 59 exact-blob local tests passed: Startup 20, Gist 36, backup review 3. Strict standalone TS passed. In particular the entire current startupContract/startupView/startup-runtime and gistSyncCycle/manualGistConfirmation/gistSyncJournal/gistSyncBoundaries suites ran successfully. Remaining acceptance still includes full backup/Gist canonical hash, native archive/inventory/startup fixtures, integrated Windows/UI and website/release gates. No CI, merge or release; no classification promotion (94/115).

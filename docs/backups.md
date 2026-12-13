@@ -124,3 +124,6 @@ Gist writes return the verified written revision alongside the existing summary.
 
 
 Manual uploads and automatic sync are distinct authorizations. After a successful manual upload to the configured sync Gist, Updainium checks the exact returned remote revision and portable content, then re-reads the current local portable catalog. Local changes made during upload remain pending instead of being reported as synchronized. A manual private backup does not enable automatic private-source synchronization; the separate consent is still required. A newer remote revision requires review, and cancellation or a changed account/selection does not authorize applying a late confirmation.
+
+
+New JSON exports are published exclusively: if another process creates the selected filename while the backup is staged, Updainium refuses replacement. Existing files explicitly selected for overwrite retain checked atomic replacement; this is not a lock or compare-and-swap against arbitrary concurrent external editors. Filesystems without exclusive publication support reject new exports instead of silently using an overwriting fallback.
