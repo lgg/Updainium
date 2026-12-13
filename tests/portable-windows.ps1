@@ -130,6 +130,11 @@ try {
     try {$stream.WriteByte(42)} finally {$stream.Dispose()}
     $state=Run-Operation -operation install -archive $single1 -version '4.0.0.8' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true
     Assert ($state.version -eq '4.0.0.8') 'Standalone install failed'
+    $expectedOwner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach($ownedPath in @($singleDir,(Join-Path $singleDir 'ContextMenuManager.exe'),(Join-Path $singleDir '.updainium-portable.json'))){
+        $ownedAcl=Get-Acl -LiteralPath $ownedPath
+        Assert ($ownedAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $expectedOwner) "Fresh transaction object has unexpected owner: $ownedPath"
+    }
     Set-Content -LiteralPath (Join-Path $singleDir 'user.txt') -Value 'preserve'
     Run-Operation -operation install -archive $single2 -version '4.0.0.9' -target $singleDir -executable 'ContextMenuManager.exe' -standaloneExe $true -shouldFail $true -digestOverride ('0'*64) -expectedError 'checksum mismatch'
     Assert ((Run-Operation status '' '' $singleDir).version -eq '4.0.0.8') 'Checksum failure changed active version'
