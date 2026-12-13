@@ -465,6 +465,18 @@ try {
     $catalogPath=Join-Path $root 'settings.json'
     @{version=1;sources=@(@{id=$sourceId;url=$sourceUrl;portableDirectory=$newClean})}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $catalogPath -Encoding UTF8
     Assert-ReclaimFixtureAcl @($oldClean,$newClean)
+    # Destination process checks use the destination key, but must never accept
+    # a manifest bound to another installation (including the original path).
+    $destMarker=Join-Path $newClean '.updainium-portable.json'
+    $destBytes=[IO.File]::ReadAllBytes($destMarker)
+    $sourceMarker=Join-Path $oldClean '.updainium-portable.json'
+    try {
+        $wrongManifest=[Text.UTF8Encoding]::new($false,$true).GetString($destBytes)|ConvertFrom-Json
+        $wrongManifest.directoryKey=(Get-Content -LiteralPath $sourceMarker -Raw|ConvertFrom-Json).directoryKey
+        [IO.File]::WriteAllText($destMarker,($wrongManifest|ConvertTo-Json -Depth 6 -Compress),[Text.UTF8Encoding]::new($false))
+        Run-Operation reclaim-preview '' '' $oldClean $true '' 'App.exe' 'The folder belongs to a different portable application or installation path' 1 '' $newClean $false $catalogPath
+        Assert (Test-Path -LiteralPath (Join-Path $oldClean 'App.exe')) 'Wrong destination identity authorized cleanup'
+    } finally { [IO.File]::WriteAllBytes($destMarker,$destBytes) }
     # An explicit ACE must block deletion even when all bytes are identical.
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
