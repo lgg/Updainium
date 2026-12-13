@@ -2,7 +2,29 @@ import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {readFileSync,readdirSync,lstatSync,existsSync,writeFileSync} from "node:fs";
 import {resolve,dirname,join} from "node:path";
-const [output,target,repository,fxSource]=process.argv.slice(2);
+import {pathToFileURL} from "node:url";
+const reviewedData=JSON.parse(readFileSync(new URL("./distribution-notices-data.json",import.meta.url),"utf8"));
+export function reviewedNoticesFor(kind,name,version,license,identity,data=reviewedData){
+ if(data.schema!==1)throw Error("Invalid reviewed notice data schema");
+ const key=kind+":"+name+"@"+version;
+ if(!Object.hasOwn(data.packages,key))return null;
+ const row=data.packages[key];
+ if(row.license!==license||!identity||Object.entries(row.identity).some(([k,v])=>identity[k]!==v)||identity.dirty===true)return null;
+ if(!Array.isArray(row.sources)||!row.sources.length)throw Error("Missing reviewed notice sources: "+key);
+ const files=row.sources.map(source=>{
+  if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source.repository)||!/^[-A-Za-z0-9_.]+$/.test(source.ref)||!/^[-A-Za-z0-9_./]+$/.test(source.path)||source.path.split("/").includes("..")||! /^[a-f0-9]{40}$/.test(source.blob)||!Object.hasOwn(data.texts,source.blob))throw Error("Invalid notice source: "+key);
+  const encoded=data.texts[source.blob];
+  if(typeof encoded!=="string"||encoded.length>3*1024*1024)throw Error("Invalid notice encoding: "+key);
+  const bytes=Buffer.from(encoded,"base64");
+  if(!bytes.length||bytes.length>2*1024*1024||bytes.toString("base64")!==encoded)throw Error("Invalid notice bytes: "+key);
+  const blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex");
+  if(blob!==source.blob)throw Error("Reviewed notice blob changed: "+key);
+  return {bytes,label:source.role+" — https://github.com/"+source.repository+"/blob/"+source.ref+"/"+source.path+" — Git blob "+blob};
+ });
+ return {files,note:row.note};
+}
+export function main(args=process.argv.slice(2)){
+const [output,target,repository,fxSource]=args;
 if(!output||!["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"].includes(target)||!/^[-\w.]+\/[-\w.]+$/.test(repository??"")||!fxSource)throw Error("Invalid distribution notice arguments");
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 if(hash(readFileSync("static/wasm/fxtranslate_wasm_bg.wasm"))!=="46f36fa4450b94a0cd96d1f4501ac162a55b2e7ed58df9735fc90822d77323a0")throw Error("Unexpected vendored WASM identity");
@@ -14,10 +36,19 @@ const seen=new Set(),missing=[];
 let total=0;
 function add(path,label){
  const stat=lstatSync(path);if(!stat.isFile()||stat.size>2*1024*1024)throw Error("Invalid notice file: "+path);
- const bytes=readFileSync(path),digest=hash(bytes);
+ addBytes(readFileSync(path),label);
+}
+function addBytes(bytes,label){
+ if(!bytes.length||bytes.length>2*1024*1024)throw Error("Invalid notice bytes: "+label);
+ const digest=hash(bytes);
  if(seen.has(digest)){chunks.push(label+" — text SHA-256 "+digest+" (included previously)");return;}
  seen.add(digest);total+=bytes.length;if(total>32*1024*1024)throw Error("Notice bundle exceeds limit");
  chunks.push(label+" — SHA-256 "+digest,bytes.toString("utf8"));
+}
+function addReviewed(review,label){
+ if(!review){missing.push(label);return;}
+ if(review.note)chunks.push(label+" — reviewed source notice: "+review.note);
+ for(const file of review.files)addBytes(file.bytes,label+" — "+file.label);
 }
 function noticeFiles(root){
  const names=readdirSync(root,{withFileTypes:true}),files=[];
@@ -43,7 +74,11 @@ function cargo(manifest,platform,rootName){
    const dir=dirname(p.manifest_path),files=noticeFiles(dir);
    if(p.license_file){const file=resolve(dir,p.license_file);if(!files.includes(file))files.push(file);}
    if(!files.length&&p.source===null&&p.license==="MPL-2.0"&&rootName==="fxtranslate-wasm")files.push(resolve("third-party/fxtranslate/LICENSE"));
-   if(!files.length)missing.push(label);else for(const file of files)add(file,label);
+   if(!files.length){
+    const vcsPath=join(dir,".cargo_vcs_info.json");
+    const vcs=existsSync(vcsPath)?JSON.parse(readFileSync(vcsPath,"utf8")):null;
+    addReviewed(reviewedNoticesFor("cargo",p.name,p.version,p.license,{source:p.source,revision:vcs?.git?.sha1,path:vcs?.path_in_vcs,dirty:vcs?.git?.dirty}),label);
+   }else for(const file of files)add(file,label);
   }
   for(const d of n.deps)if(d.dep_kinds.some(k=>k.kind!=="dev"))queue.push(d.pkg);
  }
@@ -59,8 +94,12 @@ for(const [path,p] of Object.entries(lock.packages??{})){
  if(installed.version!==p.version)throw Error("npm version mismatch: "+path);
  const label=installed.name+" "+installed.version+" ("+(installed.license??p.license??"unknown")+")";
  chunks.push("npm: "+label+" — "+(p.resolved??"lockfile source"));
- const files=noticeFiles(path);if(!files.length)missing.push(label);else for(const file of files)add(file,label);
+ const files=noticeFiles(path);
+ if(!files.length)addReviewed(reviewedNoticesFor("npm",installed.name,installed.version,installed.license??p.license,{integrity:p.integrity}),label);
+ else for(const file of files)add(file,label);
 }
 if(missing.length)throw Error("Unresolved dependency notice texts: "+[...new Set(missing)].sort().join("; "));
 chunks.push("END UPDAINIUM-RELEASE-NOTICES-V1");
 writeFileSync(output,chunks.join("\n\n")+"\n",{flag:"wx"});
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)main();
