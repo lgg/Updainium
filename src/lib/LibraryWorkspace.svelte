@@ -78,6 +78,7 @@ import { translateReleaseNotes } from "#lib/releaseNotes";
   import { registerCommand } from "#lib/commands";
   import { loadUserPlugins, resolveProvider, isBuiltInProvider } from "#lib/registry";
   import { t } from "#lib/i18n";
+  import {formatReleaseDate} from "./releaseDate.ts";
   import { appendRepositorySources, removeTrackedSource, saveTrackedSource } from "#lib/settingsModel";
   import {sameSourceUrl,sourceKey} from "#lib/sourceIdentity";
   import { getSettings, getSetting, loadSettings, setSetting, updateSettings, isSettingsFileValid } from "#lib/settings.svelte";
@@ -1030,7 +1031,9 @@ import { createUpdateAllManager, getEligibleUpdates, type UpdateAllProgress } fr
       event.stopPropagation();
       const href = anchor.getAttribute("href") ?? "";
       if (/^https?:\/\//i.test(href)) {
-        openUrl(href).catch(() => {});
+        void openDetailLink(href);
+      } else {
+        showSnackbar(t("status.unsupportedReleaseLink"), 6000, "error");
       }
     }
     node.addEventListener("click", handleClick, true);
@@ -3531,10 +3534,7 @@ const downloadStatusLabel = $derived(
   }
 
   function releaseDateLabel(value?: string): string {
-    if (!value) return t("status.dateUnavailable");
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return t("status.dateUnavailable");
-    return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(date);
+    return formatReleaseDate(value,t("status.dateUnavailable"));
   }
 
   function sourceStatusKey(source: TrackedSource): string {

@@ -9,6 +9,7 @@
   import { privateArgs } from "./privateAccess";
   import { fetchHistoryPage, fetchHistoryTag, historicalSource, canRepairHistorical, type HistoryPage, type ProviderPage } from "./releaseHistory";
   import { t } from "./i18n";
+  import {formatReleaseDate} from "./releaseDate.ts";
   import {executionBinding} from "./sourceAuthorization.ts";
 
   let { source, platform, disabled, onInstall, initialRequest, installedVersion, onRepair }: {
@@ -119,7 +120,7 @@
             {:else}<strong>{tag}</strong>{/if}
             {#if entry.release.prerelease}<span>{t("addApp.channelPreRelease")}</span>{/if}
           </div>
-          {#if entry.release.published_at}<p>{new Date(entry.release.published_at).toLocaleDateString()}</p>{/if}
+          <p>{formatReleaseDate(entry.release.published_at,t("status.dateUnavailable"))}</p>
           {#if entry.assets.length}
             <label>{t("history.asset")}
               <select value={selected[tag]} disabled={busy || installing} onchange={(e) => { selected = {...selected,[tag]:e.currentTarget.value}; }}>
