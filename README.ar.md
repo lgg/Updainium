@@ -3,27 +3,10 @@
 
 <picture><source srcset="./static/docs_logo_dark.png" media="(prefers-color-scheme: dark)" /> <img src="./static/docs_logo_light.png" alt="Updainium Logo" /></picture>
 
-<div align="center">
+> هذه ترجمة تاريخية للمشروع الأصلي، وليست وصفًا محدثًا للنسخة المتفرعة. الإصدار المتاح من هذه النسخة هو Windows x64 Portable ZIP فقط. راجع الدليل الإنجليزي الحالي.
 
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3_x64-setup.exe">
-  <img src="./static/os/windows.png"> Windows (x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3_x64_en-US.msi">
-  <img src="./static/os/windows.png"> Windows (MSI)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.AppImage">
-  <img src="./static/os/linux.png"> Linux (AppImage)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.deb">
-  <img src="./static/os/linux.png"> Linux (DEB)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3-1.x86_64.rpm">
-  <img src="./static/os/linux.png"> Linux (RPM)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_aarch64.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Apple Silicon)
-</a>
+[Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [README (English)](README.md)
 
-</div>
 
 # [Updainium](https://github.com/livrasand/Updainium)
 

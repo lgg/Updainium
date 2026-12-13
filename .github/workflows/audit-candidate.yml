@@ -1,10 +1,11 @@
 name: Audit candidate - GitHub-hosted Windows verification
 on:
   push:
-    branches: [audit/fix-29]
+    branches: [audit/fix-29, 'release/v*']
     paths: [.github/audit-ci-request.json]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: updainium-audit-verification
   cancel-in-progress: false
@@ -16,10 +17,11 @@ jobs:
     name: Verify exact authorized audit candidate
     runs-on: windows-2022
     timeout-minutes: 10
-    if: ${{ github.repository == 'lgg/Updainium' && github.ref == 'refs/heads/audit/fix-29' && contains(github.event.head_commit.message, '[verify audit candidate]') }}
+    if: ${{ github.repository == 'lgg/Updainium' && (github.ref == 'refs/heads/audit/fix-29' || startsWith(github.ref, 'refs/heads/release/v')) && contains(github.event.head_commit.message, '[verify audit candidate]') }}
     outputs:
       tree: ${{ steps.identity.outputs.tree }}
       version: ${{ steps.identity.outputs.version }}
+      plan: ${{ steps.reuse.outputs.plan }}
     defaults:
       run:
         shell: powershell
@@ -46,72 +48,71 @@ jobs:
               $request.sourceSha -cne $parent -or $parent -cne $env:REQUEST_PARENT) {
             throw 'Audit request must be an isolated commit authorizing the exact preceding candidate.'
           }
+          $version = [string]((Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version)
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+              ($env:GITHUB_REF -cne 'refs/heads/audit/fix-29' -and $env:GITHUB_REF -cne ('refs/heads/release/v' + $version))) {
+            throw 'Audit branch must match the stable candidate version.'
+          }
           Write-Output "Code candidate: $parent"
           Write-Output "Request commit: $((git rev-parse HEAD).Trim())"
       - name: Emit exact tree and version
         id: identity
         run: node.exe scripts/release-artifacts.mjs preflight-output
+      - name: Plan verification by actual input fingerprints
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node.exe scripts/ci-evidence.mjs plan
 
   frontend:
     name: Frontend typecheck and tests
     needs: preflight
+    if: ${{ !fromJSON(needs.preflight.outputs.plan).app || !fromJSON(needs.preflight.outputs.plan).contracts || !fromJSON(needs.preflight.outputs.plan).site }}
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         shell: powershell
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: npm
+      - name: Reuse application checks
+        if: ${{ fromJSON(needs.preflight.outputs.plan).app != null }}
+        run: Write-Output "Application checks already passed in run ${{ fromJSON(needs.preflight.outputs.plan).app }}"
       - name: Install locked frontend dependencies
-        id: dependencies
+        if: ${{ fromJSON(needs.preflight.outputs.plan).app == null }}
         run: npm.cmd ci
       - name: Typecheck frontend
-        id: typecheck
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'updainium-typecheck.txt'
-          $ErrorActionPreference = 'Continue'
-          npm.cmd run check -- --fail-on-warnings 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          if ($null -eq $code) { throw 'Frontend typecheck returned no exit code.' }
-          exit $code
-      - name: Retain typecheck failure diagnostics
-        if: ${{ !cancelled() && steps.typecheck.outcome == 'failure' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: updainium-frontend-typecheck-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/updainium-typecheck.txt
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Run JavaScript tests once with coverage
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $log = Join-Path $env:RUNNER_TEMP "updainium-js-coverage-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
-          npm.cmd run test:coverage 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          if ($null -eq $code) { throw 'Frontend tests returned no exit code.' }
-          exit $code
-      - name: Retain JavaScript coverage evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: audit-js-coverage-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/updainium-js-coverage-${{ github.run_id }}-${{ github.run_attempt }}.txt
-          if-no-files-found: warn
+        if: ${{ fromJSON(needs.preflight.outputs.plan).app == null }}
+        run: npm.cmd run check -- --fail-on-warnings
+      - name: Run application JavaScript tests
+        if: ${{ fromJSON(needs.preflight.outputs.plan).app == null }}
+        run: node.exe scripts/ci-evidence.mjs test app
+      - name: Reuse release contracts
+        if: ${{ fromJSON(needs.preflight.outputs.plan).contracts != null }}
+        run: Write-Output "Release contracts already passed in run ${{ fromJSON(needs.preflight.outputs.plan).contracts }}"
+      - name: Run release contract tests
+        if: ${{ fromJSON(needs.preflight.outputs.plan).contracts == null }}
+        run: node.exe scripts/ci-evidence.mjs test contracts
+      - name: Reuse website contracts
+        if: ${{ fromJSON(needs.preflight.outputs.plan).site != null }}
+        run: Write-Output "Website contracts already passed in run ${{ fromJSON(needs.preflight.outputs.plan).site }}"
+      - name: Run website contract tests
+        if: ${{ fromJSON(needs.preflight.outputs.plan).site == null }}
+        run: node.exe scripts/ci-evidence.mjs test site
       - run: node.exe scripts/release-artifacts.mjs checkout
 
   native:
     name: Native Windows tests and safety probes
     needs: preflight
+    if: ${{ fromJSON(needs.preflight.outputs.plan).native == null }}
     runs-on: windows-2022
     timeout-minutes: 50
     defaults:
@@ -181,6 +182,7 @@ jobs:
   build:
     name: Compile once and retain exact binaries
     needs: [preflight, frontend, native]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && (needs.frontend.result == 'success' || (needs.frontend.result == 'skipped' && fromJSON(needs.preflight.outputs.plan).app != null && fromJSON(needs.preflight.outputs.plan).contracts != null && fromJSON(needs.preflight.outputs.plan).site != null)) && (needs.native.result == 'success' || (needs.native.result == 'skipped' && fromJSON(needs.preflight.outputs.plan).native != null)) && fromJSON(needs.preflight.outputs.plan).package == null }}
     runs-on: windows-2022
     timeout-minutes: 75
     outputs:
@@ -193,10 +195,13 @@ jobs:
         shell: powershell
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+      CI_PLAN: ${{ needs.preflight.outputs.plan }}
+      REUSE_RAW: ${{ fromJSON(needs.preflight.outputs.plan).raw != null }}
     steps:
       - name: Set runner-local artifact paths
         shell: powershell
         run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "REUSED_RAW_DIR=${{ runner.temp }}/updainium-reused-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
           [IO.File]::AppendAllText($env:GITHUB_ENV, "RAW_DIR=${{ runner.temp }}/updainium-raw-${{ github.run_id }}-${{ github.run_attempt }}`n", [Text.UTF8Encoding]::new($false))
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -206,18 +211,22 @@ jobs:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action implementation
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw == null }}
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
       - name: Check provisioned Windows toolchain
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw == null }}
         run: ./scripts/check-windows-runner.ps1 -Target x86_64-pc-windows-msvc
       - name: Report resolved toolchain identity
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw == null }}
         run: |
           rustc -Vv
           cargo -V
           node.exe --version
           npm.cmd --version
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw == null }}
         with:
           path: |
             ~/.cargo/registry/index/
@@ -228,23 +237,33 @@ jobs:
           restore-keys: |
             updainium-hosted-win-release-rust-
       - run: npm.cmd ci
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw == null }}
       - run: node.exe scripts/release-artifacts.mjs checkout
       - name: Compile Windows x64 only
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw == null }}
         run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BuildOnly
+      - name: Restore previously compiled binaries
+        if: ${{ fromJSON(needs.preflight.outputs.plan).raw != null }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node.exe scripts/ci-evidence.mjs restore raw "$env:REUSED_RAW_DIR"
       - name: Stage immutable binaries and independent digests
         id: stage
-        run: node.exe scripts/release-artifacts.mjs stage-raw "src-tauri/target/x86_64-pc-windows-msvc/release" "$env:RAW_DIR"
+        run: |
+          $source = if ($env:REUSE_RAW -eq 'true') { $env:REUSED_RAW_DIR } else { 'src-tauri/target/x86_64-pc-windows-msvc/release' }
+          node.exe scripts/release-artifacts.mjs stage-raw "$source" "$env:RAW_DIR"
       - name: Preserve compiled binaries before packaging
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.stage.outputs.artifact_name }}
           path: ${{ env.RAW_DIR }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
 
   package:
     name: Package and retain verified portable ZIP
-    needs: [preflight, build]
+    needs: [preflight, frontend, native, build]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && (needs.frontend.result == 'success' || (needs.frontend.result == 'skipped' && fromJSON(needs.preflight.outputs.plan).app != null && fromJSON(needs.preflight.outputs.plan).contracts != null && fromJSON(needs.preflight.outputs.plan).site != null)) && (needs.native.result == 'success' || (needs.native.result == 'skipped' && fromJSON(needs.preflight.outputs.plan).native != null)) && (needs.build.result == 'success' || (needs.build.result == 'skipped' && fromJSON(needs.preflight.outputs.plan).package != null)) && !fromJSON(needs.preflight.outputs.plan).packageComplete }}
     runs-on: windows-2022
     timeout-minutes: 15
     outputs:
@@ -257,6 +276,8 @@ jobs:
         shell: powershell
     env:
       EXPECTED_TREE: ${{ needs.preflight.outputs.tree }}
+      CI_PLAN: ${{ needs.preflight.outputs.plan }}
+      REUSE_PACKAGE: ${{ fromJSON(needs.preflight.outputs.plan).package != null }}
       BUILD_TREE: ${{ needs.build.outputs.tree }}
       GUI_SHA256: ${{ needs.build.outputs.gui_sha256 }}
       CLI_SHA256: ${{ needs.build.outputs.cli_sha256 }}
@@ -273,25 +294,36 @@ jobs:
         with:
           node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ fromJSON(needs.preflight.outputs.plan).package == null }}
         with:
           name: ${{ needs.build.outputs.artifact_name }}
           path: ${{ env.RAW_DIR }}
       - name: Verify compiled binary provenance
+        if: ${{ fromJSON(needs.preflight.outputs.plan).package == null }}
         run: |
           if ($env:BUILD_TREE -cne $env:EXPECTED_TREE) { throw 'Build tree mismatch.' }
           node.exe scripts/release-artifacts.mjs check-raw "$env:RAW_DIR"
       - name: Package verified binaries without compilation
-        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -VerifyCli -BinaryDirectory "$env:RAW_DIR" -OutputDirectory "$env:PACKAGE_DIR" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
+        if: ${{ fromJSON(needs.preflight.outputs.plan).package == null }}
+        run: ./scripts/package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -BinaryDirectory "$env:RAW_DIR" -OutputDirectory "$env:PACKAGE_DIR" -ExpectedGuiSha256 "$env:GUI_SHA256" -ExpectedCliSha256 "$env:CLI_SHA256"
+      - name: Restore previously verified ZIP
+        if: ${{ fromJSON(needs.preflight.outputs.plan).package != null }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node.exe scripts/ci-evidence.mjs restore package "$env:PACKAGE_DIR"
       - name: Seal ZIP and independent checksum
         id: seal
-        run: node.exe scripts/release-artifacts.mjs seal-package "$env:PACKAGE_DIR"
+        run: |
+          if ($env:REUSE_PACKAGE -eq 'true') { node.exe scripts/ci-evidence.mjs adopt-package "$env:PACKAGE_DIR" }
+          else { node.exe scripts/release-artifacts.mjs seal-package "$env:PACKAGE_DIR" }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Preserve ZIP before integration tests
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.seal.outputs.artifact_name }}
           path: ${{ env.PACKAGE_DIR }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
 
   integration:
     name: Integration (${{ matrix.suite }})
@@ -324,10 +356,15 @@ jobs:
         with:
           node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ !contains(fromJSON(needs.preflight.outputs.plan).suites, matrix.suite) }}
         with:
           name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ env.PACKAGE_DIR }}
+      - name: Reuse integration result
+        if: ${{ contains(fromJSON(needs.preflight.outputs.plan).suites, matrix.suite) }}
+        run: Write-Output "Verified same ZIP and ${{ matrix.suite }} inputs in run ${{ fromJSON(needs.preflight.outputs.plan).package.run }}"
       - name: Verify and test exact downloadable ZIP
+        if: ${{ !contains(fromJSON(needs.preflight.outputs.plan).suites, matrix.suite) }}
         run: |
           $ErrorActionPreference = 'Stop'
           node.exe scripts/release-artifacts.mjs check-package "$env:PACKAGE_DIR"

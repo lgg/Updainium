@@ -1,6 +1,6 @@
-# Official website source (v2.0.1 candidate)
+# Official website source (v2.0.2 candidate)
 
-The English static site is under site/. Intended public URL: https://lgg.github.io/Updainium/. The verified public app release at the start of this work is v2.0.0 Windows x64 portable only; the candidate is not a verified native build.
+The English static site is under site/. Intended public URL: https://lgg.github.io/Updainium/. At the 2026-12-13 source-preparation checkpoint, the published stable release was v2.0.1, Windows x64 portable only. The Windows audit candidate merged into master passed CI 49057829073. Source documentation now targets v2.0.2; live Pages publication requires the exact published tag and separate verification.
 
 Run `node scripts/build-site.mjs` with the existing Node.js toolchain. It creates a fresh temporary directory with static Pages output, copies six historical screenshots from static/, includes the canonical theme example, generates search from current HTML, checks relative routes/assets/anchors, and writes .nojekyll. Only an explicit list of public files is copied; unlisted source files (including .env) are excluded. No dependencies or network. Run `node --test tests/site.test.mjs` independently or as part of npm test. Serve the resulting directory with a local static HTTP server.
 

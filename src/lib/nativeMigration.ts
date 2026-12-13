@@ -5,12 +5,12 @@ import {packageIdentity,packageUrl,packageIdentityKey,identityFromRow,installedP
 import {nativeDisplayVersion} from "./nativeVersionEvidence.ts";
 
 export function migrationSourceSignature(source:TrackedSource):string{
-  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.installationOrigin,source.addedAt]);
+  return JSON.stringify([source.id,source.repo,executionBinding(source),source.pinnedVersion,source.skippedVersion,source.skippedVersions,source.installationOrigin,source.privateCatalogOrigin,source.installedVersionSource,source.addedAt]);
 }
 export function migrationTargetVersion(source:TrackedSource,target:PackageIdentity,inventory:NativeQueryResult):string{
   const id=packageIdentity(target);
   const binding=source.appIdentifier;
-  if(!lifecycleAllowed(source)||!id||!binding||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
+  if(!lifecycleAllowed(source)||!id||!binding||source.trackingOnly===true||source.installedVersionSource==="manual"||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||inventory.manager!==id.manager||inventory.truncated)throw new Error("Complete, unambiguous local installation evidence is required for a source switch.");
   const version=installedPackageVersion(inventory,id);
   if(!nativeDisplayVersion(version))throw new Error("The exact installed native package version is unknown.");
   let matchesBinding:(raw:string)=>boolean;
@@ -34,7 +34,7 @@ export function migrationTargetVersion(source:TrackedSource,target:PackageIdenti
 export type MigrationPreview={from:string;to:string;installed:string;replacement:TrackedSource};
 export function previewNativeMigration(source:TrackedSource,target:PackageIdentity,oldVersion:string|null|undefined,newVersion:string|null|undefined,catalog:TrackedSource[],inventory:NativeQueryResult):MigrationPreview{
   const identity=packageIdentity(target);
-  if(!identity||source.portableDirectory||source.packageIdentity||!source.appIdentifier)throw new Error("Only detected non-portable direct installations can switch to an existing native package.");
+  if(!identity||source.privateProvider!==undefined||source.portableDirectory||source.packageIdentity||!source.appIdentifier)throw new Error("Only detected non-portable direct installations can switch to an existing native package.");
   const confirmedVersion=migrationTargetVersion(source,identity,inventory);
   if(!oldVersion||!newVersion||oldVersion!==newVersion||confirmedVersion!==newVersion)throw new Error("Both installations must have the same independently detected exact version. Reinstall and incompatible-version migrations are not supported.");
   if(!validNativePolicy(source))throw Error("Invalid saved version policy; review it before switching sources.");
@@ -45,6 +45,7 @@ export function previewNativeMigration(source:TrackedSource,target:PackageIdenti
   const replacement:TrackedSource={id:source.id,repo:identity.manager+"/"+identity.id,url,packageIdentity:identity,
     version:"",assetName:"",assetUrl:"",checkedAt:"",error:"",lastKnownInstalledVersion:newVersion,installedVersionSource:"detected",
     addedAt:source.addedAt,installationOrigin:source.installationOrigin,ignoredUntil:source.ignoredUntil,ignoreIndefinitely:source.ignoreIndefinitely,
+    ...(source.privateCatalogOrigin===true?{privateCatalogOrigin:true as const}:{}),
     // Preserve only policy identities that have an independently established
     // equivalence to the observed native version. Other release tags are
     // provider-specific and cannot silently become native version policies.

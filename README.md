@@ -5,14 +5,15 @@
 
 # Updainium — lgg fork
 
-Updainium 2.0.1 combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current stable Windows x64 portable release below.
+Updainium combines optional native package manager tracking, unified search, authenticated release sources, portable preference backups and opt-in Gist synchronization with new startup and storage management. A desktop updater based on [livrasand/Updainium](https://github.com/livrasand/Updainium), extended with managed Windows portable ZIP and Linux AppImage installations and external launcher integration. Download the current stable Windows x64 portable release below.
 
-[![CI](https://github.com/lgg/Updainium/actions/workflows/ci.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/ci.yml)
-[![Unit tests](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/unit-tests.yml)
+[![Windows verification](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml/badge.svg)](https://github.com/lgg/Updainium/actions/workflows/audit-candidate.yml)
+
+**Release status:** This source tree targets 2.0.2. The download links point to the [latest published stable release](https://github.com/lgg/Updainium/releases/latest), which may precede the source version. [Previous successful Windows audit](https://github.com/lgg/Updainium/actions/runs/49057829073).
 
 **Fork builds:** [Download Windows x64 Portable](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [Latest release](https://github.com/lgg/Updainium/releases/latest) · [CLI and deep links](docs/external-integration.md) · [Official website source and publication status](docs/website.md). The intended Pages address is https://lgg.github.io/Updainium/; updated publication is verified separately. CI artifacts are temporary test builds, not published releases. Do not mix upstream and fork executables or their portable package markers.
 
-The original project and its documentation remain available at [upstream](https://github.com/livrasand/Updainium) and [upstream wiki](https://github.com/livrasand/Updainium/wiki). Thanks to the original author and contributors. Translated upstream README files may not yet describe the fork-specific features; this English README is authoritative for the fork.
+The original project and its documentation remain available at [upstream](https://github.com/livrasand/Updainium) and [upstream wiki](https://github.com/livrasand/Updainium/wiki). Thanks to the original author and contributors. The English and Russian fork READMEs describe this project. Other translations are historical upstream documentation and may not describe fork-specific features.
 
 ## What is Updainium?
 

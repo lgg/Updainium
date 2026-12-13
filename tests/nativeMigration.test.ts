@@ -53,3 +53,31 @@ test("migration cannot discard malformed policy or ambiguous architecture eviden
  assert.throws(()=>migrationTargetVersion(source,target,{...inventory,packages:[{...inventory.packages[0],version:"1\n2"}]}));
  assert.notEqual(migrationSourceSignature(source),migrationSourceSignature({...source,installationOrigin:"manual"}));
 });
+
+
+test("private repository tracking cannot silently switch to a native source",()=>{
+ const privateSource={...source,privateProvider:"github" as const};
+ assert.throws(()=>migrationTargetVersion(privateSource,target,inventory));
+ assert.throws(()=>previewNativeMigration(privateSource,target,"1","1",[],inventory));
+});
+test("native tracking switch preserves private catalog provenance and binds it to review",()=>{
+ const privateOrigin={...source,privateCatalogOrigin:true as const};
+ const preview=previewNativeMigration(privateOrigin,target,"1","1",[],inventory);
+ assert.equal(preview.replacement.privateCatalogOrigin,true);
+ assert.equal(previewNativeMigration(source,target,"1","1",[],inventory).replacement.privateCatalogOrigin,undefined);
+ assert.notEqual(migrationSourceSignature(privateOrigin),migrationSourceSignature(source));
+});
+
+test("manual installed-version override cannot be silently replaced by native tracking",()=>{
+ const manual={...source,installedVersionSource:"manual" as const,lastKnownInstalledVersion:"1"};
+ assert.throws(()=>migrationTargetVersion(manual,target,inventory));
+ assert.throws(()=>previewNativeMigration(manual,target,"1","1",[],inventory));
+ assert.notEqual(migrationSourceSignature(manual),migrationSourceSignature(source));
+ assert.equal(previewNativeMigration({...source,installedVersionSource:"detected"},target,"1","1",[],inventory).installed,"1");
+});
+
+test("tracking-only restrictions cannot be upgraded into native operation authority by migration",()=>{
+ const restricted={...source,trackingOnly:true};
+ assert.throws(()=>migrationTargetVersion(restricted,target,inventory));
+ assert.throws(()=>previewNativeMigration(restricted,target,"1","1",[],inventory));
+});

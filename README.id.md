@@ -3,27 +3,10 @@
 
 <picture><source srcset="./static/docs_logo_dark.png" media="(prefers-color-scheme: dark)" /> <img src="./static/docs_logo_light.png" alt="Updainium Logo" /></picture>
 
-<div align="center">
+> Terjemahan ini berasal dari proyek asli sebelumnya, bukan fork terkini. Fork ini hanya menerbitkan Windows x64 Portable ZIP. Lihat dokumentasi bahasa Inggris terkini.
 
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3_x64-setup.exe">
-  <img src="./static/os/windows.png"> Windows (x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3_x64_en-US.msi">
-  <img src="./static/os/windows.png"> Windows (MSI)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.AppImage">
-  <img src="./static/os/linux.png"> Linux (AppImage)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.deb">
-  <img src="./static/os/linux.png"> Linux (DEB)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3-1.x86_64.rpm">
-  <img src="./static/os/linux.png"> Linux (RPM)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_aarch64.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Apple Silicon)
-</a>
+[Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [README (English)](README.md)
 
-</div>
 
 # [Updainium](https://github.com/livrasand/Updainium)
 
@@ -206,7 +189,7 @@ Backup JSON dan backup GitHub Gist dikelola dari **Pengaturan → Impor dan eksp
 <details>
 <summary>How do I verify a download?</summary>
 
-Unduh file [`SHA256SUMS`](https://github.com/livrasand/Updainium/releases/latest/download/SHA256SUMS) dari rilis yang sama dan bandingkan hash aset Anda menggunakan `shasum`, `sha256sum`, atau `Get-FileHash`. Lihat [Verifikasi unduhan Anda](#verify-your-download).
+Unduh file [`SHA256SUMS`](https://github.com/livrasand/Updainium/releases) dari rilis yang sama dan bandingkan hash aset Anda menggunakan `shasum`, `sha256sum`, atau `Get-FileHash`. Lihat [Verifikasi unduhan Anda](#verify-your-download).
 
 </details>
 <details>

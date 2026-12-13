@@ -15,6 +15,7 @@ import { validVersionIdentity, validSkippedVersions } from "./versionComparison.
 import { comparableVersion,isUpdateChannel, validReleasePreferences, type UpdateChannel, type VersionExtractionSource } from "./releasePolicy.ts";
 import { isValidAssetPattern, normalizeAssetPatternMode } from "./assets.ts";
 import {updateCheckIntervals} from "./updateSchedule.ts";
+import releaseNotesLanguages from "./releaseNotesLanguages.json" with {type:"json"};
 
 export const backupFileName = "updainium-settings.json";
 export const maxBackupBytes = 5 * 1024 * 1024;
@@ -93,6 +94,9 @@ function safePreferences(input: unknown, ids: string[]): Record<string, unknown>
   if (record(input.sort) && typeof input.sort.sortBy==="string" && ["name","author","lastUpdated","updateStatus","pinned","favorites","provider"].includes(input.sort.sortBy) &&
       (input.sort.sortDirection === "asc" || input.sort.sortDirection === "desc")) {
     output.sort = { sortBy: input.sort.sortBy, sortDirection: input.sort.sortDirection };
+  }
+  if(record(input.releaseNotes)&&typeof input.releaseNotes.language==="string"&&releaseNotesLanguages.includes(input.releaseNotes.language)){
+    output.releaseNotes={language:input.releaseNotes.language};
   }
   if(record(input.updateChecks)){
     const checks:Record<string,unknown>={};
@@ -394,6 +398,11 @@ export function restoreLibraryPreferences(backup: Backup, sources: { id: string;
     result.sharedCatalogs=[...byLocation.values()].slice(0,16);
   }
   for (const key of ["sort", "applicationView"]) if (Object.hasOwn(incoming,key)) result[key] = incoming[key];
+  if(record(incoming.releaseNotes)){
+    const old=record(result.releaseNotes)?result.releaseNotes:{};
+    const language=incoming.releaseNotes.language;
+    result.releaseNotes={...old,language,enabled:old.enabled===true&&old.language===language};
+  }
   if(restoreSchedule&&record(incoming.updateChecks)){
     const old=record(result.updateChecks)?result.updateChecks:{};
     const checks={...old};

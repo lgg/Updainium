@@ -1,47 +1,44 @@
-# Stable Windows release — resumable CI
+# Windows CI and releases — reuse by actual inputs
 
-The active pipeline is `.github/workflows/release-candidate.yml`. Every job runs on GitHub-hosted `windows-2022`. It publishes only stable numeric `vMAJOR.MINOR.PATCH` Windows x64 Portable ZIP releases (plus SHA256SUMS). macOS/Linux remain deferred. Historical release tags/assets must never be modified.
+**One producer, one publisher.** GitHub-hosted windows-2022 only; Windows x64 Portable ZIP and SHA256SUMS only. No installer or other-platform builds. The publisher never runs application tests, compiles or repackages.
 
-## Authorize a candidate
+## Input-scoped evidence
 
-1. Finish code, audit and documentation; synchronize package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock and src-tauri/tauri.conf.json.
-2. Use branch `release/vMAJOR.MINOR.PATCH`, PR targeting master, with master an ancestor and PR ready. Keep master and the release branch frozen until publication completes.
-3. After explicit authorization, push one isolated commit changing only `.github/release-request.json`:
+The verification planner in scripts/ci-evidence.mjs compares Git tracked file paths, modes and blob content hashes for each stage, not commit or branch names. SHA-256 fingerprints cover the Windows stable profile and the actual stage inputs. Unknown runtime paths are conservatively included. The repository has three JavaScript groups: app, release contracts, and site contracts. Site and release documentation can require lightweight site/contract checks but cannot invalidate native or binary evidence.
+
+| Change | Work that may be needed |
+| --- | --- |
+| Merge, rebase or request-only commit with identical inputs | None; preflight reuses evidence |
+| README / docs / site | Site contracts only when their inputs change; existing app, native and ZIP remain valid |
+| Release workflow / CI contract tests | Release contract tests, not Rust or app compilation |
+| Application JS test file | Application test group/typecheck; existing binary and native evidence retained |
+| Native or frontend runtime/dependency/manifest change | Affected checks and binary build; version changes are real binary inputs |
+| CLI integration test | CLI integration only, against the existing ZIP |
+| Portable/Reclaim test | The two suites sharing that script only, against the existing ZIP |
+| Missing ZIP but retained compatible compiled binaries | Package those binaries; no compilation |
+| Expired or missing proof | Only the missing stage is eligible to run |
+
+The planner reads completed same-repository push runs of the verification workflow via authenticated Actions APIs. Failed jobs and untrusted workflows cannot supply passing evidence. Successful stages in a partly failed run can still be reused. The known historical verification recipe is explicitly supported, including the 2.0.2 run produced before this migration. Later direct results are matched against the relevant job recipe, not an unrelated workflow edit; reused evidence also requires the compatible planning policy. Changes to evidence policy can invalidate a reuse chain, but actual successful jobs with unchanged recipe and inputs remain eligible. Native input keys exclude ordinary frontend UI source and retain shared data, native source, manifests, fixtures and build configuration. Literal Rust include dependencies are checked before planning. Historical runs are not rerun merely because their head SHA differs.
+
+Artifact IDs, producer runs and the GitHub archive SHA-256 are checked against the Actions API. The downloaded archive is hashed before extraction; only expected filenames are accepted, and the original inner ZIP and SHA256SUMS are verified. No rebuilding, recompression or rewriting of a reusable ZIP. For a partially successful integration run, the same ZIP bytes can be handed forward; only unverified suites execute. If every suite has passed, the original ZIP is referenced directly and both build and package jobs are skipped. New binaries and ZIP artifacts are retained for 90 days. If storage expires, only missing evidence/artifacts can require work; no claim that an expired binary can be recovered.
+
+## Verify (no merge or publication)
+
+Finish the code and tests. On release/vMAJOR.MINOR.PATCH, push one isolated change to .github/audit-ci-request.json:
 ```json
-{"schema":4,"profile":"windows-portable","pr":123,"tag":"v3.4.5","branch":"release/v3.4.5","sourceSha":"<exact preceding commit SHA>","baseSha":"<current master SHA>"}
+{"schema":1,"profile":"windows-audit-only","sourceSha":"<preceding source commit>"}
 ```
-Use commit marker `[verify windows release]`. Do not dispatch legacy workflows or run a second release for the same candidate. Schema 3 requests are historical.
 
-## Job graph and checkpoints
+Use commit marker [verify audit candidate]. The request SHA authenticates which source is being reviewed, not whether old successful computation can be reused. Preflight derives the content-based plan and records the source run IDs and artifact IDs. The only producer is .github/workflows/audit-candidate.yml; it has read-only permissions. All unchanged successful stages are skipped. Do not trigger a second request for an in-progress candidate. For transient failures use failed-job retry on the existing run; do not make a source commit merely to retry infrastructure.
 
-| Job | Inputs | Durable output / retry |
-| --- | --- | --- |
-| preflight | Authorized request, ready PR, exact base, manifests, absent conflicting tag/release | Exact tree/version |
-| frontend | Exact checkout | Typecheck and frontend tests |
-| native | Exact checkout | Locked Rust tests, transport and reclamation safety probes |
-| build | Successful checks | Compiled GUI and CLI, independent SHA-256, tree; retained 14 days |
-| package | Verified binary artifact | ZIP + SHA256SUMS, independent digests; retained 14 days |
-| integration | Verified ZIP | Independent portable, CLI and Ghost tests against extracted release binaries |
-| publish | All mandatory checks successful | Exact merge, stable release, verified latest readback |
+## Publish existing ZIP
 
-Frontend and native checks run in parallel. The compilation job runs once; packaging never compiles. The integration jobs download the exact ZIP and independently check both digests before and after each suite. The publisher never builds or runs tests. All checkpoints are scoped to the same workflow run and exact source tree; job outputs carry the artifact names from the producing attempt, so retries do not accidentally select another attempt.
+Only on explicit publication authorization:
 
-## Recovery
+- For an unmerged, ready PR, use the existing isolated .github/release-request.json schema 4 request with marker [verify windows release], current PR number, tag, branch, authorized preceding source and current master base. This authorizes the merge, not a new verification run.
+- For an already merged master, run **Publish existing verified Windows portable** manually on master, enter the stable tag matching the version and optionally a prior Actions verification run ID. No new PR or artificial source commit is needed.
+- The publication workflow finds compatible prior application/native/integration evidence and a retained ZIP; if missing, it stops before merging or publishing. Verify only missing inputs first. It never silently rebuilds or retests the app.
+- Exact checkout/current PR/base checks protect authorization and prevent concurrent changes during merge/publication. They do not compare the artifact's producer commit/tree with the publication commit. Compatibility is determined by input fingerprints. The stable tag targets the authorized current master; release notes identify the actual producer run/artifact/source SHA.
+- The publisher checks the manifests, original artifact bytes, exact two release assets, tag and latest stable readback. Existing tags/assets are immutable. If a matching draft exists after an interrupted release, resume publication without rebuilding. Manual GUI acceptance and real self-update remain separate audit criteria.
 
-In the existing GitHub Actions run choose **Re-run failed jobs**, or rerun only a specific failed job and its dependents. Never choose Re-run all jobs merely because a later job failed. A failed package uses the retained binaries; a failed integration or publication uses the retained ZIP. An upload failure before a checkpoint exists or an expired/missing artifact may require re-executing the producing job. A new source commit requires new verification under the exact-tree policy; this workflow does not silently reuse proof from a different commit. Do not edit the source or request file for transient runner/network failures.
-
-If publication was interrupted after merge, rerun only the publisher: it verifies existing merge parents, exact tree, tag and asset digests, resumes a matching draft, or verifies a matching public release without mutation. All stages enforce clean checkout; unexpected source changes are errors, never reset or ignored. Keep Tauri CLI manifest formatting canonical.
-
-## Stable publication and safeguards
-
-Only the publisher receives contents/pull-requests write permission. It merges the exact tested head using a merge commit, checks both authorized parents and identical tree, then uploads exact ZIP and checksums to a temporary draft with prerelease=false. After verifying assets and tag it sets draft=false, prerelease=false and make_latest=true; readback must confirm latest stable status, digest, asset set and URLs. The draft is not a public prerelease. Historical releases remain immutable.
-
-GitHub does not expose a base-SHA compare-and-swap merge operation; the exact parent/tree checks remain mandatory. If master moves, reconcile before another authorized candidate. Manual GUI acceptance, real self-update and native macOS/Linux verification remain #24. Windows binaries are not Authenticode-signed. Pages publication is separate; see docs/website.md.
-
-## Pipeline maintenance
-
-The manual `Release pipeline smoke (no build or publish)` workflow runs release-contract unit tests and the real artifact handoff/package-only path with inert fixture files on separate Windows runners. It never compiles the application or publishes anything. Run it only when changing release infrastructure; normal source releases already run their own mandatory checks. Do not use the smoke result as application release authorization.
-
-## Permanent download names
-
-Publish `Updainium_x64_portable.zip` and `SHA256SUMS` without a version suffix in the filenames. Version identity remains bound to the exact stable tag, source tree, manifest versions and digest. Permanent links: https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip and https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS. The v2.0.1 name migration retains the old ZIP as a byte-identical compatibility alias; both names must have the same digest and be listed in its checksum manifest. Future releases use only the permanent filename. The already published v2.0.1 executable accepts only versioned names for automatic replacement, so its users may need a one-time manual portable update; preserve app-data. New binaries accept the exact stable name and exact legacy name for the running architecture, with all tag, URL and hash checks unchanged.
+Publication files: Updainium_x64_portable.zip and SHA256SUMS. Binaries are unsigned. The older v2.0.1 compatibility alias remains historical; do not mutate it. Website/Pages publication is separate. All retired duplicate workflows were removed from the active workflow directory; history remains available in Git.

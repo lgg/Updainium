@@ -17,10 +17,24 @@ fn fields(value:&Value,allowed:&[&str])->Result<(),String>{
     if value.as_object().is_some_and(|row|row.keys().all(|key|allowed.contains(&key.as_str()))){Ok(())}
     else{Err("Unexpected nonportable backup field.".into())}
 }
-fn strings(value:&Value)->bool{value.as_array().is_some_and(|items|items.iter().all(Value::is_string))}
-fn string_map(value:&Value,ids:&std::collections::HashSet<&str>)->bool{value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|ids.contains(id.as_str())&&strings(labels)))}
+fn portable_labels(value:&Value,limit:usize)->bool{
+    let mut seen=std::collections::HashSet::new();
+    value.as_array().is_some_and(|items|items.len()<=limit&&items.iter().all(|item|{
+        item.as_str().is_some_and(|label|!label.is_empty()&&label.encode_utf16().count()<=64&&
+            !label.chars().any(char::is_control)&&
+            label.trim_matches(|c:char|c.is_whitespace()||c=='\u{feff}')==label&&
+            seen.insert(label.to_lowercase()))
+    }))
+}
+fn portable_label_map(value:&Value,ids:&std::collections::HashSet<&str>,categories:Option<&Value>)->bool{
+    value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|{
+        ids.contains(id.as_str())&&portable_labels(labels,30)&&categories.is_none_or(|allowed|{
+            labels.as_array().is_some_and(|rows|rows.iter().all(|label|allowed.as_array().is_some_and(|names|names.contains(label))))
+        })
+    }))
+}
 fn check_preferences(value:&Value,ids:&std::collections::HashSet<&str>)->Result<(),String>{
-    fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks"])?;
+    fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks","releaseNotes"])?;
     for key in ["favorites","pinned"]{
         if let Some(value)=value.get(key){
             let mut seen=std::collections::HashSet::new();
@@ -29,12 +43,19 @@ fn check_preferences(value:&Value,ids:&std::collections::HashSet<&str>)->Result<
     }
     if let Some(org)=value.get("libraryOrganization"){
         fields(org,&["categories","assignments","tags"])?;
-        if !strings(&org["categories"])||!string_map(&org["assignments"],ids)||!string_map(&org["tags"],ids){return Err("Invalid portable organization.".into());}
+        if !portable_labels(&org["categories"],100)||!portable_label_map(&org["assignments"],ids,Some(&org["categories"]))||!portable_label_map(&org["tags"],ids,None){return Err("Invalid portable organization.".into());}
     }
     if let Some(view)=value.get("applicationView"){if !matches!(view.as_str(),Some("all"|"ignored")){return Err("Invalid library view.".into());}}
     if let Some(sort)=value.get("sort"){
         fields(sort,&["sortBy","sortDirection"])?;
         if !matches!(sort["sortBy"].as_str(),Some("name"|"author"|"lastUpdated"|"updateStatus"|"pinned"|"favorites"|"provider"))||!matches!(sort["sortDirection"].as_str(),Some("asc"|"desc")){return Err("Invalid portable sorting.".into());}
+    }
+    if let Some(notes)=value.get("releaseNotes"){
+        fields(notes,&["language"])?;
+        let languages:Vec<String>=serde_json::from_str(include_str!("../../src/lib/releaseNotesLanguages.json")).map_err(|_|"Invalid compiled release notes language contract.")?;
+        if !notes["language"].as_str().is_some_and(|language|languages.iter().any(|entry|entry==language)){
+            return Err("Invalid portable release notes language.".into());
+        }
     }
     if let Some(checks)=value.get("updateChecks"){
         fields(checks,&["interval","apps"])?;
@@ -363,9 +384,21 @@ mod tests{
         let mut valid=base.clone();valid["sources"][0]["installationOrigin"]=json!("manual");valid["sources"][0]["updateAuthority"]=json!("vendor");
         valid["settings"]["plugins"]=json!({"favorites":["app"],"libraryOrganization":{"categories":["Tools"],"assignments":{"app":["Tools"]},"tags":{"app":["local"]}},"updateChecks":{"apps":{"app":{"interval":"daily"}}}});
         assert!(outbound_backup(&valid.to_string()).is_ok());
+        valid["settings"]["plugins"]["libraryOrganization"]["tags"]["app"]=json!(["Инструменты","😀".repeat(32)]);
+        assert!(outbound_backup(&valid.to_string()).is_ok());
+        valid["settings"]["plugins"]["releaseNotes"]=json!({"language":"zh-CN"});
+        assert!(outbound_backup(&valid.to_string()).is_ok());
         for prefs in [
+            json!({"releaseNotes":{"language":"ru","enabled":true}}),json!({"releaseNotes":{"language":"unknown"}}),json!({"releaseNotes":{"language":"ru","token":"synthetic"}}),json!({"releaseNotes":{}}),
             json!({"favorites":["app","app"]}),json!({"pinned":["missing"]}),
             json!({"libraryOrganization":{"categories":[],"assignments":{"missing":[]},"tags":{}}}),
+            json!({"libraryOrganization":{"categories":["Tools","tools"],"assignments":{},"tags":{}}}),
+            json!({"libraryOrganization":{"categories":["Tools"],"assignments":{"app":["Other"]},"tags":{}}}),
+            json!({"libraryOrganization":{"categories":[],"assignments":{},"tags":{"app":["bad\nlabel"]}}}),
+            json!({"libraryOrganization":{"categories":[],"assignments":{},"tags":{"app":[" padded "]}}}),
+            json!({"libraryOrganization":{"categories":[],"assignments":{},"tags":{"app":["😀".repeat(33)]}}}),
+            json!({"libraryOrganization":{"categories":(0..101).map(|i|format!("category{i}")).collect::<Vec<_>>(),"assignments":{},"tags":{}}}),
+            json!({"libraryOrganization":{"categories":[],"assignments":{},"tags":{"app":(0..31).map(|i|format!("tag{i}")).collect::<Vec<_>>()}}}),
             json!({"updateChecks":{"apps":{"missing":{"interval":"daily"}}}})
         ]{let mut bad=base.clone();bad["settings"]["plugins"]=prefs;assert!(outbound_backup(&bad.to_string()).is_err());}
         let duplicate=base.to_string().replace("\"repo\":\"owner/app\"","\"repo\":\"SHOULD-NOT-LEAK\",\"repo\":\"owner/app\"");

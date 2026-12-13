@@ -3,50 +3,10 @@
 
 <picture><source srcset="./static/docs_logo_dark.png" media="(prefers-color-scheme: dark)" /> <img src="./static/docs_logo_light.png" alt="Updainium Logo" /></picture>
 
-<div align="center">
+> Diese Übersetzung dokumentiert das frühere Originalprojekt, nicht den aktuellen Fork. Dieser Fork veröffentlicht ausschließlich Windows x64 Portable ZIP. Siehe die aktuelle englische Dokumentation.
 
-<!-- Windows -->
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64-setup.exe">
-  <img src="./static/os/windows.png"> Windows (x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64_en-US.msi">
-  <img src="./static/os/windows.png"> Windows (MSI)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64_portable.zip">
-  <img src="./static/os/windows.png"> Windows (Portable)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_arm64_en-US.msi">
-  <img src="./static/os/windows.png"> Windows (ARM64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_arm64_portable.zip">
-  <img src="./static/os/windows.png"> Windows (ARM64 Portable)
-</a>
-<br>
+[Windows x64 Portable ZIP](https://github.com/lgg/Updainium/releases/latest/download/Updainium_x64_portable.zip) · [SHA256SUMS](https://github.com/lgg/Updainium/releases/latest/download/SHA256SUMS) · [README (English)](README.md)
 
-<!-- Linux -->
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.AppImage">
-  <img src="./static/os/linux.png"> Linux (AppImage x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_amd64.deb">
-  <img src="./static/os/linux.png"> Linux (DEB x64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3-1.x86_64.rpm">
-  <img src="./static/os/linux.png"> Linux (RPM x64)
-</a>
-<br>
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_arm64.deb">
-  <img src="./static/os/linux.png"> Linux (DEB ARM64)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium-1.6.3-1.aarch64.rpm">
-  <img src="./static/os/linux.png"> Linux (RPM ARM64)
-</a>
-<br>
-
-<!-- macOS -->
-<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_aarch64.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Apple Silicon)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_x64.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Intel)
-</a>&nbsp;·&nbsp;<a href="https://github.com/livrasand/Updainium/releases/latest/download/Updainium_1.6.3_universal.dmg">
-  <picture><source srcset="./static/os/apple.png" media="(prefers-color-scheme: dark)" /> <img src="./static/os/apple.svg" width="14" /></picture> macOS (Universal)
-</a>
-
-</div>
 
 # [Updainium](https://github.com/livrasand/Updainium)
 
@@ -238,7 +198,7 @@ JSON-Backups und GitHub-Gist-Backups werden unter **Einstellungen → Importiere
 <details>
 <summary>How do I verify a download?</summary>
 
-Lade die [`SHA256SUMS`](https://github.com/livrasand/Updainium/releases/latest/download/SHA256SUMS) Datei aus demselben Release herunter und vergleiche den Hash für dein Asset mit `shasum`, `sha256sum` oder `Get-FileHash`. Siehe [Download überprüfen](#verify-your-download).
+Lade die [`SHA256SUMS`](https://github.com/livrasand/Updainium/releases) Datei aus demselben Release herunter und vergleiche den Hash für dein Asset mit `shasum`, `sha256sum` oder `Get-FileHash`. Siehe [Download überprüfen](#verify-your-download).
 
 </details>
 
