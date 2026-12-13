@@ -425,6 +425,8 @@ import { locale, locales, t } from "#lib/i18n";
     portableRetention = getSettings().portableRollbackRetention ?? 1;
     portableBudget=getSettings().portableRollbackBudgetGiB??16;
     updateCheckInterval=normalizeUpdateCheckInterval(getSetting("plugins.updateChecks.interval"));
+    releaseNotesTranslationEnabled=getSetting("plugins.releaseNotes.enabled")===true;
+    releaseNotesTranslationLanguage=(getSetting("plugins.releaseNotes.language") as string)||"en";
     const notice=recovery?t("settings.recoveredOriginal",{file:recovery}):t("settingsPage.importComplete",{count:nextSources.length});
     if(appearanceFailed)showSnackbar(`${notice} ${t("settingsPage.backupAppearanceReloadFailed")}`,10000,"error");
     else showSnackbar(notice,recovery?10000:undefined);

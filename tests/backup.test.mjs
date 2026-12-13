@@ -384,3 +384,23 @@ test("shared Gist import refuses historical revision links instead of silently i
  for(const input of ["https://gist.github.com/alice/abc123/"+rev,"https://gist.github.com/alice/abc123/anything","https://gist.github.com/alice//abc123","https://gist.github.com/alice/../abc123","https://gist.github.com/alice/abc123?revision="+rev])assert.throws(()=>parseGistId(input));
  assert.equal(parseGistId("https://gist.github.com/alice/abc123/#file-updainium-settings-json"),"abc123");
 });
+
+
+test("backup preserves release notes language without transferring model consent",()=>{
+ const raw=fixture();
+ const backup=createBackup({sources:raw.sources,backgroundEnabled:false,plugins:{releaseNotes:{language:"zh-CN",enabled:true,token:"synthetic"}}});
+ assert.deepEqual(backup.settings.plugins.releaseNotes,{language:"zh-CN"});
+ const old={releaseNotes:{language:"en",enabled:true,localOnly:"retain"}};
+ const restored=restoreSources(backup,raw.sources,"merge");
+ const next=restoreLibraryPreferences(backup,restored,old,"merge");
+ assert.deepEqual(next.releaseNotes,{language:"zh-CN",enabled:false,localOnly:"retain"});
+ assert.deepEqual(restoreLibraryPreferences(backup,restored,old,"merge",false,false).releaseNotes,old.releaseNotes);
+ const same={releaseNotes:{language:"zh-CN",enabled:true}};
+ assert.deepEqual(restoreLibraryPreferences(backup,restored,same,"merge").releaseNotes,same.releaseNotes);
+ const parsed=parseBackup(JSON.stringify({...raw,settings:{...raw.settings,plugins:{releaseNotes:{language:"ru",enabled:false}}}}));
+ assert.deepEqual(parsed.settings.plugins.releaseNotes,{language:"ru"});
+ for(const language of ["unknown","https://example.com","ru\n",null]){
+  const rejected=parseBackup(JSON.stringify({...raw,settings:{...raw.settings,plugins:{releaseNotes:{language,enabled:true}}}}));
+  assert.equal(rejected.settings.plugins?.releaseNotes,undefined);
+ }
+});

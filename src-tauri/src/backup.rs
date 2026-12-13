@@ -20,7 +20,7 @@ fn fields(value:&Value,allowed:&[&str])->Result<(),String>{
 fn strings(value:&Value)->bool{value.as_array().is_some_and(|items|items.iter().all(Value::is_string))}
 fn string_map(value:&Value,ids:&std::collections::HashSet<&str>)->bool{value.as_object().is_some_and(|items|items.iter().all(|(id,labels)|ids.contains(id.as_str())&&strings(labels)))}
 fn check_preferences(value:&Value,ids:&std::collections::HashSet<&str>)->Result<(),String>{
-    fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks"])?;
+    fields(value,&["sharedCatalogs","favorites","pinned","libraryOrganization","applicationView","sort","updateChecks","releaseNotes"])?;
     for key in ["favorites","pinned"]{
         if let Some(value)=value.get(key){
             let mut seen=std::collections::HashSet::new();
@@ -35,6 +35,13 @@ fn check_preferences(value:&Value,ids:&std::collections::HashSet<&str>)->Result<
     if let Some(sort)=value.get("sort"){
         fields(sort,&["sortBy","sortDirection"])?;
         if !matches!(sort["sortBy"].as_str(),Some("name"|"author"|"lastUpdated"|"updateStatus"|"pinned"|"favorites"|"provider"))||!matches!(sort["sortDirection"].as_str(),Some("asc"|"desc")){return Err("Invalid portable sorting.".into());}
+    }
+    if let Some(notes)=value.get("releaseNotes"){
+        fields(notes,&["language"])?;
+        let languages:Vec<String>=serde_json::from_str(include_str!("../../src/lib/releaseNotesLanguages.json")).map_err(|_|"Invalid compiled release notes language contract.")?;
+        if !notes["language"].as_str().is_some_and(|language|languages.iter().any(|entry|entry==language)){
+            return Err("Invalid portable release notes language.".into());
+        }
     }
     if let Some(checks)=value.get("updateChecks"){
         fields(checks,&["interval","apps"])?;
@@ -363,7 +370,10 @@ mod tests{
         let mut valid=base.clone();valid["sources"][0]["installationOrigin"]=json!("manual");valid["sources"][0]["updateAuthority"]=json!("vendor");
         valid["settings"]["plugins"]=json!({"favorites":["app"],"libraryOrganization":{"categories":["Tools"],"assignments":{"app":["Tools"]},"tags":{"app":["local"]}},"updateChecks":{"apps":{"app":{"interval":"daily"}}}});
         assert!(outbound_backup(&valid.to_string()).is_ok());
+        valid["settings"]["plugins"]["releaseNotes"]=json!({"language":"zh-CN"});
+        assert!(outbound_backup(&valid.to_string()).is_ok());
         for prefs in [
+            json!({"releaseNotes":{"language":"ru","enabled":true}}),json!({"releaseNotes":{"language":"unknown"}}),json!({"releaseNotes":{"language":"ru","token":"synthetic"}}),json!({"releaseNotes":{}}),
             json!({"favorites":["app","app"]}),json!({"pinned":["missing"]}),
             json!({"libraryOrganization":{"categories":[],"assignments":{"missing":[]},"tags":{}}}),
             json!({"updateChecks":{"apps":{"missing":{"interval":"daily"}}}})
